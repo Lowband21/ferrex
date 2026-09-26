@@ -246,6 +246,10 @@ pub enum CrossDomainEvent {
     RestoreWindow(bool), // Restore window with fullscreen state
     SetWindowMode(iced::window::Mode), // Set specific window mode
 
+    NativePresenterAttached,
+    NativePresenterUnavailable,
+    PlaybackExited,
+
     WindowResized(iced::Size),
     DatabaseCleared, // Database was cleared, refresh needed
     // NOTE: Navigation events moved to direct UI messages in Task 2.3

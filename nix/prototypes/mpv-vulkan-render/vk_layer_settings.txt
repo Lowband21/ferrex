@@ -1,0 +1,17 @@
+# Ferrex Gamescope Vulkan acceptance profile.
+#
+# wgpu/Naga 27 emits explicit layout decorations on function-local composite
+# types. SPIRV-Tools 1.4.341 diagnoses those modules as
+# VUID-StandaloneSpirv-None-10684; this is tracked upstream as
+# https://github.com/gfx-rs/wgpu/issues/7696. Disable only the redundant
+# spirv-val invocation while retaining the validation layer's normal shader,
+# core, image-layout, command-buffer, lifetime, and synchronization checks.
+khronos_validation.debug_disable_spirv_val = true
+khronos_validation.check_shaders = true
+khronos_validation.validate_core = true
+khronos_validation.check_image_layout = true
+khronos_validation.check_command_buffer = true
+khronos_validation.check_object_in_use = true
+khronos_validation.object_lifetime = true
+khronos_validation.validate_sync = true
+khronos_validation.syncval_submit_time_validation = true

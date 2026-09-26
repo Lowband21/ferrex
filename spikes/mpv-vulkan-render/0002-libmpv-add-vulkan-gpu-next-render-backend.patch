@@ -1,0 +1,1091 @@
+From 7d7474dcf45e5878125ba311931caa742b2f4f5c Mon Sep 17 00:00:00 2001
+From: Grayson Hieb <grayson@lowband.me>
+Date: Mon, 27 Jul 2026 17:19:39 -0600
+Subject: [PATCH] libmpv: add Vulkan gpu-next render backend
+
+---
+ DOCS/client-api-changes.rst    |   6 +
+ include/mpv/client.h           |   2 +-
+ include/mpv/render.h           |  21 +
+ include/mpv/render_vk.h        | 180 +++++++++
+ meson.build                    |   4 +-
+ video/out/gpu_next/libmpv_vk.c | 674 +++++++++++++++++++++++++++++++++
+ video/out/gpu_next/video.c     |  18 +-
+ video/out/gpu_next/video.h     |   3 +
+ video/out/libmpv.h             |   1 +
+ video/out/vo_gpu_next.c        |   1 +
+ video/out/vo_libmpv.c          |   3 +
+ 11 files changed, 908 insertions(+), 5 deletions(-)
+ create mode 100644 include/mpv/render_vk.h
+ create mode 100644 video/out/gpu_next/libmpv_vk.c
+
+diff --git a/DOCS/client-api-changes.rst b/DOCS/client-api-changes.rst
+index 2a4838ead5..d8a4a0ca2a 100644
+--- a/DOCS/client-api-changes.rst
++++ b/DOCS/client-api-changes.rst
+@@ -32,6 +32,12 @@ API changes
+ 
+ ::
+ 
++ --- mpv 0.42.0 ---
++ 2.6    - add the Vulkan render API and render_vk.h, including
++          MPV_RENDER_API_TYPE_VULKAN and render parameters 21 through 23.
++          Rendering uses asynchronous semaphore image handoffs; cached target
++          images must be explicitly unregistered before their Vulkan lifetime
++          ends unless the render context is freed first.
+  --- mpv 0.40.0 ---
+  2.5    - Deprecate MPV_RENDER_PARAM_AMBIENT_LIGHT. no replacement.
+  --- mpv 0.39.0 ---
+diff --git a/include/mpv/client.h b/include/mpv/client.h
+index f72a0e0a46..f970b9ab5d 100644
+--- a/include/mpv/client.h
++++ b/include/mpv/client.h
+@@ -248,7 +248,7 @@ extern "C" {
+  * relational operators (<, >, <=, >=).
+  */
+ #define MPV_MAKE_VERSION(major, minor) (((major) << 16) | (minor) | 0UL)
+-#define MPV_CLIENT_API_VERSION MPV_MAKE_VERSION(2, 5)
++#define MPV_CLIENT_API_VERSION MPV_MAKE_VERSION(2, 6)
+ 
+ /**
+  * The API user is allowed to "#define MPV_ENABLE_DEPRECATED 0" before
+diff --git a/include/mpv/render.h b/include/mpv/render.h
+index 99aadeb5d8..bba679a011 100644
+--- a/include/mpv/render.h
++++ b/include/mpv/render.h
+@@ -50,6 +50,7 @@ extern "C" {
+  * ------------------
+  *
+  * OpenGL: via MPV_RENDER_API_TYPE_OPENGL, see render_gl.h header.
++ * Vulkan: via MPV_RENDER_API_TYPE_VULKAN, see render_vk.h header.
+  * Software: via MPV_RENDER_API_TYPE_SW, see section "Software renderer"
+  *
+  * Threading
+@@ -422,6 +423,24 @@ typedef enum mpv_render_param_type {
+      * See MPV_RENDER_PARAM_SW_STRIDE for alignment requirements.
+      */
+     MPV_RENDER_PARAM_SW_POINTER = 20,
++    /**
++     * MPV_RENDER_API_TYPE_VULKAN only: host Vulkan device description.
++     * Valid for mpv_render_context_create().
++     * Type: mpv_vulkan_init_params* (see render_vk.h)
++     */
++    MPV_RENDER_PARAM_VULKAN_INIT_PARAMS = 21,
++    /**
++     * MPV_RENDER_API_TYPE_VULKAN only: caller-owned Vulkan render target and
++     * its synchronization contract. Valid for mpv_render_context_render().
++     * Type: mpv_vulkan_target* (see render_vk.h)
++     */
++    MPV_RENDER_PARAM_VULKAN_TARGET = 22,
++    /**
++     * MPV_RENDER_API_TYPE_VULKAN only: unregister a previously rendered
++     * Vulkan target. Valid for mpv_render_context_set_parameter().
++     * Type: VkImage* (see render_vk.h)
++     */
++    MPV_RENDER_PARAM_VULKAN_TARGET_UNREGISTER = 23,
+ } mpv_render_param_type;
+ 
+ /**
+@@ -466,6 +485,8 @@ typedef struct mpv_render_param {
+  */
+ // See render_gl.h
+ #define MPV_RENDER_API_TYPE_OPENGL "opengl"
++// See render_vk.h
++#define MPV_RENDER_API_TYPE_VULKAN "vulkan"
+ // See section "Software renderer"
+ #define MPV_RENDER_API_TYPE_SW "sw"
+ 
+diff --git a/include/mpv/render_vk.h b/include/mpv/render_vk.h
+new file mode 100644
+index 0000000000..42daab785f
+--- /dev/null
++++ b/include/mpv/render_vk.h
+@@ -0,0 +1,180 @@
++/* Copyright (C) 2026 the mpv developers
++ *
++ * Permission to use, copy, modify, and/or distribute this software for any
++ * purpose with or without fee is hereby granted, provided that the above
++ * copyright notice and this permission notice appear in all copies.
++ *
++ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
++ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
++ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
++ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
++ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
++ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
++ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
++ */
++
++#ifndef MPV_CLIENT_API_RENDER_VK_H_
++#define MPV_CLIENT_API_RENDER_VK_H_
++
++/*
++ * <vulkan/vulkan.h>, or an equivalent Vulkan loader header, must be included
++ * before this file. mpv deliberately does not select a Vulkan loader header
++ * for the embedding application.
++ */
++
++#include <stdint.h>
++
++#include "render.h"
++
++#ifdef __cplusplus
++extern "C" {
++#endif
++
++/** Minimum Vulkan API version accepted by mpv's Vulkan render backend. */
++#define MPV_VULKAN_MIN_API_VERSION VK_API_VERSION_1_2
++
++/**
++ * Description of one queue family enabled by the host.
++ */
++typedef struct mpv_vulkan_queue {
++    /** Vulkan queue family index. */
++    uint32_t family_index;
++
++    /**
++     * Exact number of queues created in this family by vkCreateDevice(). A
++     * zero count means that this optional queue class is not provided. The
++     * graphics queue must have a non-zero count.
++     */
++    uint32_t queue_count;
++} mpv_vulkan_queue;
++
++/** Queue serialization callback used by mpv before or after queue access. */
++typedef void (*mpv_vulkan_queue_lock_fn)(void *ctx,
++                                         uint32_t family_index,
++                                         uint32_t queue_index);
++
++/**
++ * Vulkan device import parameters.
++ *
++ * Pass this as MPV_RENDER_PARAM_VULKAN_INIT_PARAMS when creating a render
++ * context whose API type is MPV_RENDER_API_TYPE_VULKAN. The host owns every
++ * Vulkan object for the full render-context lifetime.
++ *
++ * api_version must be the exact VkApplicationInfo::apiVersion used to create
++ * instance and must be at least MPV_VULKAN_MIN_API_VERSION. The physical device
++ * must support that version. The logical device must enable the Vulkan 1.2
++ * hostQueryReset and timelineSemaphore features. enabled_features describes
++ * the subset of enabled logical-device features that mpv may use. Every set
++ * bit must have been enabled by vkCreateDevice(), but features not exposed to
++ * mpv may be omitted. enabled_extensions must list every enabled device
++ * extension.
++ */
++typedef struct mpv_vulkan_init_params {
++    VkInstance instance;
++    uint32_t api_version;
++    VkPhysicalDevice physical_device;
++    VkDevice device;
++    PFN_vkGetInstanceProcAddr get_instance_proc_addr;
++
++    mpv_vulkan_queue graphics_queue;
++    mpv_vulkan_queue compute_queue;
++    mpv_vulkan_queue transfer_queue;
++
++    const char * const *enabled_extensions;
++    uint32_t num_enabled_extensions;
++    const VkPhysicalDeviceFeatures2 *enabled_features;
++
++    /**
++     * Optional queue serialization callbacks. Supply both or neither. They
++     * must remain callable for the render-context lifetime. If omitted, the
++     * host must serialize its imported-queue access with every render-context
++     * operation that may touch the Vulkan device, including context creation,
++     * rendering, target unregistration, and context destruction.
++     */
++    mpv_vulkan_queue_lock_fn lock_queue;
++    mpv_vulkan_queue_lock_fn unlock_queue;
++    void *queue_ctx;
++} mpv_vulkan_init_params;
++
++/**
++ * Caller-owned Vulkan image target for one mpv_render_context_render() call.
++ * This describes a VkImage and its handoff state, not an OpenGL-style FBO.
++ *
++ * image must have been created from the imported VkDevice as a 2D,
++ * single-sample color image with one mip level and one array layer. format,
++ * extent, and usage must match its VkImageCreateInfo, and usage must include
++ * VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT. Swapchain images satisfy the image
++ * shape requirements.
++ *
++ * mpv waits on wait_semaphore before accessing image, performs its acquire
++ * barrier from current_layout/current_queue_family, renders, performs its
++ * release barrier to final_layout/final_queue_family, and signals
++ * signal_semaphore. The render call returns after that work is submitted; it
++ * does not wait for GPU completion. The caller must wait for signal_semaphore
++ * before using image.
++ *
++ * For a timeline semaphore, the accompanying value is the value to wait for
++ * or signal. For a binary semaphore, the value is ignored and should be zero.
++ * wait_semaphore may be VK_NULL_HANDLE only when wait_value is zero and the
++ * caller otherwise knows the image is available. signal_semaphore is required.
++ *
++ * The image must be compatible with every imported queue family mpv may use.
++ * For images not created with VK_SHARING_MODE_CONCURRENT, provide only the
++ * graphics queue class unless the image is concurrent across the additional
++ * families.
++ *
++ * For an exclusive image whose explicit current or final family differs from
++ * mpv's graphics family, the queue-family barriers above are only mpv's half
++ * of the ownership transfer. Before the render call, the caller must submit a
++ * matching release barrier on current_queue_family and signal wait_semaphore.
++ * After signal_semaphore is reached, the caller must submit a matching acquire
++ * barrier on final_queue_family before accessing the image there. A semaphore
++ * wait by itself does not transfer queue-family ownership. Use
++ * VK_QUEUE_FAMILY_IGNORED for concurrent images and when no transfer is needed.
++ *
++ * mpv caches one internal wrapper for each distinct image. The format, extent,
++ * and usage must therefore be identical every time an image is passed. Before
++ * destroying a target image or its VkSwapchain while the render context still
++ * exists, call mpv_render_context_set_parameter() with
++ * MPV_RENDER_PARAM_VULKAN_TARGET_UNREGISTER and data pointing to that VkImage.
++ * Do not call it concurrently with a render using the same image. Unregistering
++ * blocks until mpv no longer references the image and destroys mpv's internal
++ * views of it. After it returns, the host must still satisfy Vulkan completion
++ * rules for its own rendering and presentation before destroying the VkImage
++ * or VkSwapchain. Freeing the render context unregisters all remaining targets
++ * with the same division of responsibility.
++ */
++typedef struct mpv_vulkan_target {
++    VkImage image;
++    VkFormat format;
++    VkExtent2D extent;
++    VkImageUsageFlags usage;
++
++    VkImageLayout current_layout;
++    VkImageLayout final_layout;
++    /**
++     * Set this explicitly to VK_QUEUE_FAMILY_IGNORED when no queue-family
++     * ownership transfer is wanted, including for a concurrently shared
++     * image. Otherwise, this is the source family for mpv's acquire half; the
++     * caller supplies the matching release described above.
++     */
++    uint32_t current_queue_family;
++    /**
++     * Set this explicitly to VK_QUEUE_FAMILY_IGNORED when no queue-family
++     * ownership transfer is wanted. Otherwise, this is the destination family
++     * for mpv's release half; the caller supplies the matching acquire after
++     * signal_semaphore.
++     */
++    uint32_t final_queue_family;
++
++    VkSemaphore wait_semaphore;
++    uint64_t wait_value;
++    VkSemaphore signal_semaphore;
++    uint64_t signal_value;
++} mpv_vulkan_target;
++
++#ifdef __cplusplus
++}
++#endif
++
++#endif /* MPV_CLIENT_API_RENDER_VK_H_ */
+diff --git a/meson.build b/meson.build
+index 5b833dd40b..5cb79caeb2 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1338,6 +1338,7 @@ features += {'vulkan': vulkan.found() and (vulkan.type_name() == 'internal' or
+ if features['vulkan']
+     dependencies += vulkan
+     sources += files('video/out/hwdec/hwdec_vulkan.c',
++                     'video/out/gpu_next/libmpv_vk.c',
+                      'video/out/vulkan/context.c',
+                      'video/out/vulkan/utils.c',
+                      'video/filter/vf_gpu_vulkan.c')
+@@ -1835,7 +1836,8 @@ if get_option('libmpv')
+                  description: 'mpv media player client library')
+ 
+     headers = ['include/mpv/client.h', 'include/mpv/render.h',
+-               'include/mpv/render_gl.h', 'include/mpv/stream_cb.h']
++               'include/mpv/render_gl.h', 'include/mpv/render_vk.h',
++               'include/mpv/stream_cb.h']
+     install_headers(headers, subdir: 'mpv')
+ 
+     # Allow projects to build with libmpv by cloning into ./subprojects/mpv
+diff --git a/video/out/gpu_next/libmpv_vk.c b/video/out/gpu_next/libmpv_vk.c
+new file mode 100644
+index 0000000000..520accd1cc
+--- /dev/null
++++ b/video/out/gpu_next/libmpv_vk.c
+@@ -0,0 +1,674 @@
++/*
++ * This file is part of mpv.
++ *
++ * mpv is free software; you can redistribute it and/or
++ * modify it under the terms of the GNU Lesser General Public
++ * License as published by the Free Software Foundation; either
++ * version 2.1 of the License, or (at your option) any later version.
++ *
++ * mpv is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU Lesser General Public License for more details.
++ *
++ * You should have received a copy of the GNU Lesser General Public
++ * License along with mpv.  If not, see <https://www.gnu.org/licenses/>.
++ */
++
++#include <limits.h>
++#include <string.h>
++
++#include <vulkan/vulkan.h>
++#include <libplacebo/vulkan.h>
++
++#include "common/common.h"
++#include "common/msg.h"
++#include "misc/bstr.h"
++#include "mpv/render.h"
++#include "mpv/render_gl.h"
++#include "mpv/render_vk.h"
++#include "sub/osd.h"
++#include "video/hwdec.h"
++#include "video/mp_image.h"
++#include "video/out/gpu/context.h"
++#include "video/out/gpu/ra.h"
++#include "video/out/libmpv.h"
++#include "video/out/placebo/ra_pl.h"
++#include "video/out/placebo/utils.h"
++
++#include "video.h"
++
++struct cached_target {
++    VkImage image;
++    VkFormat format;
++    VkExtent2D extent;
++    VkImageUsageFlags usage;
++    pl_tex tex;
++};
++
++struct priv {
++    struct mp_log *log;
++    pl_log pllog;
++    pl_vulkan vulkan;
++    struct ra_ctx *ra_ctx;
++    struct gpu_next_renderer *renderer;
++    mpv_opengl_drm_params_v2 *drm_params;
++
++    struct mpv_vulkan_target target;
++    struct cached_target *targets;
++    int num_targets;
++    int active_target;
++    pl_tex target_tex;
++    struct pl_color_space frame_color;
++    int target_depth;
++    bool target_flip;
++
++    int queue_min_frames;
++    int queue_max_frames;
++};
++
++static int find_target(struct priv *p, VkImage image)
++{
++    for (int n = 0; n < p->num_targets; n++) {
++        if (p->targets[n].image == image)
++            return n;
++    }
++    return -1;
++}
++
++static bool target_metadata_matches(const struct cached_target *cached,
++                                    const mpv_vulkan_target *target)
++{
++    return cached->format == target->format &&
++           cached->extent.width == target->extent.width &&
++           cached->extent.height == target->extent.height &&
++           cached->usage == target->usage;
++}
++
++static void remove_target(struct priv *p, int index, bool finish)
++{
++    if (index < 0 || index >= p->num_targets)
++        return;
++
++    if (finish)
++        pl_gpu_finish(p->vulkan->gpu);
++    pl_tex_destroy(p->vulkan->gpu, &p->targets[index].tex);
++    MP_TARRAY_REMOVE_AT(p->targets, p->num_targets, index);
++}
++
++static void discard_active_target(struct priv *p)
++{
++    pl_gpu_finish(p->vulkan->gpu);
++
++    bool target_was_cached = false;
++    for (int n = 0; n < p->num_targets; n++) {
++        target_was_cached |= p->targets[n].tex == p->target_tex;
++        pl_tex_destroy(p->vulkan->gpu, &p->targets[n].tex);
++    }
++    if (p->target_tex && !target_was_cached)
++        pl_tex_destroy(p->vulkan->gpu, &p->target_tex);
++
++    p->num_targets = 0;
++    p->active_target = -1;
++    p->target_tex = NULL;
++}
++
++static void output_get_info(void *ctx, struct gpu_next_output_info *out)
++{
++    struct priv *p = ctx;
++    *out = (struct gpu_next_output_info) {
++        .color = pl_color_space_srgb,
++        .color_depth = p->target_depth,
++    };
++}
++
++static bool output_set_color(void *ctx, struct mp_image_params *params)
++{
++    struct priv *p = ctx;
++    p->frame_color = params ? params->color : pl_color_space_srgb;
++    return true;
++}
++
++static int output_start_frame(void *ctx, struct gpu_next_frame *frame)
++{
++    struct priv *p = ctx;
++    if (p->target_tex || p->active_target >= 0) {
++        MP_ERR(p, "Vulkan target state was not released by the previous "
++                  "render; using blocking failure cleanup.\n");
++        discard_active_target(p);
++        return MPV_ERROR_GENERIC;
++    }
++
++    int index = find_target(p, p->target.image);
++    if (index >= 0) {
++        if (!target_metadata_matches(&p->targets[index], &p->target)) {
++            MP_ERR(p, "Vulkan target metadata changed without unregistering "
++                      "the image.\n");
++            return MPV_ERROR_INVALID_PARAMETER;
++        }
++    } else {
++        pl_tex tex = pl_vulkan_wrap(p->vulkan->gpu, pl_vulkan_wrap_params(
++            .image = p->target.image,
++            .width = p->target.extent.width,
++            .height = p->target.extent.height,
++            .format = p->target.format,
++            .usage = p->target.usage,
++        ));
++        if (!tex) {
++            MP_ERR(p, "Failed wrapping the Vulkan render target.\n");
++            return MPV_ERROR_UNSUPPORTED;
++        }
++
++        MP_TARRAY_APPEND(p, p->targets, p->num_targets, (struct cached_target) {
++            .image = p->target.image,
++            .format = p->target.format,
++            .extent = p->target.extent,
++            .usage = p->target.usage,
++            .tex = tex,
++        });
++        index = p->num_targets - 1;
++    }
++
++    p->active_target = index;
++    p->target_tex = p->targets[index].tex;
++    pl_vulkan_release_ex(p->vulkan->gpu, pl_vulkan_release_params(
++        .tex = p->target_tex,
++        .layout = p->target.current_layout,
++        .qf = p->target.current_queue_family,
++        .semaphore = {
++            .sem = p->target.wait_semaphore,
++            .value = p->target.wait_value,
++        },
++    ));
++
++    frame->target = (struct pl_frame) {
++        .repr = pl_color_repr_rgb,
++        .color = p->frame_color,
++        .num_planes = 1,
++        .planes[0] = {
++            .texture = p->target_tex,
++            .flipped = p->target_flip,
++            .components = 4,
++            .component_mapping = {0, 1, 2, 3},
++        },
++    };
++    return VO_TRUE;
++}
++
++static int output_end_frame(void *ctx, struct gpu_next_frame *frame)
++{
++    struct priv *p = ctx;
++    if (p->active_target < 0 || p->active_target >= p->num_targets ||
++        !p->target_tex ||
++        p->targets[p->active_target].tex != p->target_tex ||
++        frame->target.planes[0].texture != p->target_tex)
++    {
++        MP_ERR(p, "Invalid Vulkan target state after rendering; using "
++                  "blocking failure cleanup.\n");
++        discard_active_target(p);
++        return MPV_ERROR_GENERIC;
++    }
++
++    bool held = pl_vulkan_hold_ex(p->vulkan->gpu, pl_vulkan_hold_params(
++        .tex = p->target_tex,
++        .layout = p->target.final_layout,
++        .qf = p->target.final_queue_family,
++        .semaphore = {
++            .sem = p->target.signal_semaphore,
++            .value = p->target.signal_value,
++        },
++    ));
++    if (!held) {
++        MP_ERR(p, "Failed submitting the Vulkan target handoff; "
++                  "using blocking failure cleanup.\n");
++        discard_active_target(p);
++        return MPV_ERROR_GENERIC;
++    }
++
++    p->active_target = -1;
++    p->target_tex = NULL;
++    return VO_TRUE;
++}
++
++static const struct gpu_next_output_fns output_fns = {
++    .get_info = output_get_info,
++    .set_color = output_set_color,
++    .start_frame = output_start_frame,
++    .end_frame = output_end_frame,
++};
++
++static void set_queue_params(void *ctx, int min_frames, int max_frames)
++{
++    struct priv *p = ctx;
++    p->queue_min_frames = min_frames;
++    p->queue_max_frames = max_frames;
++}
++
++static bool valid_queue_callbacks(const mpv_vulkan_init_params *params)
++{
++    return !!params->lock_queue == !!params->unlock_queue;
++}
++
++static bool has_required_features(const VkPhysicalDeviceFeatures2 *features)
++{
++    bool host_query_reset = false;
++    bool timeline_semaphore = false;
++    const VkBaseInStructure *ext =
++        (const VkBaseInStructure *) features->pNext;
++
++    while (ext) {
++        switch (ext->sType) {
++        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_VULKAN_1_2_FEATURES: {
++            const VkPhysicalDeviceVulkan12Features *vk12 = (const void *)ext;
++            host_query_reset |= vk12->hostQueryReset;
++            timeline_semaphore |= vk12->timelineSemaphore;
++            break;
++        }
++        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_HOST_QUERY_RESET_FEATURES: {
++            const VkPhysicalDeviceHostQueryResetFeatures *reset =
++                (const void *)ext;
++            host_query_reset |= reset->hostQueryReset;
++            break;
++        }
++        case VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_TIMELINE_SEMAPHORE_FEATURES: {
++            const VkPhysicalDeviceTimelineSemaphoreFeatures *timeline =
++                (const void *)ext;
++            timeline_semaphore |= timeline->timelineSemaphore;
++            break;
++        }
++        default:
++            break;
++        }
++        ext = ext->pNext;
++    }
++
++    return host_query_reset && timeline_semaphore;
++}
++
++static bool validate_queue(struct render_backend *ctx,
++                           const VkQueueFamilyProperties *families,
++                           uint32_t num_families, mpv_vulkan_queue queue,
++                           VkQueueFlags required, bool optional)
++{
++    if (!queue.queue_count)
++        return optional;
++    if (queue.family_index >= num_families ||
++        queue.queue_count > families[queue.family_index].queueCount ||
++        !(families[queue.family_index].queueFlags & required))
++    {
++        MP_ERR(ctx, "Invalid imported Vulkan queue family or count.\n");
++        return false;
++    }
++    return true;
++}
++
++static bool queue_counts_consistent(const mpv_vulkan_init_params *params)
++{
++    const mpv_vulkan_queue queues[] = {
++        params->graphics_queue,
++        params->compute_queue,
++        params->transfer_queue,
++    };
++    for (int i = 0; i < MP_ARRAY_SIZE(queues); i++) {
++        if (!queues[i].queue_count)
++            continue;
++        for (int j = i + 1; j < MP_ARRAY_SIZE(queues); j++) {
++            if (queues[j].queue_count &&
++                queues[i].family_index == queues[j].family_index &&
++                queues[i].queue_count != queues[j].queue_count)
++                return false;
++        }
++    }
++    return true;
++}
++
++static int validate_init_params(struct render_backend *ctx,
++                                const mpv_vulkan_init_params *params)
++{
++    if (!params || !params->instance || !params->physical_device ||
++        !params->device || !params->get_instance_proc_addr ||
++        params->api_version < MPV_VULKAN_MIN_API_VERSION ||
++        !params->graphics_queue.queue_count || !params->enabled_features ||
++        params->enabled_features->sType !=
++            VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_FEATURES_2 ||
++        params->num_enabled_extensions > INT_MAX ||
++        (params->num_enabled_extensions && !params->enabled_extensions) ||
++        !valid_queue_callbacks(params) || !queue_counts_consistent(params))
++        return MPV_ERROR_INVALID_PARAMETER;
++
++    for (uint32_t n = 0; n < params->num_enabled_extensions; n++) {
++        if (!params->enabled_extensions[n])
++            return MPV_ERROR_INVALID_PARAMETER;
++    }
++
++    if (!has_required_features(params->enabled_features)) {
++        MP_ERR(ctx, "The imported Vulkan device must enable hostQueryReset "
++                    "and timelineSemaphore.\n");
++        return MPV_ERROR_UNSUPPORTED;
++    }
++
++    PFN_vkGetPhysicalDeviceProperties get_properties =
++        (PFN_vkGetPhysicalDeviceProperties) params->get_instance_proc_addr(
++            params->instance, "vkGetPhysicalDeviceProperties");
++    if (!get_properties)
++        return MPV_ERROR_UNSUPPORTED;
++
++    PFN_vkGetPhysicalDeviceQueueFamilyProperties get_queue_properties =
++        (PFN_vkGetPhysicalDeviceQueueFamilyProperties)
++            params->get_instance_proc_addr(
++                params->instance,
++                "vkGetPhysicalDeviceQueueFamilyProperties");
++    if (!get_queue_properties)
++        return MPV_ERROR_UNSUPPORTED;
++
++    VkPhysicalDeviceProperties properties;
++    get_properties(params->physical_device, &properties);
++    if (properties.apiVersion < params->api_version) {
++        MP_ERR(ctx, "The physical device does not support the host Vulkan "
++                    "instance API version.\n");
++        return MPV_ERROR_UNSUPPORTED;
++    }
++
++    uint32_t num_families = 0;
++    get_queue_properties(params->physical_device, &num_families, NULL);
++    if (!num_families)
++        return MPV_ERROR_UNSUPPORTED;
++    VkQueueFamilyProperties *families =
++        talloc_array(NULL, VkQueueFamilyProperties, num_families);
++    if (!families)
++        return MPV_ERROR_NOMEM;
++    get_queue_properties(params->physical_device, &num_families, families);
++    bool valid =
++        validate_queue(ctx, families, num_families,
++                       params->graphics_queue, VK_QUEUE_GRAPHICS_BIT, false) &&
++        validate_queue(ctx, families, num_families,
++                       params->compute_queue, VK_QUEUE_COMPUTE_BIT, true) &&
++        validate_queue(ctx, families, num_families,
++                       params->transfer_queue,
++                       VK_QUEUE_TRANSFER_BIT | VK_QUEUE_GRAPHICS_BIT |
++                           VK_QUEUE_COMPUTE_BIT,
++                       true);
++    talloc_free(families);
++    if (!valid)
++        return MPV_ERROR_INVALID_PARAMETER;
++
++    return 0;
++}
++
++static struct pl_vulkan_queue import_queue(mpv_vulkan_queue queue)
++{
++    if (!queue.queue_count)
++        return (struct pl_vulkan_queue) {0};
++    return (struct pl_vulkan_queue) {
++        .index = queue.family_index,
++        .count = queue.queue_count,
++    };
++}
++
++static int init(struct render_backend *ctx, mpv_render_param *params)
++{
++    char *api = get_mpv_render_param(params, MPV_RENDER_PARAM_API_TYPE, NULL);
++    if (!api)
++        return MPV_ERROR_INVALID_PARAMETER;
++    if (strcmp(api, MPV_RENDER_API_TYPE_VULKAN) != 0)
++        return MPV_ERROR_NOT_IMPLEMENTED;
++
++    mpv_vulkan_init_params *vk_params = get_mpv_render_param(
++        params, MPV_RENDER_PARAM_VULKAN_INIT_PARAMS, NULL);
++    int err = validate_init_params(ctx, vk_params);
++    if (err < 0)
++        return err;
++
++    ctx->priv = talloc_zero(NULL, struct priv);
++    struct priv *p = ctx->priv;
++    p->log = ctx->log;
++    p->frame_color = pl_color_space_srgb;
++    p->active_target = -1;
++
++    p->pllog = mppl_log_create(p, ctx->log);
++    if (!p->pllog)
++        return MPV_ERROR_GENERIC;
++
++    mppl_log_set_probing(p->pllog, true);
++    p->vulkan = pl_vulkan_import(p->pllog, pl_vulkan_import_params(
++        .instance = vk_params->instance,
++        .get_proc_addr = vk_params->get_instance_proc_addr,
++        .phys_device = vk_params->physical_device,
++        .device = vk_params->device,
++        .extensions = vk_params->enabled_extensions,
++        .num_extensions = (int)vk_params->num_enabled_extensions,
++        .queue_graphics = import_queue(vk_params->graphics_queue),
++        .queue_compute = import_queue(vk_params->compute_queue),
++        .queue_transfer = import_queue(vk_params->transfer_queue),
++        .features = vk_params->enabled_features,
++        .lock_queue = vk_params->lock_queue,
++        .unlock_queue = vk_params->unlock_queue,
++        .queue_ctx = vk_params->queue_ctx,
++        .max_api_version = vk_params->api_version,
++    ));
++    mppl_log_set_probing(p->pllog, false);
++    if (!p->vulkan) {
++        MP_ERR(ctx, "Failed importing the host Vulkan device.\n");
++        return MPV_ERROR_UNSUPPORTED;
++    }
++
++    p->ra_ctx = talloc_zero(p, struct ra_ctx);
++    *p->ra_ctx = (struct ra_ctx) {
++        .global = ctx->global,
++        .log = ctx->log,
++        .opts = {
++            .allow_sw = true,
++        },
++    };
++    p->ra_ctx->ra = talloc_steal(p->ra_ctx,
++                                 ra_create_pl(p->vulkan->gpu, ctx->log));
++    if (!p->ra_ctx->ra)
++        return MPV_ERROR_UNSUPPORTED;
++
++    mpv_opengl_drm_params_v2 *drm_params = get_mpv_render_param(
++        params, MPV_RENDER_PARAM_DRM_DISPLAY_V2, NULL);
++    if (drm_params) {
++        p->drm_params = talloc_memdup(p, drm_params, sizeof(*drm_params));
++        ra_add_native_resource(p->ra_ctx->ra, "drm_params_v2",
++                               p->drm_params);
++    }
++
++    ctx->hwdec_devs = hwdec_devices_create();
++    p->renderer = gpu_next_renderer_create(&(struct gpu_next_renderer_params) {
++        .global = ctx->global,
++        .log = ctx->log,
++        .ra_ctx = p->ra_ctx,
++        .hwdec_devs = ctx->hwdec_devs,
++        .load_all_hwdecs = true,
++        .pllog = p->pllog,
++        .gpu = p->vulkan->gpu,
++        .output_ctx = p,
++        .output = &output_fns,
++        .queue_ctx = p,
++        .set_queue_params = set_queue_params,
++    });
++    if (!p->renderer)
++        return MPV_ERROR_GENERIC;
++
++    ctx->driver_caps = VO_CAP_ROTATE90 | VO_CAP_VFLIP;
++    return 0;
++}
++
++static bool check_format(struct render_backend *ctx, int imgfmt)
++{
++    struct priv *p = ctx->priv;
++    return gpu_next_renderer_check_format(p->renderer, imgfmt);
++}
++
++static int set_parameter(struct render_backend *ctx, mpv_render_param param)
++{
++    struct priv *p = ctx->priv;
++
++    if (param.type == MPV_RENDER_PARAM_VULKAN_TARGET_UNREGISTER) {
++        VkImage *image = param.data;
++        if (!image || !*image)
++            return MPV_ERROR_INVALID_PARAMETER;
++
++        int index = find_target(p, *image);
++        if (index < 0)
++            return MPV_ERROR_INVALID_PARAMETER;
++        if (index == p->active_target)
++            return MPV_ERROR_INVALID_PARAMETER;
++
++        remove_target(p, index, true);
++        return 0;
++    }
++
++    if (param.type != MPV_RENDER_PARAM_ICC_PROFILE)
++        return MPV_ERROR_NOT_IMPLEMENTED;
++
++    mpv_byte_array *data = param.data;
++    if (!data)
++        return MPV_ERROR_INVALID_PARAMETER;
++    gpu_next_renderer_set_icc_profile(
++        p->renderer, bstrdup(NULL, (bstr){data->data, data->size}));
++    return 0;
++}
++
++static void reconfig(struct render_backend *ctx, struct mp_image_params *params)
++{
++    struct priv *p = ctx->priv;
++    gpu_next_renderer_reconfig(p->renderer, params);
++}
++
++static void reset(struct render_backend *ctx)
++{
++    struct priv *p = ctx->priv;
++    gpu_next_renderer_reset(p->renderer);
++}
++
++static void update_external(struct render_backend *ctx, struct vo *vo)
++{
++    struct priv *p = ctx->priv;
++    gpu_next_renderer_set_osd(p->renderer, vo ? vo->osd : NULL);
++    gpu_next_renderer_update_options(p->renderer);
++    if (vo) {
++        vo_set_queue_params(vo, p->queue_min_frames,
++                            p->queue_max_frames);
++    }
++}
++
++static void resize(struct render_backend *ctx, struct mp_rect *src,
++                   struct mp_rect *dst, struct mp_osd_res *osd)
++{
++    struct priv *p = ctx->priv;
++    gpu_next_renderer_resize(p->renderer, src, dst, osd);
++}
++
++static int get_target_size(struct render_backend *ctx,
++                           mpv_render_param *params,
++                           int *out_w, int *out_h)
++{
++    mpv_vulkan_target *target = get_mpv_render_param(
++        params, MPV_RENDER_PARAM_VULKAN_TARGET, NULL);
++    if (!target || !target->image || !target->extent.width ||
++        !target->extent.height || target->extent.width > INT_MAX ||
++        target->extent.height > INT_MAX)
++        return MPV_ERROR_INVALID_PARAMETER;
++
++    *out_w = target->extent.width;
++    *out_h = target->extent.height;
++    return 0;
++}
++
++static int validate_target(const mpv_vulkan_target *target)
++{
++    if (!target || !target->image || target->format == VK_FORMAT_UNDEFINED ||
++        !target->extent.width || !target->extent.height ||
++        target->extent.width > INT_MAX || target->extent.height > INT_MAX ||
++        !(target->usage & VK_IMAGE_USAGE_COLOR_ATTACHMENT_BIT) ||
++        target->final_layout == VK_IMAGE_LAYOUT_UNDEFINED ||
++        (!target->wait_semaphore && target->wait_value) ||
++        !target->signal_semaphore)
++        return MPV_ERROR_INVALID_PARAMETER;
++    return 0;
++}
++
++static int render(struct render_backend *ctx, mpv_render_param *params,
++                  struct vo_frame *frame)
++{
++    struct priv *p = ctx->priv;
++    mpv_vulkan_target *target = get_mpv_render_param(
++        params, MPV_RENDER_PARAM_VULKAN_TARGET, NULL);
++    int err = validate_target(target);
++    if (err < 0)
++        return err;
++
++    p->target = *target;
++    p->target_depth = GET_MPV_RENDER_PARAM(
++        params, MPV_RENDER_PARAM_DEPTH, int, 0);
++    p->target_flip = GET_MPV_RENDER_PARAM(
++        params, MPV_RENDER_PARAM_FLIP_Y, int, 0);
++    p->frame_color = pl_color_space_srgb;
++
++    int result = gpu_next_renderer_render(p->renderer, frame);
++    p->target = (mpv_vulkan_target){0};
++    p->target_depth = 0;
++    p->target_flip = false;
++    return result == VO_TRUE ? 0
++                             : result < 0 ? result : MPV_ERROR_GENERIC;
++}
++
++static struct mp_image *get_image(struct render_backend *ctx, int imgfmt,
++                                  int w, int h, int stride_align, int flags)
++{
++    struct priv *p = ctx->priv;
++    return gpu_next_renderer_get_image(p->renderer, imgfmt, w, h,
++                                       stride_align, flags);
++}
++
++static void screenshot(struct render_backend *ctx, struct vo_frame *frame,
++                       struct voctrl_screenshot *args)
++{
++    struct priv *p = ctx->priv;
++    gpu_next_renderer_screenshot(p->renderer, args);
++}
++
++static void perfdata(struct render_backend *ctx,
++                     struct voctrl_performance_data *out)
++{
++    struct priv *p = ctx->priv;
++    gpu_next_renderer_perfdata(p->renderer, out);
++}
++
++static void destroy(struct render_backend *ctx)
++{
++    struct priv *p = ctx->priv;
++    if (!p)
++        return;
++
++    gpu_next_renderer_destroy(&p->renderer);
++    hwdec_devices_destroy(ctx->hwdec_devs);
++    ctx->hwdec_devs = NULL;
++
++    if (p->target_tex)
++        discard_active_target(p);
++    for (int n = 0; n < p->num_targets; n++)
++        pl_tex_destroy(p->vulkan->gpu, &p->targets[n].tex);
++    p->num_targets = 0;
++
++    TA_FREEP(&p->ra_ctx);
++    pl_vulkan_destroy(&p->vulkan);
++    pl_log_destroy(&p->pllog);
++}
++
++const struct render_backend_fns render_backend_gpu_next_vk = {
++    .init = init,
++    .check_format = check_format,
++    .set_parameter = set_parameter,
++    .reconfig = reconfig,
++    .reset = reset,
++    .screenshot = screenshot,
++    .perfdata = perfdata,
++    .get_image = get_image,
++    .update_external = update_external,
++    .resize = resize,
++    .get_target_size = get_target_size,
++    .render = render,
++    .destroy = destroy,
++};
+diff --git a/video/out/gpu_next/video.c b/video/out/gpu_next/video.c
+index d0f00bf38f..e1980ae9c9 100644
+--- a/video/out/gpu_next/video.c
++++ b/video/out/gpu_next/video.c
+@@ -347,11 +347,14 @@ static void update_overlays(struct gpu_next_renderer *p, struct mp_osd_res res,
+     mp_get_3d_side_by_side(stereo_mode, div);
+     res.w /= div[0];
+     res.h /= div[1];
+-    struct sub_bitmap_list *subs = osd_render(p->osd, res, pts, flags,
+-                                              mp_draw_sub_formats);
+ 
+     frame->overlays = state->overlays;
+     frame->num_overlays = 0;
++    if (!p->osd)
++        return;
++
++    struct sub_bitmap_list *subs = osd_render(p->osd, res, pts, flags,
++                                              mp_draw_sub_formats);
+ 
+     for (int n = 0; n < subs->num_items; n++) {
+         const struct sub_bitmaps *item = subs->items[n];
+@@ -1697,6 +1700,15 @@ void gpu_next_renderer_resize(struct gpu_next_renderer *p,
+     p->dst = *dst;
+ }
+ 
++void gpu_next_renderer_set_osd(struct gpu_next_renderer *p,
++                               struct osd_state *osd)
++{
++    if (p->osd == osd)
++        return;
++    p->osd = osd;
++    p->osd_sync++;
++}
++
+ void gpu_next_renderer_reconfig(struct gpu_next_renderer *p,
+                                 const struct mp_image_params *params)
+ {
+@@ -2315,7 +2327,7 @@ struct gpu_next_renderer *gpu_next_renderer_create(
+     };
+ 
+     ra_hwdec_ctx_init(&p->hwdec_ctx, p->hwdec_devs, gl_opts->hwdec_interop,
+-                      false);
++                      params->load_all_hwdecs);
+     mp_mutex_init(&p->dr_lock);
+ 
+     if (gl_opts->shader_cache)
+diff --git a/video/out/gpu_next/video.h b/video/out/gpu_next/video.h
+index aa4173f53a..65ac852e15 100644
+--- a/video/out/gpu_next/video.h
++++ b/video/out/gpu_next/video.h
+@@ -61,6 +61,7 @@ struct gpu_next_renderer_params {
+     struct osd_state *osd;
+     struct ra_ctx *ra_ctx;
+     struct mp_hwdec_devices *hwdec_devs;
++    bool load_all_hwdecs;
+     pl_log pllog;
+     pl_gpu gpu;
+ 
+@@ -86,6 +87,8 @@ void gpu_next_renderer_resize(struct gpu_next_renderer *renderer,
+                               const struct mp_rect *src,
+                               const struct mp_rect *dst,
+                               const struct mp_osd_res *osd);
++void gpu_next_renderer_set_osd(struct gpu_next_renderer *renderer,
++                               struct osd_state *osd);
+ void gpu_next_renderer_reconfig(struct gpu_next_renderer *renderer,
+                                 const struct mp_image_params *params);
+ int gpu_next_renderer_render(struct gpu_next_renderer *renderer,
+diff --git a/video/out/libmpv.h b/video/out/libmpv.h
+index 02efefb101..1bbbc7cffa 100644
+--- a/video/out/libmpv.h
++++ b/video/out/libmpv.h
+@@ -80,4 +80,5 @@ struct render_backend_fns {
+ };
+ 
+ extern const struct render_backend_fns render_backend_gpu;
++extern const struct render_backend_fns render_backend_gpu_next_vk;
+ extern const struct render_backend_fns render_backend_sw;
+diff --git a/video/out/vo_gpu_next.c b/video/out/vo_gpu_next.c
+index 79e1afdb18..1fb5966d71 100644
+--- a/video/out/vo_gpu_next.c
++++ b/video/out/vo_gpu_next.c
+@@ -325,6 +325,7 @@ static int preinit(struct vo *vo)
+         .osd = vo->osd,
+         .ra_ctx = p->ra_ctx,
+         .hwdec_devs = vo->hwdec_devs,
++        .load_all_hwdecs = false,
+         .pllog = p->context->pllog,
+         .gpu = p->context->gpu,
+         .output_ctx = p,
+diff --git a/video/out/vo_libmpv.c b/video/out/vo_libmpv.c
+index 558a1de14b..61b6e32102 100644
+--- a/video/out/vo_libmpv.c
++++ b/video/out/vo_libmpv.c
+@@ -112,6 +112,9 @@ struct mpv_render_context {
+ };
+ 
+ const struct render_backend_fns *render_backends[] = {
++#if HAVE_VULKAN
++    &render_backend_gpu_next_vk,
++#endif
+     &render_backend_gpu,
+     &render_backend_sw,
+     NULL
+-- 
+2.54.0
+

@@ -12,6 +12,10 @@ use ferrex_player_playback::PlaybackExternalEvent;
 pub use ferrex_player_playback::{PlayerDomain, TrackNotification};
 
 impl PlaybackExternalEvent for CrossDomainEvent {
+    fn session_ended(&self) -> bool {
+        matches!(self, CrossDomainEvent::UserLoggedOut)
+    }
+
     fn library_changed(&self) -> Option<LibraryId> {
         match self {
             CrossDomainEvent::LibraryChanged(library_id) => Some(*library_id),

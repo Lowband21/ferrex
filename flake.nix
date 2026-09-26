@@ -122,13 +122,101 @@
           gst_1_28_4 = gstSet;
         };
 
+      # libmpv linked into Ferrex must use mpv's LGPL source profile. The
+      # nixpkgs default enables GPL code and GPL FFmpeg options, which is valid
+      # for the standalone player but not for this permissively licensed app.
+      mpvOverlay_0_41_0_lgpl =
+        final: prev:
+        let
+          ffmpegLgpl = prev.ffmpeg-headless.override {
+            withGPL = false;
+            withVersion3 = false;
+            withUnfree = false;
+          };
+
+          mpvBase = assert prev.lib.assertMsg (prev.mpv-unwrapped.version == "0.41.0")
+            "Ferrex's reviewed libmpv profile must be updated explicitly";
+          prev.mpv-unwrapped;
+
+          mpvLgpl = (mpvBase.override {
+            ffmpeg = ffmpegLgpl;
+            cddaSupport = false;
+            dvbinSupport = false;
+            dvdnavSupport = false;
+            rubberbandSupport = false;
+          }).overrideAttrs (old: {
+            mesonFlags = (old.mesonFlags or [ ]) ++ [
+              (prev.lib.mesonBool "gpl" false)
+            ];
+            postConfigure = (old.postConfigure or "") + ''
+              mpv_options="meson-info/intro-buildoptions.json"
+              ${prev.python3}/bin/python3 - "$mpv_options" <<'PY'
+              import json
+              import sys
+
+              with open(sys.argv[1], encoding="utf-8") as options_file:
+                  options = json.load(options_file)
+              if not any(option["name"] == "gpl" and option["value"] is False for option in options):
+                  raise SystemExit("Ferrex libmpv profile did not resolve gpl=false")
+              PY
+            '';
+            installCheckPhase = prev.lib.optionalString prev.stdenv.hostPlatform.isLinux ''
+              mpv_version="$($out/bin/mpv --no-config --version)"
+              printf '%s\n' "$mpv_version" | grep -q '^mpv v0\.41\.0 '
+              test -e "$out/lib/libmpv.so.2"
+
+              ffmpeg_license="$(${ffmpegLgpl.bin}/bin/ffmpeg -hide_banner -L 2>&1)"
+              printf '%s\n' "$ffmpeg_license" | grep -q 'GNU Lesser General Public'
+              ffmpeg_build="$(${ffmpegLgpl.bin}/bin/ffmpeg -hide_banner -buildconf 2>&1)"
+              if printf '%s\n' "$ffmpeg_build" | grep -Eq -- '--enable-(gpl|nonfree|version3)'; then
+                echo "Ferrex libmpv profile unexpectedly linked restricted FFmpeg options" >&2
+                exit 1
+              fi
+              echo "validated Ferrex LGPL-only mpv/FFmpeg profile"
+            '';
+            passthru = (old.passthru or { }) // {
+              ferrexLicenseProfile = "LGPL-2.1-or-later";
+              ferrexFfmpeg = ffmpegLgpl;
+            };
+            meta = (old.meta or { }) // {
+              license = [ prev.lib.licenses.lgpl21Plus ];
+            };
+          });
+        in
+        {
+          ferrexMpv_0_41_0 = mpvLgpl;
+        };
+
       workspaceToml = fromTOML (builtins.readFile ./Cargo.toml);
       workspaceVersion = workspaceToml.workspace.package.version or "0.0.0";
 
+      icedFerrexCompositorBaseRev = "577abb7fa132ecd160adb5c8dfaf5c187b4f888d";
+      icedFerrexCompositorSource =
+        "git+https://github.com/Lowband21/iced-ferrex.git#${icedFerrexCompositorBaseRev}";
+      icedFerrexCompositorPatch = ./nix/patches/iced-custom-compositor.patch;
+      icedFerrexCompositorPatchSha256 =
+        "39c85199a1ed9d88f527f53dfd161f1725e61dfbf034a3b830804dcccf9d425c";
+      winitWaylandZeroConfigureResizePatch =
+        ./nix/patches/winit-wayland-zero-configure-resize.patch;
+      winitWaylandZeroConfigureResizePatchSha256 =
+        "38b0a120f067d98ad40329ef50c0ac220dcf0a019b83fd80b11990be11af723f";
+      winitWaylandZeroConfigureResizeVersion = "0.30.13";
+      winitCratesIoSource =
+        "registry+https://github.com/rust-lang/crates.io-index";
+
       playerMediaInputs =
-        { pkgs, gst }:
+        {
+          pkgs,
+          gst,
+          mpv ? pkgs.ferrexMpv_0_41_0,
+        }:
         [
           pkgs.pipewire
+
+          # libmpv runtime plus client headers/pkg-config metadata. The raw Rust
+          # bindings are feature-gated, but linked P2/P3 builds need both outputs.
+          mpv
+          mpv.dev
 
           # Include full outputs so setup hooks set `GST_PLUGIN_SYSTEM_PATH_1_0`.
           gst.gstreamer
@@ -163,7 +251,11 @@
         ];
 
       makePlayerRuntimeEnv =
-        { pkgs, gst }:
+        {
+          pkgs,
+          gst,
+          mpv ? pkgs.ferrexMpv_0_41_0,
+        }:
         let
           gstPluginPath = nixpkgs.lib.concatStringsSep ":" [
             "${gst.gstreamer.out}/lib/gstreamer-1.0"
@@ -183,6 +275,7 @@
             "${pkgs.libxi}/lib"
             "${pkgs.libxrandr}/lib"
             "${pkgs.vulkan-loader}/lib"
+            "${mpv}/lib"
           ];
         in
         {
@@ -228,6 +321,7 @@
     in
     {
       overlays.gst_1_28_4 = gstOverlay_1_28_4;
+      overlays.mpv_0_41_0_lgpl = mpvOverlay_0_41_0_lgpl;
 
       packages = forAllSystems (
         system:
@@ -242,6 +336,7 @@
             inherit system;
             overlays = [
               self.overlays.gst_1_28_4
+              self.overlays.mpv_0_41_0_lgpl
               rust-overlay.overlays.default
             ];
             config.allowUnfree = true;
@@ -257,11 +352,31 @@
           rustToolchainPlayer = pkgsPlayer.rust-bin.stable."1.92.0".default;
           craneLib = (crane.mkLib pkgs).overrideToolchain rustToolchain;
           craneLibPlayer = (crane.mkLib pkgsPlayer).overrideToolchain rustToolchainPlayer;
+          mpvVulkanRenderPrototype = import ./nix/prototypes/mpv-vulkan-render {
+            inherit pkgs pkgsPlayer;
+          };
           playerRuntime = makePlayerRuntimeEnv { pkgs = pkgsPlayer; inherit gst; };
           playerMediaBuildInputs = playerMediaInputs { pkgs = pkgsPlayer; inherit gst; };
 
           src =
             let
+              sourceRoot = toString ./.;
+              generatedSourceRoots = map (name: "${sourceRoot}/${name}") [
+                ".direnv"
+                ".flatpak-builder"
+                "cache"
+                "target"
+                "target-nix"
+              ];
+              isGeneratedSource = path:
+                let
+                  pathString = toString path;
+                in
+                nixpkgs.lib.any (
+                  prefix:
+                  pathString == prefix
+                  || nixpkgs.lib.hasPrefix "${prefix}/" pathString
+                ) generatedSourceRoots;
               sqlxFilter = path: _type: (builtins.match ".*\.sqlx/.*" path) != null;
               migrationsFilter = path: _type: (builtins.match ".*/migrations/.*\.sql$" path) != null;
               wgslFilter = path: _type: (builtins.match ".*\.wgsl$" path) != null;
@@ -269,13 +384,116 @@
             in
             nixpkgs.lib.cleanSourceWith {
               src = ./.;
+              # `path:.` package smokes include untracked implementation files,
+              # but must not ingest ignored Flatpak/target build trees whose
+              # vendored Cargo manifests are unrelated to this workspace.
               filter =
                 path: type:
-                (sqlxFilter path type)
-                || (migrationsFilter path type)
-                || (wgslFilter path type)
-                || (ttfFilter path type)
-                || (craneLib.filterCargoSources path type);
+                !(isGeneratedSource path)
+                && (
+                  (sqlxFilter path type)
+                  || (migrationsFilter path type)
+                  || (wgslFilter path type)
+                  || (ttfFilter path type)
+                  || (craneLib.filterCargoSources path type)
+                );
+            };
+
+          stableCargoVendorDir = craneLibPlayer.vendorCargoDeps {
+            inherit src;
+          };
+
+          vulkanMpv = mpvVulkanRenderPrototype.mpv;
+          vulkanPlayerRuntime = makePlayerRuntimeEnv {
+            pkgs = pkgsPlayer;
+            inherit gst;
+            mpv = vulkanMpv;
+          };
+          vulkanPlayerMediaBuildInputs = playerMediaInputs {
+            pkgs = pkgsPlayer;
+            inherit gst;
+            mpv = vulkanMpv;
+          };
+
+          # Apply the reviewable custom-compositor seam and Wayland
+          # zero-configure resize semantics only to the composited player's
+          # vendored dependency closure.
+          vulkanPlayerCargoVendorDir =
+            assert nixpkgs.lib.assertMsg
+              (builtins.hashFile "sha256" icedFerrexCompositorPatch == icedFerrexCompositorPatchSha256)
+              "Ferrex's Iced custom-compositor patch hash drifted";
+            assert nixpkgs.lib.assertMsg
+              (builtins.hashFile "sha256" winitWaylandZeroConfigureResizePatch
+                == winitWaylandZeroConfigureResizePatchSha256)
+              "Ferrex's winit Wayland zero-configure resize patch hash drifted";
+            craneLibPlayer.vendorCargoDeps {
+              inherit src;
+
+              overrideVendorCargoPackage =
+                package: checkout:
+                if package.name == "winit" then
+                  assert nixpkgs.lib.assertMsg
+                    (package.version == winitWaylandZeroConfigureResizeVersion)
+                    "Ferrex's winit Wayland resize patch base version no longer matches Cargo.lock";
+                  assert nixpkgs.lib.assertMsg
+                    ((package.source or "") == winitCratesIoSource)
+                    "Ferrex's winit Wayland resize patch source no longer matches Cargo.lock";
+                  checkout.overrideAttrs (old: {
+                    patches = (old.patches or [ ]) ++ [ winitWaylandZeroConfigureResizePatch ];
+                    postPatch = (old.postPatch or "") + ''
+                      grep -Fq 'fn client_controls_both_dimensions(' \
+                        src/platform_impl/linux/wayland/window/state.rs
+                      grep -Fq 'let compositor_defers_both_dimensions =' \
+                        src/platform_impl/linux/wayland/window/state.rs
+                      grep -Fq 'configure.is_maximized(),' \
+                        src/platform_impl/linux/wayland/window/state.rs
+                      grep -Fq 'configure.is_fullscreen(),' \
+                        src/platform_impl/linux/wayland/window/state.rs
+                      grep -Fq 'configure.is_tiled(),' \
+                        src/platform_impl/linux/wayland/window/state.rs
+                      grep -Fq 'configure.new_size,' \
+                        src/platform_impl/linux/wayland/window/state.rs
+                      grep -Fq 'tiled_zero_by_zero_configure_leaves_both_dimensions_to_client' \
+                        src/platform_impl/linux/wayland/window/state.rs
+                      grep -Fq 'tiled_explicit_configure_keeps_both_dimensions_compositor_controlled' \
+                        src/platform_impl/linux/wayland/window/state.rs
+                      grep -Fq 'maximized_or_fullscreen_zero_by_zero_configure_remains_compositor_controlled' \
+                        src/platform_impl/linux/wayland/window/state.rs
+                      grep -Fq 'tiled_mixed_dimension_configure_remains_compositor_controlled' \
+                        src/platform_impl/linux/wayland/window/state.rs
+                    '';
+                  })
+                else
+                  checkout;
+
+              overrideVendorGitCheckout =
+                packages: checkout:
+                let
+                  isIcedFerrexPackage =
+                    package:
+                    nixpkgs.lib.hasPrefix
+                      "git+https://github.com/Lowband21/iced-ferrex.git"
+                      (package.source or "");
+                  isIcedFerrexCheckout =
+                    nixpkgs.lib.any isIcedFerrexPackage packages;
+                in
+                if isIcedFerrexCheckout then
+                  assert nixpkgs.lib.assertMsg
+                    (nixpkgs.lib.all
+                      (package: (package.source or "") == icedFerrexCompositorSource)
+                      packages)
+                    "Ferrex's Iced custom-compositor patch base no longer matches Cargo.lock";
+                  checkout.overrideAttrs (old: {
+                    patches = (old.patches or [ ]) ++ [ icedFerrexCompositorPatch ];
+                    postPatch = (old.postPatch or "") + ''
+                      grep -Fq 'pub fn run_with_compositor<' winit/src/lib.rs
+                      grep -Fq 'Compositor constructor must only run once' winit/src/lib.rs
+                      grep -Fq 'request_inner_size(requested_size)' winit/src/lib.rs
+                      grep -Fq 'fn resize_viewport(' winit/src/window/state.rs
+                    '';
+                  })
+                else
+                  checkout;
             };
 
           mkCommonArgs =
@@ -301,11 +519,22 @@
               LIBCLANG_PATH = "${libclang.lib}/lib";
             };
 
-          commonArgs = mkCommonArgs { inherit pkgs libclang ffmpegPkg; };
-          playerCommonArgs = mkCommonArgs {
+          commonArgs = (mkCommonArgs { inherit pkgs libclang ffmpegPkg; }) // {
+            cargoVendorDir = stableCargoVendorDir;
+          };
+          playerCommonArgs = (mkCommonArgs {
             pkgs = pkgsPlayer;
             libclang = libclangPlayer;
             ffmpegPkg = ffmpegPkgPlayer;
+          }) // {
+            cargoVendorDir = stableCargoVendorDir;
+            # mpv 0.41 excludes its GPL-only X11 VO from this LGPL profile.
+            # Compile an early runtime preflight instead of letting explicit
+            # in-process mpv selection fail after session startup on X11.
+            FERREX_MPV_X11 = "disabled";
+          };
+          vulkanPlayerCommonArgs = playerCommonArgs // {
+            cargoVendorDir = vulkanPlayerCargoVendorDir;
           };
 
           serverCargoArtifacts = craneLib.buildDepsOnly (commonArgs // {
@@ -320,14 +549,14 @@
 
           playerCargoArtifacts = craneLibPlayer.buildDepsOnly (playerCommonArgs // {
             pname = "ferrex-player-deps";
-            cargoExtraArgs = "-p ferrex-player";
+            cargoExtraArgs = "--locked -p ferrex-player";
             buildInputs = playerCommonArgs.buildInputs ++ playerMediaBuildInputs;
           });
 
           ferrexPlayerBin = craneLibPlayer.buildPackage (playerCommonArgs // {
             cargoArtifacts = playerCargoArtifacts;
             pname = "ferrex-player";
-            cargoExtraArgs = "-p ferrex-player";
+            cargoExtraArgs = "--locked -p ferrex-player";
             doCheck = false;
 
             nativeBuildInputs = playerCommonArgs.nativeBuildInputs ++ (with pkgsPlayer; [
@@ -335,6 +564,40 @@
             ]);
 
             buildInputs = playerCommonArgs.buildInputs ++ playerMediaBuildInputs;
+          });
+
+          vulkanPlayerCargoArtifacts = craneLibPlayer.buildDepsOnly (vulkanPlayerCommonArgs // {
+            pname = "ferrex-player-vulkan-composited-deps";
+            cargoExtraArgs = "--locked -p ferrex-player --features mpv-vulkan-composited";
+            buildInputs =
+              vulkanPlayerCommonArgs.buildInputs
+              ++ vulkanPlayerMediaBuildInputs;
+          });
+
+          ferrexPlayerVulkanBin = craneLibPlayer.buildPackage (vulkanPlayerCommonArgs // {
+            cargoArtifacts = vulkanPlayerCargoArtifacts;
+            pname = "ferrex-player-vulkan-composited";
+            cargoExtraArgs = "--locked -p ferrex-player --features mpv-vulkan-composited";
+            doCheck = false;
+
+            nativeBuildInputs = vulkanPlayerCommonArgs.nativeBuildInputs ++ (with pkgsPlayer; [
+              makeWrapper
+            ]);
+
+            buildInputs =
+              vulkanPlayerCommonArgs.buildInputs
+              ++ vulkanPlayerMediaBuildInputs;
+          });
+
+          ferrexPlayerVulkanTests = craneLibPlayer.cargoTest (vulkanPlayerCommonArgs // {
+            cargoArtifacts = vulkanPlayerCargoArtifacts;
+            pname = "ferrex-player-vulkan-composited-tests";
+            cargoExtraArgs = "--locked";
+            cargoTestExtraArgs = "-p ferrex-player-mpv -p ferrex-player-playback -p ferrex-player-app --features ferrex-player-mpv/linked,ferrex-player-mpv/vulkan-render,ferrex-player-playback/mpv-vulkan-composited,ferrex-player-app/mpv-vulkan-composited";
+
+            buildInputs =
+              vulkanPlayerCommonArgs.buildInputs
+              ++ vulkanPlayerMediaBuildInputs;
           });
 
           ferrexServerBin = craneLib.buildPackage (commonArgs // {
@@ -353,6 +616,13 @@
         in
         {
           gstreamer_1_28_4 = gst.gstreamer;
+          libmpv = pkgsPlayer.ferrexMpv_0_41_0;
+          mpv-vulkan-hdr-fixtures =
+            pkgs.callPackage ./spikes/mpv-vulkan-render/hdr-fixtures.nix { };
+          regular-wayland-acceptance =
+            mpvVulkanRenderPrototype.regularWaylandAcceptanceRunner;
+          regular-wayland-acceptance-contract =
+            mpvVulkanRenderPrototype.regularWaylandAcceptanceCheck;
           gst_plugins_base_1_28_4 = gst.gst-plugins-base;
           gst_plugins_good_1_28_4 = gst.gst-plugins-good;
           gst_plugins_bad_1_28_4 = gst.gst-plugins-bad;
@@ -360,6 +630,8 @@
           gst_libav_1_28_4 = gst.gst-libav;
 
           ferrex-player-bin = ferrexPlayerBin;
+          ferrex-player-vulkan-composited-bin = ferrexPlayerVulkanBin;
+          ferrex-player-vulkan-composited-tests = ferrexPlayerVulkanTests;
 
           # Nix-friendly wrapper:
           # - forces plugin discovery to the pinned GStreamer 1.28.4 set
@@ -375,10 +647,34 @@
               --prefix LD_LIBRARY_PATH : "${playerRuntime.gpuLibraryPath}"
           '';
 
+          # Opt-in caller-owned Vulkan/libmpv composition package. Its wrapper
+          # deliberately resolves the API 2.6 prototype libmpv, while the
+          # stable package above remains on the reviewed 0.41 closure.
+          ferrex-player-vulkan-composited =
+            pkgsPlayer.runCommand "ferrex-player-vulkan-composited-${workspaceVersion}" {
+              nativeBuildInputs = [ pkgsPlayer.makeWrapper ];
+            } ''
+              mkdir -p "$out/bin"
+              makeWrapper \
+                "${ferrexPlayerVulkanBin}/bin/ferrex-player" \
+                "$out/bin/ferrex-player" \
+                --run ${nixpkgs.lib.escapeShellArg vulkanPlayerRuntime.gpuEnvironment} \
+                --set GST_PLUGIN_SYSTEM_PATH_1_0 "${vulkanPlayerRuntime.gstPluginPath}" \
+                --set GST_PLUGIN_PATH_1_0 "${vulkanPlayerRuntime.gstPluginPath}" \
+                --prefix LD_LIBRARY_PATH : "${vulkanPlayerRuntime.gpuLibraryPath}"
+            '';
+
           ferrex-server = ferrexServerBin;
           ferrexctl = ferrexCtlBin;
         }
       );
+
+      checks = forAllSystems (system: {
+        ferrex-player-vulkan-composited-tests =
+          self.packages.${system}.ferrex-player-vulkan-composited-tests;
+        regular-wayland-acceptance-contract =
+          self.packages.${system}.regular-wayland-acceptance-contract;
+      });
 
       apps = forAllSystems (
         system:
@@ -397,6 +693,10 @@
           ferrexctl = {
             type = "app";
             program = "${pkgs.ferrexctl}/bin/ferrexctl";
+          };
+          regular-wayland-acceptance = {
+            type = "app";
+            program = "${pkgs.regular-wayland-acceptance}/bin/ferrex-regular-wayland-acceptance";
           };
           default = self.apps.${system}.ferrex-player;
         }
@@ -425,6 +725,7 @@
             inherit system;
             overlays = [
               self.overlays.gst_1_28_4
+              self.overlays.mpv_0_41_0_lgpl
               rust-overlay.overlays.default
             ];
             config.allowUnfree = true;
@@ -522,9 +823,10 @@
             shellHook = ''
               export CARGO_TARGET_DIR="$PWD/target-nix"
               export LIBCLANG_PATH="${libclangPlayer.lib}/lib"
+              export FERREX_MPV_X11="disabled"
 
-              # Helps crates like ffmpeg-sys-next when building outside Nix's build sandbox.
-              export PKG_CONFIG_PATH="${ffmpegPkgPlayer.dev}/lib/pkgconfig:${ffmpegPkgPlayer.dev}/share/pkgconfig:''${PKG_CONFIG_PATH:-}"
+              # Helps native media bindings when building outside Nix's build sandbox.
+              export PKG_CONFIG_PATH="${pkgsPlayer.ferrexMpv_0_41_0.dev}/lib/pkgconfig:${ffmpegPkgPlayer.dev}/lib/pkgconfig:${ffmpegPkgPlayer.dev}/share/pkgconfig:''${PKG_CONFIG_PATH:-}"
 
               # Keep GStreamer plugin discovery consistent (avoid mixing system plugins
               # from other GStreamer versions via $NIX_PROFILES).

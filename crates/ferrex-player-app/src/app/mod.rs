@@ -16,9 +16,20 @@ use crate::state::State;
 use crate::{subscriptions, update, view};
 
 pub mod bootstrap;
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+mod gpu_host;
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+mod hdr_overlay;
 pub mod presets;
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+pub(crate) mod smoke_harness;
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+mod wayland_color;
 
 pub use bootstrap::AppConfig;
+
+#[cfg(target_os = "linux")]
+const APPLICATION_ID: &str = "io.github.lowband21.FerrexPlayer";
 
 /// Run the installed Ferrex player binary using environment-derived settings.
 pub fn run() -> crate::Result {
@@ -61,6 +72,134 @@ pub fn init_runtime_hooks() {
 
 /// Run the Ferrex player daemon with an explicit app configuration.
 pub fn run_with_config(config: AppConfig) -> crate::Result {
+    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    {
+        run_composited(config)
+    }
+    #[cfg(not(all(feature = "mpv-vulkan-composited", target_os = "linux")))]
+    {
+        run_standard(config)
+    }
+}
+
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+fn run_composited(config: AppConfig) -> crate::Result {
+    let smoke_harness = smoke_harness::SmokeHarness::shared_from_environment()
+        .map_err(|error| iced::Error::WindowCreationFailed(Box::new(error)))?;
+    let broker = gpu_host::install();
+    let runtime_broker = Arc::clone(&broker);
+    let program = CompositedProgram {
+        tenfoot_enabled: config.tenfoot_enabled(),
+        config,
+        broker,
+        smoke_harness: smoke_harness.clone(),
+    };
+
+    iced_winit::run_with_compositor(
+        program,
+        move |settings, _display, window, shell| {
+            gpu_host::Compositor::request(
+                settings,
+                window,
+                shell,
+                Arc::clone(&runtime_broker),
+            )
+        },
+    )?;
+    smoke_harness::SmokeHarness::verify_run(&smoke_harness)
+        .map_err(|error| iced::Error::WindowCreationFailed(Box::new(error)))
+}
+
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+struct CompositedProgram {
+    config: AppConfig,
+    tenfoot_enabled: bool,
+    broker: Arc<
+        ferrex_player_playback::vulkan_compositor::MpvVulkanCompositorBroker,
+    >,
+    smoke_harness: Option<smoke_harness::SharedSmokeHarness>,
+}
+
+#[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+impl IcedProgram for CompositedProgram {
+    type State = State;
+    type Message = DomainMessage;
+    type Theme = Theme;
+    type Renderer = iced_wgpu::Renderer;
+    type Executor = iced::executor::Default;
+
+    fn name() -> &'static str {
+        "ferrex_player"
+    }
+
+    fn settings(&self) -> Settings {
+        let mut settings = daemon_settings();
+        settings.fonts.push(ICED_AW_FONT_BYTES.into());
+        settings
+            .fonts
+            .push(lucide_icons::lucide_font_bytes().into());
+        settings
+    }
+
+    fn window(&self) -> Option<window::Settings> {
+        None
+    }
+
+    fn boot(&self) -> (Self::State, Task<Self::Message>) {
+        let (mut state, boot) = daemon_boot(&self.config, self.tenfoot_enabled);
+        state.domains.player.state.mpv_vulkan_compositor =
+            Some(Arc::clone(&self.broker));
+        (state, boot)
+    }
+
+    fn update(
+        &self,
+        state: &mut Self::State,
+        message: Self::Message,
+    ) -> Task<Self::Message> {
+        let smoke_tick = matches!(&message, DomainMessage::Tick);
+        let app_task = update::update(state, message);
+
+        if smoke_tick {
+            Task::batch([
+                app_task,
+                smoke_harness::SmokeHarness::tick(&self.smoke_harness, state),
+            ])
+        } else {
+            app_task
+        }
+    }
+
+    fn view<'a>(
+        &self,
+        state: &'a Self::State,
+        window: window::Id,
+    ) -> Element<'a, Self::Message, Self::Theme, Self::Renderer> {
+        view::view(state, window)
+    }
+
+    fn title(&self, state: &Self::State, window: window::Id) -> String {
+        daemon_title(state, window)
+    }
+
+    fn subscription(
+        &self,
+        state: &Self::State,
+    ) -> iced::Subscription<Self::Message> {
+        subscriptions::subscription(state)
+    }
+
+    fn theme(
+        &self,
+        state: &Self::State,
+        window: window::Id,
+    ) -> Option<Self::Theme> {
+        Some(MediaServerTheme::theme_for_state(state, Some(window)))
+    }
+}
+
+#[cfg(not(all(feature = "mpv-vulkan-composited", target_os = "linux")))]
+fn run_standard(config: AppConfig) -> crate::Result {
     let tenfoot_enabled = config.tenfoot_enabled();
     if tenfoot_enabled {
         log::info!("10-foot mode enabled via --10ft or FERREX_10FT=1");
@@ -99,6 +238,17 @@ fn daemon_boot(
     config: &AppConfig,
     tenfoot_enabled: bool,
 ) -> (State, Task<DomainMessage>) {
+    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    let (mut state, boot_task) = if smoke_harness::SmokeHarness::requested() {
+        let mut state = bootstrap::base_state(config);
+        // Local fixture validation renders the player without restoring an
+        // account. This is only a UI gate; no credentials or user are created.
+        state.is_authenticated = true;
+        (state, Task::none())
+    } else {
+        bootstrap::runtime_boot(config)
+    };
+    #[cfg(not(all(feature = "mpv-vulkan-composited", target_os = "linux")))]
     let (mut state, boot_task) = bootstrap::runtime_boot(config);
 
     let (main_id, open) = window::open(window::Settings {
@@ -110,6 +260,11 @@ fn daemon_boot(
         resizable: true,
         decorations: !tenfoot_enabled,
         transparent: true,
+        #[cfg(target_os = "linux")]
+        platform_specific: window::settings::PlatformSpecific {
+            application_id: APPLICATION_ID.to_string(),
+            ..Default::default()
+        },
         ..Default::default()
     });
 

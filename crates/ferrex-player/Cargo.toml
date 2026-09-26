@@ -29,6 +29,8 @@ ferrex-player-app = { workspace = true }
 
 [features]
 default = []
+mpv = ["ferrex-player-app/mpv"]
+mpv-vulkan-composited = ["mpv", "ferrex-player-app/mpv-vulkan-composited"]
 legacy-settings = ["ferrex-player-app/legacy-settings"]
 iced_tester = ["ferrex-player-app/iced_tester"]
 hot = ["ferrex-player-app/hot"]

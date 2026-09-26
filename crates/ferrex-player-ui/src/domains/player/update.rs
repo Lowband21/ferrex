@@ -106,6 +106,38 @@ impl PlaybackUpdatePort for PlayerPlaybackPort {
         )
     }
 
+    fn continue_media(
+        media_id: MediaID,
+        mode: PlaybackStartMode,
+        attempt: u64,
+    ) -> Self::AppMessage {
+        DomainMessage::Ui(
+            PlaybackMessage::ContinueMedia {
+                media_id,
+                mode,
+                attempt,
+            }
+            .into(),
+        )
+    }
+    fn navigate_back_after_stop(attempt: u64) -> Self::AppMessage {
+        DomainMessage::Ui(
+            PlaybackMessage::NavigateAfterPlayback {
+                attempt,
+                home: false,
+            }
+            .into(),
+        )
+    }
+    fn navigate_home_after_stop(attempt: u64) -> Self::AppMessage {
+        DomainMessage::Ui(
+            PlaybackMessage::NavigateAfterPlayback {
+                attempt,
+                home: true,
+            }
+            .into(),
+        )
+    }
     fn play_media_with_id(
         media_id: MediaID,
         mode: PlaybackStartMode,
@@ -114,8 +146,11 @@ impl PlaybackUpdatePort for PlayerPlaybackPort {
             PlaybackStartMode::Internal => {
                 PlaybackMessage::PlayMediaWithId(media_id)
             }
-            PlaybackStartMode::External => {
+            PlaybackStartMode::MpvNativeWindow => {
                 PlaybackMessage::PlayMediaWithIdInMpv(media_id)
+            }
+            PlaybackStartMode::External => {
+                PlaybackMessage::PlayMediaWithIdExternally(media_id)
             }
         };
         DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Playback(
@@ -176,6 +211,15 @@ pub fn update_player(
             }
             PlaybackWindowEvent::RestoreWindow(fullscreen) => {
                 CrossDomainEvent::RestoreWindow(fullscreen)
+            }
+            PlaybackWindowEvent::NativePresenterAttached => {
+                CrossDomainEvent::NativePresenterAttached
+            }
+            PlaybackWindowEvent::NativePresenterUnavailable => {
+                CrossDomainEvent::NativePresenterUnavailable
+            }
+            PlaybackWindowEvent::PlaybackExited => {
+                CrossDomainEvent::PlaybackExited
             }
         })
         .collect();

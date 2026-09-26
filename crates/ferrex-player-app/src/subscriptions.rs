@@ -6,5 +6,18 @@ use crate::{common::messages::DomainMessage, state::State};
 
 /// Compose all app/domain subscriptions into a single root subscription.
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
+    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+    if crate::app::smoke_harness::SmokeHarness::requested() {
+        return Subscription::batch([
+            // Keep fixture playback and window events, but never start the
+            // normal metadata/library server subscriptions in local smoke runs.
+            crate::domains::player::messages::subscriptions::subscription(
+                state,
+            ),
+            crate::domains::ui::messages::subscriptions::subscription(state),
+            iced::time::every(crate::app::smoke_harness::TICK_INTERVAL)
+                .map(|_| DomainMessage::Tick),
+        ]);
+    }
     ferrex_player_ui::subscriptions::subscription(state)
 }

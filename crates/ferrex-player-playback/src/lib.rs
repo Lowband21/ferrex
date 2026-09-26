@@ -5,18 +5,46 @@
 //! and view/window side effects while this crate owns the playback state machine,
 //! track selection, diagnostics, and optional UI overlay helpers.
 
+/// Explicit channel engine binding and controller command port.
+pub mod channel_mode;
 /// Playback constants shared by controls, shortcuts, and update logic.
 pub mod constants;
+/// Backend-neutral playback commands, events, snapshots, and selection policy.
+pub mod contract;
 /// UI controls for playback overlays.
 #[cfg(feature = "ui")]
 pub mod controls;
 mod diagnostics;
 /// External MPV process integration for HDR passthrough.
 pub mod external_mpv;
+/// macOS AppKit native-root presenter capability and fallback gate.
+///
+/// Normal builds compile this only on macOS. Unit tests compile its pure
+/// evidence model on every host so conservative fallback remains display-free.
+#[cfg(any(target_os = "macos", test))]
+pub mod macos_presenter;
 /// Playback message and subscription DTOs.
 pub mod messages;
+#[cfg(feature = "mpv")]
+mod mpv_adapter;
+/// Event-loop-local orchestration between native slots and platform
+/// presenters. It is compiled only where an integrated presenter exists.
+#[cfg(all(
+    feature = "mpv",
+    feature = "ui",
+    any(target_os = "windows", target_os = "macos", test)
+))]
+mod native_presentation;
+/// Renderer-neutral Iced slot and raw host capture for native presentation.
+#[cfg(feature = "ui")]
+pub mod native_video_slot;
+/// Platform-neutral native presenter lifecycle and geometry model.
+pub mod presenter;
+/// Backend-neutral active playback session handle.
+pub mod session;
 /// Playback state container and notification DTOs.
 pub mod state;
+mod subwave_adapter;
 /// Playback UI theme helpers.
 #[cfg(feature = "ui")]
 pub mod theme;
@@ -29,6 +57,16 @@ pub mod video;
 /// Playback overlay views.
 #[cfg(feature = "ui")]
 pub mod view;
+/// Generation-scoped ownership bridge between the Iced GPU host and libmpv.
+#[cfg(feature = "mpv-vulkan-composited")]
+pub mod vulkan_compositor;
+/// Windows native-root/transparent-overlay presenter spike.
+///
+/// The module is target-gated in normal builds. Unit tests compile its pure
+/// relationship and capability model on every host so fallback behavior does
+/// not require a Windows desktop.
+#[cfg(any(target_os = "windows", test))]
+pub mod windows_presenter;
 
 use ferrex_core::player_prelude::LibraryId;
 use ferrex_player_api::services::api::ApiService;
@@ -37,6 +75,15 @@ use std::sync::Arc;
 
 /// Redact sensitive playback URLs for diagnostics.
 pub use diagnostics::redact_playback_url;
+/// Serializable playback diagnostics and native-output observations.
+pub use diagnostics::{
+    MpvClientApiDiagnostics, MpvConfigurationDiagnostics,
+    MpvConfigurationPolicy, MpvLogVerbosity,
+    PLAYBACK_DIAGNOSTIC_SCHEMA_VERSION, PlaybackBackendLifecycle,
+    PlaybackDiagnosticSnapshot, PlaybackDiagnosticSummary,
+    PlaybackFrameDiagnostics, PlaybackOutputDiagnostics,
+    PlaybackVersionDiagnostics,
+};
 /// Playback message type.
 pub use messages::PlayerMessage;
 /// Playback state and track-notification DTOs.
@@ -44,6 +91,11 @@ pub use state::{PlayerDomainState, TrackNotification};
 
 /// Cross-domain event view needed by the playback data domain.
 pub trait PlaybackExternalEvent {
+    /// The current authenticated session ended; invalidate pending source work immediately.
+    fn session_ended(&self) -> bool {
+        false
+    }
+
     /// Library selection changed.
     fn library_changed(&self) -> Option<LibraryId> {
         None
@@ -82,6 +134,9 @@ impl PlayerDomain {
     where
         E: PlaybackExternalEvent,
     {
+        if event.session_ended() {
+            self.state.reset();
+        }
         if let Some(library_id) = event.library_changed() {
             self.current_library_id = Some(library_id);
         }

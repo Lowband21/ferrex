@@ -25,10 +25,13 @@ missing_docs = "allow"
 missing_debug_implementations = "warn"
 
 [dependencies]
+ash = { version = "0.38", default-features = false, features = ["debug"], optional = true }
 ferrex-core = { path = "../ferrex-core", default-features = false, features = [
   "rkyv",
 ] }
 ferrex-model = { workspace = true }
+ferrex-player-mpv = { workspace = true, optional = true }
+ferrex-player-playback = { workspace = true, optional = true }
 ferrex-player-ui = { workspace = true }
 
 # Runtime application shell
@@ -46,6 +49,9 @@ iced = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features 
 iced_wgpu = { git = "https://github.com/Lowband21/iced-ferrex.git", features = [
   "image",
   "batch",
+] }
+iced_winit = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features = false, features = [
+  "wayland",
 ] }
 iced_aw = { git = "https://github.com/Lowband21/iced_aw_ferrex.git", default-features = false, features = [
   "menu",
@@ -67,12 +73,33 @@ serde.workspace = true
 serde_json.workspace = true
 rkyv.workspace = true
 thiserror.workspace = true
+url = { workspace = true, optional = true }
 png = "0.18"
 iced_test = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_test", default-features = false }
 tracy-client = { version = "0.18", default-features = false, optional = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+wayland-backend = { version = "0.3.16", features = ["client_system"], optional = true }
+wayland-client = { version = "0.31.15", features = ["system"], optional = true }
+wayland-protocols = { version = "0.32.13", features = ["client", "staging"], optional = true }
+
 [features]
 default = []
+mpv = ["ferrex-player-ui/mpv"]
+mpv-vulkan-composited = [
+    "dep:ash",
+    "dep:ferrex-player-mpv",
+    "dep:ferrex-player-playback",
+    "dep:wayland-backend",
+    "dep:wayland-client",
+    "dep:wayland-protocols",
+    "dep:url",
+    "mpv",
+    "ferrex-player-mpv/linked",
+    "ferrex-player-mpv/vulkan-render",
+    "ferrex-player-playback/mpv-vulkan-composited",
+    "ferrex-player-ui/mpv-vulkan-composited",
+]
 legacy-settings = ["ferrex-player-ui/legacy-settings"]
 iced_tester = ["iced/tester", "ferrex-player-ui/iced_tester"]
 hot = ["iced/hot", "ferrex-player-ui/hot"]
@@ -89,6 +116,6 @@ profile-with-tracing = ["ferrex-player-ui/profile-with-tracing"]
 profiling-stats = ["ferrex-player-ui/profiling-stats"]
 
 [dev-dependencies]
-ferrex-player-ui = { workspace = true, features = ["iced_tester"] }
 tempfile.workspace = true
+ferrex-player-ui = { workspace = true, features = ["iced_tester"] }
 tokio.workspace = true

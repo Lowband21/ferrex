@@ -7,9 +7,19 @@ pub use update::update_playback_ui;
 
 #[derive(Clone)]
 pub enum PlaybackMessage {
+    ContinueMedia {
+        media_id: MediaID,
+        mode: ferrex_player_playback::update::PlaybackStartMode,
+        attempt: u64,
+    },
+    NavigateAfterPlayback {
+        attempt: u64,
+        home: bool,
+    },
     PlayMediaWithId(MediaID),
     PlayMediaWithIdFromStart(MediaID),
     PlayMediaWithIdInMpv(MediaID),
+    PlayMediaWithIdExternally(MediaID),
     PlaySeriesNextEpisode(SeriesID),
 }
 
@@ -22,9 +32,14 @@ impl From<PlaybackMessage> for UiMessage {
 impl PlaybackMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::ContinueMedia { .. } => "UI::ContinueMedia",
+            Self::NavigateAfterPlayback { .. } => "UI::NavigateAfterPlayback",
             Self::PlayMediaWithId(_) => "UI::PlayMediaWithId",
             Self::PlayMediaWithIdFromStart(_) => "UI::PlayMediaWithIdFromStart",
             Self::PlayMediaWithIdInMpv(_) => "UI::PlayMediaWithIdInMpv",
+            Self::PlayMediaWithIdExternally(_) => {
+                "UI::PlayMediaWithIdExternally"
+            }
             Self::PlaySeriesNextEpisode(_) => "UI::PlaySeriesNextEpisode",
         }
     }
@@ -33,6 +48,12 @@ impl PlaybackMessage {
 impl std::fmt::Debug for PlaybackMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::ContinueMedia { attempt, .. } => {
+                write!(f, "UI::ContinueMedia({attempt})")
+            }
+            Self::NavigateAfterPlayback { attempt, .. } => {
+                write!(f, "UI::NavigateAfterPlayback({attempt})")
+            }
             Self::PlayMediaWithId(id) => {
                 write!(f, "UI::PlayMediaWithId({:?})", id)
             }
@@ -41,6 +62,9 @@ impl std::fmt::Debug for PlaybackMessage {
             }
             Self::PlayMediaWithIdInMpv(id) => {
                 write!(f, "UI::PlayMediaWithIdInMpv({:?})", id)
+            }
+            Self::PlayMediaWithIdExternally(id) => {
+                write!(f, "UI::PlayMediaWithIdExternally({:?})", id)
             }
             Self::PlaySeriesNextEpisode(series) => {
                 write!(f, "UI::PlaySeriesNextEpisode({:?})", series)

@@ -88,8 +88,6 @@ lucide-icons = { git = "https://github.com/Lowband21/lucide-icons-iced-0.14.git"
 # subwave_unified = { git = "https://github.com/Lowband21/subwave.git" }
 # subwave_core = { git = "https://github.com/Lowband21/subwave.git" }
 
-subwave_unified = { git = "https://github.com/Lowband21/subwave.git", branch = "main" }
-subwave_core = { git = "https://github.com/Lowband21/subwave.git", branch = "main" }
 
 # Async runtime
 tokio.workspace = true
@@ -201,6 +199,11 @@ num-bigint = "0.4.6"
 
 [features]
 default = []
+mpv = ["ferrex-player-playback/mpv"]
+mpv-vulkan-composited = [
+    "mpv",
+    "ferrex-player-playback/mpv-vulkan-composited",
+]
 legacy-settings = []
 iced_tester = ["iced/tester"]
 hot = ["iced/hot"]

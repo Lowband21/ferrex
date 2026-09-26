@@ -140,6 +140,8 @@ pub fn handle_event(
                     epoch: uuid::Uuid::new_v4(),
                     ..Default::default()
                 };
+            // Fence pending tickets and engine callbacks synchronously, before queued cleanup.
+            state.domains.player.state.reset();
             state.is_authenticated = false;
             state.domains.auth.state.is_authenticated = false;
             state.domains.auth.state.user_permissions = None;
@@ -355,6 +357,27 @@ pub fn handle_event(
                 log::info!("Setting window {:?} to mode: {:?}", id, mode);
                 iced::window::set_mode(id, mode)
             })
+        }
+
+        CrossDomainEvent::NativePresenterAttached => {
+            log::info!(
+                "[CrossDomain] Native presenter attached; activating player overlay"
+            );
+            ui::windows::controller::activate_player_overlay(state).task
+        }
+
+        CrossDomainEvent::NativePresenterUnavailable => {
+            log::warn!(
+                "[CrossDomain] Native presenter unavailable; dismissing player overlay"
+            );
+            ui::windows::controller::dismiss_player_overlay(state).task
+        }
+
+        CrossDomainEvent::PlaybackExited => {
+            log::info!(
+                "[CrossDomain] Playback exited; restoring the retained main window"
+            );
+            ui::windows::controller::dismiss_player_overlay(state).task
         }
 
         // Media playback events

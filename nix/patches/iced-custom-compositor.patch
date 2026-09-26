@@ -1,0 +1,244 @@
+diff --git a/winit/src/lib.rs b/winit/src/lib.rs
+index 93caa37a588f522581a1094c6fe62c61fd32bfd6..e70afb912df3a48497b9490958d7cdecabc1965f 100644
+--- a/winit/src/lib.rs
++++ b/winit/src/lib.rs
+@@ -72,6 +72,36 @@ pub fn run<P>(program: P) -> Result<(), Error>
+ where
+     P: Program + 'static,
+     P::Theme: theme::Base,
++{
++    run_with_compositor(program, |settings, display, window, shell| {
++        <P::Renderer as compositor::Default>::Compositor::new(
++            settings, display, window, shell,
++        )
++    })
++}
++
++/// Runs a [`Program`] with an explicitly constructed graphics compositor.
++///
++/// The constructor is invoked once, when the first window is created. It can
++/// capture application state and build any [`Compositor`] that renders the
++/// program's renderer, while the normal Iced event loop and runtime remain in
++/// charge of window management.
++pub fn run_with_compositor<P, C, F, Fut>(
++    program: P,
++    create_compositor: F,
++) -> Result<(), Error>
++where
++    P: Program + 'static,
++    P::Theme: theme::Base,
++    C: Compositor<Renderer = P::Renderer> + 'static,
++    F: FnOnce(
++            graphics::Settings,
++            winit::event_loop::OwnedDisplayHandle,
++            Arc<winit::window::Window>,
++            Shell,
++        ) -> Fut
++        + 'static,
++    Fut: Future<Output = Result<C, graphics::Error>> + 'static,
+ {
+     use winit::event_loop::EventLoop;
+ 
+@@ -130,7 +160,7 @@ where
+     let (control_sender, control_receiver) = mpsc::unbounded();
+     let (system_theme_sender, system_theme_receiver) = oneshot::channel();
+ 
+-    let instance = Box::pin(run_instance::<P>(
++    let instance = Box::pin(run_instance::<P, C, F, Fut>(
+         program,
+         runtime,
+         proxy.clone(),
+@@ -141,6 +171,7 @@ where
+         graphics_settings,
+         settings.fonts,
+         system_theme_receiver,
++        Some(create_compositor),
+     ));
+ 
+     let context = task::Context::from_waker(task::noop_waker_ref());
+@@ -494,7 +525,7 @@ enum Control {
+     SetAutomaticWindowTabbing(bool),
+ }
+ 
+-async fn run_instance<P>(
++async fn run_instance<P, C, F, Fut>(
+     mut program: program::Instance<P>,
+     mut runtime: Runtime<P::Executor, Proxy<P::Message>, Action<P::Message>>,
+     mut proxy: Proxy<P::Message>,
+@@ -505,9 +536,19 @@ async fn run_instance<P>(
+     graphics_settings: graphics::Settings,
+     default_fonts: Vec<Cow<'static, [u8]>>,
+     mut _system_theme: oneshot::Receiver<theme::Mode>,
++    mut create_compositor: Option<F>,
+ ) where
+     P: Program + 'static,
+     P::Theme: theme::Base,
++    C: Compositor<Renderer = P::Renderer> + 'static,
++    F: FnOnce(
++            graphics::Settings,
++            winit::event_loop::OwnedDisplayHandle,
++            Arc<winit::window::Window>,
++            Shell,
++        ) -> Fut
++        + 'static,
++    Fut: Future<Output = Result<C, graphics::Error>> + 'static,
+ {
+     use winit::event;
+     use winit::event_loop::ControlFlow;
+@@ -580,6 +621,9 @@ async fn run_instance<P>(
+                 on_open,
+             } => {
+                 if compositor.is_none() {
++                    let create = create_compositor
++                        .take()
++                        .expect("Compositor constructor must only run once");
+                     let (compositor_sender, compositor_receiver) =
+                         oneshot::channel();
+ 
+@@ -592,13 +636,13 @@ async fn run_instance<P>(
+                         async move {
+                             let shell = Shell::new(proxy.clone());
+ 
+-                            let mut compositor =
+-                                <P::Renderer as compositor::Default>::Compositor::new(
+-                                    graphics_settings,
+-                                    display_handle,
+-                                    window,
+-                                    shell,
+-                                ).await;
++                            let mut compositor = create(
++                                graphics_settings,
++                                display_handle,
++                                window,
++                                shell,
++                            )
++                            .await;
+ 
+                             if let Ok(compositor) = &mut compositor {
+                                 for font in default_fonts {
+@@ -1482,15 +1526,41 @@ fn run_action<'a, P, C>(
+             }
+             window::Action::Resize(id, size) => {
+                 if let Some(window) = window_manager.get_mut(id) {
+-                    let _ = window.raw.request_inner_size(
+-                        winit::dpi::LogicalSize {
+-                            width: size.width,
+-                            height: size.height,
++                    let requested_size = winit::dpi::LogicalSize {
++                        width: size.width,
++                        height: size.height,
++                    }
++                    .to_physical::<f32>(f64::from(window.state.scale_factor()));
++
++                    if let Some(applied_size) =
++                        window.raw.request_inner_size(requested_size)
++                    {
++                        let current_size = window.state.physical_size();
++
++                        if applied_size.width != current_size.width
++                            || applied_size.height != current_size.height
++                        {
++                            // Some platforms, including stateless Wayland
++                            // windows, apply the request synchronously and may
++                            // not emit `WindowEvent::Resized`. Mirror the
++                            // normal event path so Iced's cached viewport and
++                            // surface generation track the applied size.
++                            let resized = winit::event::WindowEvent::Resized(
++                                applied_size,
++                            );
++
++                            window.raw.request_redraw();
++                            window.state.update(program, &window.raw, &resized);
++
++                            if let Some(event) = conversion::window_event(
++                                resized,
++                                window.state.scale_factor(),
++                                window.state.modifiers(),
++                            ) {
++                                events.push((id, event));
++                            }
+                         }
+-                        .to_physical::<f32>(f64::from(
+-                            window.state.scale_factor(),
+-                        )),
+-                    );
++                    }
+                 }
+             }
+             window::Action::SetMinSize(id, size) => {
+diff --git a/winit/src/window/state.rs b/winit/src/window/state.rs
+index 8db366978090075f65e1f1709cab43dc53769d41..f218deda7b9d41f34d58c6ff355a80aa4a52932a 100644
+--- a/winit/src/window/state.rs
++++ b/winit/src/window/state.rs
+@@ -143,13 +143,13 @@ where
+     ) {
+         match event {
+             WindowEvent::Resized(new_size) => {
+-                let size = Size::new(new_size.width, new_size.height);
+-
+-                self.viewport = Viewport::with_physical_size(
+-                    size,
++                if resize_viewport(
++                    &mut self.viewport,
++                    *new_size,
+                     window.scale_factor() as f32 * self.scale_factor,
+-                );
+-                self.surface_version += 1;
++                ) {
++                    self.surface_version += 1;
++                }
+             }
+             WindowEvent::ScaleFactorChanged {
+                 scale_factor: new_scale_factor,
+@@ -259,3 +259,51 @@ where
+         }
+     }
+ }
++
++fn resize_viewport(
++    viewport: &mut Viewport,
++    new_size: winit::dpi::PhysicalSize<u32>,
++    scale_factor: f32,
++) -> bool {
++    let current_size = viewport.physical_size();
++    if new_size.width == current_size.width
++        && new_size.height == current_size.height
++    {
++        return false;
++    }
++
++    *viewport = Viewport::with_physical_size(
++        Size::new(new_size.width, new_size.height),
++        scale_factor,
++    );
++    true
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn physical_resize_is_idempotent() {
++        let mut viewport =
++            Viewport::with_physical_size(Size::new(1280, 720), 1.0);
++
++        assert!(!resize_viewport(
++            &mut viewport,
++            winit::dpi::PhysicalSize::new(1280, 720),
++            1.0,
++        ));
++        assert!(resize_viewport(
++            &mut viewport,
++            winit::dpi::PhysicalSize::new(1024, 576),
++            1.25,
++        ));
++        assert_eq!(viewport.physical_size(), Size::new(1024, 576));
++        assert_eq!(viewport.scale_factor(), 1.25);
++        assert!(!resize_viewport(
++            &mut viewport,
++            winit::dpi::PhysicalSize::new(1024, 576),
++            1.25,
++        ));
++    }
++}

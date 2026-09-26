@@ -1,0 +1,123 @@
+diff --git a/src/platform_impl/linux/wayland/window/state.rs b/src/platform_impl/linux/wayland/window/state.rs
+index e3e16f71..5dad922d 100644
+--- a/src/platform_impl/linux/wayland/window/state.rs
++++ b/src/platform_impl/linux/wayland/window/state.rs
+@@ -52,6 +52,91 @@ pub type WinitFrame = sctk::shell::xdg::fallback_frame::FallbackFrame<WinitState
+ // Minimum window inner size.
+ const MIN_WINDOW_SIZE: LogicalSize<u32> = LogicalSize::new(2, 1);
+ 
++fn client_controls_both_dimensions(
++    is_maximized: bool,
++    is_fullscreen: bool,
++    is_tiled: bool,
++    new_size: (Option<NonZeroU32>, Option<NonZeroU32>),
++) -> bool {
++    let is_stateless = !(is_maximized || is_fullscreen || is_tiled);
++    let compositor_defers_both_dimensions =
++        !is_maximized && !is_fullscreen && new_size.0.is_none() && new_size.1.is_none();
++
++    is_stateless || compositor_defers_both_dimensions
++}
++
++#[cfg(test)]
++mod tests {
++    use super::client_controls_both_dimensions;
++    use std::num::NonZeroU32;
++
++    fn explicit(value: u32) -> Option<NonZeroU32> {
++        NonZeroU32::new(value)
++    }
++
++    #[test]
++    fn tiled_zero_by_zero_configure_leaves_both_dimensions_to_client() {
++        assert!(client_controls_both_dimensions(
++            false,
++            false,
++            true,
++            (None, None),
++        ));
++    }
++
++    #[test]
++    fn tiled_explicit_configure_keeps_both_dimensions_compositor_controlled() {
++        assert!(!client_controls_both_dimensions(
++            false,
++            false,
++            true,
++            (explicit(1620), explicit(1080)),
++        ));
++    }
++
++    #[test]
++    fn maximized_or_fullscreen_zero_by_zero_configure_remains_compositor_controlled() {
++        assert!(!client_controls_both_dimensions(
++            true,
++            false,
++            false,
++            (None, None),
++        ));
++        assert!(!client_controls_both_dimensions(
++            false,
++            true,
++            false,
++            (None, None),
++        ));
++    }
++
++    #[test]
++    fn tiled_mixed_dimension_configure_remains_compositor_controlled() {
++        assert!(!client_controls_both_dimensions(
++            false,
++            false,
++            true,
++            (explicit(1620), None),
++        ));
++        assert!(!client_controls_both_dimensions(
++            false,
++            false,
++            true,
++            (None, explicit(1080)),
++        ));
++    }
++
++    #[test]
++    fn stateless_configure_preserves_existing_client_resize_behavior() {
++        assert!(client_controls_both_dimensions(
++            false,
++            false,
++            false,
++            (explicit(1620), explicit(1080)),
++        ));
++    }
++}
++
+ /// The state of the window which is being updated from the [`WinitState`].
+ pub struct WindowState {
+     /// The connection to Wayland server.
+@@ -670,7 +755,25 @@ impl WindowState {
+ 
+     /// Try to resize the window when the user can do so.
+     pub fn request_inner_size(&mut self, inner_size: Size) -> PhysicalSize<u32> {
+-        if self.last_configure.as_ref().map(Self::is_stateless).unwrap_or(true) {
++        // xdg-shell leaves both dimensions to the client when a configure is
++        // zero-by-zero. Some compositors advertise tiled-edge states for
++        // floating windows with such a configure; those state bits alone must
++        // not suppress the client's choice. An explicit or mixed-dimension
++        // configure remains compositor-controlled.
++        let client_controls_size = self
++            .last_configure
++            .as_ref()
++            .map(|configure| {
++                client_controls_both_dimensions(
++                    configure.is_maximized(),
++                    configure.is_fullscreen(),
++                    configure.is_tiled(),
++                    configure.new_size,
++                )
++            })
++            .unwrap_or(true);
++
++        if client_controls_size {
+             self.resize(inner_size.to_logical(self.scale_factor()))
+         }
+ 
