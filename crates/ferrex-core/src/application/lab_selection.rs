@@ -904,12 +904,13 @@ mod tests {
     fn policy_accepts_only_shared_channel_fields_and_snapshot_time_is_not_content()
      {
         let (_, mut snapshot, mut recipe, _) = fixture();
-        recipe.policy = json!({"max_entries":1,"repeat":"repeat_lineup"});
+        recipe.policy = json!({"max_entries":1,"repeat":"stop"});
         assert!(validate_recipe(&recipe).is_ok());
         for policy in [
             json!({"max_entries":0,"repeat":"stop"}),
             json!({"max_entries":51,"repeat":"stop"}),
             json!({"max_entries":1,"repeat":"random"}),
+            json!({"max_entries":1,"repeat":"repeat_lineup"}),
             json!({"max_entries":1,"repeat":"stop","unknown":true}),
         ] {
             recipe.policy = policy;
@@ -934,8 +935,6 @@ mod tests {
         let filtered = build_candidates(owner, &recipe, &snapshot).unwrap();
         assert_eq!(filtered.rows.len(), 3);
         assert_ne!(filtered.content_hash, c.content_hash);
-        recipe.policy = json!({"max_entries":50,"repeat":"repeat_lineup"});
-        assert!(validate_recipe(&recipe).is_err());
         assert!(
             serde_json::from_value::<HardFilters>(
                 json!({"unsupported_sort":"random"})
