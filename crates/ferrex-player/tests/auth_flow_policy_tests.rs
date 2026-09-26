@@ -10,6 +10,7 @@ use ferrex_player_auth::security::secure_credential::SecureCredential;
 use ferrex_player_auth::types::{
     AuthenticationFlow, CredentialType, SetupStep,
 };
+use futures::StreamExt;
 
 fn make_user(
     id: uuid::Uuid,
@@ -231,7 +232,9 @@ async fn setup_status_threads_configured_policy_into_first_run_pin_entry() {
 #[tokio::test]
 async fn password_login_with_remember_prompts_for_pin_setup() {
     let mut state = State::default();
-    let user = make_user(uuid::Uuid::now_v7(), "paula");
+    let mut user = make_user(uuid::Uuid::now_v7(), "paula");
+    // The manager returns the effective persistence preference after saving.
+    user.preferences.auto_login_enabled = true;
     state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
         username: user.username.clone(),
         password: SecureCredential::new("OldPass123".to_string()),
@@ -432,28 +435,50 @@ async fn pin_entry_can_fall_back_to_password_for_recovery() {
 }
 
 #[tokio::test]
-async fn reset_local_auth_completion_shows_password_recovery() {
+async fn reset_local_auth_completion_reconciles_server_setup_state() {
     let mut state = State::default();
-    state.domains.auth.state.auto_login_enabled = true;
-    state.domains.settings.preferences.auto_login_enabled = true;
+    let task = auth_updates::handle_local_auth_state_reset(&mut state, Ok(()));
+    assert!(matches!(
+        state.domains.auth.state.auth_flow,
+        AuthenticationFlow::LoadingUsers
+    ));
+    let mut stream = iced_runtime::task::into_stream(task)
+        .expect("reset must reconcile whether the server needs setup");
+    assert!(matches!(
+        stream.next().await,
+        Some(iced_runtime::Action::Output(AuthMessage::CheckSetupStatus))
+    ));
+}
 
-    let _ = auth_updates::handle_local_auth_state_reset(&mut state, Ok(()));
-
-    match &state.domains.auth.state.auth_flow {
-        AuthenticationFlow::PreAuthLogin {
-            username,
-            remember_device,
-            error,
-            ..
-        } => {
-            assert!(username.is_empty());
-            assert!(!remember_device);
-            assert!(
-                error.as_deref().unwrap_or_default().contains("Local auth")
-            );
-        }
-        other => panic!("unexpected flow: {:?}", other),
-    }
+#[tokio::test]
+async fn failed_remember_persistence_keeps_login_and_warns_without_pin_setup() {
+    let mut state = State::default();
+    let user = make_user(uuid::Uuid::now_v7(), "unsaved");
+    state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
+        username: user.username.clone(),
+        password: SecureCredential::new("fake-password".to_string()),
+        show_password: false,
+        remember_device: true,
+        error: None,
+        loading: true,
+    };
+    let _ = auth_updates::handle_auth_flow_auth_result(
+        &mut state,
+        Ok(ferrex_player_auth::PlayerAuthResult {
+            user: user.clone(),
+            permissions: make_permissions(user.id),
+            device_has_pin: false,
+        }),
+    );
+    assert!(state.is_authenticated);
+    assert!(!state.domains.auth.state.auto_login_enabled);
+    assert!(matches!(
+        state.domains.auth.state.auth_flow,
+        AuthenticationFlow::Authenticated { .. }
+    ));
+    assert!(state.domains.ui.state.error_message.as_deref().is_some_and(
+        |message| message.contains("could not save your sign-in")
+    ));
 }
 
 #[tokio::test]
