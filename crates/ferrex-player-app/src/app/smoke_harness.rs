@@ -1043,11 +1043,16 @@ impl SmokeHarness {
                 ))
             }
             Action::QuerySize => {
+                let observed_at_size = state.window_size;
                 main_window(state).map_or_else(Task::none, |id| {
                     window::size(id).map(move |size| {
                         DomainMessage::Ui(
-                            WindowUiMessage::MainWindowResized { id, size }
-                                .into(),
+                            WindowUiMessage::MainWindowSizeObserved {
+                                id,
+                                observed_at_size,
+                                size,
+                            }
+                            .into(),
                         )
                     })
                 })

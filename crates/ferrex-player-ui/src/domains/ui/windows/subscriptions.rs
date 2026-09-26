@@ -20,42 +20,54 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     // capture the first Opened event and record it.
     if state.windows.get(WindowKind::Main).is_none() {
         subs.push(iced::window::events().map(|(id, event)| match event {
-            iced::window::Event::Opened { .. } => {
-                DomainMessage::Ui(UiShellMessage::MainWindowOpened(id).into())
-            }
+            iced::window::Event::Opened { position, size } => DomainMessage::Ui(
+                WindowUiMessage::MainWindowOpened { id, position, size }.into(),
+            ),
             _ => DomainMessage::NoOp,
         }));
     }
 
     if let Some(main_id) = state.windows.get(WindowKind::Main) {
         subs.push(iced::window::events().with(main_id).map(
-            |(tracked_id, (id, event))| match event {
-                iced::window::Event::Moved(position) if id == tracked_id => {
-                    DomainMessage::Ui(
-                        WindowUiMessage::WindowMoved(Some(position)).into(),
-                    )
+            |(tracked_id, (id, event))| {
+                match event {
+                    iced::window::Event::Moved(position)
+                        if id == tracked_id =>
+                    {
+                        DomainMessage::Ui(
+                            WindowUiMessage::WindowMoved(Some(position)).into(),
+                        )
+                    }
+                    iced::window::Event::Opened { position, size }
+                        if id == tracked_id =>
+                    {
+                        DomainMessage::Ui(
+                            WindowUiMessage::MainWindowOpened {
+                                id,
+                                position,
+                                size,
+                            }
+                            .into(),
+                        )
+                    }
+                    iced::window::Event::Resized(size) if id == tracked_id => {
+                        DomainMessage::Ui(
+                            WindowUiMessage::MainWindowResized { id, size }
+                                .into(),
+                        )
+                    }
+                    iced::window::Event::Focused if id == tracked_id => {
+                        DomainMessage::Ui(
+                            UiShellMessage::MainWindowFocused.into(),
+                        )
+                    }
+                    iced::window::Event::Unfocused if id == tracked_id => {
+                        DomainMessage::Ui(
+                            UiShellMessage::MainWindowUnfocused.into(),
+                        )
+                    }
+                    _ => DomainMessage::NoOp,
                 }
-                iced::window::Event::Opened { position, .. }
-                    if id == tracked_id =>
-                {
-                    DomainMessage::Ui(
-                        WindowUiMessage::WindowMoved(position).into(),
-                    )
-                }
-                iced::window::Event::Resized(size) if id == tracked_id => {
-                    DomainMessage::Ui(
-                        WindowUiMessage::WindowResized(size).into(),
-                    )
-                }
-                iced::window::Event::Focused if id == tracked_id => {
-                    DomainMessage::Ui(UiShellMessage::MainWindowFocused.into())
-                }
-                iced::window::Event::Unfocused if id == tracked_id => {
-                    DomainMessage::Ui(
-                        UiShellMessage::MainWindowUnfocused.into(),
-                    )
-                }
-                _ => DomainMessage::NoOp,
             },
         ));
     }

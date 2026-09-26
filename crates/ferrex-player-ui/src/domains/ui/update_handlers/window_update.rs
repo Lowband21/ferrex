@@ -1,9 +1,48 @@
-use iced::{Size, Task};
+use iced::{Size, Task, window};
 
 use crate::domains::metadata::demand_planner::DemandSnapshot;
 use crate::domains::ui::shell_ui::Scope;
 use crate::domains::ui::views::detail::solve_detail_layout_from_runtime;
 use crate::{domains::ui::messages::UiMessage, state::State};
+
+fn record_main_window_size(state: &mut State, size: Size) {
+    state.window_size = size;
+    state.domains.ui.state.window_size = size;
+}
+
+fn record_main_window_mode(state: &mut State, mode: window::Mode) {
+    let is_fullscreen = match mode {
+        window::Mode::Fullscreen => true,
+        window::Mode::Windowed => false,
+        // The main window is deliberately hidden during native playback.
+        // Hidden is not a replacement geometry mode, so retain the last
+        // compositor-confirmed fullscreen value for restoration.
+        window::Mode::Hidden => return,
+    };
+
+    state.is_fullscreen = is_fullscreen;
+    state.domains.ui.state.is_fullscreen = is_fullscreen;
+    state.domains.player.state.is_fullscreen = is_fullscreen;
+}
+
+pub fn handle_main_window_mode_observed(
+    state: &mut State,
+    id: window::Id,
+    observed_at_size: Size,
+    mode: window::Mode,
+) -> Task<UiMessage> {
+    if state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+        != Some(id)
+        || state.window_size != observed_at_size
+    {
+        return Task::none();
+    }
+
+    record_main_window_mode(state, mode);
+    Task::none()
+}
 
 fn detail_rail_viewport_width(state: &State, fallback: f32) -> f32 {
     let plan = solve_detail_layout_from_runtime(
@@ -39,7 +78,7 @@ pub fn handle_window_resized(state: &mut State, size: Size) -> Task<UiMessage> {
 
     // Grid state handling moved to ViewModels
 
-    state.window_size = size;
+    record_main_window_size(state, size);
 
     // Update all tab grids with new window width using current scale
     // This only updates column count - the scrollable widget will report actual viewport dimensions
