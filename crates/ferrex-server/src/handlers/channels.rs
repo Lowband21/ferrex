@@ -16,7 +16,10 @@ fn repo(state: &AppState) -> PostgresChannelRepository {
     PostgresChannelRepository::new(state.postgres().pool().clone())
 }
 pub async fn capabilities() -> Json<ApiResponse<ChannelCapabilities>> {
-    Json(ApiResponse::success(ChannelCapabilities::default()))
+    Json(ApiResponse::success(ChannelCapabilities {
+        proposal_authoring: true,
+        ..ChannelCapabilities::default()
+    }))
 }
 pub async fn list(
     State(state): State<AppState>,

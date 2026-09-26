@@ -120,6 +120,15 @@ async fn save_proposal_as_channel(
     library: Uuid,
     proposal: &Proposal,
 ) -> Result<()> {
+    let capabilities = server
+        .get("/api/v1/channels/capabilities")
+        .add_header("authorization", bearer(token))
+        .await;
+    capabilities.assert_status_ok();
+    assert_eq!(
+        capabilities.json::<Value>()["data"]["proposal_authoring"],
+        true
+    );
     let request = json!({"title":"Lab integration channel", "library_id":library,
         "source":{"kind":"proposal","proposal_id":proposal.id},"policy":proposal.policy});
     server
