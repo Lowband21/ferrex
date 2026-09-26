@@ -1,3 +1,4 @@
+use super::connection::AuthConnection;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use sqlx::PgPool;
@@ -12,7 +13,7 @@ use crate::domain::users::auth::domain::value_objects::{
 };
 
 pub struct PostgresRefreshTokenRepository {
-    pool: PgPool,
+    pool: AuthConnection,
 }
 
 impl fmt::Debug for PostgresRefreshTokenRepository {
@@ -22,8 +23,14 @@ impl fmt::Debug for PostgresRefreshTokenRepository {
 }
 
 impl PostgresRefreshTokenRepository {
-    pub fn new(pool: PgPool) -> Self {
+    pub(crate) fn with_connection(pool: AuthConnection) -> Self {
         Self { pool }
+    }
+
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool: AuthConnection::Pool(pool),
+        }
     }
 }
 
@@ -70,7 +77,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             generation,
             scope_str
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(record.id)
@@ -101,7 +108,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             "#,
             token_hash
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(row
@@ -154,7 +161,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
         token_id: Uuid,
         reason: RevocationReason,
     ) -> Result<()> {
-        sqlx::query!(
+        let result = sqlx::query!(
             r#"
             UPDATE auth_refresh_tokens
             SET used_at = NOW(),
@@ -162,14 +169,18 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
                 revoked = TRUE,
                 revoked_at = NOW(),
                 revoked_reason = COALESCE(revoked_reason, $2)
-            WHERE id = $1
+            WHERE id = $1 AND revoked = FALSE
             "#,
             token_id,
             reason.as_str()
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
 
+        anyhow::ensure!(
+            result.rows_affected() == 1,
+            "refresh token was already consumed"
+        );
         Ok(())
     }
 
@@ -189,7 +200,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             family_id,
             reason.as_str()
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(())
@@ -212,7 +223,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             user_id,
             reason.as_str()
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(())
@@ -235,7 +246,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             device_session_id,
             reason.as_str()
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(())
@@ -258,7 +269,7 @@ impl RefreshTokenRepository for PostgresRefreshTokenRepository {
             session_id,
             reason.as_str()
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(())

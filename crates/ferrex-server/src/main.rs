@@ -613,7 +613,8 @@ async fn wire_app_resources(
             auth_crypto.clone(),
         )
         .with_event_repository(auth_event_repo.clone())
-        .with_challenge_repository(device_challenges.clone()),
+        .with_challenge_repository(device_challenges.clone())
+        .with_transaction_pool(postgres_pool.clone()),
     );
 
     let device_trust_service = Arc::new(DeviceTrustService::new(

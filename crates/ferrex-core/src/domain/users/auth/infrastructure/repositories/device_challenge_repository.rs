@@ -1,3 +1,4 @@
+use super::connection::AuthConnection;
 use anyhow::Result;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -10,7 +11,7 @@ use crate::domain::users::auth::domain::repositories::{
 };
 
 pub struct PostgresDeviceChallengeRepository {
-    pool: PgPool,
+    pool: AuthConnection,
 }
 
 impl fmt::Debug for PostgresDeviceChallengeRepository {
@@ -20,8 +21,14 @@ impl fmt::Debug for PostgresDeviceChallengeRepository {
 }
 
 impl PostgresDeviceChallengeRepository {
-    pub fn new(pool: PgPool) -> Self {
+    pub(crate) fn with_connection(pool: AuthConnection) -> Self {
         Self { pool }
+    }
+
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool: AuthConnection::Pool(pool),
+        }
     }
 }
 
@@ -43,7 +50,7 @@ impl DeviceChallengeRepository for PostgresDeviceChallengeRepository {
             nonce,
             expires_at
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.pool.acquire().await?)
         .await?;
         Ok(rec.id)
     }
@@ -57,7 +64,7 @@ impl DeviceChallengeRepository for PostgresDeviceChallengeRepository {
             "#,
             id
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(row.map(|r| DeviceChallengeRecord {
@@ -79,7 +86,7 @@ impl DeviceChallengeRepository for PostgresDeviceChallengeRepository {
             "#,
             id
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
         Ok(())
     }
@@ -100,7 +107,7 @@ impl DeviceChallengeRepository for PostgresDeviceChallengeRepository {
             "#,
             id
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(row.map(|r| (r.device_session_id, r.nonce)))

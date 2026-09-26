@@ -10,8 +10,8 @@ mod pin_management_service;
 pub(crate) use event_context::map_domain_events;
 
 pub use authentication_service::{
-    AuthenticationError, AuthenticationService, PasswordChangeActor,
-    PasswordChangeRequest, TokenBundle, ValidatedSession,
+    AuthenticationError, AuthenticationService, DevicePasswordLoginError,
+    PasswordChangeActor, PasswordChangeRequest, TokenBundle, ValidatedSession,
 };
 pub use device_trust_service::{DeviceTrustError, DeviceTrustService};
 pub use event_context::AuthEventContext;
@@ -36,7 +36,8 @@ pub fn create_authentication_service(
     ));
     let refresh_repo =
         Arc::new(PostgresRefreshTokenRepository::new(pool.clone()));
-    let session_store = Arc::new(PostgresAuthSessionRepository::new(pool));
+    let session_store =
+        Arc::new(PostgresAuthSessionRepository::new(pool.clone()));
     AuthenticationService::new(
         user_repo,
         session_repo,
@@ -44,4 +45,5 @@ pub fn create_authentication_service(
         session_store,
         crypto,
     )
+    .with_transaction_pool(pool)
 }

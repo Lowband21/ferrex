@@ -1,3 +1,4 @@
+use super::connection::AuthConnection;
 use anyhow::{Result, anyhow};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -14,7 +15,7 @@ use crate::domain::users::auth::domain::value_objects::{
 };
 
 pub struct PostgresAuthSessionRepository {
-    pool: PgPool,
+    pool: AuthConnection,
 }
 
 impl fmt::Debug for PostgresAuthSessionRepository {
@@ -24,8 +25,14 @@ impl fmt::Debug for PostgresAuthSessionRepository {
 }
 
 impl PostgresAuthSessionRepository {
-    pub fn new(pool: PgPool) -> Self {
+    pub(crate) fn with_connection(pool: AuthConnection) -> Self {
         Self { pool }
+    }
+
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool: AuthConnection::Pool(pool),
+        }
     }
 
     fn scope_from_str(&self, scope: &str) -> Result<SessionScope> {
@@ -91,7 +98,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
             "#,
             session_id
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(record
@@ -145,7 +152,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
             expires_at,
             created_at
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(record.id)
@@ -168,7 +175,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
             token_hash,
             reason.as_str()
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(())
@@ -198,7 +205,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
             "#,
             token_hash
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(record
@@ -231,7 +238,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
             session_id,
             AUTH_SESSION_TOUCH_MIN_INTERVAL_SECS as f64
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(())
@@ -261,7 +268,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
             "#,
             user_id
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?;
 
         rows.into_iter()
@@ -300,7 +307,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
             user_id,
             reason.as_str()
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(())
@@ -311,6 +318,17 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
         device_session_id: Uuid,
         reason: RevocationReason,
     ) -> Result<()> {
+        if reason == RevocationReason::SessionReplaced {
+            sqlx::query!(
+                "UPDATE auth_sessions SET revoked = TRUE, revoked_at = NOW(), \
+                 revoked_reason = COALESCE(revoked_reason, $2) \
+                 WHERE device_session_id = $1 AND scope = 'full' AND revoked = FALSE",
+                device_session_id, reason.as_str(),
+            )
+            .execute(&mut *self.pool.acquire().await?)
+            .await?;
+            return Ok(());
+        }
         sqlx::query!(
             r#"
             UPDATE auth_sessions
@@ -323,7 +341,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
             device_session_id,
             reason.as_str()
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(())
@@ -346,7 +364,7 @@ impl AuthSessionRepository for PostgresAuthSessionRepository {
             session_id,
             reason.as_str()
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(())

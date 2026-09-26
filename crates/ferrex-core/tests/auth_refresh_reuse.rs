@@ -20,7 +20,8 @@ fn build_service(
     pool: PgPool,
 ) -> Result<(AuthenticationService, Arc<AuthCrypto>)> {
     let crypto = Arc::new(AuthCrypto::new("test-pepper", "test-token-key")?);
-    let service = create_authentication_service(pool, crypto.clone());
+    let service = create_authentication_service(pool.clone(), crypto.clone())
+        .with_event_repository(Arc::new(ferrex_core::domain::users::auth::infrastructure::repositories::PostgresAuthEventRepository::new(pool)));
     Ok((service, crypto))
 }
 
@@ -108,5 +109,445 @@ async fn refresh_reuse_revokes_family(pool: PgPool) -> Result<()> {
 
     assert_eq!(remaining_active, 0, "reuse should revoke entire family");
 
+    Ok(())
+}
+
+/// Separate service instances exercise database serialization, not an in-memory mutex.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn simultaneous_refresh_has_one_winner_and_rejects_replay(
+    pool: PgPool,
+) -> Result<()> {
+    let (service, crypto) = build_service(pool.clone())?;
+    seed_user(&pool, &crypto).await?;
+    let initial = service
+        .authenticate_with_password(TEST_USERNAME, TEST_PASSWORD)
+        .await?;
+    let token = initial.refresh_token.as_str().to_owned();
+    let barrier = Arc::new(tokio::sync::Barrier::new(8));
+    let mut tasks = tokio::task::JoinSet::new();
+    for _ in 0..8 {
+        let (service, _) = build_service(pool.clone())?;
+        let token = token.clone();
+        let barrier = barrier.clone();
+        tasks.spawn(async move {
+            barrier.wait().await;
+            service.refresh_session(&token).await
+        });
+    }
+    let mut winners = Vec::new();
+    while let Some(result) = tasks.join_next().await {
+        match result? {
+            Ok(bundle) => winners.push(bundle),
+            Err(AuthenticationError::SessionExpired) => {}
+            Err(error) => return Err(error.into()),
+        }
+    }
+    assert_eq!(
+        winners.len(),
+        1,
+        "only one request can consume a generation"
+    );
+    assert!(
+        matches!(
+            service
+                .refresh_session(winners[0].refresh_token.as_str())
+                .await,
+            Err(AuthenticationError::SessionExpired)
+        ),
+        "a concurrent replay still revokes the family"
+    );
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM auth_refresh_tokens WHERE family_id = $1",
+    )
+    .bind(initial.refresh_token.family_id())
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count, 2, "no duplicate children may be issued");
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn failed_rotation_rolls_back_consumption_and_access_replacement(
+    pool: PgPool,
+) -> Result<()> {
+    let (service, crypto) = build_service(pool.clone())?;
+    seed_user(&pool, &crypto).await?;
+    let initial = service
+        .authenticate_with_password(TEST_USERNAME, TEST_PASSWORD)
+        .await?;
+    // Fail after consuming the old token and inserting the new access session.
+    sqlx::raw_sql("CREATE FUNCTION reject_rotation() RETURNS trigger LANGUAGE plpgsql AS $$
+        BEGIN RAISE EXCEPTION 'injected refresh insertion failure'; END $$;
+        CREATE TRIGGER reject_rotation BEFORE INSERT ON auth_refresh_tokens
+        FOR EACH ROW EXECUTE FUNCTION reject_rotation();")
+        .execute(&pool).await?;
+    assert!(matches!(
+        service
+            .refresh_session(initial.refresh_token.as_str())
+            .await,
+        Err(AuthenticationError::DatabaseError(_))
+    ));
+    service
+        .validate_session_token(initial.session_token.as_str())
+        .await?;
+    let count: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_sessions")
+        .fetch_one(&pool)
+        .await?;
+    assert_eq!(count, 1, "failed rotation must not leak an access session");
+    sqlx::query("DROP TRIGGER reject_rotation ON auth_refresh_tokens")
+        .execute(&pool)
+        .await?;
+    let rotated = service
+        .refresh_session(initial.refresh_token.as_str())
+        .await?;
+    service
+        .validate_session_token(rotated.session_token.as_str())
+        .await?;
+    Ok(())
+}
+
+async fn seed_device(
+    pool: &PgPool,
+    crypto: Arc<AuthCrypto>,
+    user_id: Uuid,
+) -> Result<Uuid> {
+    use ferrex_core::domain::users::auth::{
+        domain::{
+            aggregates::DeviceSession, repositories::DeviceSessionRepository,
+            value_objects::DeviceFingerprint,
+        },
+        infrastructure::repositories::PostgresDeviceSessionRepository,
+    };
+    let fingerprint = DeviceFingerprint::from_hash("a".repeat(64))?;
+    let device =
+        DeviceSession::new(user_id, fingerprint, "isolated fixture".to_owned());
+    PostgresDeviceSessionRepository::new(pool.clone(), crypto)
+        .save(&device)
+        .await?;
+    Ok(device.id())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn full_device_refresh_preserves_ticket_but_logout_revokes_it(
+    pool: PgPool,
+) -> Result<()> {
+    use chrono::Duration;
+    use ferrex_core::domain::users::auth::domain::value_objects::RevocationReason;
+    let (service, crypto) = build_service(pool.clone())?;
+    let user_id = seed_user(&pool, &crypto).await?;
+    let device = seed_device(&pool, crypto, user_id).await?;
+    let (initial, _) = service
+        .issue_device_password_session(user_id, device)
+        .await?;
+    let ticket = service
+        .issue_playback_session(user_id, Some(device), Duration::minutes(5))
+        .await?;
+    service.validate_session_token(ticket.as_str()).await?;
+    let rotated = service
+        .refresh_session(initial.refresh_token.as_str())
+        .await?;
+    service.validate_session_token(ticket.as_str()).await?;
+    service
+        .validate_session_token(rotated.session_token.as_str())
+        .await?;
+    assert!(matches!(
+        service
+            .validate_session_token(initial.session_token.as_str())
+            .await,
+        Err(AuthenticationError::SessionExpired)
+    ));
+    service
+        .revoke_all_sessions_for_user(user_id, RevocationReason::UserLogout)
+        .await?;
+    assert!(matches!(
+        service.validate_session_token(ticket.as_str()).await,
+        Err(AuthenticationError::SessionExpired)
+    ));
+    assert!(matches!(
+        service
+            .refresh_session(rotated.refresh_token.as_str())
+            .await,
+        Err(AuthenticationError::SessionExpired)
+    ));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn relogin_retires_previous_device_refresh_family(
+    pool: PgPool,
+) -> Result<()> {
+    let (service, crypto) = build_service(pool.clone())?;
+    let user_id = seed_user(&pool, &crypto).await?;
+    let device = seed_device(&pool, crypto, user_id).await?;
+    let (first, _) = service
+        .issue_device_password_session(user_id, device)
+        .await?;
+    let (second, _) = service
+        .issue_device_password_session(user_id, device)
+        .await?;
+    assert!(matches!(
+        service.refresh_session(first.refresh_token.as_str()).await,
+        Err(AuthenticationError::SessionExpired)
+    ));
+    let refreshed = service
+        .refresh_session(second.refresh_token.as_str())
+        .await?;
+    service
+        .validate_session_token(refreshed.session_token.as_str())
+        .await?;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn logout_racing_refresh_cannot_leave_a_live_session(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::domain::users::auth::domain::value_objects::RevocationReason;
+    let (service, crypto) = build_service(pool.clone())?;
+    let user_id = seed_user(&pool, &crypto).await?;
+    let initial = service
+        .authenticate_with_password(TEST_USERNAME, TEST_PASSWORD)
+        .await?;
+    let (other_service, _) = build_service(pool.clone())?;
+    let barrier = tokio::sync::Barrier::new(2);
+    let (refresh, logout) = tokio::join!(
+        async {
+            barrier.wait().await;
+            service
+                .refresh_session(initial.refresh_token.as_str())
+                .await
+        },
+        async {
+            barrier.wait().await;
+            other_service
+                .revoke_all_sessions_for_user(
+                    user_id,
+                    RevocationReason::UserLogout,
+                )
+                .await
+        }
+    );
+    logout?;
+    if let Ok(bundle) = refresh {
+        assert!(matches!(
+            service
+                .validate_session_token(bundle.session_token.as_str())
+                .await,
+            Err(AuthenticationError::SessionExpired)
+        ));
+        assert!(matches!(
+            service.refresh_session(bundle.refresh_token.as_str()).await,
+            Err(AuthenticationError::SessionExpired)
+        ));
+    } else {
+        assert!(matches!(refresh, Err(AuthenticationError::SessionExpired)));
+    }
+    let live: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_sessions WHERE user_id = $1 AND revoked = FALSE")
+        .bind(user_id).fetch_one(&pool).await?;
+    assert_eq!(live, 0);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn device_password_login_and_revoke_use_atomic_service_path(
+    pool: PgPool,
+) -> Result<()> {
+    use chrono::Duration;
+    use ferrex_core::domain::users::auth::domain::{
+        aggregates::DeviceSessionClientMetadata, services::AuthEventContext,
+        value_objects::DeviceFingerprint,
+    };
+    let (service, crypto) = build_service(pool.clone())?;
+    let user_id = seed_user(&pool, &crypto).await?;
+    let fingerprint = DeviceFingerprint::from_hash("b".repeat(64))?;
+    let (first, _) = service
+        .device_password_login(
+            TEST_USERNAME,
+            TEST_PASSWORD,
+            fingerprint.clone(),
+            "fixture".into(),
+            DeviceSessionClientMetadata::default(),
+            Duration::days(30),
+            AuthEventContext::default(),
+        )
+        .await?;
+    let ticket = service
+        .issue_playback_session(
+            user_id,
+            first.device_session_id,
+            Duration::minutes(5),
+        )
+        .await?;
+    let (second, _) = service
+        .device_password_login(
+            TEST_USERNAME,
+            TEST_PASSWORD,
+            fingerprint.clone(),
+            "fixture".into(),
+            DeviceSessionClientMetadata::default(),
+            Duration::days(30),
+            AuthEventContext::default(),
+        )
+        .await?;
+    assert!(matches!(
+        service.refresh_session(first.refresh_token.as_str()).await,
+        Err(AuthenticationError::SessionExpired)
+    ));
+    service.validate_session_token(ticket.as_str()).await?;
+    service
+        .revoke_device_with_context(
+            user_id,
+            &fingerprint,
+            Some("fixture revoke".into()),
+            None,
+        )
+        .await?;
+    assert!(matches!(
+        service.refresh_session(second.refresh_token.as_str()).await,
+        Err(AuthenticationError::SessionExpired)
+    ));
+    assert!(matches!(
+        service.validate_session_token(ticket.as_str()).await,
+        Err(AuthenticationError::SessionExpired)
+    ));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn rejected_device_password_attempts_commit_account_lockout(
+    pool: PgPool,
+) -> Result<()> {
+    use chrono::Duration;
+    use ferrex_core::domain::users::auth::domain::{
+        aggregates::DeviceSessionClientMetadata,
+        services::{AuthEventContext, DevicePasswordLoginError},
+        value_objects::DeviceFingerprint,
+    };
+    let (service, crypto) = build_service(pool.clone())?;
+    let user_id = seed_user(&pool, &crypto).await?;
+    let fingerprint = DeviceFingerprint::from_hash("c".repeat(64))?;
+    for _ in 0..5 {
+        let result = service
+            .device_password_login(
+                TEST_USERNAME,
+                "wrong fixture password",
+                fingerprint.clone(),
+                "fixture".into(),
+                DeviceSessionClientMetadata::default(),
+                Duration::days(30),
+                AuthEventContext::default(),
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(DevicePasswordLoginError::Authentication(
+                AuthenticationError::InvalidCredentials
+            ))
+        ));
+    }
+    let (attempts, locked): (i16, bool) = sqlx::query_as(
+        "SELECT failed_login_attempts, is_locked FROM users WHERE id = $1",
+    )
+    .bind(user_id)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(attempts, 5);
+    assert!(locked, "credential denials must commit security state");
+    let result = service
+        .device_password_login(
+            TEST_USERNAME,
+            TEST_PASSWORD,
+            fingerprint,
+            "fixture".into(),
+            DeviceSessionClientMetadata::default(),
+            Duration::days(30),
+            AuthEventContext::default(),
+        )
+        .await;
+    assert!(matches!(
+        result,
+        Err(DevicePasswordLoginError::Authentication(
+            AuthenticationError::TooManyFailedAttempts
+        ))
+    ));
+    let audit_count: i64 = sqlx::query_scalar("SELECT count(*) FROM auth_events WHERE user_id = $1 AND success = FALSE")
+        .bind(user_id).fetch_one(&pool).await?;
+    assert!(
+        audit_count >= 5,
+        "denied attempts retain their audit events"
+    );
+    Ok(())
+}
+
+#[path = "support/mod.rs"]
+mod support;
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn rejected_pin_attempts_commit_device_lockout(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::domain::users::auth::domain::value_objects::DeviceFingerprint;
+    let harness = support::auth::TestAuthHarness::new(pool.clone())?;
+    let user_id = harness.create_user(TEST_USERNAME, TEST_PASSWORD).await?;
+    let fingerprint = DeviceFingerprint::from_hash("d".repeat(64))?;
+    let device = harness
+        .register_device_with_pin(
+            user_id,
+            fingerprint.clone(),
+            "fixture",
+            "4821",
+        )
+        .await?;
+    for _ in 0..3 {
+        let result = harness
+            .auth()
+            .authenticate_device_with_pin(
+                user_id,
+                &fingerprint,
+                "incorrect proof",
+            )
+            .await;
+        assert!(matches!(
+            result,
+            Err(AuthenticationError::InvalidPin
+                | AuthenticationError::TooManyFailedAttempts)
+        ));
+    }
+    let (attempts, locked): (i16, bool) = sqlx::query_as(
+        "SELECT failed_attempts, locked_until > NOW() FROM auth_device_sessions WHERE id = $1")
+        .bind(device).fetch_one(&pool).await?;
+    assert_eq!(attempts, 3);
+    assert!(locked);
+    assert!(matches!(
+        harness
+            .auth()
+            .authenticate_device_with_pin(user_id, &fingerprint, "4821")
+            .await,
+        Err(AuthenticationError::TooManyFailedAttempts)
+    ));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn possession_denial_still_consumes_one_time_challenge(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::domain::users::auth::{
+        domain::repositories::DeviceChallengeRepository,
+        infrastructure::repositories::PostgresDeviceChallengeRepository,
+    };
+    let (service, crypto) = build_service(pool.clone())?;
+    let user_id = seed_user(&pool, &crypto).await?;
+    let device = seed_device(&pool, crypto, user_id).await?;
+    let challenges = Arc::new(PostgresDeviceChallengeRepository::new(pool));
+    let service = service.with_challenge_repository(challenges.clone());
+    let (challenge, _) = service.create_device_challenge(device, 60).await?;
+    // The fixture has no possession key, so authentication is denied after
+    // consuming the challenge. Retrying that challenge must remain impossible.
+    let result = service
+        .authenticate_with_pin_session(device, "proof", challenge, &[])
+        .await;
+    assert!(matches!(result, Err(AuthenticationError::DeviceNotTrusted)));
+    assert!(challenges.consume_if_fresh(challenge).await?.is_none());
     Ok(())
 }

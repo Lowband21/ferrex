@@ -1,4 +1,5 @@
 pub mod auth_event_repository;
+pub(crate) mod connection;
 pub mod device_challenge_repository;
 pub mod device_session_repository;
 pub mod refresh_token_repository;

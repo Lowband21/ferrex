@@ -1,3 +1,9 @@
+#[path = "device_password_login.rs"]
+mod device_password_login;
+pub use device_password_login::DevicePasswordLoginError;
+#[cfg(feature = "database")]
+#[path = "authentication_transaction.rs"]
+mod transaction;
 use anyhow::Result;
 use chrono::{DateTime, Duration, Utc};
 use serde_json::json;
@@ -45,6 +51,8 @@ pub enum AuthenticationError {
 }
 
 pub struct AuthenticationService {
+    #[cfg(feature = "database")]
+    transaction_pool: Option<sqlx::PgPool>,
     user_repo: Arc<dyn UserAuthenticationRepository>,
     session_repo: Arc<dyn DeviceSessionRepository>,
     refresh_repo: Arc<dyn RefreshTokenRepository>,
@@ -138,6 +146,8 @@ impl AuthenticationService {
         crypto: Arc<AuthCrypto>,
     ) -> Self {
         Self {
+            #[cfg(feature = "database")]
+            transaction_pool: None,
             user_repo,
             session_repo,
             refresh_repo,
@@ -167,6 +177,31 @@ impl AuthenticationService {
     }
 
     pub async fn change_password(
+        &self,
+        request: PasswordChangeRequest,
+    ) -> Result<(), AuthenticationError> {
+        #[cfg(feature = "database")]
+        if self.transaction_pool.is_some() {
+            let user_id = request.user_id;
+            let (service, transaction) =
+                self.begin_user_transaction(user_id).await?;
+            let result = service.change_password_inner(request).await;
+            if result.is_ok() {
+                transaction
+                    .lock()
+                    .await
+                    .take()
+                    .expect("active auth transaction")
+                    .commit()
+                    .await
+                    .map_err(anyhow::Error::from)?;
+            }
+            return result;
+        }
+        self.change_password_inner(request).await
+    }
+
+    async fn change_password_inner(
         &self,
         request: PasswordChangeRequest,
     ) -> Result<(), AuthenticationError> {
@@ -353,6 +388,46 @@ impl AuthenticationService {
         username: &str,
         password: &str,
     ) -> Result<TokenBundle, AuthenticationError> {
+        #[cfg(feature = "database")]
+        if self.transaction_pool.is_some() {
+            let user_id = self
+                .user_repo
+                .find_by_username(username)
+                .await?
+                .ok_or(AuthenticationError::InvalidCredentials)?
+                .user_id();
+            let (service, transaction) =
+                self.begin_user_transaction(user_id).await?;
+            let result = service
+                .authenticate_with_password_inner(username, password)
+                .await;
+            if result.is_ok()
+                || matches!(
+                    &result,
+                    Err(AuthenticationError::InvalidCredentials
+                        | AuthenticationError::TooManyFailedAttempts)
+                )
+            {
+                transaction
+                    .lock()
+                    .await
+                    .take()
+                    .expect("active auth transaction")
+                    .commit()
+                    .await
+                    .map_err(anyhow::Error::from)?;
+            }
+            return result;
+        }
+        self.authenticate_with_password_inner(username, password)
+            .await
+    }
+
+    async fn authenticate_with_password_inner(
+        &self,
+        username: &str,
+        password: &str,
+    ) -> Result<TokenBundle, AuthenticationError> {
         let user = self.authenticate_user(username, password).await?;
 
         let session_token = SessionToken::generate(Duration::hours(24))
@@ -439,6 +514,43 @@ impl AuthenticationService {
         device_session_id: Uuid,
         trust_duration: Duration,
     ) -> Result<(TokenBundle, DeviceSession), AuthenticationError> {
+        #[cfg(feature = "database")]
+        if self.transaction_pool.is_some() {
+            let (service, transaction) =
+                self.begin_user_transaction(user_id).await?;
+            let result = service
+                .issue_device_password_session_with_policy_inner(
+                    user_id,
+                    device_session_id,
+                    trust_duration,
+                )
+                .await;
+            if result.is_ok() {
+                transaction
+                    .lock()
+                    .await
+                    .take()
+                    .expect("active auth transaction")
+                    .commit()
+                    .await
+                    .map_err(anyhow::Error::from)?;
+            }
+            return result;
+        }
+        self.issue_device_password_session_with_policy_inner(
+            user_id,
+            device_session_id,
+            trust_duration,
+        )
+        .await
+    }
+
+    async fn issue_device_password_session_with_policy_inner(
+        &self,
+        user_id: Uuid,
+        device_session_id: Uuid,
+        trust_duration: Duration,
+    ) -> Result<(TokenBundle, DeviceSession), AuthenticationError> {
         let mut session = self
             .session_repo
             .find_by_id(device_session_id)
@@ -465,6 +577,12 @@ impl AuthenticationService {
 
         self.session_store
             .revoke_by_device(
+                device_session_id,
+                RevocationReason::SessionReplaced,
+            )
+            .await?;
+        self.refresh_repo
+            .revoke_for_device(
                 device_session_id,
                 RevocationReason::SessionReplaced,
             )
@@ -548,6 +666,54 @@ impl AuthenticationService {
 
     /// Authenticate using a client-derived PIN proof with configured PIN and trust policy.
     pub async fn authenticate_device_with_pin_with_policy(
+        &self,
+        user_id: Uuid,
+        device_fingerprint: &DeviceFingerprint,
+        pin_proof: &str,
+        max_attempts: u8,
+        lockout_duration: Duration,
+        trust_duration: Duration,
+    ) -> Result<TokenBundle, AuthenticationError> {
+        #[cfg(feature = "database")]
+        if self.transaction_pool.is_some() {
+            let (service, transaction) =
+                self.begin_user_transaction(user_id).await?;
+            let result = service
+                .authenticate_device_with_pin_with_policy_inner(
+                    user_id,
+                    device_fingerprint,
+                    pin_proof,
+                    max_attempts,
+                    lockout_duration,
+                    trust_duration,
+                )
+                .await;
+            // Credential/policy denials intentionally retain lockout state and
+            // consumed possession challenges. Storage failures roll everything back.
+            if !matches!(&result, Err(AuthenticationError::DatabaseError(_))) {
+                transaction
+                    .lock()
+                    .await
+                    .take()
+                    .expect("active auth transaction")
+                    .commit()
+                    .await
+                    .map_err(anyhow::Error::from)?;
+            }
+            return result;
+        }
+        self.authenticate_device_with_pin_with_policy_inner(
+            user_id,
+            device_fingerprint,
+            pin_proof,
+            max_attempts,
+            lockout_duration,
+            trust_duration,
+        )
+        .await
+    }
+
+    async fn authenticate_device_with_pin_with_policy_inner(
         &self,
         user_id: Uuid,
         device_fingerprint: &DeviceFingerprint,
@@ -704,6 +870,74 @@ impl AuthenticationService {
         _lockout_duration: Duration,
         trust_duration: Duration,
     ) -> Result<TokenBundle, AuthenticationError> {
+        #[cfg(feature = "database")]
+        if self.transaction_pool.is_some() {
+            let user_id = self
+                .refresh_repo
+                .get_active_refresh_token(
+                    &self.crypto.hash_token(refresh_token),
+                )
+                .await?
+                .ok_or(AuthenticationError::SessionExpired)?
+                .user_id;
+            let (service, transaction) =
+                self.begin_user_transaction(user_id).await?;
+            // Only deliberate replay detection commits an error outcome. A later
+            // expiry/eligibility failure must not commit token consumption.
+            let replay = service
+                .refresh_repo
+                .get_active_refresh_token(
+                    &self.crypto.hash_token(refresh_token),
+                )
+                .await?
+                .is_some_and(|record| {
+                    record.revoked
+                        && record.used_count > 0
+                        && record.revoked_reason.as_deref()
+                            == Some(RevocationReason::Rotation.as_str())
+                });
+            let result = service
+                .refresh_session_with_policy_inner(
+                    refresh_token,
+                    max_attempts,
+                    _lockout_duration,
+                    trust_duration,
+                )
+                .await;
+            if result.is_ok()
+                || (replay
+                    && matches!(
+                        &result,
+                        Err(AuthenticationError::SessionExpired)
+                    ))
+            {
+                transaction
+                    .lock()
+                    .await
+                    .take()
+                    .expect("active auth transaction")
+                    .commit()
+                    .await
+                    .map_err(anyhow::Error::from)?;
+            }
+            return result;
+        }
+        self.refresh_session_with_policy_inner(
+            refresh_token,
+            max_attempts,
+            _lockout_duration,
+            trust_duration,
+        )
+        .await
+    }
+
+    async fn refresh_session_with_policy_inner(
+        &self,
+        refresh_token: &str,
+        max_attempts: u8,
+        _lockout_duration: Duration,
+        trust_duration: Duration,
+    ) -> Result<TokenBundle, AuthenticationError> {
         let token_hash = self.crypto.hash_token(refresh_token);
 
         let record = self
@@ -733,6 +967,17 @@ impl AuthenticationService {
 
         if record.token.is_expired() {
             return Err(AuthenticationError::SessionExpired);
+        }
+
+        if let Some(session_id) = record.session_id {
+            let session = self
+                .session_store
+                .find_by_id(session_id)
+                .await?
+                .ok_or(AuthenticationError::SessionExpired)?;
+            if session.revoked {
+                return Err(AuthenticationError::SessionExpired);
+            }
         }
 
         self.refresh_repo
@@ -927,6 +1172,11 @@ impl AuthenticationService {
                 })
             }
         } else {
+            if let Some(session_id) = record.session_id {
+                self.session_store
+                    .revoke_by_id(session_id, RevocationReason::Rotation)
+                    .await?;
+            }
             let session_token = SessionToken::generate(Duration::hours(24))
                 .map_err(|_| {
                     AuthenticationError::DatabaseError(anyhow::anyhow!(
@@ -1021,6 +1271,64 @@ impl AuthenticationService {
         lockout_duration: Duration,
         trust_duration: Duration,
     ) -> Result<TokenBundle, AuthenticationError> {
+        #[cfg(feature = "database")]
+        if self.transaction_pool.is_some() {
+            let user_id = self
+                .session_repo
+                .find_by_id(device_session_id)
+                .await?
+                .ok_or(AuthenticationError::DeviceNotFound)?
+                .user_id();
+            let (service, transaction) =
+                self.begin_user_transaction(user_id).await?;
+            let result = service
+                .authenticate_with_pin_session_with_policy_inner(
+                    device_session_id,
+                    pin_proof,
+                    challenge_id,
+                    device_signature,
+                    max_attempts,
+                    lockout_duration,
+                    trust_duration,
+                )
+                .await;
+            // Credential/policy denials intentionally retain lockout state and
+            // consumed possession challenges. Storage failures roll everything back.
+            if !matches!(&result, Err(AuthenticationError::DatabaseError(_))) {
+                transaction
+                    .lock()
+                    .await
+                    .take()
+                    .expect("active auth transaction")
+                    .commit()
+                    .await
+                    .map_err(anyhow::Error::from)?;
+            }
+            return result;
+        }
+        self.authenticate_with_pin_session_with_policy_inner(
+            device_session_id,
+            pin_proof,
+            challenge_id,
+            device_signature,
+            max_attempts,
+            lockout_duration,
+            trust_duration,
+        )
+        .await
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    async fn authenticate_with_pin_session_with_policy_inner(
+        &self,
+        device_session_id: Uuid,
+        pin_proof: &str,
+        challenge_id: Uuid,
+        device_signature: &[u8],
+        max_attempts: u8,
+        lockout_duration: Duration,
+        trust_duration: Duration,
+    ) -> Result<TokenBundle, AuthenticationError> {
         ensure_non_empty_pin_proof(pin_proof)?;
 
         let mut session = self
@@ -1069,9 +1377,7 @@ impl AuthenticationService {
                 user_id,
                 device_signature,
             )
-            .map_err(|e| {
-                AuthenticationError::DatabaseError(anyhow::anyhow!(e))
-            })?;
+            .map_err(|_| AuthenticationError::InvalidCredentials)?;
             if !verified {
                 // Do not increment device failed_attempts for possession failures
                 return Err(AuthenticationError::InvalidCredentials);
@@ -1211,6 +1517,38 @@ impl AuthenticationService {
         session_id: Uuid,
         reason: RevocationReason,
     ) -> Result<(), AuthenticationError> {
+        #[cfg(feature = "database")]
+        if self.transaction_pool.is_some() {
+            let user_id = self
+                .session_store
+                .find_by_id(session_id)
+                .await?
+                .ok_or(AuthenticationError::SessionExpired)?
+                .user_id;
+            let (service, transaction) =
+                self.begin_user_transaction(user_id).await?;
+            let result =
+                service.revoke_session_by_id_inner(session_id, reason).await;
+            if result.is_ok() {
+                transaction
+                    .lock()
+                    .await
+                    .take()
+                    .expect("active auth transaction")
+                    .commit()
+                    .await
+                    .map_err(anyhow::Error::from)?;
+            }
+            return result;
+        }
+        self.revoke_session_by_id_inner(session_id, reason).await
+    }
+
+    async fn revoke_session_by_id_inner(
+        &self,
+        session_id: Uuid,
+        reason: RevocationReason,
+    ) -> Result<(), AuthenticationError> {
         self.session_store
             .revoke_by_id(session_id, reason)
             .await
@@ -1223,6 +1561,34 @@ impl AuthenticationService {
     }
 
     pub async fn revoke_all_sessions_for_user(
+        &self,
+        user_id: Uuid,
+        reason: RevocationReason,
+    ) -> Result<(), AuthenticationError> {
+        #[cfg(feature = "database")]
+        if self.transaction_pool.is_some() {
+            let (service, transaction) =
+                self.begin_user_transaction(user_id).await?;
+            let result = service
+                .revoke_all_sessions_for_user_inner(user_id, reason)
+                .await;
+            if result.is_ok() {
+                transaction
+                    .lock()
+                    .await
+                    .take()
+                    .expect("active auth transaction")
+                    .commit()
+                    .await
+                    .map_err(anyhow::Error::from)?;
+            }
+            return result;
+        }
+        self.revoke_all_sessions_for_user_inner(user_id, reason)
+            .await
+    }
+
+    async fn revoke_all_sessions_for_user_inner(
         &self,
         user_id: Uuid,
         reason: RevocationReason,
@@ -1246,6 +1612,52 @@ impl AuthenticationService {
         user_id: Uuid,
         device_fingerprint: &DeviceFingerprint,
     ) -> Result<(), AuthenticationError> {
+        self.revoke_device_with_context(user_id, device_fingerprint, None, None)
+            .await
+    }
+
+    pub async fn revoke_device_with_context(
+        &self,
+        user_id: Uuid,
+        device_fingerprint: &DeviceFingerprint,
+        reason: Option<String>,
+        context: Option<AuthEventContext>,
+    ) -> Result<(), AuthenticationError> {
+        #[cfg(feature = "database")]
+        if self.transaction_pool.is_some() {
+            let (service, transaction) =
+                self.begin_user_transaction(user_id).await?;
+            let result = service
+                .revoke_device_inner(
+                    user_id,
+                    device_fingerprint,
+                    reason,
+                    context,
+                )
+                .await;
+            if result.is_ok() {
+                transaction
+                    .lock()
+                    .await
+                    .take()
+                    .expect("active auth transaction")
+                    .commit()
+                    .await
+                    .map_err(anyhow::Error::from)?;
+            }
+            return result;
+        }
+        self.revoke_device_inner(user_id, device_fingerprint, reason, context)
+            .await
+    }
+
+    async fn revoke_device_inner(
+        &self,
+        user_id: Uuid,
+        device_fingerprint: &DeviceFingerprint,
+        reason: Option<String>,
+        context: Option<AuthEventContext>,
+    ) -> Result<(), AuthenticationError> {
         // Find the device session
         let mut session = self
             .session_repo
@@ -1259,8 +1671,11 @@ impl AuthenticationService {
 
         let events = session.take_events();
         self.session_repo.save(&session).await?;
-        self.publish_events(events, AuthEventContext::default())
-            .await?;
+        let mut context = context.unwrap_or_default();
+        if let Some(reason) = reason {
+            context.insert_metadata("reason", json!(reason));
+        }
+        self.publish_events(events, context).await?;
 
         self.session_store
             .revoke_by_device(session.id(), RevocationReason::DeviceRevoked)

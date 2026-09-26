@@ -1,3 +1,4 @@
+use super::connection::AuthConnection;
 use anyhow::{Context, Result};
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -50,7 +51,7 @@ struct DeviceSessionRecord {
 }
 
 pub struct PostgresDeviceSessionRepository {
-    pool: PgPool,
+    pool: AuthConnection,
     crypto: Arc<AuthCrypto>,
 }
 
@@ -61,8 +62,18 @@ impl fmt::Debug for PostgresDeviceSessionRepository {
 }
 
 impl PostgresDeviceSessionRepository {
-    pub fn new(pool: PgPool, crypto: Arc<AuthCrypto>) -> Self {
+    pub(crate) fn with_connection(
+        pool: AuthConnection,
+        crypto: Arc<AuthCrypto>,
+    ) -> Self {
         Self { pool, crypto }
+    }
+
+    pub fn new(pool: PgPool, crypto: Arc<AuthCrypto>) -> Self {
+        Self {
+            pool: AuthConnection::Pool(pool),
+            crypto,
+        }
     }
 }
 
@@ -122,7 +133,7 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
             "#,
             session_id
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
 
         record.map(|row| self.hydrate_session(row)).transpose()
@@ -185,7 +196,7 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
             user_id,
             fingerprint.as_str()
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
 
         record.map(|row| self.hydrate_session(row)).transpose()
@@ -246,7 +257,7 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
             "#,
             user_id
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?;
 
         rows.into_iter()
@@ -371,7 +382,7 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
             session.revoked_at(),
             session.revoked_reason()
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
 
         let mut persisted_session_id = None;
@@ -390,7 +401,7 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
                 session.id(),
                 reason
             )
-            .execute(&self.pool)
+            .execute(&mut *self.pool.acquire().await?)
             .await?;
         } else if session.should_persist_session_token()
             && let Some(token) = session.session_token()
@@ -413,7 +424,7 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
                 session.id(),
                 RevocationReason::SessionReplaced.as_str()
             )
-            .execute(&self.pool)
+            .execute(&mut *self.pool.acquire().await?)
             .await?;
 
             let record = sqlx::query!(
@@ -447,7 +458,7 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
                 token.expires_at(),
                 session.last_activity()
             )
-            .fetch_one(&self.pool)
+            .fetch_one(&mut *self.pool.acquire().await?)
             .await?;
 
             persisted_session_id = Some(record.id);
@@ -473,7 +484,7 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
             "#,
             fingerprint.as_str()
         )
-        .fetch_one(&self.pool)
+        .fetch_one(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(exists.exists)
@@ -497,7 +508,7 @@ impl DeviceSessionRepository for PostgresDeviceSessionRepository {
             "#,
             fingerprint.as_str()
         )
-        .fetch_all(&self.pool)
+        .fetch_all(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(rows

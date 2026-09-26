@@ -11,8 +11,8 @@ use ferrex_core::{
             repositories::AuthSessionRecord,
             services::{
                 AuthEventContext, AuthenticationError, AuthenticationService,
-                DeviceTrustError, DeviceTrustService, PasswordChangeActor,
-                PasswordChangeRequest, PinManagementError,
+                DevicePasswordLoginError, DeviceTrustError, DeviceTrustService,
+                PasswordChangeActor, PasswordChangeRequest, PinManagementError,
                 PinManagementService, TokenBundle,
             },
             value_objects::{DeviceFingerprint, PinPolicy, RevocationReason},
@@ -107,32 +107,25 @@ impl AuthApplicationFacade {
         trust_duration: Duration,
         context: AuthEventContext,
     ) -> Result<(TokenBundle, DeviceSession), AuthFacadeError> {
-        let user = self
-            .auth_service
-            .authenticate_user(username, password)
-            .await?;
-
-        let session = self
-            .device_trust_service
-            .register_device_with_metadata(
-                user.user_id(),
+        self.auth_service
+            .device_password_login(
+                username,
+                password,
                 fingerprint,
                 device_name,
                 metadata,
-                Some(context),
-            )
-            .await?;
-
-        let (bundle, session) = self
-            .auth_service
-            .issue_device_password_session_with_policy(
-                user.user_id(),
-                session.id(),
                 trust_duration,
+                context,
             )
-            .await?;
-
-        Ok((bundle, session))
+            .await
+            .map_err(|error| match error {
+                DevicePasswordLoginError::Authentication(error) => {
+                    AuthFacadeError::Authentication(error)
+                }
+                DevicePasswordLoginError::DeviceTrust(error) => {
+                    AuthFacadeError::DeviceTrust(error)
+                }
+            })
     }
 
     pub async fn get_user_by_id(
@@ -241,9 +234,22 @@ impl AuthApplicationFacade {
         reason: Option<String>,
         context: Option<AuthEventContext>,
     ) -> Result<(), AuthFacadeError> {
-        self.device_trust_service
-            .revoke_device(user_id, fingerprint, reason, context)
-            .await?;
+        self.auth_service
+            .revoke_device_with_context(user_id, fingerprint, reason, context)
+            .await
+            .map_err(|error| match error {
+                AuthenticationError::DeviceNotFound => {
+                    AuthFacadeError::DeviceTrust(
+                        DeviceTrustError::DeviceNotFound,
+                    )
+                }
+                AuthenticationError::InvalidCredentials => {
+                    AuthFacadeError::DeviceTrust(
+                        DeviceTrustError::DeviceRevoked,
+                    )
+                }
+                error => AuthFacadeError::Authentication(error),
+            })?;
         Ok(())
     }
 

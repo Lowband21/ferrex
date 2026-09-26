@@ -1,3 +1,4 @@
+use super::connection::AuthConnection;
 use std::fmt;
 use std::net::IpAddr;
 
@@ -12,7 +13,7 @@ use crate::domain::users::auth::domain::repositories::{
 };
 
 pub struct PostgresAuthEventRepository {
-    pool: PgPool,
+    pool: AuthConnection,
 }
 
 impl fmt::Debug for PostgresAuthEventRepository {
@@ -22,8 +23,14 @@ impl fmt::Debug for PostgresAuthEventRepository {
 }
 
 impl PostgresAuthEventRepository {
-    pub fn new(pool: PgPool) -> Self {
+    pub(crate) fn with_connection(pool: AuthConnection) -> Self {
         Self { pool }
+    }
+
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool: AuthConnection::Pool(pool),
+        }
     }
 }
 
@@ -94,7 +101,7 @@ impl AuthEventRepository for PostgresAuthEventRepository {
                 event.metadata,
                 event.occurred_at
             )
-            .execute(&self.pool)
+            .execute(&mut *self.pool.acquire().await?)
             .await?;
         }
 

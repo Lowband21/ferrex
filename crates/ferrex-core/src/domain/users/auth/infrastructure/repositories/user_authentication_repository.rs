@@ -1,3 +1,4 @@
+use super::connection::AuthConnection;
 use anyhow::Result;
 use async_trait::async_trait;
 use sqlx::PgPool;
@@ -10,7 +11,7 @@ use crate::domain::users::auth::domain::value_objects::PinCode;
 use std::collections::HashMap;
 
 pub struct PostgresUserAuthRepository {
-    pool: PgPool,
+    pool: AuthConnection,
 }
 
 impl fmt::Debug for PostgresUserAuthRepository {
@@ -20,8 +21,14 @@ impl fmt::Debug for PostgresUserAuthRepository {
 }
 
 impl PostgresUserAuthRepository {
-    pub fn new(pool: PgPool) -> Self {
+    pub(crate) fn with_connection(pool: AuthConnection) -> Self {
         Self { pool }
+    }
+
+    pub fn new(pool: PgPool) -> Self {
+        Self {
+            pool: AuthConnection::Pool(pool),
+        }
     }
 }
 
@@ -51,7 +58,7 @@ impl UserAuthenticationRepository for PostgresUserAuthRepository {
             "#,
             user_id
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
 
         match user {
@@ -104,7 +111,7 @@ impl UserAuthenticationRepository for PostgresUserAuthRepository {
             "#,
             username
         )
-        .fetch_optional(&self.pool)
+        .fetch_optional(&mut *self.pool.acquire().await?)
         .await?;
 
         match user {
@@ -155,7 +162,7 @@ impl UserAuthenticationRepository for PostgresUserAuthRepository {
             user_auth.pin_client_salt(),
             user_auth.pin_updated_at()
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
 
         sqlx::query!(
@@ -176,7 +183,7 @@ impl UserAuthenticationRepository for PostgresUserAuthRepository {
             user_auth.locked_until(),
             user_auth.last_login()
         )
-        .execute(&self.pool)
+        .execute(&mut *self.pool.acquire().await?)
         .await?;
 
         Ok(())
