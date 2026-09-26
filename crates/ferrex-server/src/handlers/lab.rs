@@ -475,15 +475,19 @@ pub async fn feedback(
 #[derive(Debug, Deserialize)]
 pub struct FeedbackQuery {
     pub proposal_id: Uuid,
-    #[serde(flatten)]
-    pub page: Page,
+    pub limit: Option<i64>,
+    pub offset: Option<i64>,
 }
 pub async fn feedback_list(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
     Query(query): Query<FeedbackQuery>,
 ) -> AppResult<Json<ApiResponse<Vec<Feedback>>>> {
-    let (limit, offset) = query.page.bounds();
+    let (limit, offset) = Page {
+        limit: query.limit,
+        offset: query.offset,
+    }
+    .bounds();
     Ok(Json(ApiResponse::success(
         repository(&state)
             .list_feedback(user.id, query.proposal_id, limit, offset)

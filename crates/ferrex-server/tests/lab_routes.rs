@@ -392,6 +392,16 @@ async fn lab_frozen_http_journey_uses_genuine_choices_and_scoped_artifacts(
         ProposalMode::Deterministic,
     )
     .await;
+    // Browser comparison requests explicit numeric pagination parameters.
+    let feedback = server
+        .get(&format!(
+            "/api/v1/channel-feedback?proposal_id={}&limit=100&offset=0",
+            deterministic.id
+        ))
+        .add_header("authorization", bearer(&token))
+        .await;
+    feedback.assert_status_ok();
+    assert_eq!(feedback.json::<Value>()["data"], json!([]));
     assert_eq!(deterministic.status, ProposalStatus::Succeeded);
     assert!(deterministic.run_id.is_none());
     assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
