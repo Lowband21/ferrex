@@ -8,6 +8,7 @@ pub use update::update_playback_ui;
 #[derive(Clone)]
 pub enum PlaybackMessage {
     ResolvedOrdinary {
+        attempt: u64,
         epoch: uuid::Uuid,
         server_url: String,
         media_id: MediaID,

@@ -148,6 +148,7 @@ pub fn update_playback_ui(
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
     if let PlaybackMessage::ResolvedOrdinary {
+        attempt,
         epoch,
         server_url,
         media_id,
@@ -156,6 +157,8 @@ pub fn update_playback_ui(
         if !resolved_ordinary_is_current(
             &state.domains.ui.state.channels,
             state.is_authenticated,
+            state.domains.player.state.playback_attempt,
+            *attempt,
             &state.server_url,
             *epoch,
             server_url,
@@ -312,6 +315,7 @@ fn update_playback_ui_inner(
             };
 
             let epoch = state.domains.ui.state.channels.epoch;
+            let attempt = state.domains.player.state.playback_attempt;
             let server_url = state.server_url.clone();
             if let (Some(api), Some(tmdb_id)) = (
                 state.domains.media.state.api_service.clone(),
@@ -328,12 +332,14 @@ fn update_playback_ui_inner(
                         }
                     },
                     epoch,
+                    attempt,
                     server_url,
                 ))
             } else {
                 DomainUpdateResult::task(resolve_ordinary_task(
                     async move { fallback_next },
                     epoch,
+                    attempt,
                     server_url,
                 ))
             }
@@ -344,11 +350,14 @@ fn update_playback_ui_inner(
 fn resolved_ordinary_is_current(
     channels: &super::super::channels::ChannelsState,
     authenticated: bool,
+    current_attempt: u64,
+    attempt: u64,
     current_server: &str,
     epoch: uuid::Uuid,
     server_url: &str,
 ) -> bool {
     authenticated
+        && current_attempt == attempt
         && channels.ordinary_selected
         && channels.epoch == epoch
         && current_server == server_url
@@ -357,11 +366,13 @@ fn resolved_ordinary_is_current(
 fn resolve_ordinary_task(
     future: impl std::future::Future<Output = Option<EpisodeID>> + Send + 'static,
     epoch: uuid::Uuid,
+    attempt: u64,
     server_url: String,
 ) -> Task<DomainMessage> {
     Task::perform(future, move |episode| match episode {
         Some(id) => DomainMessage::Ui(
             PlaybackMessage::ResolvedOrdinary {
+                attempt,
                 epoch,
                 server_url: server_url.clone(),
                 media_id: MediaID::Episode(id),
@@ -384,6 +395,7 @@ mod tests {
         let task = resolve_ordinary_task(
             async move { receive.await.unwrap() },
             epoch,
+            7,
             "fixture".into(),
         );
         let mut stream = iced_runtime::task::into_stream(task).unwrap();
@@ -406,6 +418,18 @@ mod tests {
         assert!(resolved_ordinary_is_current(
             &channels,
             true,
+            7,
+            7,
+            "fixture",
+            delivered,
+            &server_url
+        ));
+        // Stop/back/home advance the local attempt without a new channel epoch.
+        assert!(!resolved_ordinary_is_current(
+            &channels,
+            true,
+            8,
+            7,
             "fixture",
             delivered,
             &server_url
@@ -415,6 +439,8 @@ mod tests {
         assert!(!resolved_ordinary_is_current(
             &channels,
             true,
+            7,
+            7,
             "fixture",
             delivered,
             &server_url
@@ -424,6 +450,8 @@ mod tests {
         assert!(!resolved_ordinary_is_current(
             &channels,
             true,
+            7,
+            7,
             "fixture",
             delivered,
             &server_url
@@ -432,6 +460,8 @@ mod tests {
         assert!(!resolved_ordinary_is_current(
             &channels,
             false,
+            7,
+            7,
             "fixture",
             delivered,
             &server_url
@@ -439,6 +469,8 @@ mod tests {
         assert!(!resolved_ordinary_is_current(
             &channels,
             true,
+            7,
+            7,
             "other-server",
             delivered,
             &server_url
