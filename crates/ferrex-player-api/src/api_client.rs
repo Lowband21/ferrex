@@ -18,11 +18,14 @@ use ferrex_core::{
 
 use anyhow::{Context, Result};
 use ferrex_model::image::ImageQuery;
-use log::{info, warn};
+use log::info;
 use reqwest::{Client, RequestBuilder, StatusCode};
 use rkyv::util::AlignedVec;
 use serde::{Serialize, de::DeserializeOwned};
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicU64, Ordering},
+};
 use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 
@@ -30,12 +33,33 @@ use crate::services::api::ImageFetchResult;
 
 pub use ferrex_player_foundation::auth::SetupStatus;
 
-/// Callback for token refresh
+/// An HTTP failure whose status remains available to session recovery callers.
+#[derive(Debug)]
+pub struct HttpStatusError {
+    pub status: StatusCode,
+    pub detail: String,
+}
+
+impl std::fmt::Display for HttpStatusError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "Request failed with status {}: {}",
+            self.status, self.detail
+        )
+    }
+}
+
+impl std::error::Error for HttpStatusError {}
+
+/// Callback for token refresh, receiving the access token rejected by the server.
 pub type RefreshTokenCallback = Arc<
-    Mutex<
+    parking_lot::RwLock<
         Option<
-            Box<
-                dyn Fn() -> std::pin::Pin<
+            Arc<
+                dyn Fn(
+                        String,
+                    ) -> std::pin::Pin<
                         Box<
                             dyn std::future::Future<Output = Result<AuthToken>>
                                 + Send,
@@ -73,6 +97,8 @@ pub struct ApiClient {
     api_version: String,
     token_store: Arc<RwLock<Option<AuthToken>>>,
     refresh_callback: RefreshTokenCallback,
+    refresh_gate: Arc<Mutex<()>>,
+    session_generation: Arc<AtomicU64>,
 }
 
 impl std::fmt::Debug for ApiClient {
@@ -152,7 +178,9 @@ impl ApiClient {
             base_url,
             api_version: "v1".to_string(),
             token_store: Arc::new(RwLock::new(None)),
-            refresh_callback: Arc::new(Mutex::new(None)),
+            refresh_callback: Arc::new(parking_lot::RwLock::new(None)),
+            refresh_gate: Arc::new(Mutex::new(())),
+            session_generation: Arc::new(AtomicU64::new(0)),
         }
     }
 
@@ -224,7 +252,14 @@ impl ApiClient {
 
     /// Set the authentication token
     pub async fn set_token(&self, token: Option<AuthToken>) {
-        *self.token_store.write().await = token;
+        let mut store = self.token_store.write().await;
+        self.session_generation.fetch_add(1, Ordering::SeqCst);
+        *store = token;
+    }
+
+    /// Publish a rotation after the session owner has fenced it against logout.
+    pub async fn set_refreshed_token(&self, token: AuthToken) {
+        *self.token_store.write().await = Some(token);
     }
 
     /// Get the current authentication token
@@ -232,16 +267,28 @@ impl ApiClient {
         self.token_store.read().await.clone()
     }
 
-    /// Set the token refresh callback
+    /// Set the token refresh callback. Registration completes before returning.
     pub async fn set_refresh_callback<F, Fut>(&self, callback: F)
     where
-        F: Fn() -> Fut + Send + Sync + 'static,
+        F: Fn(String) -> Fut + Send + Sync + 'static,
         Fut: std::future::Future<Output = Result<AuthToken>> + Send + 'static,
     {
-        let boxed_callback = Box::new(move || -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<AuthToken>> + Send>> {
-            Box::pin(callback())
-        });
-        *self.refresh_callback.lock().await = Some(boxed_callback);
+        self.initialize_refresh_callback(callback);
+    }
+
+    /// Register recovery synchronously so constructors expose a ready client.
+    pub fn initialize_refresh_callback<F, Fut>(&self, callback: F)
+    where
+        F: Fn(String) -> Fut + Send + Sync + 'static,
+        Fut: std::future::Future<Output = Result<AuthToken>> + Send + 'static,
+    {
+        let callback = Arc::new(
+            move |expected| -> std::pin::Pin<
+                Box<dyn std::future::Future<Output = Result<AuthToken>> + Send>,
+            > { Box::pin(callback(expected)) },
+        );
+        // This slot is held only for replacement/cloning, never across await.
+        *self.refresh_callback.write() = Some(callback);
     }
 
     /// Build a request with authentication headers
@@ -250,10 +297,15 @@ impl ApiClient {
         builder: RequestBuilder,
     ) -> RequestBuilder {
         if let Some(token) = self.token_store.read().await.as_ref() {
-            builder.header(
-                "Authorization",
-                format!("Bearer {}", token.access_token),
-            )
+            let mut headers = reqwest::header::HeaderMap::new();
+            match format!("Bearer {}", token.access_token).parse() {
+                Ok(value) => {
+                    headers.insert(reqwest::header::AUTHORIZATION, value);
+                    builder.headers(headers)
+                }
+                // Preserve reqwest's invalid-header error rather than panic.
+                Err(_) => builder.bearer_auth(&token.access_token),
+            }
         } else {
             builder
         }
@@ -261,109 +313,108 @@ impl ApiClient {
 
     /// Build a request WITHOUT authentication headers (for public endpoints)
     fn build_public_request(&self, builder: RequestBuilder) -> RequestBuilder {
-        // Don't add any auth headers for public endpoints
         builder
     }
 
-    /// Execute a request and handle common errors
+    /// Send once and recover only an authenticated 401, with one bounded retry.
+    /// The callback owns publishing tokens and invalidating rejected sessions.
+    async fn send_authenticated(
+        &self,
+        builder: RequestBuilder,
+    ) -> Result<reqwest::Response> {
+        let request = builder.build()?;
+        let failed_header = request
+            .headers()
+            .get(reqwest::header::AUTHORIZATION)
+            .cloned();
+        let store = self.token_store.read().await;
+        let generation = self.session_generation.load(Ordering::SeqCst);
+        // A caller may supply an already-built request from an older session.
+        // Its lineage is unknown unless its bearer still matches the store.
+        let known_session = store.as_ref().is_some_and(|token| {
+            failed_header.as_ref().and_then(|value| value.to_str().ok())
+                == Some(format!("Bearer {}", token.access_token).as_str())
+        });
+        drop(store);
+        let retry = request.try_clone();
+        let response = self.client.execute(request).await?;
+        if response.status() != StatusCode::UNAUTHORIZED || !known_session {
+            return Ok(response);
+        }
+        let Some(mut retry) = retry else {
+            return Ok(response);
+        };
+
+        // Recheck after acquiring the gate: another failed request may already
+        // have refreshed this token while we waited for its HTTP response.
+        let refresh_guard = self.refresh_gate.lock().await;
+        if generation != self.session_generation.load(Ordering::SeqCst) {
+            return Ok(response);
+        }
+        let current = self.get_auth_header().await;
+        if current.as_deref()
+            == failed_header.as_ref().and_then(|v| v.to_str().ok())
+        {
+            let callback = self.refresh_callback.read().clone();
+            let Some(callback) = callback else {
+                return Ok(response);
+            };
+            let expected = failed_header
+                .as_ref()
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.strip_prefix("Bearer "))
+                .ok_or_else(|| {
+                    anyhow::anyhow!("Unsupported authentication header")
+                })?;
+            callback(expected.to_owned())
+                .await
+                .context("Session refresh failed")?;
+        }
+        // Never publish the returned token here: logout or a different login may
+        // have superseded the callback. Only its fenced publication is valid.
+        let store = self.token_store.read().await;
+        if generation != self.session_generation.load(Ordering::SeqCst) {
+            return Ok(response);
+        }
+        let Some(token) = store.as_ref() else {
+            return Ok(response);
+        };
+        let current = format!("Bearer {}", token.access_token);
+        retry
+            .headers_mut()
+            .insert(reqwest::header::AUTHORIZATION, current.parse()?);
+        drop(refresh_guard);
+        let send = self.client.execute(retry);
+        drop(store);
+        send.await.map_err(Into::into)
+    }
+
+    /// Execute a request and decode its JSON envelope.
     async fn execute_request<T: DeserializeOwned>(
         &self,
         request: RequestBuilder,
     ) -> Result<T> {
-        // Clone the request for potential retry
-        let request_clone = request.try_clone();
-        let response = request.send().await?;
-
-        match response.status() {
-            status if status.is_success() => {
-                if status == StatusCode::NO_CONTENT {
-                    return Err(anyhow::anyhow!(
-                        "Empty response from server (204 No Content)"
-                    ));
-                }
-                let api_response: ApiResponse<T> = response.json().await?;
-                decode_api_response(api_response)
+        let response = self.send_authenticated(request).await?;
+        let status = response.status();
+        if status.is_success() {
+            if status == StatusCode::NO_CONTENT {
+                anyhow::bail!("Empty response from server (204 No Content)");
             }
-            StatusCode::UNAUTHORIZED => {
-                // Try to refresh token if we have a callback
-                if let Some(request_retry) = request_clone
-                    && let Some(ref callback) =
-                        *self.refresh_callback.lock().await
-                {
-                    info!("[ApiClient] Token expired, attempting refresh");
-                    match callback().await {
-                        Ok(new_token) => {
-                            info!(
-                                "[ApiClient] Token refreshed successfully, retrying request"
-                            );
-                            self.set_token(Some(new_token.clone())).await;
-
-                            // Rebuild request with new token and execute without retry
-                            let retry_request =
-                                self.build_request(request_retry).await;
-                            return self
-                                .execute_request_without_retry(retry_request)
-                                .await;
-                        }
-                        Err(e) => {
-                            warn!("[ApiClient] Token refresh failed: {}", e);
-                            // Fall through to clear token and return error
-                        }
-                    }
-                }
-
-                // Token refresh failed or not available, clear token
-                self.set_token(None).await;
-                Err(anyhow::anyhow!("Unauthorized - please login again"))
-            }
-            status => {
-                let error_text = response
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "Unknown error".to_string());
-                Err(anyhow::anyhow!(
-                    "Request failed with status {}: {}",
-                    status,
-                    error_text
-                ))
-            }
+            decode_api_response(response.json().await?)
+        } else {
+            Err(Self::response_error(response).await)
         }
     }
 
-    /// Execute a request without retry (to avoid recursion)
-    async fn execute_request_without_retry<T: DeserializeOwned>(
-        &self,
-        request: RequestBuilder,
-    ) -> Result<T> {
-        let response = request.send().await?;
-
-        match response.status() {
-            status if status.is_success() => {
-                if status == StatusCode::NO_CONTENT {
-                    return Err(anyhow::anyhow!(
-                        "Empty response from server (204 No Content)"
-                    ));
-                }
-                let api_response: ApiResponse<T> = response.json().await?;
-                decode_api_response(api_response)
-            }
-            StatusCode::UNAUTHORIZED => {
-                // Don't retry, just clear token and return error
-                self.set_token(None).await;
-                Err(anyhow::anyhow!("Unauthorized - please login again"))
-            }
-            status => {
-                let error_text = response
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "Unknown error".to_string());
-                Err(anyhow::anyhow!(
-                    "Request failed with status {}: {}",
-                    status,
-                    error_text
-                ))
-            }
+    async fn response_error(response: reqwest::Response) -> anyhow::Error {
+        HttpStatusError {
+            status: response.status(),
+            detail: response
+                .text()
+                .await
+                .unwrap_or_else(|_| "Unknown error".into()),
         }
+        .into()
     }
 
     /// Execute a request that returns rkyv binary data
@@ -373,7 +424,7 @@ impl ApiClient {
     ) -> Result<Vec<u8>> {
         // Add Accept header for rkyv format
         let request = request.header("Accept", "application/octet-stream");
-        let response = request.send().await?;
+        let response = self.send_authenticated(request).await?;
 
         match response.status() {
             StatusCode::OK => {
@@ -395,21 +446,7 @@ impl ApiClient {
                     ))
                 }
             }
-            StatusCode::UNAUTHORIZED => {
-                self.set_token(None).await;
-                Err(anyhow::anyhow!("Unauthorized - please login again"))
-            }
-            status => {
-                let error_text = response
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "Unknown error".to_string());
-                Err(anyhow::anyhow!(
-                    "Request failed with status {}: {}",
-                    status,
-                    error_text
-                ))
-            }
+            _ => Err(Self::response_error(response).await),
         }
     }
 
@@ -418,7 +455,7 @@ impl ApiClient {
         &self,
         request: RequestBuilder,
     ) -> Result<SetupStatus> {
-        let response = request.send().await?;
+        let response = self.send_authenticated(request).await?;
 
         match response.status() {
             StatusCode::OK => {
@@ -472,70 +509,10 @@ impl ApiClient {
         let request = self.client.post(&url).json(body);
         let request = self.build_request(request).await;
 
-        // Execute request with special handling for 204 No Content
-        let request_clone = request.try_clone();
-        let response = request.send().await?;
-
+        let response = self.send_authenticated(request).await?;
         match response.status() {
             StatusCode::OK | StatusCode::NO_CONTENT => Ok(()),
-            StatusCode::UNAUTHORIZED => {
-                // Try to refresh token if we have a callback
-                if let Some(request_retry) = request_clone
-                    && let Some(ref callback) =
-                        *self.refresh_callback.lock().await
-                {
-                    info!("[ApiClient] Token expired, attempting refresh");
-                    match callback().await {
-                        Ok(new_token) => {
-                            info!(
-                                "[ApiClient] Token refreshed successfully, retrying request"
-                            );
-                            self.set_token(Some(new_token.clone())).await;
-
-                            // Rebuild request with new token and retry
-                            let retry_request =
-                                self.build_request(request_retry).await;
-                            let retry_response = retry_request.send().await?;
-
-                            match retry_response.status() {
-                                StatusCode::OK | StatusCode::NO_CONTENT => {
-                                    return Ok(());
-                                }
-                                _ => {
-                                    let error_text = retry_response
-                                        .text()
-                                        .await
-                                        .unwrap_or_else(|_| {
-                                            "Unknown error".to_string()
-                                        });
-                                    return Err(anyhow::anyhow!(
-                                        "Request failed after retry: {}",
-                                        error_text
-                                    ));
-                                }
-                            }
-                        }
-                        Err(e) => {
-                            warn!("[ApiClient] Token refresh failed: {}", e);
-                        }
-                    }
-                }
-
-                // Token refresh failed or not available
-                self.set_token(None).await;
-                Err(anyhow::anyhow!("Unauthorized - please login again"))
-            }
-            status => {
-                let error_text = response
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "Unknown error".to_string());
-                Err(anyhow::anyhow!(
-                    "Request failed with status {}: {}",
-                    status,
-                    error_text
-                ))
-            }
+            _ => Err(Self::response_error(response).await),
         }
     }
 
@@ -571,9 +548,10 @@ impl ApiClient {
             .header("Accept", "application/octet-stream")
             .timeout(timeout);
 
-        let response = request.send().await.with_context(|| {
-            format!("GET rkyv {} (timeout {:?})", url, timeout)
-        })?;
+        let response =
+            self.send_authenticated(request).await.with_context(|| {
+                format!("GET rkyv {} (timeout {:?})", url, timeout)
+            })?;
 
         match response.status() {
             StatusCode::OK => {
@@ -603,21 +581,7 @@ impl ApiClient {
                     ))
                 }
             }
-            StatusCode::UNAUTHORIZED => {
-                self.set_token(None).await;
-                Err(anyhow::anyhow!("Unauthorized - please login again"))
-            }
-            status => {
-                let error_text = response
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "Unknown error".to_string());
-                Err(anyhow::anyhow!(
-                    "Request failed with status {}: {}",
-                    status,
-                    error_text
-                ))
-            }
+            _ => Err(Self::response_error(response).await),
         }
     }
 
@@ -640,9 +604,10 @@ impl ApiClient {
         let timeout = Self::rkyv_timeout_for_url(&url);
         let request = request.timeout(timeout);
 
-        let response = request.send().await.with_context(|| {
-            format!("POST rkyv {} (timeout {:?})", url, timeout)
-        })?;
+        let response =
+            self.send_authenticated(request).await.with_context(|| {
+                format!("POST rkyv {} (timeout {:?})", url, timeout)
+            })?;
 
         match response.status() {
             StatusCode::OK => {
@@ -671,21 +636,7 @@ impl ApiClient {
                     ))
                 }
             }
-            StatusCode::UNAUTHORIZED => {
-                self.set_token(None).await;
-                Err(anyhow::anyhow!("Unauthorized - please login again"))
-            }
-            status => {
-                let error_text = response
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "Unknown error".to_string());
-                Err(anyhow::anyhow!(
-                    "Request failed with status {}: {}",
-                    status,
-                    error_text
-                ))
-            }
+            _ => Err(Self::response_error(response).await),
         }
     }
 
@@ -712,7 +663,7 @@ impl ApiClient {
         // // Avoid compressed transfer encodings for ranged/partial hazards.
         // .header("Accept-Encoding", "identity");
 
-        let response = request.send().await?;
+        let response = self.send_authenticated(request).await?;
         match response.status() {
             StatusCode::OK => {
                 // Capture expected content length (if any) for diagnostics
@@ -742,21 +693,7 @@ impl ApiClient {
                 }
                 Ok(bytes.to_vec())
             }
-            StatusCode::UNAUTHORIZED => {
-                self.set_token(None).await;
-                Err(anyhow::anyhow!("Unauthorized - please login again"))
-            }
-            status => {
-                let error_text = response
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "Unknown error".to_string());
-                Err(anyhow::anyhow!(
-                    "Request failed with status {}: {}",
-                    status,
-                    error_text
-                ))
-            }
+            _ => Err(Self::response_error(response).await),
         }
     }
 
@@ -776,7 +713,7 @@ impl ApiClient {
             .header("Accept", "image/jpeg")
             .json(&image_query);
 
-        let response = request.send().await?;
+        let response = self.send_authenticated(request).await?;
 
         match response.status() {
             StatusCode::OK => {
@@ -814,21 +751,7 @@ impl ApiClient {
                     .map(Duration::from_secs);
                 Ok(ImageFetchResult::Pending { retry_after })
             }
-            StatusCode::UNAUTHORIZED => {
-                self.set_token(None).await;
-                Err(anyhow::anyhow!("Unauthorized - please login again"))
-            }
-            status => {
-                let error_text = response
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "Unknown error".to_string());
-                Err(anyhow::anyhow!(
-                    "Request failed with status {}: {}",
-                    status,
-                    error_text
-                ))
-            }
+            _ => Err(Self::response_error(response).await),
         }
     }
 
@@ -1206,6 +1129,295 @@ mod tests {
     use super::*;
     use ferrex_model::{MediaID, MovieID};
     use uuid::Uuid;
+
+    fn fake_token(access: &str) -> AuthToken {
+        AuthToken {
+            access_token: access.into(),
+            refresh_token: "fake-refresh".into(),
+            expires_in: 900,
+            session_id: None,
+            device_session_id: None,
+            user_id: None,
+            scope: Default::default(),
+        }
+    }
+
+    // Real loopback HTTP exercises reqwest's header replacement and body replay.
+    fn fake_server(
+        count: usize,
+        handler: impl Fn(String) -> (&'static str, &'static str, &'static str)
+        + Send
+        + Sync
+        + 'static,
+    ) -> (String, std::thread::JoinHandle<()>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        listener.set_nonblocking(true).unwrap();
+        let handler = Arc::new(handler);
+        let join = std::thread::spawn(move || {
+            let deadline = std::time::Instant::now() + Duration::from_secs(10);
+            let mut workers = Vec::new();
+            while workers.len() < count {
+                let (mut stream, _) = match listener.accept() {
+                    Ok(connection) => connection,
+                    Err(error)
+                        if error.kind() == std::io::ErrorKind::WouldBlock =>
+                    {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "missing HTTP request"
+                        );
+                        std::thread::sleep(Duration::from_millis(2));
+                        continue;
+                    }
+                    Err(error) => panic!("{error}"),
+                };
+                let handler = Arc::clone(&handler);
+                workers.push(std::thread::spawn(move || {
+                    stream.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    let mut bytes = Vec::new();
+                    let mut buffer = [0; 2048];
+                    loop {
+                        let read = stream.read(&mut buffer).unwrap();
+                        assert_ne!(read, 0);
+                        bytes.extend_from_slice(&buffer[..read]);
+                        if let Some(end) = bytes.windows(4).position(|part| part == b"\r\n\r\n") {
+                            let headers = String::from_utf8_lossy(&bytes[..end]);
+                            let length = headers.lines().find_map(|line| {
+                                line.to_ascii_lowercase().strip_prefix("content-length: ")
+                                    .and_then(|value| value.parse::<usize>().ok())
+                            }).unwrap_or(0);
+                            if bytes.len() >= end + 4 + length { break; }
+                        }
+                    }
+                    let (status, content_type, body) = handler(String::from_utf8(bytes).unwrap());
+                    write!(stream, "HTTP/1.1 {status}\r\nContent-Type: {content_type}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).unwrap();
+                }));
+            }
+            for worker in workers {
+                worker.join().unwrap();
+            }
+        });
+        (url, join)
+    }
+
+    #[tokio::test]
+    async fn simultaneous_401s_rotate_once_and_replace_authorization() {
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let (url, server) = fake_server(4, move |request| {
+            let headers = request.to_ascii_lowercase();
+            assert_eq!(headers.matches("authorization:").count(), 1);
+            if headers.contains("bearer old") {
+                barrier.wait();
+                ("401 Unauthorized", "text/plain", "expired")
+            } else {
+                assert!(headers.contains("bearer new"));
+                (
+                    "200 OK",
+                    "application/json",
+                    r#"{"status":"success","data":"ok"}"#,
+                )
+            }
+        });
+        let client = ApiClient::new(url);
+        client.set_token(Some(fake_token("old"))).await;
+        let rotations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&rotations);
+        let publisher = client.clone();
+        client.initialize_refresh_callback(move |expected| {
+            assert_eq!(expected, "old");
+            let publisher = publisher.clone();
+            let count = Arc::clone(&count);
+            async move {
+                count.fetch_add(1, Ordering::SeqCst);
+                let token = fake_token("new");
+                publisher.set_refreshed_token(token.clone()).await;
+                Ok(token)
+            }
+        });
+        let (first, second) = tokio::join!(
+            client.get::<String>("test"),
+            client.get::<String>("test")
+        );
+        assert_eq!(first.unwrap(), "ok");
+        assert_eq!(second.unwrap(), "ok");
+        assert_eq!(rotations.load(Ordering::SeqCst), 1);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn binary_and_no_content_requests_share_bounded_recovery() {
+        let (url, server) = fake_server(12, |request| {
+            let headers = request.to_ascii_lowercase();
+            assert_eq!(headers.matches("authorization:").count(), 1);
+            if headers.contains("bearer old") {
+                ("401 Unauthorized", "text/plain", "expired")
+            } else if request.starts_with("POST /api/v1/empty") {
+                ("204 No Content", "text/plain", "")
+            } else {
+                assert!(headers.contains("bearer new"));
+                ("200 OK", "application/octet-stream", "payload")
+            }
+        });
+        let client = ApiClient::new(url);
+        let publisher = client.clone();
+        client
+            .set_refresh_callback(move |expected| {
+                assert_eq!(expected, "old");
+                let publisher = publisher.clone();
+                async move {
+                    let token = fake_token("new");
+                    publisher.set_refreshed_token(token.clone()).await;
+                    Ok(token)
+                }
+            })
+            .await;
+        for method in 0..6 {
+            client.set_token(Some(fake_token("old"))).await;
+            match method {
+                0 => assert_eq!(
+                    client.get_bytes("binary", None).await.unwrap(),
+                    b"payload"
+                ),
+                1 => assert_eq!(
+                    &client.get_rkyv("binary", None).await.unwrap()[..],
+                    b"payload"
+                ),
+                2 => assert_eq!(
+                    &client
+                        .post_rkyv("binary", b"body".to_vec())
+                        .await
+                        .unwrap()[..],
+                    b"payload"
+                ),
+                3 => {
+                    let request = client
+                        .build_request(
+                            client
+                                .client
+                                .get(client.build_url("binary"))
+                                .bearer_auth("previous-header"),
+                        )
+                        .await;
+                    assert_eq!(
+                        client.execute_rkyv_request(request).await.unwrap(),
+                        b"payload"
+                    );
+                }
+                4 => {
+                    let query = ImageQuery {
+                        iid: Uuid::nil(),
+                        imz: ferrex_model::image::ImageSize::Poster(
+                            ferrex_model::image::PosterSize::W185,
+                        ),
+                    };
+                    assert!(
+                        matches!(client.get_image("binary", query).await.unwrap(), ImageFetchResult::Ready(bytes) if bytes == b"payload")
+                    );
+                }
+                _ => client.post_no_content("empty", &()).await.unwrap(),
+            }
+        }
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn refresh_completion_cannot_restore_logged_out_or_replaced_session()
+    {
+        for replacement in [None, Some(fake_token("different-login"))] {
+            let (url, server) = fake_server(1, |_| {
+                ("401 Unauthorized", "text/plain", "expired")
+            });
+            let client = ApiClient::new(url);
+            client.set_token(Some(fake_token("old"))).await;
+            let publisher = client.clone();
+            let next = replacement.clone();
+            client
+                .set_refresh_callback(move |expected| {
+                    assert_eq!(expected, "old");
+                    let publisher = publisher.clone();
+                    let next = next.clone();
+                    async move {
+                        publisher.set_token(next).await;
+                        Ok(fake_token("stale-result"))
+                    }
+                })
+                .await;
+            let error = client.get::<String>("test").await.unwrap_err();
+            assert_eq!(
+                error.downcast_ref::<HttpStatusError>().unwrap().status,
+                StatusCode::UNAUTHORIZED
+            );
+            assert_eq!(
+                client.get_token().await.map(|token| token.access_token),
+                replacement.map(|token| token.access_token)
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn second_401_is_bounded_and_does_not_clear_published_token() {
+        let (url, server) =
+            fake_server(2, |_| ("401 Unauthorized", "text/plain", "denied"));
+        let client = ApiClient::new(url);
+        client.set_token(Some(fake_token("old"))).await;
+        let publisher = client.clone();
+        let rotations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = Arc::clone(&rotations);
+        client
+            .set_refresh_callback(move |expected| {
+                assert_eq!(expected, "old");
+                let publisher = publisher.clone();
+                let count = Arc::clone(&count);
+                async move {
+                    count.fetch_add(1, Ordering::SeqCst);
+                    let token = fake_token("new");
+                    publisher.set_refreshed_token(token.clone()).await;
+                    Ok(token)
+                }
+            })
+            .await;
+        assert!(client.get::<String>("test").await.is_err());
+        assert_eq!(rotations.load(Ordering::SeqCst), 1);
+        assert_eq!(client.get_token().await.unwrap().access_token, "new");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn public_401_does_not_refresh_or_invalidate_session() {
+        let (url, server) = fake_server(1, |request| {
+            assert!(!request.to_ascii_lowercase().contains("authorization:"));
+            ("401 Unauthorized", "text/plain", "denied")
+        });
+        let client = ApiClient::new(url);
+        client.set_token(Some(fake_token("old"))).await;
+        client
+            .set_refresh_callback(|_| async {
+                panic!("public request must not refresh")
+            })
+            .await;
+        assert!(client.get_public::<String>("test").await.is_err());
+        assert_eq!(client.get_token().await.unwrap().access_token, "old");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn transient_refresh_failure_preserves_session() {
+        let (url, server) =
+            fake_server(1, |_| ("401 Unauthorized", "text/plain", "expired"));
+        let client = ApiClient::new(url);
+        client.set_token(Some(fake_token("old"))).await;
+        client
+            .set_refresh_callback(|_| async {
+                anyhow::bail!("temporary transport failure")
+            })
+            .await;
+        assert!(client.get::<String>("test").await.is_err());
+        assert_eq!(client.get_token().await.unwrap().access_token, "old");
+        server.join().unwrap();
+    }
 
     fn uuid(value: &str) -> Uuid {
         Uuid::parse_str(value).expect("valid uuid")

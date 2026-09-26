@@ -100,3 +100,63 @@ async fn watch_state_loaded_does_not_emit_authentication_complete() {
         "WatchStatusLoaded(Err) should not emit events"
     );
 }
+
+#[tokio::test]
+async fn unconfirmed_logout_and_local_reset_invalidate_playback_and_auth_ui() {
+    use ferrex_player::common::messages::CrossDomainEvent;
+    use ferrex_player_auth::types::AuthenticationFlow;
+    for message in [
+        auth_msgs::AuthMessage::LogoutFailed(
+            "Server sign-out unavailable".into(),
+        ),
+        auth_msgs::AuthMessage::ResetLocalAuthState,
+    ] {
+        let mut state = State::default();
+        state.is_authenticated = true;
+        state.domains.auth.state.is_authenticated = true;
+        let result = ferrex_player::domains::auth::update::update_auth(
+            &mut state, message,
+        );
+        assert!(!state.is_authenticated);
+        assert!(!state.domains.auth.state.is_authenticated);
+        assert!(
+            result
+                .events
+                .iter()
+                .any(|event| matches!(event, CrossDomainEvent::UserLoggedOut))
+        );
+        if let AuthenticationFlow::PreAuthLogin { error, .. } =
+            &state.domains.auth.state.auth_flow
+        {
+            assert!(
+                error
+                    .as_ref()
+                    .unwrap()
+                    .contains("Server sign-out unavailable")
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn failed_restore_stays_visible_and_retry_rechecks_saved_session() {
+    use ferrex_player_auth::types::AuthenticationFlow;
+    let mut state = State::default();
+    let _ = ferrex_player::domains::auth::update::update_auth(
+        &mut state,
+        auth_msgs::AuthMessage::AutoLoginFailed("Server unavailable".into()),
+    );
+    assert!(state.domains.auth.state.retry_saved_auth);
+    assert!(!state.is_authenticated);
+    assert!(
+        matches!(&state.domains.auth.state.auth_flow, AuthenticationFlow::PreAuthLogin { error: Some(error), .. } if error.contains("Server unavailable"))
+    );
+    let _ = ferrex_player::domains::auth::update::update_auth(
+        &mut state,
+        auth_msgs::AuthMessage::Retry,
+    );
+    assert!(matches!(
+        state.domains.auth.state.auth_flow,
+        AuthenticationFlow::CheckingAutoLogin
+    ));
+}

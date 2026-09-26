@@ -39,6 +39,7 @@ pub enum AuthMessage {
     CheckSetupStatus,
     SetupStatusChecked(ApiSetupStatus),
     AutoLoginCheckComplete,
+    AutoLoginFailed(String),
     AutoLoginSuccessful(User),
 
     // User management
@@ -59,6 +60,8 @@ pub enum AuthMessage {
     WatchStatusLoaded(Result<UserWatchState, String>),
     Logout,
     LogoutComplete,
+    LogoutFailed(String),
+    SessionEnded,
 
     // Device auth flow
     DeviceStatusChecked(User, Result<DeviceAuthStatus, String>),
@@ -127,6 +130,7 @@ impl std::fmt::Debug for AuthMessage {
                     status.needs_setup, status.requires_setup_token
                 )
             }
+            Self::AutoLoginFailed(_) => write!(f, "AutoLoginFailed(...)"),
             Self::AutoLoginCheckComplete => write!(f, "AutoLoginCheckComplete"),
             Self::AutoLoginSuccessful(_) => {
                 write!(f, "AutoLoginSuccessful(...)")
@@ -157,6 +161,8 @@ impl std::fmt::Debug for AuthMessage {
             Self::LoginSuccess(_, _) => write!(f, "LoginSuccess(...)"),
             Self::WatchStatusLoaded(_) => write!(f, "WatchStatusLoaded(...)"),
             Self::Logout => write!(f, "Logout"),
+            Self::SessionEnded => write!(f, "SessionEnded"),
+            Self::LogoutFailed(_) => write!(f, "LogoutFailed(...)"),
             Self::LogoutComplete => write!(f, "LogoutComplete"),
 
             // Device auth flow - hide sensitive data
@@ -291,6 +297,7 @@ impl AuthMessage {
             }
             Self::CheckSetupStatus => "Auth::CheckSetupStatus",
             Self::SetupStatusChecked(_) => "Auth::SetupStatusChecked",
+            Self::AutoLoginFailed(_) => "Auth::AutoLoginFailed",
             Self::AutoLoginCheckComplete => "Auth::AutoLoginCheckComplete",
             Self::AutoLoginSuccessful(_) => "Auth::AutoLoginSuccessful",
 
@@ -313,6 +320,8 @@ impl AuthMessage {
             Self::LoginSuccess(_, _) => "Auth::LoginSuccess",
             Self::WatchStatusLoaded(_) => "Auth::WatchStatusLoaded",
             Self::Logout => "Auth::Logout",
+            Self::SessionEnded => "Auth::SessionEnded",
+            Self::LogoutFailed(_) => "Auth::LogoutFailed",
             Self::LogoutComplete => "Auth::LogoutComplete",
 
             // Device auth flow

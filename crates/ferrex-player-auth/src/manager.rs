@@ -15,9 +15,8 @@ use chrono::{DateTime, Utc};
 use directories::ProjectDirs;
 use ed25519_dalek::{Signature, Signer, SigningKey};
 use ferrex_core::api::routes::v1;
-use ferrex_core::domain::users::auth::{
-    device::{DeviceInfo, DeviceRegistration},
-    domain::value_objects::SessionScope,
+use ferrex_core::domain::users::auth::device::{
+    DeviceInfo, DeviceRegistration,
 };
 use ferrex_core::player_prelude::{
     ApiResponse, AuthToken, Platform, RegisterRequest, User, UserPermissions,
@@ -28,11 +27,14 @@ use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::json;
 use std::path::PathBuf;
 use std::sync::Arc;
-use tokio::sync::{Mutex, OnceCell};
+use std::sync::atomic::{AtomicU64, Ordering};
+use tokio::sync::Mutex;
 use uuid::Uuid;
 
 use crate::hardware_fingerprint::generate_hardware_fingerprint;
 use crate::storage::{AuthStorage, StoredAuth};
+#[cfg(test)]
+use ferrex_core::domain::users::auth::domain::value_objects::SessionScope;
 use ferrex_player_api::ApiClient;
 
 pub use ferrex_player_api::auth::{
@@ -46,7 +48,7 @@ struct RefreshTokenRequest {
     refresh_token: String,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct DeviceIdentity {
     pub id: Uuid,
     pub fingerprint: String,
@@ -91,9 +93,9 @@ impl DeviceIdentity {
                 e
             ))
         })?;
-        tokio::fs::write(&path, content)
+        crate::storage::atomic_write(&path, content)
             .await
-            .map_err(|e| AuthError::Storage(StorageError::WriteFailed(e)))?;
+            .map_err(|e| AuthError::Internal(e.to_string()))?;
         Ok(())
     }
 
@@ -177,43 +179,17 @@ struct PinChallengeResponse {
     pin_salt: String,
 }
 
-/// Authentication state manager
-///
-/// ## Token Persistence Behavior
-///
-/// The AuthManager handles authentication token persistence across app restarts:
-///
-/// ### Token Storage
-/// - Tokens are encrypted and stored locally using device-specific hardware fingerprints
-/// - Only tokens from the same device can decrypt and use stored authentication
-/// - Storage location: Platform-specific app data directory
-///
-/// ### Token Expiry Handling
-/// - JWT tokens typically have 1-hour expiry times from the server
-/// - A 60-second buffer is applied when loading tokens
-/// - Tokens with less than 60 seconds remaining are considered expired and rejected
-/// - This prevents race conditions where a token expires immediately after loading
-///
-/// ### App Restart Behavior
-/// - On app start, `load_from_keychain()` attempts to restore previous authentication
-/// - If a valid token is found (>60 seconds remaining), the user is auto-authenticated
-/// - If token is expired or near expiry, the user must re-authenticate
-///
-/// ### Device Trust (Future Enhancement)
-/// - Currently: Token persistence is based on JWT expiry (1 hour)
-/// - Planned: Device trust for 30-day persistence independent of JWT expiry
-/// - This would allow users to stay logged in for extended periods on trusted devices
-///
-/// ### Security Considerations
-/// - Hardware fingerprint binding prevents token theft across devices
-/// - Encrypted storage protects tokens at rest
-/// - Short expiry buffer ensures tokens are refreshed before actual expiry
+/// Coordinates authenticated sessions and opt-in durable device state.
 #[derive(Clone, Debug)]
 pub struct AuthManager {
     api_client: ApiClient,
     auth_state: AuthStateStore,
-    device_id: OnceCell<Uuid>,
-    device_fingerprint: OnceCell<String>,
+    identity: Arc<Mutex<Option<DeviceIdentity>>>,
+    identity_path: PathBuf,
+    session_epoch: Arc<AtomicU64>,
+    session_commit: Arc<Mutex<()>>,
+    refresh_lock: Arc<Mutex<()>>,
+    device_setup: Arc<Mutex<()>>,
     auth_storage: Arc<AuthStorage>,
     device_trust_expires_at: Arc<Mutex<Option<DateTime<Utc>>>>,
 }
@@ -237,32 +213,42 @@ impl AuthManager {
             }
         };
 
+        let identity_path =
+            DeviceIdentity::config_path().unwrap_or_else(|_| {
+                auth_storage.cache_path().with_file_name("device.json")
+            });
+        Self::with_context(api_client, auth_storage, identity_path)
+    }
+
+    /// Construct a complete isolated context before installing callbacks.
+    /// Callers own both paths; no default storage or identity files are accessed.
+    pub fn with_context(
+        api_client: ApiClient,
+        auth_storage: Arc<AuthStorage>,
+        identity_path: PathBuf,
+    ) -> Self {
         let manager = Self {
             api_client: api_client.clone(),
             auth_state: AuthStateStore::new(),
-            device_id: OnceCell::new(),
-            device_fingerprint: OnceCell::new(),
+            identity: Arc::new(Mutex::new(None)),
+            identity_path,
+            session_epoch: Arc::new(AtomicU64::new(0)),
+            session_commit: Arc::new(Mutex::new(())),
+            refresh_lock: Arc::new(Mutex::new(())),
+            device_setup: Arc::new(Mutex::new(())),
             auth_storage,
             device_trust_expires_at: Arc::new(Mutex::new(None)),
         };
 
-        // Set up the refresh callback for automatic token refresh on 401
-        let api_client_clone = api_client.clone();
         let auth_manager_for_callback = manager.clone();
-        tokio::spawn(async move {
-            api_client_clone
-                .set_refresh_callback(move || {
-                    let auth_manager = auth_manager_for_callback.clone();
-                    async move {
-                        auth_manager
-                            .refresh_access_token_internal()
-                            .await
-                            .map_err(|e| {
-                                anyhow::anyhow!("Token refresh failed: {}", e)
-                            })
-                    }
-                })
-                .await;
+        api_client.initialize_refresh_callback(move |expected| {
+            let auth_manager = auth_manager_for_callback.clone();
+            async move {
+                auth_manager
+                    .refresh_access_token_expected(Some(expected))
+                    .await
+                    .map_err(anyhow::Error::new)
+            }
         });
 
         manager
@@ -286,61 +272,53 @@ impl AuthManager {
     async fn get_or_create_device_identity(
         &self,
     ) -> AuthResult<DeviceIdentity> {
-        if let (Some(id), Some(fingerprint)) =
-            (self.device_id.get(), self.device_fingerprint.get())
-        {
-            return Ok(DeviceIdentity {
-                id: *id,
-                fingerprint: fingerprint.clone(),
-                created_at: Utc::now(),
-                name: get_device_name(),
-            });
+        let mut cached = self.identity.lock().await;
+        if let Some(identity) = cached.as_ref() {
+            return Ok(identity.clone());
         }
-
-        match DeviceIdentity::load().await {
-            Ok(Some(identity)) => {
-                let _ = self.device_id.set(identity.id);
-                let _ =
-                    self.device_fingerprint.set(identity.fingerprint.clone());
-                Ok(identity)
+        let loaded = match tokio::fs::read(&self.identity_path).await {
+            Ok(bytes) => serde_json::from_slice::<DeviceIdentity>(&bytes).ok(),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(StorageError::ReadFailed(e).into()),
+        };
+        let identity = match loaded {
+            Some(identity) => identity,
+            None => {
+                let identity = DeviceIdentity {
+                    id: Uuid::now_v7(),
+                    fingerprint: generate_hardware_fingerprint()
+                        .await
+                        .map_err(|e| AuthError::Internal(e.to_string()))?,
+                    created_at: Utc::now(),
+                    name: get_device_name(),
+                };
+                crate::storage::atomic_write(
+                    &self.identity_path,
+                    serde_json::to_vec(&identity)
+                        .map_err(|e| AuthError::Internal(e.to_string()))?,
+                )
+                .await
+                .map_err(|e| AuthError::Internal(e.to_string()))?;
+                identity
             }
-            Ok(None) => self.create_device_identity().await,
-            Err(err) => {
-                warn!(
-                    "Failed to load device identity; resetting local identity: {}",
-                    err
-                );
-                if let Err(reset_err) = DeviceIdentity::reset().await {
-                    warn!(
-                        "Failed to reset corrupt device identity: {}",
-                        reset_err
-                    );
-                }
-                self.create_device_identity().await
-            }
-        }
+        };
+        *cached = Some(identity.clone());
+        Ok(identity)
     }
 
-    async fn create_device_identity(&self) -> AuthResult<DeviceIdentity> {
-        let id = Uuid::now_v7();
-        let fingerprint =
-            generate_hardware_fingerprint().await.map_err(|e| {
-                AuthError::Storage(StorageError::InitFailed(format!(
-                    "Failed to get hardware fingerprint: {}",
-                    e
-                )))
-            })?;
-        let identity = DeviceIdentity {
-            id,
-            fingerprint: fingerprint.clone(),
-            created_at: Utc::now(),
-            name: get_device_name(),
-        };
+    async fn begin_session(&self) -> u64 {
+        let _guard = self.session_commit.lock().await;
+        let epoch = self.session_epoch.fetch_add(1, Ordering::SeqCst) + 1;
+        self.api_client.set_token(None).await;
+        self.auth_state.logout();
+        epoch
+    }
 
-        identity.save().await?;
-        let _ = self.device_id.set(id);
-        let _ = self.device_fingerprint.set(fingerprint);
-        Ok(identity)
+    fn check_epoch(&self, epoch: u64) -> AuthResult<()> {
+        if self.session_epoch.load(Ordering::SeqCst) != epoch {
+            return Err(AuthError::NotAuthenticated);
+        }
+        Ok(())
     }
 
     fn device_info_for_identity(identity: &DeviceIdentity) -> DeviceInfo {
@@ -689,10 +667,34 @@ impl AuthManager {
         &self,
         token: AuthToken,
         requested_auto_login: Option<bool>,
+        epoch: u64,
+        trust_expires_at: Option<DateTime<Utc>>,
     ) -> AuthResult<(User, UserPermissions)> {
-        self.api_client.set_token(Some(token.clone())).await;
-        let (mut user, permissions) = self.fetch_user_and_permissions().await?;
+        let (user, permissions) = self.fetch_user_with_token(&token).await?;
+        self.commit_login(
+            token,
+            requested_auto_login,
+            epoch,
+            trust_expires_at,
+            user,
+            permissions,
+        )
+        .await
+    }
 
+    async fn commit_login(
+        &self,
+        token: AuthToken,
+        requested_auto_login: Option<bool>,
+        epoch: u64,
+        trust_expires_at: Option<DateTime<Utc>>,
+        mut user: User,
+        permissions: UserPermissions,
+    ) -> AuthResult<(User, UserPermissions)> {
+        let _guard = self.session_commit.lock().await;
+        self.check_epoch(epoch)?;
+        *self.device_trust_expires_at.lock().await = trust_expires_at;
+        self.api_client.set_token(Some(token.clone())).await;
         if let Some(device_session_id) = token.device_session_id
             && let Err(err) = self
                 .remember_server_device_session(user.id, device_session_id)
@@ -731,7 +733,7 @@ impl AuthManager {
         );
 
         if effective_auto_login {
-            if let Err(err) = self.save_current_auth().await {
+            if let Err(err) = self.save_current_auth_locked().await {
                 warn!(
                     "Failed to persist remembered authentication; disabling auto-login for this device: {}",
                     err
@@ -763,178 +765,159 @@ impl AuthManager {
 
     pub async fn apply_stored_auth(
         &self,
-        stored_auth: StoredAuth,
+        mut stored: StoredAuth,
     ) -> AuthResult<()> {
-        info!(
-            "Applying stored authentication for user: {}",
-            stored_auth.user.username
-        );
-
-        // Set token in API client
-        self.api_client
-            .set_token(Some(stored_auth.token.clone()))
-            .await;
-
-        match self.fetch_user_and_permissions().await {
-            Ok((mut user, permissions)) => {
-                let device_auto_login = self
-                    .auth_storage
-                    .is_auto_login_enabled(&user.id)
-                    .await
-                    .unwrap_or(false);
-                user.preferences.auto_login_enabled = device_auto_login;
-
-                if let Some(device_session_id) =
-                    stored_auth.token.device_session_id
-                    && let Err(err) = self
-                        .remember_server_device_session(
-                            user.id,
-                            device_session_id,
-                        )
-                        .await
-                {
-                    warn!(
-                        "Failed to refresh stored device session mapping: {}",
-                        err
-                    );
+        // Compare normalized server endpoints before any credential is transmitted.
+        let cached_url = ApiClient::new(stored.server_url.clone());
+        if cached_url.base_url() != self.api_client.base_url() {
+            return Err(AuthError::Permission(
+                "Saved sign-in belongs to a different server".into(),
+            ));
+        }
+        if !stored.user.preferences.auto_login_enabled
+            || !self
+                .auth_storage
+                .is_auto_login_enabled(&stored.user.id)
+                .await
+                .unwrap_or(false)
+        {
+            return Err(AuthError::AutoLoginNotEnabled);
+        }
+        let epoch = self.begin_session().await;
+        let _refresh = self.refresh_lock.lock().await;
+        self.check_epoch(epoch)?;
+        let mut fetched = self.fetch_user_with_token(&stored.token).await;
+        if matches!(
+            fetched,
+            Err(AuthError::Network(NetworkError::InvalidCredentials))
+        ) {
+            match self.request_refresh(&stored.token).await {
+                Ok(token) => {
+                    // Save the rotated credential before further network requests; a temporary
+                    // profile failure must not leave only the already-consumed refresh on disk.
+                    stored.token = token;
+                    stored.refresh_token =
+                        Some(stored.token.refresh_token.clone());
+                    {
+                        let _commit = self.session_commit.lock().await;
+                        self.check_epoch(epoch)?;
+                        if !self
+                            .auth_storage
+                            .is_auto_login_enabled(&stored.user.id)
+                            .await
+                            .unwrap_or(false)
+                        {
+                            return Err(AuthError::AutoLoginNotEnabled);
+                        }
+                        self.save_to_keychain(&stored).await?;
+                    }
+                    fetched = self.fetch_user_with_token(&stored.token).await;
                 }
-
-                self.auth_state.authenticate(
-                    user.clone(),
-                    stored_auth.token.clone(),
-                    permissions.clone(),
-                    stored_auth.server_url.clone(),
-                );
-
-                // Persist refreshed auth snapshot for future startups
-                if let Err(err) = self.save_current_auth().await {
-                    warn!("Failed to persist refreshed auth: {}", err);
-                }
-
+                Err(err) => fetched = Err(err),
+            }
+        }
+        match fetched {
+            Ok((user, permissions)) => {
+                self.commit_login(
+                    stored.token,
+                    None,
+                    epoch,
+                    stored.device_trust_expires_at,
+                    user,
+                    permissions,
+                )
+                .await?;
                 Ok(())
             }
             Err(err) => {
-                self.api_client.set_token(None).await;
-                self.auth_state.logout();
-
-                if matches!(
-                    &err,
-                    AuthError::Network(NetworkError::InvalidCredentials)
-                ) && let Err(clear_err) = self.clear_keychain().await
-                {
-                    warn!("Failed to clear invalid auth cache: {}", clear_err);
+                let _commit = self.session_commit.lock().await;
+                self.check_epoch(epoch)?;
+                if Self::is_rejected(&err) {
+                    self.clear_keychain().await?;
                 }
-
                 Err(err)
             }
         }
     }
 
-    /// Validate that the currently configured session is still authorized
+    /// Validate current identity, refreshing expired access without extending local expiry guesses.
     pub async fn validate_session(
         &self,
     ) -> AuthResult<(User, UserPermissions)> {
-        let (token, server_url) = self
+        let epoch = self.session_epoch.load(Ordering::SeqCst);
+        let token = self
             .auth_state
-            .with_state(|state| match state {
-                AuthState::Authenticated {
-                    token, server_url, ..
-                } => Some((token.clone(), server_url.clone())),
-                _ => None,
-            })
-            .ok_or(AuthError::Token(TokenError::NotAuthenticated))?;
-
-        self.api_client.set_token(Some(token.clone())).await;
-
-        match self.fetch_user_and_permissions().await {
-            Ok((mut user, permissions)) => {
-                let device_auto_login = self
-                    .auth_storage
-                    .is_auto_login_enabled(&user.id)
-                    .await
-                    .unwrap_or(false);
-                user.preferences.auto_login_enabled = device_auto_login;
-
-                self.auth_state.authenticate(
-                    user.clone(),
-                    token,
-                    permissions.clone(),
-                    server_url,
-                );
-
-                if let Err(err) = self.save_current_auth().await {
-                    warn!("Failed to persist refreshed auth: {}", err);
-                }
-
-                Ok((user, permissions))
-            }
-            Err(err) => {
-                self.api_client.set_token(None).await;
-                self.auth_state.logout();
-
-                if matches!(
-                    &err,
-                    AuthError::Network(NetworkError::InvalidCredentials)
-                ) && let Err(clear_err) = self.clear_keychain().await
-                {
-                    warn!("Failed to clear invalid auth cache: {}", clear_err);
-                }
-
-                Err(err)
-            }
+            .with_state(|s| s.token().cloned())
+            .ok_or(AuthError::NotAuthenticated)?;
+        let mut result = self.fetch_user_with_token(&token).await;
+        if matches!(
+            result,
+            Err(AuthError::Network(NetworkError::InvalidCredentials))
+        ) {
+            let refreshed = self.refresh_access_token_internal().await?;
+            result = self.fetch_user_with_token(&refreshed).await;
         }
-    }
-
-    async fn fetch_user_and_permissions(
-        &self,
-    ) -> AuthResult<(User, UserPermissions)> {
-        let user: User = self.fetch_api_data(v1::users::CURRENT).await?;
-        let permissions: UserPermissions =
-            self.fetch_api_data(v1::roles::MY_PERMISSIONS).await?;
+        let (mut user, permissions) = result?;
+        let _commit = self.session_commit.lock().await;
+        self.check_epoch(epoch)?;
+        let token = self
+            .auth_state
+            .with_state(|s| s.token().cloned())
+            .ok_or(AuthError::NotAuthenticated)?;
+        user.preferences.auto_login_enabled = self
+            .auth_storage
+            .is_auto_login_enabled(&user.id)
+            .await
+            .unwrap_or(false);
+        self.auth_state.authenticate(
+            user.clone(),
+            token,
+            permissions.clone(),
+            self.api_client.base_url().into(),
+        );
+        self.save_current_auth_locked().await?;
         Ok((user, permissions))
     }
 
-    async fn fetch_api_data<T>(&self, path: &str) -> AuthResult<T>
-    where
-        T: DeserializeOwned,
-    {
-        let url = self.api_client.build_url(path);
-        let request = self.api_client.http_client().get(&url);
-        let request = self.api_client.build_request(request).await;
-        let response = request.send().await.map_err(|e| {
-            AuthError::Network(NetworkError::RequestFailed(e.to_string()))
-        })?;
+    async fn fetch_user_with_token(
+        &self,
+        token: &AuthToken,
+    ) -> AuthResult<(User, UserPermissions)> {
+        Ok((
+            self.fetch_api_data(v1::users::CURRENT, token).await?,
+            self.fetch_api_data(v1::roles::MY_PERMISSIONS, token)
+                .await?,
+        ))
+    }
 
-        match response.status() {
-            StatusCode::OK => {
-                let api_response: ApiResponse<T> =
-                    response.json().await.map_err(|e| {
-                        AuthError::Network(NetworkError::InvalidResponse(
-                            e.to_string(),
-                        ))
-                    })?;
+    async fn fetch_api_data<T: DeserializeOwned>(
+        &self,
+        path: &str,
+        token: &AuthToken,
+    ) -> AuthResult<T> {
+        let response = self
+            .api_client
+            .http_client()
+            .get(self.api_client.build_url(path))
+            .bearer_auth(&token.access_token)
+            .send()
+            .await
+            .map_err(|e| {
+                AuthError::Network(NetworkError::RequestFailed(e.to_string()))
+            })?;
+        self.parse_api_response(path, response).await
+    }
 
-                api_response.data.ok_or_else(|| {
-                    AuthError::Network(NetworkError::InvalidResponse(format!(
-                        "No data returned for {}",
-                        path
-                    )))
-                })
-            }
-            StatusCode::UNAUTHORIZED => {
-                Err(AuthError::Network(NetworkError::InvalidCredentials))
-            }
-            status => {
-                let body = response
-                    .text()
-                    .await
-                    .unwrap_or_else(|_| "<unavailable>".to_string());
-                Err(AuthError::Network(NetworkError::RequestFailed(format!(
-                    "{} {}",
-                    status, body
-                ))))
-            }
-        }
+    fn is_rejected(err: &AuthError) -> bool {
+        matches!(
+            err,
+            AuthError::Network(NetworkError::InvalidCredentials)
+                | AuthError::Token(
+                    TokenError::RefreshTokenMissing
+                        | TokenError::Revoked
+                        | TokenError::Expired
+                )
+        )
     }
 
     /// Save authentication to encrypted storage
@@ -970,103 +953,115 @@ impl AuthManager {
 
     /// Internal refresh method that returns the new token for API client callback
     async fn refresh_access_token_internal(&self) -> AuthResult<AuthToken> {
-        // Get current refresh token and device-session binding
-        let current_token = self.auth_state.with_state(|state| match state {
-            AuthState::Authenticated { token, .. } => Some(token.clone()),
-            _ => None,
-        });
+        self.refresh_access_token_expected(None).await
+    }
 
-        let current_token = current_token
-            .ok_or_else(|| AuthError::Token(TokenError::NotAuthenticated))?;
-        let refresh_token = current_token.refresh_token.clone();
-        let previous_device_session_id = current_token.device_session_id;
-
-        if refresh_token.is_empty() {
-            return Err(AuthError::Token(TokenError::RefreshTokenMissing));
-        }
-
-        info!("[AuthManager] Attempting to refresh access token");
-
-        // Temporarily disable the refresh callback to avoid infinite recursion
-        let mut response: AuthToken = {
-            // Create a new client without callback for this request
-            let temp_client =
-                ApiClient::new(self.api_client.base_url().to_string());
-            temp_client
-                .set_token(Some(AuthToken {
-                    access_token: String::new(),
-                    refresh_token: refresh_token.clone(),
-                    expires_in: 0,
-                    session_id: None,
-                    device_session_id: None,
-                    user_id: None,
-                    scope: SessionScope::Full,
-                }))
-                .await;
-
-            temp_client
-                .post(v1::auth::REFRESH, &RefreshTokenRequest { refresh_token })
-                .await
-                .map_err(|e| {
-                    warn!("[AuthManager] Token refresh failed: {}", e);
-                    AuthError::Network(NetworkError::RequestFailed(
-                        e.to_string(),
-                    ))
-                })?
+    async fn refresh_access_token_expected(
+        &self,
+        expected: Option<String>,
+    ) -> AuthResult<AuthToken> {
+        let (epoch, failed_token) = {
+            let _commit = self.session_commit.lock().await;
+            let epoch = self.session_epoch.load(Ordering::SeqCst);
+            let token = self
+                .auth_state
+                .with_state(|s| s.token().cloned())
+                .ok_or(AuthError::NotAuthenticated)?;
+            if expected
+                .as_ref()
+                .is_some_and(|expected| expected != &token.access_token)
+            {
+                return Err(AuthError::NotAuthenticated);
+            }
+            (epoch, token)
         };
-
-        // Get current state details
-        let (user, permissions, server_url) = self
+        let _refresh = self.refresh_lock.lock().await;
+        self.check_epoch(epoch)?;
+        let current = self
             .auth_state
-            .with_state(|state| match state {
-                AuthState::Authenticated {
-                    user,
-                    permissions,
-                    server_url,
-                    ..
-                } => Some((
-                    user.clone(),
-                    permissions.clone(),
-                    server_url.clone(),
-                )),
-                _ => None,
-            })
-            .ok_or_else(|| AuthError::Token(TokenError::NotAuthenticated))?;
-
-        if response.device_session_id.is_none() {
-            response.device_session_id = previous_device_session_id;
+            .with_state(|s| s.token().cloned())
+            .ok_or(AuthError::NotAuthenticated)?;
+        if current.access_token != failed_token.access_token {
+            return Ok(current);
         }
-        if response.user_id.is_none() {
-            response.user_id = Some(user.id);
-        }
-        if let Some(device_session_id) = response.device_session_id
-            && let Err(err) = self
-                .remember_server_device_session(user.id, device_session_id)
-                .await
-        {
-            warn!("Failed to persist refreshed device session id: {}", err);
-        }
-
-        // Update auth state with new token
+        let result = self.request_refresh(&current).await;
+        let _commit = self.session_commit.lock().await;
+        self.check_epoch(epoch)?;
+        let response = match result {
+            Ok(token) => token,
+            Err(err) => {
+                if Self::is_rejected(&err) {
+                    self.api_client.set_token(None).await;
+                    self.auth_state.logout();
+                    self.clear_keychain().await?;
+                }
+                return Err(err);
+            }
+        };
+        let AuthState::Authenticated {
+            user,
+            permissions,
+            server_url,
+            ..
+        } = self.auth_state.current()
+        else {
+            return Err(AuthError::NotAuthenticated);
+        };
         self.auth_state.authenticate(
             *user,
             response.clone(),
             *permissions,
-            server_url.clone(),
+            server_url,
         );
-
-        // Update API client token
-        self.api_client.set_token(Some(response.clone())).await;
-
-        // Save to storage
-        self.save_current_auth().await?;
-
-        info!("[AuthManager] Successfully refreshed access token");
+        self.api_client.set_refreshed_token(response.clone()).await;
+        // A storage error is reported; it must not revert the successful rotation.
+        if let Err(err) = self.save_current_auth_locked().await {
+            let _ = self.clear_keychain().await;
+            return Err(err);
+        }
         Ok(response)
+    }
+
+    async fn request_refresh(
+        &self,
+        previous: &AuthToken,
+    ) -> AuthResult<AuthToken> {
+        if previous.refresh_token.is_empty() {
+            return Err(TokenError::RefreshTokenMissing.into());
+        }
+        let response = self
+            .api_client
+            .http_client()
+            .post(self.api_client.build_url(v1::auth::REFRESH))
+            .json(&RefreshTokenRequest {
+                refresh_token: previous.refresh_token.clone(),
+            })
+            .send()
+            .await
+            .map_err(|e| {
+                AuthError::Network(NetworkError::RequestFailed(e.to_string()))
+            })?;
+        if matches!(
+            response.status(),
+            StatusCode::UNAUTHORIZED | StatusCode::FORBIDDEN
+        ) {
+            return Err(TokenError::Revoked.into());
+        }
+        let mut token: AuthToken =
+            self.parse_api_response(v1::auth::REFRESH, response).await?;
+        token.device_session_id =
+            token.device_session_id.or(previous.device_session_id);
+        token.user_id = token.user_id.or(previous.user_id);
+        Ok(token)
     }
 
     /// Save current auth state to encrypted storage
     pub async fn save_current_auth(&self) -> AuthResult<()> {
+        let _commit = self.session_commit.lock().await;
+        self.save_current_auth_locked().await
+    }
+
+    async fn save_current_auth_locked(&self) -> AuthResult<()> {
         let state_snapshot = self.auth_state.current();
         let stored_auth = if let AuthState::Authenticated {
             user,
@@ -1075,10 +1070,15 @@ impl AuthManager {
             server_url,
         } = state_snapshot
         {
-            info!(
-                "Saving auth with token expiring in {} seconds",
-                token.expires_in
-            );
+            if !user.preferences.auto_login_enabled
+                || !self
+                    .auth_storage
+                    .is_auto_login_enabled(&user.id)
+                    .await
+                    .unwrap_or(false)
+            {
+                return self.clear_keychain().await;
+            }
             let now = Utc::now();
             let trust_expires_at = {
                 let guard = self.device_trust_expires_at.lock().await;
@@ -1134,87 +1134,61 @@ impl AuthManager {
         username: String,
         pin: String,
         display_name: String,
-        server_url: String,
+        _server_url: String,
     ) -> AuthResult<(User, UserPermissions)> {
+        let epoch = self.begin_session().await;
         let request = RegisterRequest {
             username,
-            password: pin, // Using PIN as password
+            password: pin,
             display_name,
         };
-
-        // Call register endpoint
-        let token: AuthToken = self
-            .api_client
-            .post(v1::auth::REGISTER, &request)
+        let token = self
+            .post_device_json(v1::auth::REGISTER, &request, false, None)
+            .await?;
+        self.complete_token_login(token, Some(false), epoch, None)
             .await
-            .map_err(|e| {
-                AuthError::Network(NetworkError::RequestFailed(e.to_string()))
-            })?;
-
-        // Set token in API client
-        self.api_client.set_token(Some(token.clone())).await;
-
-        // Get user profile
-        let user: User =
-            self.api_client.get(v1::users::CURRENT).await.map_err(|e| {
-                AuthError::Network(NetworkError::RequestFailed(e.to_string()))
-            })?;
-
-        // Get user permissions
-        let permissions: UserPermissions = self
-            .api_client
-            .get(v1::roles::MY_PERMISSIONS)
-            .await
-            .map_err(|e| {
-                AuthError::Network(NetworkError::RequestFailed(e.to_string()))
-            })?;
-
-        // Update auth state using AuthStateStore
-        self.auth_state.authenticate(
-            user.clone(),
-            token.clone(),
-            permissions.clone(),
-            server_url.clone(),
-        );
-
-        // Save to keychain
-        if let Err(e) = self.save_current_auth().await {
-            warn!("Failed to save to keychain: {}", e);
-        }
-
-        Ok((user, permissions))
     }
 
     /// Logout current user
     pub async fn logout(&self) -> AuthResult<()> {
-        // Fire and forget logout request with short timeout
-        // We don't wait for the response since the token might already be invalid
-        let api_client = self.api_client.clone();
-        tokio::spawn(async move {
-            #[derive(serde::Serialize)]
-            struct EmptyRequest {}
-
-            // Use a short timeout for logout
-            let _ = tokio::time::timeout(
-                std::time::Duration::from_secs(2),
-                api_client.post::<EmptyRequest, serde_json::Value>(
-                    v1::auth::LOGOUT,
-                    &EmptyRequest {},
-                ),
-            )
-            .await;
-        });
-
-        // Clear token from API client immediately
-        self.api_client.set_token(None).await;
-
-        // Clear auth state using AuthStateStore
-        self.auth_state.logout();
-
-        // Clear keychain
-        self.clear_keychain().await?;
-
-        Ok(())
+        let token;
+        let local_result;
+        {
+            let _commit = self.session_commit.lock().await;
+            self.session_epoch.fetch_add(1, Ordering::SeqCst);
+            token = self.api_client.get_token().await;
+            let user = self.get_current_user().await;
+            self.api_client.set_token(None).await;
+            self.auth_state.logout();
+            let preference_result = if let Some(user) = user {
+                self.auth_storage
+                    .set_auto_login(&user.id, false)
+                    .await
+                    .map_err(|e| {
+                        AuthError::Internal(format!(
+                            "Could not disable saved sign-in: {e}"
+                        ))
+                    })
+            } else {
+                Ok(())
+            };
+            local_result = self.clear_keychain().await.and(preference_result);
+        }
+        // Capture the bearer before clearing shared state, and never refresh logout.
+        let remote_result = if let Some(token) = token {
+            let response = self.api_client.http_client().post(self.api_client.build_url(v1::auth::LOGOUT))
+                .bearer_auth(token.access_token).json(&json!({})).timeout(std::time::Duration::from_secs(2))
+                .send().await.map_err(|e| AuthError::Network(NetworkError::RequestFailed(format!("Signed out locally; server sign-out could not be confirmed: {e}"))));
+            match response {
+                Ok(response) if response.status().is_success() => Ok(()),
+                Ok(_) => Err(AuthError::Network(NetworkError::RequestFailed("Signed out locally; server sign-out could not be confirmed".into()))),
+                Err(err) => Err(err),
+            }
+        } else {
+            Ok(())
+        };
+        local_result?;
+        remote_result
     }
 
     /// Switch to a different user account without app restart
@@ -1441,6 +1415,9 @@ impl AuthManager {
         password: String,
         remember_device: bool,
     ) -> AuthResult<PlayerAuthResult> {
+        let epoch = self.begin_session().await;
+        let setup = self.device_setup.lock().await;
+        self.check_epoch(epoch)?;
         let identity = self.get_or_create_device_identity().await?;
         let device_info = Self::device_info_for_identity(&identity);
         let signing_key = if remember_device {
@@ -1458,6 +1435,7 @@ impl AuthManager {
             })
             .unwrap_or((None, None));
 
+        drop(setup);
         let request = DeviceLoginRequest {
             username,
             password,
@@ -1481,23 +1459,25 @@ impl AuthManager {
             .as_ref()
             .map(|registration| registration.pin_configured)
             .unwrap_or(!response.requires_pin_setup);
-        {
-            let mut guard = self.device_trust_expires_at.lock().await;
-            *guard = if remember_device {
-                response
-                    .device_registration
-                    .as_ref()
-                    .and_then(|registration| {
-                        registration.expires_at.as_ref().cloned()
-                    })
-            } else {
-                None
-            };
-        }
+        let trust_expires_at = if remember_device {
+            response
+                .device_registration
+                .as_ref()
+                .and_then(|r| r.expires_at)
+        } else {
+            None
+        };
         let (user, permissions) = self
-            .complete_token_login(response.token, Some(remember_device))
+            .complete_token_login(
+                response.token,
+                Some(remember_device),
+                epoch,
+                trust_expires_at,
+            )
             .await?;
 
+        let _commit = self.session_commit.lock().await;
+        self.check_epoch(epoch)?;
         let summary = crate::dto::UserListItemDto {
             id: user.id,
             username: user.username.clone(),
@@ -1530,6 +1510,7 @@ impl AuthManager {
         user_id: Uuid,
         pin: String,
     ) -> AuthResult<PlayerAuthResult> {
+        let epoch = self.begin_session().await;
         let device_session_id = self
             .stored_device_session_id_for_user(user_id)
             .await?
@@ -1554,9 +1535,12 @@ impl AuthManager {
                 Some(client_device_id),
             )
             .await?;
-        let (user, permissions) =
-            self.complete_token_login(response.token, None).await?;
+        let (user, permissions) = self
+            .complete_token_login(response.token, None, epoch, None)
+            .await?;
 
+        let _commit = self.session_commit.lock().await;
+        self.check_epoch(epoch)?;
         let summary = crate::dto::UserListItemDto {
             id: user.id,
             username: user.username.clone(),
@@ -1752,10 +1736,6 @@ impl AuthManager {
 
     /// Get or create device ID
     async fn get_or_create_device_id(&self) -> AuthResult<Uuid> {
-        if let Some(id) = self.device_id.get() {
-            return Ok(*id);
-        }
-
         Ok(self.get_or_create_device_identity().await?.id)
     }
 
@@ -1800,37 +1780,42 @@ impl AuthManager {
         enabled: bool,
         scope: AutoLoginScope,
     ) -> AuthResult<()> {
-        let user = self
-            .get_current_user()
-            .await
-            .ok_or(AuthError::NotAuthenticated)?;
-
-        // Set device-specific auto-login
-        self.auth_storage
-            .set_auto_login(&user.id, enabled)
-            .await
-            .map_err(|e| {
-                AuthError::Storage(StorageError::WriteFailed(
-                    std::io::Error::other(format!(
-                        "Failed to set auto-login: {}",
-                        e
-                    )),
-                ))
-            })?;
-
-        if !enabled {
-            let mut guard = self.device_trust_expires_at.lock().await;
-            *guard = None;
+        let epoch = self.session_epoch.load(Ordering::SeqCst);
+        // Apply device preference under the same commit lock as refresh persistence.
+        {
+            let _commit = self.session_commit.lock().await;
+            self.check_epoch(epoch)?;
+            let AuthState::Authenticated {
+                mut user,
+                token,
+                permissions,
+                server_url,
+            } = self.auth_state.current()
+            else {
+                return Err(AuthError::NotAuthenticated);
+            };
+            self.auth_storage
+                .set_auto_login(&user.id, enabled)
+                .await
+                .map_err(|e| AuthError::Internal(e.to_string()))?;
+            user.preferences.auto_login_enabled = enabled;
+            self.auth_state.authenticate(
+                *user,
+                token,
+                *permissions,
+                server_url,
+            );
+            if !enabled {
+                *self.device_trust_expires_at.lock().await = None;
+            }
+            self.save_current_auth_locked().await?;
         }
-
         if matches!(scope, AutoLoginScope::UserDefault) {
-            // Update server-side preference so settings stay in sync across devices.
-            // DeviceOnly intentionally avoids mutating the legacy user-wide default.
-            let request = json!({ "auto_login_enabled": enabled });
+            self.check_epoch(epoch)?;
             self.api_client
                 .put::<_, serde_json::Value>(
                     v1::users::CURRENT_PREFERENCES,
-                    &request,
+                    &json!({"auto_login_enabled": enabled}),
                 )
                 .await
                 .map_err(|e| {
@@ -1839,39 +1824,6 @@ impl AuthManager {
                     ))
                 })?;
         }
-
-        // Update in-memory auth state with the effective device-local preference
-        // so UI and the stored snapshot reflect the user's choice without
-        // requiring a server-wide preference mutation.
-        if let AuthState::Authenticated {
-            token,
-            permissions,
-            server_url,
-            ..
-        } = self.auth_state.current()
-        {
-            let mut updated_user = user.clone();
-            updated_user.preferences.auto_login_enabled = enabled;
-            self.auth_state.authenticate(
-                updated_user,
-                token.clone(),
-                *permissions,
-                server_url,
-            );
-        }
-
-        // Persist the updated preference to storage so auto-login reflects user intent.
-        if enabled {
-            if let Err(err) = self.save_current_auth().await {
-                warn!("Failed to persist auto-login preference: {}", err);
-            }
-        } else if let Err(err) = self.clear_keychain().await {
-            warn!(
-                "Failed to clear auth cache after disabling auto-login: {}",
-                err
-            );
-        }
-
         Ok(())
     }
 
@@ -2076,6 +2028,9 @@ impl AuthManager {
 
     /// Clear local auth, remembered-device, and fallback caches for recovery.
     pub async fn reset_local_auth_state(&self) -> AuthResult<()> {
+        let _commit = self.session_commit.lock().await;
+        let _setup = self.device_setup.lock().await;
+        self.session_epoch.fetch_add(1, Ordering::SeqCst);
         self.api_client.set_token(None).await;
         self.auth_state.logout();
         {
@@ -2113,8 +2068,12 @@ impl AuthManager {
         if let Err(err) = self.auth_storage.disable_admin_pin_unlock().await {
             errors.push(format!("admin PIN unlock: {}", err));
         }
-        if let Err(err) = DeviceIdentity::reset().await {
-            errors.push(format!("device identity: {}", err));
+        let mut identity = self.identity.lock().await;
+        *identity = None;
+        if let Err(err) = tokio::fs::remove_file(&self.identity_path).await {
+            if err.kind() != std::io::ErrorKind::NotFound {
+                errors.push(format!("device identity: {}", err));
+            }
         }
 
         if errors.is_empty() {
@@ -2566,12 +2525,15 @@ mod tests {
         client_device_id: Uuid,
     ) -> AuthManager {
         let client = ApiClient::new(base_url);
-        let mut manager = AuthManager::new(client);
-        manager.auth_storage = Arc::new(storage);
-        let _ = manager.device_id.set(client_device_id);
-        let _ = manager
-            .device_fingerprint
-            .set("test-hardware-fingerprint".to_string());
+        let identity_path = storage.cache_path().with_file_name("device.json");
+        let manager =
+            AuthManager::with_context(client, Arc::new(storage), identity_path);
+        *manager.identity.try_lock().unwrap() = Some(DeviceIdentity {
+            id: client_device_id,
+            fingerprint: "test-hardware-fingerprint".into(),
+            created_at: Utc::now(),
+            name: "Test device".into(),
+        });
         manager
     }
 
@@ -2610,9 +2572,9 @@ mod tests {
 
         // Build ApiClient pointing to the unauthorized server
         let client = ApiClient::new(base_url.clone());
-        let mut manager = AuthManager::new(client);
-        // Inject our temp storage
-        manager.auth_storage = Arc::new(storage);
+        let identity_path = storage.cache_path().with_file_name("device.json");
+        let manager =
+            AuthManager::with_context(client, Arc::new(storage), identity_path);
 
         // Call get_all_users while unauthenticated (default state)
         let users = manager.get_all_users().await.unwrap();
@@ -2905,3 +2867,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod session_tests;

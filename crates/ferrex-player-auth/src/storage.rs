@@ -10,6 +10,36 @@ use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use tokio::fs::{create_dir_all, read};
 
+/// Replace a credential file without exposing a partial write.
+pub(crate) async fn atomic_write(
+    path: &Path,
+    data: impl AsRef<[u8]>,
+) -> Result<()> {
+    let parent = path.parent().context("Missing storage directory")?;
+    create_dir_all(parent).await?;
+    let temporary = parent.join(format!(".auth-{}.tmp", Uuid::now_v7()));
+    let result = async {
+        let mut options = tokio::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        options.mode(0o600);
+        let mut file = options.open(&temporary).await?;
+        use tokio::io::AsyncWriteExt;
+        file.write_all(data.as_ref()).await?;
+        file.sync_all().await?;
+        drop(file);
+        tokio::fs::rename(&temporary, path).await?;
+        #[cfg(unix)]
+        tokio::fs::File::open(parent).await?.sync_all().await?;
+        Ok::<_, anyhow::Error>(())
+    }
+    .await;
+    if result.is_err() {
+        let _ = tokio::fs::remove_file(&temporary).await;
+    }
+    result
+}
+
 use aes_gcm::{
     Aes256Gcm, Key, Nonce,
     aead::{Aead, AeadCore, KeyInit, OsRng},
@@ -162,7 +192,7 @@ impl AuthStorage {
             if let Some(parent) = wrap_path.parent() {
                 create_dir_all(parent).await?;
             }
-            tokio::fs::write(&wrap_path, &key).await?;
+            atomic_write(&wrap_path, &key).await?;
             #[cfg(unix)]
             {
                 use std::os::unix::fs::PermissionsExt;
@@ -198,7 +228,7 @@ impl AuthStorage {
         if let Some(parent) = path.parent() {
             tokio::fs::create_dir_all(parent).await?;
         }
-        tokio::fs::write(&path, json).await?;
+        atomic_write(&path, json).await?;
         Ok(())
     }
 
@@ -253,6 +283,10 @@ impl AuthStorage {
         };
         let cipher = Aes256Gcm::new(&key);
         let nonce_bytes = BASE64.decode(encrypted.nonce)?;
+        anyhow::ensure!(
+            nonce_bytes.len() == NONCE_SIZE,
+            "Invalid device key nonce length"
+        );
         let ciphertext = BASE64.decode(encrypted.ciphertext)?;
         let plaintext = cipher
             .decrypt(Nonce::from_slice(&nonce_bytes), ciphertext.as_ref())
@@ -361,7 +395,7 @@ impl AuthStorage {
         }
 
         let data = serde_json::to_string_pretty(sessions)?;
-        tokio::fs::write(&path, data).await?;
+        atomic_write(&path, data).await?;
         Ok(())
     }
 
@@ -465,7 +499,7 @@ impl AuthStorage {
             tokio::fs::create_dir_all(parent).await?;
         }
         let data = serde_json::to_string_pretty(users)?;
-        tokio::fs::write(&path, data).await?;
+        atomic_write(&path, data).await?;
         Ok(())
     }
 
@@ -480,7 +514,7 @@ impl AuthStorage {
             tokio::fs::create_dir_all(parent).await?;
         }
         let data = serde_json::to_string_pretty(users)?;
-        tokio::fs::write(&path, data).await?;
+        atomic_write(&path, data).await?;
         Ok(())
     }
 
@@ -632,7 +666,7 @@ impl AuthStorage {
         }
 
         // Write to file
-        tokio::fs::write(&self.cache_path, json)
+        atomic_write(&self.cache_path, json)
             .await
             .context("Failed to write auth cache")?;
 
@@ -811,7 +845,7 @@ impl AuthStorage {
 
         // Write back
         let data = serde_json::to_string_pretty(&auto_login_map)?;
-        tokio::fs::write(&auto_login_path, data).await?;
+        atomic_write(&auto_login_path, data).await?;
 
         Ok(())
     }
@@ -887,7 +921,7 @@ impl AuthStorage {
         };
 
         let data = serde_json::to_string_pretty(&unlock_state)?;
-        tokio::fs::write(&admin_unlock_path, data).await?;
+        atomic_write(&admin_unlock_path, data).await?;
 
         log::info!("Admin PIN unlock enabled by user {}", admin_user_id);
         Ok(())
@@ -1020,7 +1054,7 @@ mod tests {
             "encrypted_at": Utc::now(),
             "version": 1
         });
-        tokio::fs::write(
+        atomic_write(
             &cache_path,
             serde_json::to_string_pretty(&v1_json).unwrap(),
         )

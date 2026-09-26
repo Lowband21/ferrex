@@ -53,6 +53,7 @@ pub fn handle_load_users(state: &mut State) -> Task<AuthMessage> {
 
 /// Transition into the auto-login check flow when setup is not required.
 pub fn transition_to_auto_login_check(state: &mut State) -> Task<AuthMessage> {
+    state.domains.auth.state.retry_saved_auth = false;
     log::info!("[Auth] No setup needed, checking for auto-login");
     state.domains.auth.state.auth_flow = AuthenticationFlow::CheckingAutoLogin;
 
@@ -85,12 +86,17 @@ pub fn transition_to_auto_login_check(state: &mut State) -> Task<AuthMessage> {
                         match svc.apply_stored_auth(stored_auth.clone()).await {
                             Ok(_) => {
                                 log::info!("[Auth] Auto-login successful");
-                                return AuthMessage::AutoLoginSuccessful(
-                                    stored_auth.user,
-                                );
+                                return match svc.get_current_user().await {
+                                    Ok(Some(user)) => {
+                                        AuthMessage::AutoLoginSuccessful(user)
+                                    }
+                                    _ => AuthMessage::AutoLoginCheckComplete,
+                                };
                             }
                             Err(e) => {
-                                log::error!("[Auth] Auto-login failed: {}", e);
+                                return AuthMessage::AutoLoginFailed(
+                                    e.to_string(),
+                                );
                             }
                         }
                     } else {
@@ -103,7 +109,7 @@ pub fn transition_to_auto_login_check(state: &mut State) -> Task<AuthMessage> {
                     log::info!("[Auth] No cached auth found");
                 }
                 Err(e) => {
-                    log::error!("[Auth] Failed to load cached auth: {}", e);
+                    return AuthMessage::AutoLoginFailed(e.to_string());
                 }
             }
 
@@ -453,10 +459,11 @@ pub fn handle_logout(state: &mut State) -> Task<AuthMessage> {
     let auth_service = &state.domains.auth.state.auth_service;
     let svc: Arc<dyn AuthService> = std::sync::Arc::clone(auth_service);
     Task::perform(
-        async move {
-            let _ = svc.logout().await;
+        async move { svc.logout().await.map_err(|e| e.to_string()) },
+        |result| match result {
+            Ok(()) => AuthMessage::LogoutComplete,
+            Err(error) => AuthMessage::LogoutFailed(error),
         },
-        |_| AuthMessage::LogoutComplete,
     )
 }
 
@@ -599,6 +606,42 @@ pub fn handle_auto_login_check_complete(
     state.domains.auth.state.user_permissions = None;
 
     handle_load_users(state)
+}
+
+/// Keep failed restoration visible and allow retry without discarding saved credentials.
+pub fn handle_auto_login_failed(
+    state: &mut State,
+    error: String,
+) -> Task<AuthMessage> {
+    state.is_authenticated = false;
+    state.domains.auth.state.is_authenticated = false;
+    state.domains.auth.state.user_permissions = None;
+    state.domains.auth.state.retry_saved_auth = true;
+    state.domains.auth.state.auth_flow = AuthenticationFlow::PreAuthLogin {
+        username: String::new(),
+        password: SecureCredential::new(String::new()),
+        show_password: false,
+        remember_device: false,
+        error: Some(format!(
+            "Could not restore your sign-in: {error}. Retry when the server is available, or sign in with your password."
+        )),
+        loading: false,
+    };
+    Task::none()
+}
+
+pub fn handle_logout_failed(
+    state: &mut State,
+    error: String,
+) -> Task<AuthMessage> {
+    let _ = handle_auto_login_failed(state, error.clone());
+    state.domains.auth.state.retry_saved_auth = false;
+    if let AuthenticationFlow::PreAuthLogin { error: message, .. } =
+        &mut state.domains.auth.state.auth_flow
+    {
+        *message = Some(error);
+    }
+    Task::none()
 }
 
 /// Handle successful auto-login
@@ -930,10 +973,28 @@ pub fn handle_auth_flow_auth_result(
         Ok(auth_result) => {
             let auto_login_enabled =
                 auth_result.user.preferences.auto_login_enabled;
+            let requested_remember = matches!(
+                &state.domains.auth.state.auth_flow,
+                AuthenticationFlow::PreAuthLogin {
+                    remember_device: true,
+                    ..
+                } | AuthenticationFlow::EnteringCredentials {
+                    remember_device: true,
+                    ..
+                }
+            );
+            if requested_remember && !auto_login_enabled {
+                state.domains.ui.state.error_message = Some(
+                    "Signed in, but this device could not save your sign-in. Check that the app can write to its data folder, then enable remembering again.".into());
+            }
+            state.domains.auth.state.retry_saved_auth = false;
 
             if let AuthenticationFlow::EnteringCredentials {
                 remember_device,
                 ..
+            }
+            | AuthenticationFlow::PreAuthLogin {
+                remember_device, ..
             } = &mut state.domains.auth.state.auth_flow
             {
                 *remember_device = auto_login_enabled;
@@ -1442,6 +1503,9 @@ pub fn handle_local_auth_state_reset(
 pub fn handle_auth_flow_retry(state: &mut State) -> Task<AuthMessage> {
     use crate::domains::auth::types::AuthenticationFlow;
 
+    if state.domains.auth.state.retry_saved_auth {
+        return transition_to_auto_login_check(state);
+    }
     match &state.domains.auth.state.auth_flow {
         AuthenticationFlow::LoadingUsers
         | AuthenticationFlow::SelectingUser { .. } => handle_load_users(state),

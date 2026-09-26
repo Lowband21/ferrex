@@ -7,6 +7,7 @@
 //! UI code and tests.
 
 pub mod permissions;
+pub mod subscriptions;
 pub mod update;
 pub mod update_handlers;
 

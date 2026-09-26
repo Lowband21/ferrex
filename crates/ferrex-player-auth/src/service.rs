@@ -19,6 +19,14 @@ use uuid::Uuid;
 /// Authentication service trait for managing user authentication
 #[async_trait]
 pub trait AuthService: Send + Sync {
+    /// Observe local session invalidation without polling the server.
+    fn session_changes(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<crate::state_types::AuthState>>
+    {
+        None
+    }
+
     /// Authenticate a user (UI provides server_url and either password or PIN)
     async fn login(
         &self,

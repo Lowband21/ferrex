@@ -30,6 +30,13 @@ impl AuthManagerAdapter {
 
 #[async_trait]
 impl AuthService for AuthManagerAdapter {
+    fn session_changes(
+        &self,
+    ) -> Option<tokio::sync::watch::Receiver<crate::state_types::AuthState>>
+    {
+        Some(self.manager.auth_state().subscribe())
+    }
+
     async fn login(
         &self,
         username: String,

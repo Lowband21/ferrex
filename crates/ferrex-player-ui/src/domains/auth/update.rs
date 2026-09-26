@@ -117,6 +117,10 @@ pub fn update_auth(
             wrap_task!(handle_auto_login_check_complete(state))
         }
 
+        auth::AuthMessage::AutoLoginFailed(error) => {
+            wrap_task!(handle_auto_login_failed(state, error))
+        }
+
         auth::AuthMessage::AutoLoginSuccessful(user) => {
             wrap_task!(handle_auto_login_successful(state, user))
         }
@@ -182,9 +186,44 @@ pub fn update_auth(
             wrap_task!(handle_logout(state))
         }
 
-        auth::AuthMessage::LogoutComplete => {
-            // Handle logout complete with cross-domain events
-            let task = handle_logout_complete(state);
+        auth::AuthMessage::SessionEnded => {
+            if state
+                .domains
+                .auth
+                .state
+                .auth_service
+                .session_changes()
+                .is_some_and(|receiver| receiver.borrow().is_authenticated())
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            if !state.is_authenticated {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let task = handle_logout_failed(
+                state,
+                "Your session has ended. Sign in again to continue.".into(),
+            );
+            DomainUpdateResult::with_events(
+                task.map(DomainMessage::Auth),
+                vec![
+                    CrossDomainEvent::ClearMediaStore,
+                    CrossDomainEvent::ClearLibraries,
+                    CrossDomainEvent::ClearCurrentShowData,
+                    CrossDomainEvent::UserLoggedOut,
+                ],
+            )
+        }
+
+        auth::AuthMessage::LogoutComplete
+        | auth::AuthMessage::LogoutFailed(_) => {
+            // Invalidate playback and media state even when remote revocation is unavailable.
+            let task = match message {
+                auth::AuthMessage::LogoutFailed(error) => {
+                    handle_logout_failed(state, error)
+                }
+                _ => handle_logout_complete(state),
+            };
             let events = vec![
                 CrossDomainEvent::ClearMediaStore,
                 CrossDomainEvent::ClearLibraries,
@@ -237,7 +276,16 @@ pub fn update_auth(
         }
 
         auth::AuthMessage::ResetLocalAuthState => {
-            wrap_task!(handle_reset_local_auth_state(state))
+            let task = handle_reset_local_auth_state(state);
+            DomainUpdateResult::with_events(
+                task.map(DomainMessage::Auth),
+                vec![
+                    CrossDomainEvent::ClearMediaStore,
+                    CrossDomainEvent::ClearLibraries,
+                    CrossDomainEvent::ClearCurrentShowData,
+                    CrossDomainEvent::UserLoggedOut,
+                ],
+            )
         }
 
         auth::AuthMessage::LocalAuthStateReset(result) => {
