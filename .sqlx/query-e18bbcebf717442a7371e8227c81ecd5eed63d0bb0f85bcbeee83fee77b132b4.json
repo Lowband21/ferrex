@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO lab_recipe_heads (owner_id,id,revision) VALUES ($1,$2,1)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e18bbcebf717442a7371e8227c81ecd5eed63d0bb0f85bcbeee83fee77b132b4"
+}

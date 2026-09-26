@@ -1,0 +1,64 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT id AS \"id!\", kind AS \"kind!\", title AS \"title!\", year, summary, runtime_minutes,\n                   genres AS \"genres!\", available AS \"available!\"\n            FROM (\n                SELECT mr.id, 'movie'::text AS kind, COALESCE(mm.title, mr.title) AS title,\n                       EXTRACT(YEAR FROM mm.release_date)::int AS year, mm.overview AS summary,\n                       mm.runtime AS runtime_minutes,\n                       ARRAY(SELECT mg.name FROM movie_genres mg WHERE mg.movie_id=mr.id ORDER BY mg.name) AS genres,\n                       EXISTS(SELECT 1 FROM media_files mf WHERE mf.id=mr.file_id AND mf.library_id=mr.library_id AND mf.is_available AND mf.tombstoned_at IS NULL) AS available\n                FROM movie_references mr LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id\n                WHERE mr.library_id=$1\n                UNION ALL\n                SELECT sr.id, 'series'::text, COALESCE(sm.name, sr.title),\n                       EXTRACT(YEAR FROM sm.first_air_date)::int, sm.overview, NULL::int,\n                       ARRAY(SELECT sg.name FROM series_genres sg WHERE sg.series_id=sr.id ORDER BY sg.name),\n                       EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id\n                              WHERE er.series_id=sr.id AND mf.library_id=sr.library_id AND mf.is_available AND mf.tombstoned_at IS NULL)\n                FROM series sr LEFT JOIN series_metadata sm ON sm.series_id=sr.id WHERE sr.library_id=$1\n            ) metadata ORDER BY kind, id LIMIT 2001\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "year",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "summary",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "runtime_minutes",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "genres!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 7,
+        "name": "available!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "a65edd69011c41aa5975f24c52cfa54fda38139ed4987f5dbb25277156cc7d8e"
+}

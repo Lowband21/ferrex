@@ -125,3 +125,5 @@ pub mod player {
         ScalarRange, rating_value_from_f32, rating_value_to_f32,
     };
 }
+
+pub mod lab;

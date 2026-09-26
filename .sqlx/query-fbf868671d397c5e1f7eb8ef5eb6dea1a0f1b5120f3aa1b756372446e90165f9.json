@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT payload FROM lab_recipe_versions WHERE owner_id = $1 AND id = $2 AND revision = $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "payload",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fbf868671d397c5e1f7eb8ef5eb6dea1a0f1b5120f3aa1b756372446e90165f9"
+}

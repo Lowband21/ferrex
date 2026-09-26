@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO lab_recipe_versions (owner_id,id,revision,snapshot_id,payload) VALUES ($1,$2,1,$3,$4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4ae6938d4617c1ff2c00e301047d955d14abe1883e6e94fd639573559cc8ae10"
+}

@@ -139,3 +139,8 @@ required-features = ["database", "scan-runtime"]
 name = "collection_repository"
 path = "tests/collection_repository.rs"
 required-features = ["database", "scan-runtime", "test-utils"]
+
+[[test]]
+name = "lab_repository"
+path = "tests/lab_repository.rs"
+required-features = ["database", "scan-runtime"]

@@ -21,3 +21,6 @@ pub mod scan;
 pub mod stream;
 /// User, role, setup, and authentication handlers.
 pub mod users;
+
+/// Private recommendation authoring and immutable checkpoints.
+pub mod lab;

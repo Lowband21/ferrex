@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE lab_proposals SET status=$3,payload=$4 WHERE owner_id=$1 AND id=$2 AND status IN ('queued','running')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e11cba2a9aa4c8b2f49263de2abc0391df3e6627a8c1fca68b54176970202313"
+}

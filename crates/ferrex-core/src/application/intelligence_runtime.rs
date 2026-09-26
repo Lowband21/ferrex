@@ -62,6 +62,9 @@ use crate::{
     error::{MediaError, Result},
 };
 
+mod lab;
+pub use lab::CheckpointSelectionRun;
+
 const PROVIDER_NAME: &str = "openai-compatible";
 const FINAL_RESPONSE_ACTION: &str = "final_response";
 const REDACTED: &str = "[redacted]";

@@ -15,3 +15,5 @@ pub mod rbac_bootstrap;
 /// Unit-of-work facade over repository implementations.
 #[cfg(feature = "database")]
 pub mod unit_of_work;
+
+pub mod lab_selection;
