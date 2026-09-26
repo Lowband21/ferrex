@@ -12,7 +12,7 @@ function el(tag, attrs = {}, ...children) {
     else if (key in node && !key.startsWith('aria')) node[key] = value;
     else node.setAttribute(key, value);
   }
-  for (const child of children.flat()) if (child !== null && child !== undefined) node.append(child instanceof Node ? child : document.createTextNode(String(child)));
+  for (const child of children.flat(Infinity)) if (child !== null && child !== undefined) node.append(child instanceof Node ? child : document.createTextNode(String(child)));
   return node;
 }
 const muted = (text) => el('p', { class: 'muted' }, text);
