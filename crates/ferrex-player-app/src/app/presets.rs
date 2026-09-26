@@ -1,3 +1,5 @@
+mod channels;
+
 use crate::{
     app::bootstrap::{self, AppConfig},
     common::messages::DomainMessage,
@@ -101,6 +103,14 @@ pub enum PlayerScenario {
     UserSelection,
     /// Desktop library home with seeded media and artwork.
     DesktopLibraryHome,
+    /// Populated channel browse surface with a selected, not-started channel.
+    DesktopChannelsBrowse,
+    /// Manual channel draft with synthetic movie and episode choices.
+    DesktopChannelsCreate,
+    /// Manual draft with a seeded preview and save control.
+    DesktopChannelsPreview,
+    /// Saved paused channel with cursor and upcoming management controls.
+    DesktopChannelsManage,
     /// Desktop Collections list surface with manual create controls open.
     DesktopCollectionsCreateForm,
     /// Desktop Collections detail surface with manual editor controls open.
@@ -161,10 +171,14 @@ impl std::fmt::Display for PlayerScenario {
 
 impl PlayerScenario {
     /// Canonical scenarios exposed to agents.
-    pub const ALL: [Self; 28] = [
+    pub const ALL: [Self; 32] = [
         Self::FirstRunAuth,
         Self::UserSelection,
         Self::DesktopLibraryHome,
+        Self::DesktopChannelsBrowse,
+        Self::DesktopChannelsCreate,
+        Self::DesktopChannelsPreview,
+        Self::DesktopChannelsManage,
         Self::DesktopCollectionsCreateForm,
         Self::DesktopCollectionsManualEditor,
         Self::DesktopMovieDetail,
@@ -198,6 +212,10 @@ impl PlayerScenario {
             Self::FirstRunAuth => "FirstRunAuth",
             Self::UserSelection => "UserSelection",
             Self::DesktopLibraryHome => "DesktopLibraryHome",
+            Self::DesktopChannelsBrowse => "DesktopChannelsBrowse",
+            Self::DesktopChannelsCreate => "DesktopChannelsCreate",
+            Self::DesktopChannelsPreview => "DesktopChannelsPreview",
+            Self::DesktopChannelsManage => "DesktopChannelsManage",
             Self::DesktopCollectionsCreateForm => {
                 "DesktopCollectionsCreateForm"
             }
@@ -249,6 +267,18 @@ impl PlayerScenario {
             }
             Self::DesktopLibraryHome => {
                 "Desktop home/library surface with seeded movie and series rails"
+            }
+            Self::DesktopChannelsBrowse => {
+                "Seeded channel browse with ready and paused channels; no live server actions"
+            }
+            Self::DesktopChannelsCreate => {
+                "Seeded manual channel draft with movie and episode choices; no live server actions"
+            }
+            Self::DesktopChannelsPreview => {
+                "Seeded channel preview with save control; not evidence of a server preview or save"
+            }
+            Self::DesktopChannelsManage => {
+                "Seeded saved channel with paused cursor and upcoming controls; no live playback"
             }
             Self::DesktopCollectionsCreateForm => {
                 "Desktop Collections list surface with manual create defaults and optimistic error state"
@@ -427,6 +457,10 @@ impl PlayerScenario {
             Self::FirstRunAuth => first_run_state(config),
             Self::UserSelection => user_selection_state(config),
             Self::DesktopLibraryHome => desktop_library_home_state(config),
+            Self::DesktopChannelsBrowse
+            | Self::DesktopChannelsCreate
+            | Self::DesktopChannelsPreview
+            | Self::DesktopChannelsManage => channels::state(config, self),
             Self::DesktopCollectionsCreateForm => {
                 desktop_collections_create_form_state(config)
             }

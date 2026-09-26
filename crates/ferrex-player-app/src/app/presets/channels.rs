@@ -1,0 +1,156 @@
+//! Synthetic state for the real desktop channel view. These presets do not
+//! exercise server preview/save routes, persist sessions, or start playback.
+use super::*;
+use crate::domains::ui::channels::ChannelDraft;
+use ferrex_core::api::types::channels::{
+    CHANNEL_SCHEMA_VERSION, ChannelDefinition, ChannelEntry, ChannelLineup,
+    ChannelPolicy, ChannelPreview, ChannelPreviewRequest, ChannelSession,
+    ChannelSessionStatus, ChannelSource,
+};
+
+fn id(index: u128) -> Uuid {
+    Uuid::from_u128(0x64910000000000000000000000000000 + index)
+}
+
+pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
+    let mut state = desktop_library_home_state(config);
+    state.domains.ui.state.view = ViewState::Channels;
+
+    // Reuse the generated media catalogue: all IDs refer to synthetic records.
+    let entries = vec![
+        entry(0, MediaID::Movie(seed_movie_id(0)), "Aurora Transit", 121),
+        entry(
+            1,
+            MediaID::Episode(seed_episode_id(0)),
+            "Signal Grove · S01E01 · The Broadcast Cipher, Part 1",
+            47,
+        ),
+        entry(2, MediaID::Movie(seed_movie_id(1)), "Copper Harbor", 104),
+    ];
+    let request = ChannelPreviewRequest {
+        title: "A little escape".into(),
+        library_id: seed_library_id(0),
+        additional_library_ids: vec![seed_library_id(1)],
+        source: ChannelSource::Manual {
+            media_ids: entries.iter().map(|entry| entry.media_id).collect(),
+        },
+        policy: ChannelPolicy::default(),
+    };
+    let preview = ChannelPreview {
+        preview_id: id(10),
+        schema_version: CHANNEL_SCHEMA_VERSION,
+        expires_at: 1_900_000_000,
+        content_hash: "synthetic-channel-preview-not-a-server-hash".into(),
+        request,
+        entries,
+        warnings: vec![],
+        authoring_provenance: None,
+    };
+    let mut paused_preview = preview.clone();
+    paused_preview.preview_id = id(11);
+    paused_preview.request.title = "After hours".into();
+    let s = &mut state.domains.ui.state.channels;
+    s.epoch = id(20);
+    s.device_id = id(21);
+    s.server_url = Some(state.server_url.clone());
+    s.available = true;
+    s.definitions = vec![
+        ChannelDefinition {
+            id: id(1),
+            schema_version: CHANNEL_SCHEMA_VERSION,
+            revision: 1,
+            preview: preview.clone(),
+            archived: false,
+        },
+        ChannelDefinition {
+            id: id(2),
+            schema_version: CHANNEL_SCHEMA_VERSION,
+            revision: 1,
+            preview: paused_preview.clone(),
+            archived: false,
+        },
+    ];
+    s.mode.sessions.push(ChannelSession {
+        id: id(30),
+        channel_id: id(2),
+        revision: 2,
+        lineup: ChannelLineup {
+            id: id(31),
+            definition_revision: 1,
+            content_hash: paused_preview.content_hash.clone(),
+            entries: paused_preview.entries,
+        },
+        cursor: 0,
+        has_started: true,
+        position_ms: 420_000,
+        duration_ms: Some(121 * 60_000),
+        status: ChannelSessionStatus::Paused,
+        ticket: None,
+        last_engine_generation: None,
+        last_event_sequence: None,
+    });
+    // No active mode or playback ticket: even Manage only displays saved state.
+    s.selected = Some(if scenario == PlayerScenario::DesktopChannelsManage {
+        id(2)
+    } else {
+        id(1)
+    });
+    if matches!(
+        scenario,
+        PlayerScenario::DesktopChannelsCreate
+            | PlayerScenario::DesktopChannelsPreview
+    ) {
+        s.draft = Some(ChannelDraft {
+            editing: None,
+            title: preview.request.title.clone(),
+            library_id: preview.request.library_id,
+            additional_library_ids: preview
+                .request
+                .additional_library_ids
+                .clone(),
+            manual: true,
+            items: preview
+                .entries
+                .iter()
+                .map(|entry| (entry.media_id, entry.title.clone()))
+                .collect(),
+            genre: String::new(),
+            max_runtime: String::new(),
+            filter_title: String::new(),
+            policy: preview.request.policy.clone(),
+            original_source: None,
+        });
+        if scenario == PlayerScenario::DesktopChannelsCreate {
+            s.picker_query = "Signal".into();
+            s.picker_results.push(CollectionPickerItem {
+                media_id: MediaID::Episode(seed_episode_id(1)),
+                title: "Signal Grove · S01E02 · The Broadcast Cipher, Part 2"
+                    .into(),
+                subtitle: Some("Episode · 48 min".into()),
+                media_kind: CollectionMediaKind::Episode,
+                library_id: Some(seed_library_id(1)),
+            });
+        } else {
+            s.preview = Some(preview);
+            s.save_command_id = Some(id(40));
+        }
+    }
+    state
+}
+
+fn entry(
+    index: u128,
+    media_id: MediaID,
+    title: &str,
+    minutes: u64,
+) -> ChannelEntry {
+    ChannelEntry {
+        occurrence_id: id(100 + index),
+        media_id,
+        title: title.into(),
+        duration_ms: Some(minutes * 60_000),
+        resume_position_ms: 0,
+        source_media_id: media_id,
+        locked: false,
+    }
+}
