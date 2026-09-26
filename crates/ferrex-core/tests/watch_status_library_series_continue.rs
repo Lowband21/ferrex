@@ -553,6 +553,15 @@ async fn seed_episode_state(
     Ok(())
 }
 
+async fn seed_user(pool: &PgPool, user_id: Uuid) -> Result<()> {
+    sqlx::query("INSERT INTO users (id, username, display_name) VALUES ($1, $2, 'Watch fixture')")
+        .bind(user_id)
+        .bind(format!("watch-fixture-{user_id}"))
+        .execute(pool)
+        .await?;
+    Ok(())
+}
+
 #[tokio::test]
 async fn library_series_continue_watching_scopes_targets_and_exclusions()
 -> Result<()> {
@@ -560,6 +569,7 @@ async fn library_series_continue_watching_scopes_targets_and_exclusions()
     let pool = database.pool.clone();
 
     let user_id = Uuid::from_u128(1);
+    seed_user(&pool, user_id).await?;
     let library_id = Uuid::from_u128(10);
     let other_library_id = Uuid::from_u128(11);
     seed_library(&pool, library_id, "series-library").await?;
@@ -677,6 +687,7 @@ async fn library_series_continue_watching_orders_by_activity_title_and_id()
     let pool = database.pool.clone();
 
     let user_id = Uuid::from_u128(2);
+    seed_user(&pool, user_id).await?;
     let library_id = Uuid::from_u128(20);
     seed_library(&pool, library_id, "series-library-sorting").await?;
 
@@ -770,6 +781,7 @@ async fn library_series_meaningful_watch_state_ids_scope_and_filter_noise()
     let pool = database.pool.clone();
 
     let user_id = Uuid::from_u128(3);
+    seed_user(&pool, user_id).await?;
     let library_id = Uuid::from_u128(30);
     let other_library_id = Uuid::from_u128(31);
     seed_library(&pool, library_id, "series-library-watch-state").await?;
