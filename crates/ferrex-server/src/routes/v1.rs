@@ -8,7 +8,6 @@ use ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER;
 
 #[cfg(feature = "demo")]
 use crate::handlers::admin::demo_handlers;
-use crate::handlers::collections;
 use crate::handlers::discovery;
 use crate::handlers::media::collections as collection_media_handlers;
 use crate::handlers::stream::stream_handlers;
@@ -21,6 +20,7 @@ use crate::handlers::users::{
     },
     user_handlers, user_management, watch_status_handlers,
 };
+use crate::handlers::{channels, collections};
 use crate::{
     handlers::{
         admin::{dev_handlers, media_root},
@@ -193,6 +193,15 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         //
         .route(v1::discovery::EXPLORE, get(discovery::get_explore_handler))
         .route(v1::discovery::RESUME, get(discovery::get_resume_handler))
+        // Private optional channel endpoints, behind the same authentication layer.
+        .route("/api/v1/channels", get(channels::list).post(channels::save))
+        .route("/api/v1/channels/capabilities", get(channels::capabilities))
+        .route("/api/v1/channels/preview", post(channels::preview))
+        .route("/api/v1/channels/{id}", get(channels::get).put(channels::update))
+        .route("/api/v1/channels/{id}/archive", post(channels::archive))
+        .route("/api/v1/channels/{id}/session", get(channels::session))
+        .route("/api/v1/channel-mode", get(channels::mode))
+        .route("/api/v1/channel-mode/commands", post(channels::command))
         // Collection endpoints
         .route(
             v1::collections::COLLECTION,

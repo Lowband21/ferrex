@@ -32,6 +32,7 @@ pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
         UiMessage::Feedback(feedback_msg) => {
             update_feedback_ui(state, feedback_msg)
         }
+        UiMessage::Channels(msg) => super::channels::update(state, msg),
         UiMessage::Collections(collections_msg) => {
             crate::domains::ui::collections::update_collections_ui(
                 state,

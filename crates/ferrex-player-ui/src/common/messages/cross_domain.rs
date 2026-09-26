@@ -135,6 +135,11 @@ pub fn handle_event(
 
         // User logged out - clear state
         CrossDomainEvent::UserLoggedOut => {
+            state.domains.ui.state.channels =
+                crate::domains::ui::channels::ChannelsState {
+                    epoch: uuid::Uuid::new_v4(),
+                    ..Default::default()
+                };
             state.is_authenticated = false;
             state.domains.auth.state.is_authenticated = false;
             state.domains.auth.state.user_permissions = None;

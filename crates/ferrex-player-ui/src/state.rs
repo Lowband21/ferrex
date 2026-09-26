@@ -223,6 +223,7 @@ impl State {
         );
 
         let ui_state = UIDomainState {
+            channels: Default::default(),
             view: crate::domains::ui::types::ViewState::Library,
             repo_accessor: ui_accessor.clone(),
             // New zero-copy fields

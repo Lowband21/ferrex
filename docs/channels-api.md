@@ -1,0 +1,44 @@
+# Private desktop channels v1
+
+Channels are optional. Reading, previewing and saving do not start playback or write watch progress. Ordinary collection and browse/play APIs are unchanged. Channel playback starts only after an explicit acknowledged start/resume command.
+
+## Authoring
+
+Authenticated routes use the normal `ApiResponse<T>` envelope and `ferrex_core::api::types::channels` DTOs. Owner identity comes exclusively from authentication.
+
+- `GET /api/v1/channels/capabilities` describes supported limits. First version supports repeat `stop`, selected-channel-only advancement, one active device and no takeover.
+- `GET /api/v1/channels` and `GET /api/v1/channels/{id}` read private definitions.
+- `POST /api/v1/channels/preview` accepts `ChannelPreviewRequest`: title, primary `library_id`, optional `additional_library_ids`, source and policy. Sources are manual typed media IDs, executable collection filters, or a server-validated proposal adapter. Initial independent channel server does not advertise proposal authoring until the Lab adapter is installed.
+- `POST /api/v1/channels` accepts `{preview_id, command_id}`. The stored owner-bound preview expires after 30 minutes. Save copies its exact accepted concrete lineup; availability changes require another preview rather than silently substituting content. Identical request retries return the original result; reusing a command ID with changed payload is a conflict.
+- `PUT /api/v1/channels/{id}` accepts `{preview_id, command_id, expected_revision}`. It changes the definition while an existing session remains pinned. Explicit Start of an inactive channel can adopt a newer definition, guarded by `expected_definition_revision`; Resume keeps its saved lineup.
+- `POST /api/v1/channels/{id}/archive` accepts `{expected_revision, archived}`. Exit an active channel before archiving it. Archived definitions and session history remain stored.
+
+Manual/filter scopes may span movie and TV libraries. The existing collection evaluator validates filters; unsupported operations such as `RandomStable` remain rejected. Series selections expand to available unwatched episodes, with in-progress entries first and otherwise season/episode order; specials are excluded. Round-robin expansion preserves a mixed selection instead of filling the lineup with the first series. Explicit episode selections stay exact. The limit is 50 concrete entries. Unknown durations remain unknown; no wall-clock airtime is invented.
+
+The trusted proposal adapter additionally binds immutable authoring provenance and locked logical selections into the preview hash. The HTTP request cannot supply authoritative canonical rows. Locks propagate to episodes expanded from a locked series; tail edits can reorder them but cannot omit them. First Lab proposals remain single-library until their accepted authority explicitly supports more scopes.
+
+## Playback
+
+`GET /api/v1/channel-mode` returns mode and sessions, and `GET /api/v1/channels/{id}/session` returns one saved session. Restoring these responses never loads media. A persisted `playing` state records the last accepted command, not proof a player is alive; after restart the desktop requires explicit Resume.
+
+`POST /api/v1/channel-mode/commands` accepts a command ID, expected mode/session revisions, optional expected definition revision, stable device ID, and tagged command. Commands are Start, Resume, Switch, Pause, Exit, Checkpoint, Advance, ApplyUpcoming and LoadFailed.
+
+Only an acknowledged `ChannelPlaybackTicket` can drive a channel load. Its directive ID is stable in the receipt; local delivery deduplicates it. Server generation and local engine generation are distinct. `lease_epoch` is optional and absent in v1: no lease timeout or takeover is implemented. Command device identity must match the authenticated device session's persisted client UUID; a payload cannot impersonate another active device. Legacy sessions without that mapping need device-aware sign-in before playback commands. Confirmed observations retain ticket, local generation and sequence; requested seek offsets are never recorded as if observed.
+
+An immediate lost-response retry returns the committed command receipt. Once later commands or logout supersede that receipt's mode, retry returns a conflict requiring refresh; it cannot reissue a stale load directive or roll the client back. The original receipt remains stored and its command ID cannot be reused.
+
+Switch freezes the outgoing confirmed cursor. A123 → B60 → A resumes A at 123 seconds, independent of wall time. EOF follows the concrete mixed lineup, never the ordinary next-episode selector. EOF plus final watch observation, next occurrence, revisions and command receipt commit together. Duplicate/stale observations cannot advance another item. User Skip and Unavailable advance without manufacturing watch completion. Failed load pauses for retry/skip and writes no progress.
+
+Pause/Switch/Exit can reuse the exact last acknowledged observation to apply a control without a second watch write. A different position at the same sequence is rejected. Existing ordinary watch policy is reused, including its below-threshold rewind behavior; channels do not define a second completion policy.
+
+`ApplyUpcoming` accepts an ordered subset of future occurrence IDs and the session revision seen by the editor. It retains current/completed entries and position, preserves locked membership, and creates a new immutable lineup version. The persisted `has_started` flag keeps the current occurrence protected even after Exit clears its ticket. Empty channels cannot start; repeat-off exhaustion stops. Explicit Start after exhaustion begins a new occurrence cycle from zero; Resume does not silently repeat. Unavailable upcoming content enters a visible needs-attention state with an explicit skip option; v1 has no background retry loop or automatic replenishment.
+
+Exit clears device ownership and fences late callbacks. Same-device process restart can explicitly resume its saved cursor. Another device receives a conflict and takeover-unavailable message. Account-wide logout must call `PostgresChannelRepository::release_user_in_transaction` inside the auth revocation transaction when composing the lanes; the standalone `release_user` wrapper is also provided. This freezes the last acknowledged cursor, fences tickets and clears ownership without inventing a final watch observation. The independent channel lane does not change auth handlers.
+
+## Storage and composition
+
+Migration `016_channels.sql` adds private definitions/session aggregates, immutable lineup versions, expiring previews, per-owner mode and durable receipts. It does not convert collections or touch existing auth/watch rows. Do not renumber applied migrations; `015` is reserved for optional extracted r3 storage and `017` for Lab if needed.
+
+The channel repository owns transactions and canonical metadata. `application::channels` is the pure transition boundary. `ferrex-model::channels` owns shared wire ticket/observation identity. Desktop API/client and authoring UI depend on that surface. Playback integration is supplied as a narrow composition patch after the independent engine lane is present; until applied, authoring works but acknowledged tickets do not yet load the engine. Lab proposal resolution is likewise a composition seam, not a second save implementation.
+
+Focused acceptance sources are `crates/ferrex-core/tests/channel_runtime.rs` (exact mixture, freezing, stale events, recovery, locks and failed loads), `channel_repository.rs` (real PostgreSQL persistence/ownership/idempotency/rollback), plus server route and client-controller tests. Run heavy checks only through the project build guard, with disposable database/XDG state; never point these fixtures at a real library or authentication database. The implementation handoff records executed commands and integration limits.

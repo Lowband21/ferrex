@@ -3,6 +3,7 @@
 //! Contains all UI-related state and logic
 
 pub mod background_ui;
+pub mod channels;
 pub mod collections;
 pub mod components;
 pub mod feedback_ui;
@@ -82,6 +83,7 @@ pub enum LibraryMaintenanceAction {
 /// UI domain state
 #[derive(Debug)]
 pub struct UIDomainState {
+    pub channels: channels::ChannelsState,
     pub view: ViewState,
 
     pub repo_accessor: Accessor<ReadOnly>,

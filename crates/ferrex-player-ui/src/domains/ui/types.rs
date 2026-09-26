@@ -10,6 +10,7 @@ use ferrex_core::{
 pub enum ViewState {
     #[default]
     Library,
+    Channels,
     LibraryManagement, // New view for library management
     AdminDashboard,    // New comprehensive admin dashboard
     AdminUsers,        // Admin user management page
@@ -57,6 +58,7 @@ impl ViewState {
         matches!(
             self,
             ViewState::Library
+                | ViewState::Channels
                 | ViewState::LibraryManagement
                 | ViewState::AdminDashboard
                 | ViewState::AdminUsers
@@ -78,7 +80,7 @@ impl ViewState {
     pub fn header_height(&self) -> Option<f32> {
         if self.has_header() {
             match self {
-                ViewState::Library => {
+                ViewState::Library | ViewState::Channels => {
                     Some(crate::infra::constants::layout::header::HEIGHT)
                 } // Main library header
                 ViewState::MovieDetail { .. }

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id WHERE er.id=$1 AND mf.library_id=ANY($2)) AS \"valid!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "valid!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "4f385c72ccc9eb74f011c571c4becfbbe892981cde05190306b5aa957ed38240"
+}

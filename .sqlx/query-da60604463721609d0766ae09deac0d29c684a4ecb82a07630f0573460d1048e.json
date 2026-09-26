@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM channel_previews WHERE owner_id=$1 AND expires_at<now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "da60604463721609d0766ae09deac0d29c684a4ecb82a07630f0573460d1048e"
+}

@@ -1,0 +1,118 @@
+//! Authenticated channel transport; owner identity never comes from a payload.
+use crate::infra::{app_state::AppState, errors::AppError};
+use axum::{
+    Extension, Json,
+    extract::{Path, State},
+};
+use ferrex_core::{
+    api::{ApiResponse, types::channels::*},
+    database::repositories::channels::PostgresChannelRepository,
+    domain::users::user::User,
+};
+use uuid::Uuid;
+fn repo(state: &AppState) -> PostgresChannelRepository {
+    PostgresChannelRepository::new(state.postgres().pool().clone())
+}
+pub async fn capabilities() -> Json<ApiResponse<ChannelCapabilities>> {
+    Json(ApiResponse::success(ChannelCapabilities::default()))
+}
+pub async fn list(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Result<Json<ApiResponse<Vec<ChannelDefinition>>>, AppError> {
+    Ok(Json(ApiResponse::success(
+        repo(&state).list(user.id).await?,
+    )))
+}
+pub async fn get(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ApiResponse<ChannelDefinition>>, AppError> {
+    Ok(Json(ApiResponse::success(
+        repo(&state).get(user.id, id).await?,
+    )))
+}
+pub async fn preview(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(request): Json<ChannelPreviewRequest>,
+) -> Result<Json<ApiResponse<ChannelPreview>>, AppError> {
+    Ok(Json(ApiResponse::success(
+        repo(&state).preview(user.id, request).await?,
+    )))
+}
+pub async fn save(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(request): Json<SaveChannelRequest>,
+) -> Result<Json<ApiResponse<ChannelDefinition>>, AppError> {
+    Ok(Json(ApiResponse::success(
+        repo(&state).save(user.id, request).await?,
+    )))
+}
+pub async fn update(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<UpdateChannelRequest>,
+) -> Result<Json<ApiResponse<ChannelDefinition>>, AppError> {
+    Ok(Json(ApiResponse::success(
+        repo(&state).update(user.id, id, request).await?,
+    )))
+}
+pub async fn archive(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ArchiveChannelRequest>,
+) -> Result<Json<ApiResponse<ChannelDefinition>>, AppError> {
+    Ok(Json(ApiResponse::success(
+        repo(&state).archive(user.id, id, request).await?,
+    )))
+}
+pub async fn mode(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+) -> Result<Json<ApiResponse<ChannelModeResponse>>, AppError> {
+    Ok(Json(ApiResponse::success(
+        repo(&state).mode(user.id).await?,
+    )))
+}
+pub async fn session(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ApiResponse<ChannelSession>>, AppError> {
+    Ok(Json(ApiResponse::success(
+        repo(&state).session(user.id, id).await?,
+    )))
+}
+pub async fn command(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(device_session_id): Extension<Option<Uuid>>,
+    Json(request): Json<ChannelCommandRequest>,
+) -> Result<Json<ApiResponse<ChannelCommandResponse>>, AppError> {
+    let session_id = device_session_id.ok_or_else(|| AppError::bad_request(
+        "Channel playback requires a registered device; sign in again on this device."))?;
+    let device = state
+        .auth_facade()
+        .get_device_by_id(session_id)
+        .await
+        .map_err(crate::handlers::users::map_auth_facade_error)?;
+    if device.user_id() != user.id {
+        return Err(AppError::forbidden("device belongs to another user"));
+    }
+    let client_device_id = device.metadata().get("device_id").and_then(|v| v.as_str())
+        .and_then(|value| Uuid::parse_str(value).ok()).ok_or_else(|| AppError::bad_request(
+            "Channel playback requires current device registration; sign in again on this device."))?;
+    if client_device_id != request.device_id {
+        return Err(AppError::forbidden(
+            "channel command device does not match the authenticated device",
+        ));
+    }
+    Ok(Json(ApiResponse::success(
+        repo(&state).command(user.id, request).await?,
+    )))
+}

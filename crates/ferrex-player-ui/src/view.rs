@@ -151,6 +151,8 @@ pub fn view(
             ViewState::EpisodeDetail { episode_id, .. } => {
                 view_episode_detail(state, episode_id).map(DomainMessage::from)
             }
+            ViewState::Channels => crate::domains::ui::channels::view(state)
+                .map(DomainMessage::from),
             ViewState::CollectionDetail { collection_id } => {
                 view_collection_detail(state, *collection_id)
                     .map(DomainMessage::from)

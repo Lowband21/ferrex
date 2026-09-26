@@ -3,6 +3,7 @@
 //! specialized namespaces instead of the entire API layer.
 
 pub mod admin;
+pub mod channels;
 mod collection_rule_validation;
 pub mod collections;
 pub mod demo;
@@ -22,6 +23,7 @@ pub use admin::{
     MediaRootBreadcrumb, MediaRootBrowseRequest, MediaRootBrowseResponse,
     MediaRootEntry, MediaRootEntryKind,
 };
+pub use channels::*;
 pub use collections::*;
 pub use demo::{DemoLibraryStatus, DemoResetRequest, DemoStatus};
 pub use discovery::{
@@ -73,6 +75,7 @@ pub mod player {
         MediaRootBreadcrumb, MediaRootBrowseRequest, MediaRootBrowseResponse,
         MediaRootEntry, MediaRootEntryKind,
     };
+    pub use super::channels::*;
     pub use super::collections::*;
     pub use super::demo::{DemoLibraryStatus, DemoResetRequest, DemoStatus};
     pub use super::discovery::{

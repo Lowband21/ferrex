@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO channel_modes(owner_id,document) VALUES($1,$2) ON CONFLICT(owner_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "5142aaf33d824ae9788e386e85c18187d934d3cb8d0b9bf7ff54bb513cbc25ed"
+}

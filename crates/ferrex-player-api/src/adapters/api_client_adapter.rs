@@ -14,6 +14,7 @@ use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 use ferrex_core::api::types::admin::{
     ResetDatabaseRequest, ResetDatabaseResult,
 };
+use ferrex_core::api::types::channels::*;
 use ferrex_core::api::types::collections::*;
 use ferrex_core::player_prelude::{
     ActiveScansResponse, AuthToken, AuthenticatedDevice, CreateLibraryRequest,
@@ -634,6 +635,74 @@ impl ApiService for ApiClientAdapter {
             .query_media(query)
             .await
             .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
+    }
+
+    async fn channel_capabilities(
+        &self,
+    ) -> RepositoryResult<ChannelCapabilities> {
+        self.client
+            .channel_capabilities()
+            .await
+            .map_err(map_collection_query_error)
+    }
+    async fn list_channels(&self) -> RepositoryResult<Vec<ChannelDefinition>> {
+        self.client
+            .list_channels()
+            .await
+            .map_err(map_collection_query_error)
+    }
+    async fn preview_channel(
+        &self,
+        request: ChannelPreviewRequest,
+    ) -> RepositoryResult<ChannelPreview> {
+        self.client
+            .preview_channel(&request)
+            .await
+            .map_err(map_collection_query_error)
+    }
+    async fn save_channel(
+        &self,
+        request: SaveChannelRequest,
+    ) -> RepositoryResult<ChannelDefinition> {
+        self.client
+            .save_channel(&request)
+            .await
+            .map_err(map_collection_query_error)
+    }
+    async fn update_channel(
+        &self,
+        id: Uuid,
+        request: UpdateChannelRequest,
+    ) -> RepositoryResult<ChannelDefinition> {
+        self.client
+            .update_channel(id, &request)
+            .await
+            .map_err(map_collection_query_error)
+    }
+    async fn archive_channel(
+        &self,
+        id: Uuid,
+        request: ArchiveChannelRequest,
+    ) -> RepositoryResult<ChannelDefinition> {
+        self.client
+            .archive_channel(id, &request)
+            .await
+            .map_err(map_collection_query_error)
+    }
+    async fn channel_mode(&self) -> RepositoryResult<ChannelModeResponse> {
+        self.client
+            .channel_mode()
+            .await
+            .map_err(map_collection_query_error)
+    }
+    async fn channel_command(
+        &self,
+        request: ChannelCommandRequest,
+    ) -> RepositoryResult<ChannelCommandResponse> {
+        self.client
+            .channel_command(&request)
+            .await
+            .map_err(map_collection_query_error)
     }
 
     async fn list_collections(

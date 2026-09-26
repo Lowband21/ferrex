@@ -1,0 +1,236 @@
+//! Versioned private channels: authoring has no playback side effects.
+use super::collections::DynamicCollectionRule;
+pub use ferrex_model::channels::{
+    ChannelPlaybackObservation, ChannelPlaybackTicket,
+};
+use ferrex_model::{LibraryId, MediaID};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const CHANNEL_SCHEMA_VERSION: u16 = 1;
+pub const CHANNEL_MAX_ENTRIES: usize = 50;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ChannelSource {
+    Manual { media_ids: Vec<MediaID> },
+    Filter { rule: DynamicCollectionRule },
+    Proposal { proposal_id: Uuid },
+}
+#[derive(
+    Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelRepeat {
+    #[default]
+    Stop,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelPolicy {
+    #[serde(default = "default_max_entries")]
+    pub max_entries: u16,
+    #[serde(default)]
+    pub repeat: ChannelRepeat,
+}
+fn default_max_entries() -> u16 {
+    CHANNEL_MAX_ENTRIES as u16
+}
+impl Default for ChannelPolicy {
+    fn default() -> Self {
+        Self {
+            max_entries: default_max_entries(),
+            repeat: ChannelRepeat::Stop,
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelPreviewRequest {
+    pub title: String,
+    pub library_id: LibraryId,
+    #[serde(default)]
+    pub additional_library_ids: Vec<LibraryId>,
+    pub source: ChannelSource,
+    #[serde(default)]
+    pub policy: ChannelPolicy,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelEntry {
+    pub occurrence_id: Uuid,
+    pub media_id: MediaID,
+    pub title: String,
+    pub duration_ms: Option<u64>,
+    pub resume_position_ms: u64,
+    pub source_media_id: MediaID,
+    #[serde(default)]
+    pub locked: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChannelPreview {
+    pub preview_id: Uuid,
+    pub schema_version: u16,
+    pub expires_at: i64,
+    pub content_hash: String,
+    pub request: ChannelPreviewRequest,
+    pub entries: Vec<ChannelEntry>,
+    pub warnings: Vec<String>,
+    #[serde(default)]
+    pub authoring_provenance: Option<serde_json::Value>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct SaveChannelRequest {
+    pub preview_id: Uuid,
+    pub command_id: Uuid,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateChannelRequest {
+    pub preview_id: Uuid,
+    pub command_id: Uuid,
+    pub expected_revision: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ArchiveChannelRequest {
+    pub expected_revision: u64,
+    pub archived: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct ChannelDefinition {
+    pub id: Uuid,
+    pub schema_version: u16,
+    pub revision: u64,
+    pub preview: ChannelPreview,
+    pub archived: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelLineup {
+    pub id: Uuid,
+    pub definition_revision: u64,
+    pub content_hash: String,
+    pub entries: Vec<ChannelEntry>,
+}
+#[derive(
+    Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelSessionStatus {
+    #[default]
+    Paused,
+    Playing,
+    Exhausted,
+    NeedsAttention,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelSession {
+    pub id: Uuid,
+    pub channel_id: Uuid,
+    pub revision: u64,
+    pub lineup: ChannelLineup,
+    pub cursor: usize,
+    /// Keeps the current occurrence protected after Exit clears its ticket.
+    #[serde(default)]
+    pub has_started: bool,
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+    pub status: ChannelSessionStatus,
+    pub ticket: Option<ChannelPlaybackTicket>,
+    pub last_engine_generation: Option<u64>,
+    pub last_event_sequence: Option<u64>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelMode {
+    pub revision: u64,
+    pub active_channel_id: Option<Uuid>,
+    pub device_id: Option<Uuid>,
+    pub generation: u64,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelModeResponse {
+    pub mode: ChannelMode,
+    pub sessions: Vec<ChannelSession>,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChannelAdvanceReason {
+    Eof,
+    UserSkip,
+    Unavailable,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum ChannelCommand {
+    Start {
+        channel_id: Uuid,
+    },
+    Resume {
+        channel_id: Uuid,
+    },
+    Switch {
+        channel_id: Uuid,
+        observation: Option<ChannelPlaybackObservation>,
+    },
+    Pause {
+        observation: ChannelPlaybackObservation,
+    },
+    Exit {
+        observation: Option<ChannelPlaybackObservation>,
+    },
+    Checkpoint {
+        observation: ChannelPlaybackObservation,
+    },
+    Advance {
+        ticket: ChannelPlaybackTicket,
+        reason: ChannelAdvanceReason,
+        observation: Option<ChannelPlaybackObservation>,
+    },
+    ApplyUpcoming {
+        channel_id: Uuid,
+        occurrence_ids: Vec<Uuid>,
+    },
+    LoadFailed {
+        ticket: ChannelPlaybackTicket,
+    },
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ChannelCommandRequest {
+    pub command_id: Uuid,
+    pub expected_mode_revision: u64,
+    pub expected_session_revision: Option<u64>,
+    #[serde(default)]
+    pub expected_definition_revision: Option<u64>,
+    pub device_id: Uuid,
+    pub command: ChannelCommand,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelCommandResponse {
+    pub mode: ChannelMode,
+    pub session: Option<ChannelSession>,
+    pub directive: Option<ChannelPlaybackTicket>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ChannelCapabilities {
+    pub schema_version: u16,
+    pub max_entries: u16,
+    pub clock_policy: String,
+    pub repeat: Vec<ChannelRepeat>,
+    pub proposal_authoring: bool,
+    pub multiple_active_devices: bool,
+    pub takeover_supported: bool,
+}
+impl Default for ChannelCapabilities {
+    fn default() -> Self {
+        Self {
+            schema_version: CHANNEL_SCHEMA_VERSION,
+            max_entries: CHANNEL_MAX_ENTRIES as u16,
+            clock_policy: "selected_channel_only_v1".into(),
+            repeat: vec![ChannelRepeat::Stop],
+            proposal_authoring: false,
+            multiple_active_devices: false,
+            takeover_supported: false,
+        }
+    }
+}

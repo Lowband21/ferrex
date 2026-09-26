@@ -37,6 +37,199 @@ impl PostgresWatchStatusRepository {
         Self { pool }
     }
 
+    /// Apply an observed playback position in the caller's transaction.
+    /// Channel receipts and cursor movement commit together with ordinary watch policy.
+    pub async fn update_watch_progress_in_transaction(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        user_id: Uuid,
+        progress: &UpdateProgressRequest,
+    ) -> Result<()> {
+        let progress = self.resolve_progress_target(tx, progress).await?;
+        let episode_key = if matches!(
+            progress.media_type,
+            VideoMediaType::Episode
+        ) {
+            sqlx::query!(
+                r#"SELECT tmdb_series_id, season_number, episode_number FROM episode_references WHERE id=$1"#,
+                progress.media_id
+            ).fetch_optional(&mut **tx).await?.map(|row| EpisodeKey {
+                tmdb_series_id: row.tmdb_series_id as u64,
+                season_number: row.season_number as u16,
+                episode_number: row.episode_number as u16,
+            }).or(progress.episode)
+        } else {
+            None
+        };
+        let now = Utc::now().timestamp_millis();
+
+        if progress.position <= 0.0 {
+            sqlx::query!(
+                r#"
+                DELETE FROM user_watch_progress
+                WHERE user_id = $1
+                  AND (
+                      media_uuid = $2
+                      OR media_uuid IN (
+                          SELECT id FROM media_files WHERE media_id = $2
+                      )
+                  )
+                "#,
+                user_id,
+                progress.media_id
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| {
+                MediaError::Internal(format!(
+                    "Failed to clear zero-position progress: {}",
+                    e
+                ))
+            })?;
+
+            return Ok(());
+        }
+
+        // Update or insert watch progress
+        sqlx::query!(
+            r#"
+            INSERT INTO user_watch_progress (
+                user_id, media_uuid, media_type, position, duration, last_watched, updated_at
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $6)
+            ON CONFLICT (user_id, media_uuid) DO UPDATE SET
+                media_type = EXCLUDED.media_type,
+                position = EXCLUDED.position,
+                duration = EXCLUDED.duration,
+                last_watched = EXCLUDED.last_watched,
+                updated_at = EXCLUDED.updated_at
+            "#,
+            user_id,
+            progress.media_id,
+            progress.media_type as i16,
+            progress.position,
+            progress.duration,
+            now
+        )
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| MediaError::Internal(format!("Failed to update watch progress: {}", e)))?;
+
+        // Check if we should mark as completed (default >=95% watched)
+        let completion_ratio = progress.position / progress.duration;
+        if Self::is_completed_progress(progress.position, progress.duration) {
+            info!(
+                "Media {} ({}) is {}% complete, marking as completed",
+                progress.media_id,
+                progress.media_type,
+                (completion_ratio * 100.0) as i32
+            );
+
+            sqlx::query!(
+                r#"
+                INSERT INTO user_completed_media (user_id, media_uuid, media_type, completed_at)
+                VALUES ($1, $2, $3, $4)
+                ON CONFLICT (user_id, media_uuid) DO NOTHING
+                "#,
+                user_id,
+                progress.media_id,
+                progress.media_type as i16,
+                now
+            )
+                .execute(&mut **tx)
+                .await
+                .map_err(|e| MediaError::Internal(format!("Failed to mark as completed: {}", e)))?;
+
+            // Remove from in-progress, including stale legacy playback-id rows.
+            sqlx::query!(
+                r#"
+                DELETE FROM user_watch_progress
+                WHERE user_id = $1
+                  AND (
+                      media_uuid = $2
+                      OR media_uuid IN (
+                          SELECT id FROM media_files WHERE media_id = $2
+                      )
+                  )
+                "#,
+                user_id,
+                progress.media_id
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| {
+                MediaError::Internal(format!(
+                    "Failed to remove from in-progress: {}",
+                    e
+                ))
+            })?;
+        } else {
+            // A below-threshold update represents active progress, so remove any
+            // completed state for the same logical media or stale playback ids.
+            sqlx::query!(
+                r#"
+                DELETE FROM user_completed_media
+                WHERE user_id = $1
+                  AND (
+                      media_uuid = $2
+                      OR media_uuid IN (
+                          SELECT id FROM media_files WHERE media_id = $2
+                      )
+                  )
+                "#,
+                user_id,
+                progress.media_id
+            )
+            .execute(&mut **tx)
+            .await
+            .map_err(|e| {
+                MediaError::Internal(format!(
+                    "Failed to clear completed state for active progress: {}",
+                    e
+                ))
+            })?;
+        }
+
+        // For episodes, also upsert identity-based state.
+        if matches!(progress.media_type, VideoMediaType::Episode) {
+            if let Some(key) = episode_key {
+                let is_completed = Self::is_completed_progress(
+                    progress.position,
+                    progress.duration,
+                );
+                sqlx::query!(
+                    r#"
+                    INSERT INTO user_episode_state (
+                        user_id, tmdb_series_id, season_number, episode_number,
+                        position, duration, last_watched, is_completed, last_media_uuid
+                    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
+                    ON CONFLICT (user_id, tmdb_series_id, season_number, episode_number)
+                    DO UPDATE SET
+                        position = EXCLUDED.position,
+                        duration = EXCLUDED.duration,
+                        last_watched = EXCLUDED.last_watched,
+                        is_completed = EXCLUDED.is_completed,
+                        last_media_uuid = COALESCE(EXCLUDED.last_media_uuid, user_episode_state.last_media_uuid)
+                    "#,
+                    user_id,
+                    key.tmdb_series_id as i64,
+                    key.season_number as i16,
+                    key.episode_number as i16,
+                    progress.position,
+                    progress.duration,
+                    now,
+                    is_completed,
+                    progress.last_media_uuid.unwrap_or(progress.media_id)
+                )
+                    .execute(&mut **tx)
+                    .await
+                    .map_err(|e| MediaError::Internal(format!("Failed to upsert episode identity state: {}", e)))?;
+            }
+        }
+
+        Ok(())
+    }
+
     fn pool(&self) -> &PgPool {
         &self.pool
     }
@@ -65,6 +258,7 @@ impl PostgresWatchStatusRepository {
 
     async fn resolve_progress_target(
         &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
         progress: &UpdateProgressRequest,
     ) -> Result<UpdateProgressRequest> {
         let Some(row) = sqlx::query!(
@@ -77,7 +271,7 @@ impl PostgresWatchStatusRepository {
             "#,
             progress.media_id
         )
-        .fetch_optional(self.pool())
+        .fetch_optional(&mut **tx)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
@@ -689,196 +883,14 @@ impl WatchStatusRepository for PostgresWatchStatusRepository {
         user_id: Uuid,
         progress: &UpdateProgressRequest,
     ) -> Result<()> {
-        let progress = self.resolve_progress_target(progress).await?;
-        let episode_key =
-            if matches!(progress.media_type, VideoMediaType::Episode) {
-                self.resolve_episode_key_for_media_id(progress.media_id)
-                    .await?
-                    .or(progress.episode)
-            } else {
-                None
-            };
-        let now = Utc::now().timestamp_millis();
-
         let mut tx = self.pool().begin().await.map_err(|e| {
             MediaError::Internal(format!("Failed to start transaction: {}", e))
         })?;
-
-        if progress.position <= 0.0 {
-            sqlx::query!(
-                r#"
-                DELETE FROM user_watch_progress
-                WHERE user_id = $1
-                  AND (
-                      media_uuid = $2
-                      OR media_uuid IN (
-                          SELECT id FROM media_files WHERE media_id = $2
-                      )
-                  )
-                "#,
-                user_id,
-                progress.media_id
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| {
-                MediaError::Internal(format!(
-                    "Failed to clear zero-position progress: {}",
-                    e
-                ))
-            })?;
-
-            tx.commit().await.map_err(|e| {
-                MediaError::Internal(format!(
-                    "Failed to commit transaction: {}",
-                    e
-                ))
-            })?;
-
-            return Ok(());
-        }
-
-        // Update or insert watch progress
-        sqlx::query!(
-            r#"
-            INSERT INTO user_watch_progress (
-                user_id, media_uuid, media_type, position, duration, last_watched, updated_at
-            )
-            VALUES ($1, $2, $3, $4, $5, $6, $6)
-            ON CONFLICT (user_id, media_uuid) DO UPDATE SET
-                media_type = EXCLUDED.media_type,
-                position = EXCLUDED.position,
-                duration = EXCLUDED.duration,
-                last_watched = EXCLUDED.last_watched,
-                updated_at = EXCLUDED.updated_at
-            "#,
-            user_id,
-            progress.media_id,
-            progress.media_type as i16,
-            progress.position,
-            progress.duration,
-            now
-        )
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| MediaError::Internal(format!("Failed to update watch progress: {}", e)))?;
-
-        // Check if we should mark as completed (default >=95% watched)
-        let completion_ratio = progress.position / progress.duration;
-        if Self::is_completed_progress(progress.position, progress.duration) {
-            info!(
-                "Media {} ({}) is {}% complete, marking as completed",
-                progress.media_id,
-                progress.media_type,
-                (completion_ratio * 100.0) as i32
-            );
-
-            sqlx::query!(
-                r#"
-                INSERT INTO user_completed_media (user_id, media_uuid, media_type, completed_at)
-                VALUES ($1, $2, $3, $4)
-                ON CONFLICT (user_id, media_uuid) DO NOTHING
-                "#,
-                user_id,
-                progress.media_id,
-                progress.media_type as i16,
-                now
-            )
-                .execute(&mut *tx)
-                .await
-                .map_err(|e| MediaError::Internal(format!("Failed to mark as completed: {}", e)))?;
-
-            // Remove from in-progress, including stale legacy playback-id rows.
-            sqlx::query!(
-                r#"
-                DELETE FROM user_watch_progress
-                WHERE user_id = $1
-                  AND (
-                      media_uuid = $2
-                      OR media_uuid IN (
-                          SELECT id FROM media_files WHERE media_id = $2
-                      )
-                  )
-                "#,
-                user_id,
-                progress.media_id
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| {
-                MediaError::Internal(format!(
-                    "Failed to remove from in-progress: {}",
-                    e
-                ))
-            })?;
-        } else {
-            // A below-threshold update represents active progress, so remove any
-            // completed state for the same logical media or stale playback ids.
-            sqlx::query!(
-                r#"
-                DELETE FROM user_completed_media
-                WHERE user_id = $1
-                  AND (
-                      media_uuid = $2
-                      OR media_uuid IN (
-                          SELECT id FROM media_files WHERE media_id = $2
-                      )
-                  )
-                "#,
-                user_id,
-                progress.media_id
-            )
-            .execute(&mut *tx)
-            .await
-            .map_err(|e| {
-                MediaError::Internal(format!(
-                    "Failed to clear completed state for active progress: {}",
-                    e
-                ))
-            })?;
-        }
-
-        // For episodes, also upsert identity-based state.
-        if matches!(progress.media_type, VideoMediaType::Episode) {
-            if let Some(key) = episode_key {
-                let is_completed = Self::is_completed_progress(
-                    progress.position,
-                    progress.duration,
-                );
-                sqlx::query!(
-                    r#"
-                    INSERT INTO user_episode_state (
-                        user_id, tmdb_series_id, season_number, episode_number,
-                        position, duration, last_watched, is_completed, last_media_uuid
-                    ) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9)
-                    ON CONFLICT (user_id, tmdb_series_id, season_number, episode_number)
-                    DO UPDATE SET
-                        position = EXCLUDED.position,
-                        duration = EXCLUDED.duration,
-                        last_watched = EXCLUDED.last_watched,
-                        is_completed = EXCLUDED.is_completed,
-                        last_media_uuid = COALESCE(EXCLUDED.last_media_uuid, user_episode_state.last_media_uuid)
-                    "#,
-                    user_id,
-                    key.tmdb_series_id as i64,
-                    key.season_number as i16,
-                    key.episode_number as i16,
-                    progress.position,
-                    progress.duration,
-                    now,
-                    is_completed,
-                    progress.last_media_uuid.unwrap_or(progress.media_id)
-                )
-                    .execute(&mut *tx)
-                    .await
-                    .map_err(|e| MediaError::Internal(format!("Failed to upsert episode identity state: {}", e)))?;
-            }
-        }
-
+        self.update_watch_progress_in_transaction(&mut tx, user_id, progress)
+            .await?;
         tx.commit().await.map_err(|e| {
             MediaError::Internal(format!("Failed to commit transaction: {}", e))
         })?;
-
         Ok(())
     }
 

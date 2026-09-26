@@ -37,7 +37,7 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let fonts = &state.domains.ui.state.size_provider.font;
 
     match &state.domains.ui.state.view {
-        ViewState::Library => {
+        ViewState::Library | ViewState::Channels => {
             // New header layout: Left (Home, Back if history exists, Library tabs), Center (Search), Right (Controls)
             let mut left_section_items = vec![];
 
@@ -883,6 +883,16 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
         .padding([0, 16])
         .height(HEIGHT)
         .into(),
+    );
+
+    tabs_vec.push(
+        button(text("Channels").size(fonts.caption))
+            .on_press(
+                crate::domains::ui::channels::ChannelsMessage::Open.into(),
+            )
+            .padding([0, 16])
+            .height(HEIGHT)
+            .into(),
     );
 
     // Library tabs from server/library domain metadata

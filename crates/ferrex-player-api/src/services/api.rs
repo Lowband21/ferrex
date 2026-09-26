@@ -6,6 +6,7 @@
 #[cfg(feature = "demo")]
 use crate::api_types::{DemoResetRequest, DemoStatus};
 use async_trait::async_trait;
+use ferrex_core::api::types::channels::*;
 use ferrex_core::{
     api::types::{
         admin::{ResetDatabaseRequest, ResetDatabaseResult},
@@ -279,6 +280,82 @@ pub trait ApiService: Send + Sync + Debug {
         &self,
         query: MediaQuery,
     ) -> RepositoryResult<Vec<MediaWithStatus>>;
+
+    async fn channel_capabilities(
+        &self,
+    ) -> RepositoryResult<ChannelCapabilities> {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Channels are unavailable on this server".into(),
+            ),
+        )
+    }
+    async fn list_channels(&self) -> RepositoryResult<Vec<ChannelDefinition>> {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Channels are unavailable on this server".into(),
+            ),
+        )
+    }
+    async fn preview_channel(
+        &self,
+        _request: ChannelPreviewRequest,
+    ) -> RepositoryResult<ChannelPreview> {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Channels are unavailable on this server".into(),
+            ),
+        )
+    }
+    async fn save_channel(
+        &self,
+        _request: SaveChannelRequest,
+    ) -> RepositoryResult<ChannelDefinition> {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Channels are unavailable on this server".into(),
+            ),
+        )
+    }
+    async fn update_channel(
+        &self,
+        _id: Uuid,
+        _request: UpdateChannelRequest,
+    ) -> RepositoryResult<ChannelDefinition> {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Channels are unavailable on this server".into(),
+            ),
+        )
+    }
+    async fn archive_channel(
+        &self,
+        _id: Uuid,
+        _request: ArchiveChannelRequest,
+    ) -> RepositoryResult<ChannelDefinition> {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Channels are unavailable on this server".into(),
+            ),
+        )
+    }
+    async fn channel_mode(&self) -> RepositoryResult<ChannelModeResponse> {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Channels are unavailable on this server".into(),
+            ),
+        )
+    }
+    async fn channel_command(
+        &self,
+        _request: ChannelCommandRequest,
+    ) -> RepositoryResult<ChannelCommandResponse> {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Channels are unavailable on this server".into(),
+            ),
+        )
+    }
 
     // === Collection operations ===
 

@@ -17,3 +17,5 @@ pub mod rbac_bootstrap;
 pub mod unit_of_work;
 
 pub mod lab_selection;
+/// Deterministic private channel playback transitions.
+pub mod channels;

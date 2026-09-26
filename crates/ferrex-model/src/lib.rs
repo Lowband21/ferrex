@@ -24,6 +24,8 @@ pub mod chrono_stub;
 #[cfg(not(feature = "chrono"))]
 pub use chrono_stub as chrono;
 
+/// Scoped channel playback identity.
+pub mod channels;
 /// Metadata detail records sourced from TMDB and stored with media references.
 pub mod details;
 /// Model validation and construction errors.

@@ -142,6 +142,9 @@ impl ViewIdentifier for ViewState {
                     Some(collection_id.as_uuid()),
                 )
             }
+            ViewState::Channels => {
+                ScrollPositionManager::generate_key("channels", None, None)
+            }
             ViewState::LibraryManagement => {
                 ScrollPositionManager::generate_key(
                     "library_management",
