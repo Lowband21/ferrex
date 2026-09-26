@@ -5,6 +5,7 @@
 //! coupling every caller to the concrete video backend.
 
 use crate::{
+    channel_mode::PlaybackContext,
     contract::{
         AudioTrack, BackendKind, BackendRequest, EndReason,
         PlaybackCapabilities, PlaybackCommand, PlaybackSnapshot,
