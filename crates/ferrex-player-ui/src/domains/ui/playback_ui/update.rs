@@ -147,6 +147,28 @@ pub fn update_playback_ui(
     state: &mut State,
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
+    if let PlaybackMessage::ResolvedOrdinary {
+        epoch,
+        server_url,
+        media_id,
+    } = &message
+    {
+        if !resolved_ordinary_is_current(
+            &state.domains.ui.state.channels,
+            state.is_authenticated,
+            &state.server_url,
+            *epoch,
+            server_url,
+        ) {
+            return DomainUpdateResult::task(Task::none());
+        }
+        // This completes an existing intent. Never treat a delayed lookup as
+        // a fresh click or rotate the reconciliation epoch here.
+        return update_playback_ui_inner(
+            state,
+            PlaybackMessage::PlayMediaWithId(*media_id),
+        );
+    }
     let ordinary = matches!(
         &message,
         PlaybackMessage::PlayMediaWithId(_)
@@ -170,6 +192,9 @@ fn update_playback_ui_inner(
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
     match message {
+        PlaybackMessage::ResolvedOrdinary { .. } => {
+            unreachable!("checked before intent dispatch")
+        }
         PlaybackMessage::ContinueMedia {
             media_id,
             mode,
@@ -286,66 +311,139 @@ fn update_playback_ui_inner(
                 _ => None,
             };
 
-            // If we have an API service and tmdb id, defer to server
+            let epoch = state.domains.ui.state.channels.epoch;
+            let server_url = state.server_url.clone();
             if let (Some(api), Some(tmdb_id)) = (
                 state.domains.media.state.api_service.clone(),
                 tmdb_series_id,
             ) {
-                let task = Task::perform(
-                    async move { api.get_series_next_episode(tmdb_id).await },
-                    move |result| match result {
-                        Ok(Some(next)) => {
-                            if let Some(playable) = next.playable_media_id {
-                                DomainMessage::Ui(
-                                    PlaybackMessage::PlayMediaWithId(
-                                        MediaID::Episode(EpisodeID(playable)),
-                                    )
-                                    .into(),
-                                )
-                            } else if let Some(fid) = fallback_next {
-                                DomainMessage::Ui(
-                                    PlaybackMessage::PlayMediaWithId(
-                                        MediaID::Episode(fid),
-                                    )
-                                    .into(),
-                                )
-                            } else {
-                                DomainMessage::Ui(UiMessage::NoOp)
-                            }
-                        }
-                        _ => {
-                            if let Some(fid) = fallback_next {
-                                DomainMessage::Ui(
-                                    PlaybackMessage::PlayMediaWithId(
-                                        MediaID::Episode(fid),
-                                    )
-                                    .into(),
-                                )
-                            } else {
-                                DomainMessage::Ui(UiMessage::NoOp)
-                            }
+                DomainUpdateResult::task(resolve_ordinary_task(
+                    async move {
+                        match api.get_series_next_episode(tmdb_id).await {
+                            Ok(Some(next)) => next
+                                .playable_media_id
+                                .map(EpisodeID)
+                                .or(fallback_next),
+                            _ => fallback_next,
                         }
                     },
-                );
-                DomainUpdateResult::task(task)
+                    epoch,
+                    server_url,
+                ))
             } else {
-                // No API or TMDB id -> use local selection immediately
-                if let Some(fid) = fallback_next {
-                    DomainUpdateResult::task(Task::done(DomainMessage::Ui(
-                        PlaybackMessage::PlayMediaWithId(MediaID::Episode(fid))
-                            .into(),
-                    )))
-                } else {
-                    DomainUpdateResult::task(Task::none())
-                }
+                DomainUpdateResult::task(resolve_ordinary_task(
+                    async move { fallback_next },
+                    epoch,
+                    server_url,
+                ))
             }
         }
     }
 }
 
+fn resolved_ordinary_is_current(
+    channels: &super::super::channels::ChannelsState,
+    authenticated: bool,
+    current_server: &str,
+    epoch: uuid::Uuid,
+    server_url: &str,
+) -> bool {
+    authenticated
+        && channels.ordinary_selected
+        && channels.epoch == epoch
+        && current_server == server_url
+}
+
+fn resolve_ordinary_task(
+    future: impl std::future::Future<Output = Option<EpisodeID>> + Send + 'static,
+    epoch: uuid::Uuid,
+    server_url: String,
+) -> Task<DomainMessage> {
+    Task::perform(future, move |episode| match episode {
+        Some(id) => DomainMessage::Ui(
+            PlaybackMessage::ResolvedOrdinary {
+                epoch,
+                server_url: server_url.clone(),
+                media_id: MediaID::Episode(id),
+            }
+            .into(),
+        ),
+        None => DomainMessage::Ui(UiMessage::NoOp),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[tokio::test]
+    async fn delayed_series_lookup_is_scoped_before_any_ordinary_intent_mutation()
+     {
+        use futures::StreamExt;
+        let epoch = uuid::Uuid::new_v4();
+        let (send, receive) = tokio::sync::oneshot::channel();
+        let task = resolve_ordinary_task(
+            async move { receive.await.unwrap() },
+            epoch,
+            "fixture".into(),
+        );
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        send.send(Some(EpisodeID(uuid::Uuid::new_v4()))).unwrap();
+        let Some(iced_runtime::Action::Output(DomainMessage::Ui(
+            UiMessage::Playback(PlaybackMessage::ResolvedOrdinary {
+                epoch: delivered,
+                server_url,
+                ..
+            }),
+        ))) = stream.next().await
+        else {
+            panic!("scoped series completion expected")
+        };
+        let mut channels = super::super::super::channels::ChannelsState {
+            epoch,
+            ordinary_selected: true,
+            ..Default::default()
+        };
+        assert!(resolved_ordinary_is_current(
+            &channels,
+            true,
+            "fixture",
+            delivered,
+            &server_url
+        ));
+        // New ordinary selection, then explicit channel selection, then logout.
+        channels.epoch = uuid::Uuid::new_v4();
+        assert!(!resolved_ordinary_is_current(
+            &channels,
+            true,
+            "fixture",
+            delivered,
+            &server_url
+        ));
+        channels.epoch = epoch;
+        channels.ordinary_selected = false;
+        assert!(!resolved_ordinary_is_current(
+            &channels,
+            true,
+            "fixture",
+            delivered,
+            &server_url
+        ));
+        channels.ordinary_selected = true;
+        assert!(!resolved_ordinary_is_current(
+            &channels,
+            false,
+            "fixture",
+            delivered,
+            &server_url
+        ));
+        assert!(!resolved_ordinary_is_current(
+            &channels,
+            true,
+            "other-server",
+            delivered,
+            &server_url
+        ));
+    }
 
     #[test]
     fn explicit_in_process_action_selects_the_built_platform_target() {

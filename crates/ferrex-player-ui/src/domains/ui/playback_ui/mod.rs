@@ -7,6 +7,11 @@ pub use update::update_playback_ui;
 
 #[derive(Clone)]
 pub enum PlaybackMessage {
+    ResolvedOrdinary {
+        epoch: uuid::Uuid,
+        server_url: String,
+        media_id: MediaID,
+    },
     ContinueMedia {
         media_id: MediaID,
         mode: ferrex_player_playback::update::PlaybackStartMode,
@@ -32,6 +37,7 @@ impl From<PlaybackMessage> for UiMessage {
 impl PlaybackMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::ResolvedOrdinary { .. } => "UI::ResolvedOrdinary",
             Self::ContinueMedia { .. } => "UI::ContinueMedia",
             Self::NavigateAfterPlayback { .. } => "UI::NavigateAfterPlayback",
             Self::PlayMediaWithId(_) => "UI::PlayMediaWithId",
@@ -48,6 +54,9 @@ impl PlaybackMessage {
 impl std::fmt::Debug for PlaybackMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::ResolvedOrdinary { epoch, .. } => {
+                write!(f, "UI::ResolvedOrdinary({epoch})")
+            }
             Self::ContinueMedia { attempt, .. } => {
                 write!(f, "UI::ContinueMedia({attempt})")
             }
