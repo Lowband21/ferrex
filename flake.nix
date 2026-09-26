@@ -209,15 +209,18 @@
           pkgs,
           gst,
           mpv ? pkgs.ferrexMpv_0_41_0,
+          includeMpv ? true,
         }:
         [
           pkgs.pipewire
-
+        ]
+        ++ nixpkgs.lib.optionals includeMpv [
           # libmpv runtime plus client headers/pkg-config metadata. The raw Rust
           # bindings are feature-gated, but linked P2/P3 builds need both outputs.
           mpv
           mpv.dev
-
+        ]
+        ++ [
           # Include full outputs so setup hooks set `GST_PLUGIN_SYSTEM_PATH_1_0`.
           gst.gstreamer
           gst.gst-plugins-base
@@ -583,6 +586,23 @@
             buildInputs = playerCommonArgs.buildInputs ++ playerMediaBuildInputs;
           });
 
+          # Compile the default GStreamer facade/app/UI/playback graph without
+          # a release binary, test linking, or an unused libmpv build. The pinned
+          # Crane version has no cargoCheck helper; use its primitive directly.
+          ferrexPlayerDefaultCheck = craneLibPlayer.mkCargoDerivation (playerCommonArgs // {
+            pname = "ferrex-player-default-check";
+            cargoArtifacts = null;
+            CARGO_PROFILE = "dev";
+            buildPhaseCargoCommand = "cargoWithProfile check --locked -p ferrex-player --lib --bins";
+            doCheck = false;
+            doInstallCargoArtifacts = false;
+            buildInputs = playerCommonArgs.buildInputs ++ (playerMediaInputs {
+              pkgs = pkgsPlayer;
+              inherit gst;
+              includeMpv = false;
+            });
+          });
+
           vulkanPlayerCargoArtifacts = craneLibPlayer.buildDepsOnly (vulkanPlayerCommonArgs // {
             pname = "ferrex-player-vulkan-composited-deps";
             cargoExtraArgs = "--locked -p ferrex-player --features mpv-vulkan-composited";
@@ -659,6 +679,7 @@
           gst_libav_1_28_4 = gst.gst-libav;
 
           ferrex-player-bin = ferrexPlayerBin;
+          ferrex-player-default-check = ferrexPlayerDefaultCheck;
           ferrex-player-vulkan-composited-bin = ferrexPlayerVulkanBin;
           ferrex-player-vulkan-composited-tests = ferrexPlayerVulkanTests;
           ferrex-player-vulkan-composited-ui-tests = ferrexPlayerVulkanUiTests;
@@ -700,6 +721,8 @@
       );
 
       checks = forAllSystems (system: {
+        ferrex-player-default-check =
+          self.packages.${system}.ferrex-player-default-check;
         ferrex-player-vulkan-composited-tests =
           self.packages.${system}.ferrex-player-vulkan-composited-tests;
         ferrex-player-vulkan-composited-ui-tests =
