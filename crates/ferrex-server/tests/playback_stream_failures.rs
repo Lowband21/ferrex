@@ -2,6 +2,9 @@ use anyhow::{Context, Result};
 use axum::Router;
 use axum::http::{HeaderName, StatusCode, header};
 use axum_test::{TestResponse, TestServer};
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64;
+use ed25519_dalek::SigningKey;
 use ferrex_core::api::routes::{utils as route_utils, v1};
 use ferrex_server::infra::startup::NoopStartupHooks;
 use serde_json::json;
@@ -54,22 +57,30 @@ async fn register_user(server: &TestServer, username: &str) -> Result<String> {
 async fn device_login_user(
     server: &TestServer,
     username: &str,
+    remember_device: bool,
 ) -> Result<serde_json::Value> {
+    let mut request = json!({
+        "username": username,
+        "password": "Password#123",
+        "remember_device": remember_device,
+        "device_info": {
+            "device_id": Uuid::new_v4(),
+            "device_name": "Living Room TV",
+            "platform": "android",
+            "app_version": "2.3.4",
+            "hardware_id": "playback-ticket-test-hw"
+        }
+    });
+    if remember_device {
+        let signing_key = SigningKey::from_bytes(&[7; 32]);
+        request["device_public_key"] =
+            json!(BASE64.encode(signing_key.verifying_key().to_bytes()));
+        request["device_key_alg"] = json!("ed25519");
+    }
     let response = server
         .post(v1::auth::device::LOGIN)
         .add_header("user-agent", "FerrexAndroid/1.0 (Android TV)")
-        .json(&json!({
-            "username": username,
-            "password": "Password#123",
-            "remember_device": false,
-            "device_info": {
-                "device_id": Uuid::new_v4(),
-                "device_name": "Living Room TV",
-                "platform": "android",
-                "app_version": "2.3.4",
-                "hardware_id": "playback-ticket-test-hw"
-            }
-        }))
+        .json(&request)
         .await;
     response.assert_status_ok();
     let body: serde_json::Value = response.json();
@@ -274,7 +285,7 @@ async fn device_bound_playback_tickets_coexist_with_full_device_session(
     let (server, tempdir) = build_server(pool.clone()).await?;
     let username = "playback_device_ticket";
     register_user(&server, username).await?;
-    let device_login = device_login_user(&server, username).await?;
+    let device_login = device_login_user(&server, username, false).await?;
     assert_eq!(device_login["scope"], "full");
     let access_token = device_login["access_token"]
         .as_str()
@@ -526,4 +537,111 @@ async fn playback_availability_failures_return_typed_recovery_headers(
     assert_eq!(media_error(&missing_file_stream)?, "file-missing");
 
     Ok(())
+}
+
+/// Exercise real same-origin auth/stream handlers and transactional repositories.
+/// Synthetic bytes establish HTTP range/auth semantics, not decoder acceptance.
+async fn ticket_ranges_survive_refresh_until_revocation(
+    pool: PgPool,
+    revoke_device: bool,
+) -> Result<()> {
+    let (server, tempdir) = build_server(pool.clone()).await?;
+    let username = "range_refresh_fixture";
+    register_user(&server, username).await?;
+    let login = device_login_user(&server, username, true).await?;
+    assert_eq!(login["scope"], "full");
+    let access = login["access_token"].as_str().context("access token")?;
+    let refresh = login["refresh_token"].as_str().context("refresh token")?;
+    let device_session_id: Uuid =
+        serde_json::from_value(login["device_session_id"].clone())?;
+    let library_id = Uuid::new_v4();
+    seed_library(&pool, library_id).await;
+    let file_id = Uuid::new_v4();
+    let path = tempdir.path().join("refresh-range-synthetic.mkv");
+    let bytes = b"0123456789";
+    tokio::fs::write(&path, bytes).await?;
+    seed_media_file(&pool, library_id, Uuid::new_v4(), file_id, &path, true)
+        .await;
+
+    let issued = server
+        .get(&playback_ticket_path(file_id))
+        .add_header("Authorization", bearer(access))
+        .await;
+    issued.assert_status_ok();
+    let issued_body: serde_json::Value = issued.json();
+    let ticket = extract_token_field(&issued_body, "access_token");
+    let stream = playback_stream_ticket_path(file_id, ticket);
+    let first = server.get(&stream).add_header("Range", "bytes=2-5").await;
+    first.assert_status(StatusCode::PARTIAL_CONTENT);
+    assert_eq!(first.as_bytes().as_ref(), b"2345");
+
+    let rotated = server
+        .post(v1::auth::REFRESH)
+        .json(&json!({"refresh_token": refresh}))
+        .await;
+    rotated.assert_status_ok();
+    let rotated_body: serde_json::Value = rotated.json();
+    assert_eq!(rotated_body["data"]["scope"], "full");
+    let new_access = extract_token_field(&rotated_body, "access_token");
+    assert_ne!(access, new_access);
+    server
+        .get(v1::users::CURRENT)
+        .add_header("Authorization", bearer(access))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    server
+        .get(v1::users::CURRENT)
+        .add_header("Authorization", bearer(new_access))
+        .await
+        .assert_status_ok();
+
+    // Use the very same playback credential for a new seek/range after rotation.
+    let second = server.get(&stream).add_header("Range", "bytes=6-9").await;
+    second.assert_status(StatusCode::PARTIAL_CONTENT);
+    assert_eq!(second.as_bytes().as_ref(), b"6789");
+    assert_eq!(
+        second
+            .maybe_header(header::CONTENT_RANGE)
+            .context("range header")?
+            .to_str()?,
+        "bytes 6-9/10"
+    );
+    assert_success_has_no_media_error(&second);
+
+    if revoke_device {
+        server
+            .post(v1::auth::device::REVOKE)
+            .add_header("Authorization", bearer(new_access))
+            .json(&json!({"device_id": device_session_id}))
+            .await
+            .assert_status_ok();
+    } else {
+        server
+            .post(v1::auth::LOGOUT)
+            .add_header("Authorization", bearer(new_access))
+            .await
+            .assert_status(StatusCode::NO_CONTENT);
+    }
+    let rejected = server.get(&stream).add_header("Range", "bytes=0-1").await;
+    rejected.assert_status(StatusCode::UNAUTHORIZED);
+    assert_not_media_response(&rejected, bytes);
+    assert_response_does_not_expose_token(&rejected, ticket);
+    server.post(v1::auth::REFRESH)
+        .json(&json!({"refresh_token": extract_token_field(&rotated_body, "refresh_token")}))
+        .await.assert_status(StatusCode::UNAUTHORIZED);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn playback_range_survives_full_refresh_then_logout_revokes_it(
+    pool: PgPool,
+) -> Result<()> {
+    ticket_ranges_survive_refresh_until_revocation(pool, false).await
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn playback_range_survives_full_refresh_then_device_revoke_rejects_it(
+    pool: PgPool,
+) -> Result<()> {
+    ticket_ranges_survive_refresh_until_revocation(pool, true).await
 }

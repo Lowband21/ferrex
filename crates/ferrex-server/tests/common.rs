@@ -316,7 +316,8 @@ async fn build_test_app_internal<H: StartupHooks>(
             auth_crypto.clone(),
         )
         .with_event_repository(event_repo.clone())
-        .with_challenge_repository(challenge_repo.clone()),
+        .with_challenge_repository(challenge_repo.clone())
+        .with_transaction_pool(pool.clone()),
     );
 
     let device_trust_service = Arc::new(DeviceTrustService::new(
