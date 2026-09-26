@@ -1,4 +1,5 @@
 //! Ordinary desktop channel authoring. Opening, previewing and saving stay silent.
+pub(crate) mod playback_bridge;
 use super::{
     messages::UiMessage, tabs::CollectionPickerItem, types::ViewState,
 };
@@ -114,6 +115,9 @@ impl ChannelDraft {
 }
 #[derive(Debug, Clone)]
 pub enum ChannelsMessage {
+    Engine(ferrex_player_playback::channel_mode::ChannelCommand),
+    PlayAcknowledged(ChannelPlaybackTicket),
+    PlayOrdinary(super::playback_ui::PlaybackMessage),
     Scoped(Uuid, Box<ChannelsMessage>),
     Open,
     Refresh,
@@ -338,10 +342,45 @@ pub fn update(
         }
         return update(state, *message);
     }
+    let runtime_failure = matches!(&message, ChannelsMessage::CommandCompleted(id, Err(_)) if state.domains.ui.state.channels.commands.pending.as_ref().map(|request| request.command_id) == Some(*id));
+    match &message {
+        ChannelsMessage::Engine(command) => {
+            return DomainUpdateResult::task(playback_bridge::command(
+                state,
+                command.clone(),
+            ));
+        }
+        ChannelsMessage::PlayAcknowledged(ticket) => {
+            return playback_bridge::play_acknowledged(state, ticket.clone());
+        }
+        ChannelsMessage::PlayOrdinary(message) => {
+            return super::playback_ui::update_playback_ui(
+                state,
+                message.clone(),
+            );
+        }
+        ChannelsMessage::Switch => {
+            if let Some(id) = state.domains.ui.state.channels.selected {
+                return DomainUpdateResult::task(playback_bridge::switch(
+                    state, id,
+                ));
+            }
+        }
+        ChannelsMessage::Exit => {
+            return DomainUpdateResult::task(playback_bridge::exit(state));
+        }
+        ChannelsMessage::Next => {
+            return DomainUpdateResult::task(playback_bridge::next(state));
+        }
+        _ => {}
+    }
     let mut work = Task::none();
     let s = &mut state.domains.ui.state.channels;
     match message {
-        ChannelsMessage::Scoped(..) => unreachable!(),
+        ChannelsMessage::Scoped(..)
+        | ChannelsMessage::Engine(_)
+        | ChannelsMessage::PlayAcknowledged(_)
+        | ChannelsMessage::PlayOrdinary(_) => unreachable!(),
         ChannelsMessage::Open => {
             state.domains.ui.state.view = ViewState::Channels;
             work = refresh(state);
@@ -767,6 +806,15 @@ pub fn update(
             }
         }
     }
+    if runtime_failure
+        && matches!(
+            state.domains.player.state.playback_context,
+            ferrex_player_playback::channel_mode::PlaybackContext::Channel(_)
+        )
+    {
+        playback_bridge::pause_engine(state);
+    }
+    work = Task::batch([work, playback_bridge::after_ack(state)]);
     let s = &mut state.domains.ui.state.channels;
     if s.commands.pending.is_none() {
         while let Some(command) = s.queued_commands.pop_front() {

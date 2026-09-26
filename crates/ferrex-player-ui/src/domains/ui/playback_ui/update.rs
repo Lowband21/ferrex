@@ -147,6 +147,29 @@ pub fn update_playback_ui(
     state: &mut State,
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
+    if state
+        .domains
+        .ui
+        .state
+        .channels
+        .mode
+        .mode
+        .active_channel_id
+        .is_some()
+        && matches!(
+            &message,
+            PlaybackMessage::PlayMediaWithId(_)
+                | PlaybackMessage::PlayMediaWithIdFromStart(_)
+                | PlaybackMessage::PlayMediaWithIdInMpv(_)
+                | PlaybackMessage::PlayMediaWithIdExternally(_)
+                | PlaybackMessage::PlaySeriesNextEpisode(_)
+        )
+    {
+        return super::super::channels::playback_bridge::defer_ordinary(
+            state, message,
+        );
+    }
+
     match message {
         PlaybackMessage::ContinueMedia {
             media_id,

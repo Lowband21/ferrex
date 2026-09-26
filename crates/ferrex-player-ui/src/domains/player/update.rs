@@ -77,6 +77,17 @@ struct PlayerPlaybackPort;
 
 impl PlaybackUpdatePort for PlayerPlaybackPort {
     type AppMessage = DomainMessage;
+    fn supports_channels() -> bool {
+        true
+    }
+    fn channel_command(
+        command: ferrex_player_playback::channel_mode::ChannelCommand,
+    ) -> iced::Task<Self::AppMessage> {
+        iced::Task::done(DomainMessage::Ui(
+            crate::domains::ui::channels::ChannelsMessage::Engine(command)
+                .into(),
+        ))
+    }
 
     fn playback_message(message: PlayerMessage) -> Self::AppMessage {
         DomainMessage::Player(message)
