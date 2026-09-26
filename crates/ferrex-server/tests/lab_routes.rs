@@ -1,5 +1,5 @@
 //! Isolated HTTP evidence for frozen selection, real auth, and fake inference.
-use anyhow::Result;
+use anyhow::{Context, Result};
 use async_trait::async_trait;
 use axum::{Router, http::StatusCode};
 use axum_test::TestServer;
@@ -110,6 +110,134 @@ async fn register(server: &TestServer, name: &str) -> Result<(Uuid, String)> {
         Uuid::parse_str(body["data"]["user_id"].as_str().unwrap())?,
         body["data"]["access_token"].as_str().unwrap().into(),
     ))
+}
+/// The Lab handoff uses the public channel preview/save/readback path. Reads
+/// and authoring must preserve inactive mode and a paused, ticketless session.
+async fn save_proposal_as_channel(
+    server: &TestServer,
+    token: &str,
+    other_token: &str,
+    library: Uuid,
+    proposal: &Proposal,
+) -> Result<()> {
+    let request = json!({"title":"Lab integration channel", "library_id":library,
+        "source":{"kind":"proposal","proposal_id":proposal.id},"policy":proposal.policy});
+    server
+        .post("/api/v1/channels/preview")
+        .add_header("authorization", bearer(other_token))
+        .json(&request)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    let mut forged = request.clone();
+    forged["policy"]["max_entries"] = json!(1);
+    server
+        .post("/api/v1/channels/preview")
+        .add_header("authorization", bearer(token))
+        .json(&forged)
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    forged = request.clone();
+    forged["library_id"] = json!(Uuid::new_v4());
+    server
+        .post("/api/v1/channels/preview")
+        .add_header("authorization", bearer(token))
+        .json(&forged)
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    forged = request.clone();
+    forged["additional_library_ids"] = json!([Uuid::new_v4()]);
+    server
+        .post("/api/v1/channels/preview")
+        .add_header("authorization", bearer(token))
+        .json(&forged)
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    let response = server
+        .post("/api/v1/channels/preview")
+        .add_header("authorization", bearer(token))
+        .json(&request)
+        .await;
+    response.assert_status_ok();
+    let preview: Value = response.json::<Value>()["data"].clone();
+    let expected: Vec<_> = proposal
+        .items
+        .iter()
+        .map(|item| json!(item.media.media_id))
+        .collect();
+    let entries = preview["entries"].as_array().context("preview entries")?;
+    assert_eq!(
+        entries
+            .iter()
+            .map(|e| e["media_id"].clone())
+            .collect::<Vec<_>>(),
+        expected
+    );
+    for item in &proposal.items {
+        if proposal.locked_refs.contains(&item.reference) {
+            assert!(
+                entries
+                    .iter()
+                    .any(|e| e["media_id"] == json!(item.media.media_id)
+                        && e["locked"] == true)
+            );
+        }
+    }
+    let provenance = &preview["authoring_provenance"];
+    assert_eq!(provenance["proposal_id"], json!(proposal.id));
+    assert_eq!(provenance["selection_hash"], proposal.selection_hash);
+    assert_eq!(provenance["candidate_hash"], proposal.candidate_hash);
+    assert_eq!(provenance["snapshot_hash"], proposal.snapshot_hash);
+    let save =
+        json!({"preview_id":preview["preview_id"],"command_id":Uuid::new_v4()});
+    let response = server
+        .post("/api/v1/channels")
+        .add_header("authorization", bearer(token))
+        .json(&save)
+        .await;
+    response.assert_status_ok();
+    let saved = response.json::<Value>()["data"].clone();
+    assert_eq!(saved["preview"], preview);
+    let id = saved["id"].as_str().context("saved channel id")?;
+    let response = server
+        .get(&format!("/api/v1/channels/{id}"))
+        .add_header("authorization", bearer(token))
+        .await;
+    response.assert_status_ok();
+    assert_eq!(response.json::<Value>()["data"], saved);
+    let response = server
+        .get(&format!("/api/v1/channels/{id}/session"))
+        .add_header("authorization", bearer(token))
+        .await;
+    response.assert_status_ok();
+    let session = response.json::<Value>()["data"].clone();
+    assert_eq!(session["status"], "paused");
+    assert!(session["ticket"].is_null());
+    assert_eq!(session["position_ms"], 0);
+    let response = server
+        .get("/api/v1/channel-mode")
+        .add_header("authorization", bearer(token))
+        .await;
+    response.assert_status_ok();
+    assert!(
+        response.json::<Value>()["data"]["mode"]["active_channel_id"].is_null()
+    );
+    let response = server
+        .get("/api/v1/channels")
+        .add_header("authorization", bearer(token))
+        .await;
+    response.assert_status_ok();
+    assert!(
+        response.json::<Value>()["data"]
+            .as_array()
+            .unwrap()
+            .contains(&saved)
+    );
+    server
+        .get(&format!("/api/v1/channels/{id}"))
+        .add_header("authorization", bearer(other_token))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    Ok(())
 }
 async fn promote(state: &AppState, user: Uuid) -> Result<()> {
     let role = state
@@ -267,6 +395,8 @@ async fn lab_frozen_http_journey_uses_genuine_choices_and_scoped_artifacts(
     assert_eq!(locked.parent_id, Some(deterministic.id));
     assert!(locked.items.iter().any(|item| item.reference == "C1.2"));
     assert!(!locked.items.iter().any(|item| item.reference == "C1.1"));
+    save_proposal_as_channel(&server, &token, &other_token, library, &locked)
+        .await?;
     server.post(&format!("/api/v1/channel-proposals/{}/fork",locked.id))
         .add_header("authorization",bearer(&token))
         .json(&json!({"expected_parent_hash":locked.selection_hash,"mode":"manual","locked_refs":["C1.2"],"excluded_refs":[],"items":["C1.3","C1.4"]})).await.assert_status(StatusCode::BAD_REQUEST);
@@ -301,6 +431,8 @@ async fn lab_frozen_http_journey_uses_genuine_choices_and_scoped_artifacts(
             expected
         );
         assert_eq!(p.candidate_hash, candidates.content_hash);
+        save_proposal_as_channel(&server, &token, &other_token, library, &p)
+            .await?;
     }
     assert_eq!(provider.calls.load(Ordering::SeqCst), 2);
     let schema = provider.schemas.lock().unwrap()[0].clone();

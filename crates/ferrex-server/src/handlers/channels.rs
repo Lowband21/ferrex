@@ -6,7 +6,9 @@ use axum::{
 };
 use ferrex_core::{
     api::{ApiResponse, types::channels::*},
-    database::repositories::channels::PostgresChannelRepository,
+    database::repositories::{
+        channels::PostgresChannelRepository, lab::LabRepository,
+    },
     domain::users::user::User,
 };
 use uuid::Uuid;
@@ -38,9 +40,44 @@ pub async fn preview(
     Extension(user): Extension<User>,
     Json(request): Json<ChannelPreviewRequest>,
 ) -> Result<Json<ApiResponse<ChannelPreview>>, AppError> {
-    Ok(Json(ApiResponse::success(
-        repo(&state).preview(user.id, request).await?,
-    )))
+    let repository = repo(&state);
+    let preview = if let ChannelSource::Proposal { proposal_id } =
+        &request.source
+    {
+        let accepted = LabRepository::new(state.postgres().pool().clone())
+            .accepted_selection(user.id, *proposal_id)
+            .await?;
+        let policy: ChannelPolicy =
+            serde_json::from_value(accepted.policy.clone()).map_err(|_| {
+                AppError::bad_request(
+                    "Proposal policy is unsupported by channels",
+                )
+            })?;
+        if request.library_id != accepted.library_id
+            || !request.additional_library_ids.is_empty()
+            || request.policy != policy
+        {
+            return Err(AppError::bad_request(
+                "Channel library and policy must match the accepted proposal",
+            ));
+        }
+        // Bind the immutable proposal/recipe/candidate/snapshot hashes as well
+        // as provider provenance into the durable preview and its content hash.
+        let provenance = serde_json::to_value(&accepted)
+            .map_err(|error| AppError::internal(error.to_string()))?;
+        repository
+            .preview_resolved(
+                user.id,
+                request,
+                accepted.media_ids,
+                accepted.locked_media_ids,
+                Some(provenance),
+            )
+            .await?
+    } else {
+        repository.preview(user.id, request).await?
+    };
+    Ok(Json(ApiResponse::success(preview)))
 }
 pub async fn save(
     State(state): State<AppState>,

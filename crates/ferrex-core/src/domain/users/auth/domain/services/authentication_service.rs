@@ -1566,21 +1566,25 @@ impl AuthenticationService {
         reason: RevocationReason,
     ) -> Result<(), AuthenticationError> {
         #[cfg(feature = "database")]
-        if self.transaction_pool.is_some() {
+        if let Some(pool) = self.transaction_pool.as_ref() {
             let (service, transaction) =
                 self.begin_user_transaction(user_id).await?;
             let result = service
                 .revoke_all_sessions_for_user_inner(user_id, reason)
                 .await;
             if result.is_ok() {
-                transaction
+                let mut tx = transaction
                     .lock()
                     .await
                     .take()
-                    .expect("active auth transaction")
-                    .commit()
+                    .expect("active auth transaction");
+                // Auth owns the user lock before channel mode; both changes
+                // commit together, including the fence against queued Start.
+                crate::database::repositories::channels::PostgresChannelRepository::new(pool.clone())
+                    .release_user_in_transaction(&mut tx, user_id)
                     .await
                     .map_err(anyhow::Error::from)?;
+                tx.commit().await.map_err(anyhow::Error::from)?;
             }
             return result;
         }
@@ -1624,9 +1628,19 @@ impl AuthenticationService {
         context: Option<AuthEventContext>,
     ) -> Result<(), AuthenticationError> {
         #[cfg(feature = "database")]
-        if self.transaction_pool.is_some() {
+        if let Some(pool) = self.transaction_pool.as_ref() {
             let (service, transaction) =
                 self.begin_user_transaction(user_id).await?;
+            let device = service
+                .session_repo
+                .find_by_user_and_fingerprint(user_id, device_fingerprint)
+                .await?
+                .ok_or(AuthenticationError::DeviceNotFound)?;
+            let client_device_id = device
+                .metadata()
+                .get("device_id")
+                .and_then(|value| value.as_str())
+                .and_then(|value| Uuid::parse_str(value).ok());
             let result = service
                 .revoke_device_inner(
                     user_id,
@@ -1636,14 +1650,31 @@ impl AuthenticationService {
                 )
                 .await;
             if result.is_ok() {
-                transaction
+                let mut tx = transaction
                     .lock()
                     .await
                     .take()
-                    .expect("active auth transaction")
-                    .commit()
-                    .await
-                    .map_err(anyhow::Error::from)?;
+                    .expect("active auth transaction");
+                let channels = crate::database::repositories::channels::PostgresChannelRepository::new(pool.clone());
+                if let Some(client_device_id) = client_device_id {
+                    channels
+                        .release_device_in_transaction(
+                            &mut tx,
+                            user_id,
+                            client_device_id,
+                        )
+                        .await
+                        .map_err(anyhow::Error::from)?;
+                } else {
+                    // Legacy registrations lack the client UUID. Conservatively
+                    // pause/fence account channel mode without revoking another
+                    // device's auth or deleting its saved cursor.
+                    channels
+                        .release_user_in_transaction(&mut tx, user_id)
+                        .await
+                        .map_err(anyhow::Error::from)?;
+                }
+                tx.commit().await.map_err(anyhow::Error::from)?;
             }
             return result;
         }
