@@ -37,7 +37,7 @@ async function api(path, method = 'GET', body) {
   const result = await response.json().catch(() => null);
   if (!response.ok || result?.status !== 'success') {
     if (response.status === 401 && state.token) { signOut(); notify('Your session expired. Sign in again to continue from saved work.', true); }
-    const error = new Error(result?.error || result?.message || `Request failed (${response.status}).`); error.status = response.status; throw error;
+    const error = new Error((typeof result?.error === 'string' ? result.error : result?.error?.message) || result?.message || `Request failed (${response.status}).`); error.status = response.status; throw error;
   }
   return result.data;
 }
@@ -193,8 +193,9 @@ async function compareView() {
   const active = proposals[0];
   const recipe = state.recipes.find(recipe => recipe.id === active.recipe_id) || await api(`/channel-recipes/${active.recipe_id}`);
   const checkpoint = await api(`/lab/candidates/${active.candidate_id}`);
-  const others = state.proposals.filter(p => p.id !== active.id && p.candidate_id === active.candidate_id);
-  const comparison = select([['', 'Choose another proposal'], ...others.map(p => [p.id, `${modeLabel(p.mode)} · ${p.status} · ${p.id.slice(0, 8)}`])], proposals[1]?.id);
+  const freshProposals = state.proposals.map(p => proposals.find(current => current.id === p.id) || p);
+  const others = freshProposals.filter(p => p.id !== active.id && p.candidate_id === active.candidate_id);
+  const comparison = select([['', 'Choose another proposal'], ...others.map(p => [p.id, `${modeLabel(p.mode)} · ${p.status} · ${p.id.slice(-8)}`])], proposals[1]?.id);
   comparison.addEventListener('change', () => navigate(`#/compare/${active.id}${comparison.value ? `/${comparison.value}` : ''}`));
   const runOther = mode => async () => { const proposal = await api(`/channel-proposals/${active.id}/fork`, 'POST', { expected_parent_hash: active.selection_hash, mode, locked_refs: active.locked_refs, excluded_refs: active.excluded_refs, items: null }); navigate(`#/compare/${active.id}/${proposal.id}`); };
   const controls = panel(null, el('div', { class: 'field-row' }, field('Compare the same candidate checkpoint', comparison), el('div', { class: 'actions' }, button('New baseline', runOther('deterministic'), 'quiet', active.status !== 'succeeded'), button('New model choice', runOther('model_choice'), 'quiet', active.status !== 'succeeded' || state.capabilities?.model_choice === false))));
@@ -215,8 +216,8 @@ async function compareView() {
 function proposalPanel(proposal, checkpoint, recipe) {
   const box = panel(null);
   const title = el('div', { class: 'panel-heading' }, el('h2', {}, modeLabel(proposal.mode)), badge(proposal.status.toUpperCase(), proposal.status !== 'succeeded'));
-  box.append(title, muted(`Proposal ${proposal.id.slice(0, 8)} · recipe revision ${proposal.recipe_revision}`));
-  if (proposal.parent_id) box.append(muted(`Forked from ${proposal.parent_id.slice(0, 8)}. Candidate checkpoint reused; no new retrieval.`));
+  box.append(title, muted(`Proposal ${proposal.id.slice(-8)} · recipe revision ${proposal.recipe_revision}`));
+  if (proposal.parent_id) box.append(muted(`Forked from ${proposal.parent_id.slice(-8)}. Candidate checkpoint reused; no new retrieval.`));
   if (!terminal.has(proposal.status)) { box.append(el('div', { class: 'run-card' }, 'This proposal is running. Updates stop automatically after two minutes; you can check again without starting another run.'), actions(button('Check now', render, 'quiet'), button('Stop updates', () => { stopPolling(); notify('Automatic updates stopped. The proposal may still be running on the server.'); }, 'quiet'), button('Cancel proposal', async () => { await api(`/channel-proposals/${proposal.id}/cancel`, 'POST', {}); await render(); }, 'danger'))); return box; }
   if (proposal.status !== 'succeeded') { box.append(empty(proposal.status === 'failed' ? 'Proposal failed' : 'Proposal cancelled', proposal.error || 'No accepted selection was produced. Saved channels were not changed.')); return box; }
   const draft = editFor(proposal);
@@ -244,6 +245,8 @@ function proposalPanel(proposal, checkpoint, recipe) {
   drawRows();
   async function fork(mode) {
     const result = await api(`/channel-proposals/${proposal.id}/fork`, 'POST', { expected_parent_hash: proposal.selection_hash, mode, locked_refs: [...draft.locked], excluded_refs: [...draft.excluded], items: mode === 'manual' ? draft.items : null });
+    state.edits.delete(proposal.id);
+    state.previews.delete(proposal.id);
     navigate(`#/compare/${result.id}/${proposal.id}`);
   }
   box.append(rows, draftNotice, actions(button('Save refined proposal', () => fork('manual'), 'primary'), button('Rerun with locks', () => fork('model_choice'), 'quiet', state.capabilities?.model_choice === false), button('Reset edits', () => { state.edits.delete(proposal.id); render(); }, 'quiet')));
@@ -266,7 +269,8 @@ function feedbackForm(proposal) {
   const submit = el('button', { type: 'submit', class: 'quiet' }, 'Record feedback');
   return el('form', { class: 'stack', onsubmit: async event => { event.preventDefault(); await perform(submit, async () => {
     const draft = editFor(proposal);
-    await api('/channel-feedback', 'POST', { proposal_id: proposal.id, compared_proposal_id: state.compare.find(p => p.id !== proposal.id)?.id || null, relevance: relevance.value ? Number(relevance.value) : null, cohesion: cohesion.value ? Number(cohesion.value) : null, preference: preference.value || null, would_save: wouldSave.value ? wouldSave.value === 'yes' : null, keep_refs: [...draft.locked], remove_refs: [...draft.excluded], note: note.value }); notify('Feedback recorded against the original proposal; your refinement remains in this tab.');
+    const ratedRefs = new Set([...proposal.items, ...proposal.alternates].map(item => item.reference));
+    await api('/channel-feedback', 'POST', { proposal_id: proposal.id, compared_proposal_id: state.compare.find(p => p.id !== proposal.id)?.id || null, relevance: relevance.value ? Number(relevance.value) : null, cohesion: cohesion.value ? Number(cohesion.value) : null, preference: preference.value || null, would_save: wouldSave.value ? wouldSave.value === 'yes' : null, keep_refs: [...draft.locked].filter(ref => ratedRefs.has(ref)), remove_refs: [...draft.excluded].filter(ref => ratedRefs.has(ref)), note: note.value }); notify('Feedback recorded against the original proposal; your refinement remains in this tab.');
   }); } }, el('h3', {}, 'Your judgement'), el('div', { class: 'field-row' }, field('Relevance', relevance), field('Cohesion', cohesion)), field('Compared preference', preference), field('Worth watching?', wouldSave), field('Personal note', note), submit);
 }
 async function previewChannel(proposal, recipe, snapshot) {
@@ -283,12 +287,18 @@ function canonicalJSON(value) {
   if (value && typeof value === 'object') return `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonicalJSON(value[key])}`).join(',')}}`;
   return JSON.stringify(value);
 }
+async function expectedLineupHash(preview) {
+  const entries = preview.entries.map(({ media_id, title, duration_ms, resume_position_ms, source_media_id, locked }) => ({ media_id, title, duration_ms, resume_position_ms, source_media_id, locked }));
+  const bytes = new TextEncoder().encode(canonicalJSON({ lineup_schema_version: preview.schema_version, entries }));
+  const digest = await crypto.subtle.digest('SHA-256', bytes);
+  return `sha256:${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('')}`;
+}
 function verifyDefinition(definition, expected, channelId) {
   if (!definition?.id || (channelId && definition.id !== channelId)) throw new Error('The returned channel identity does not match the saved channel.');
   if (definition.archived || definition.schema_version !== expected.schema_version) throw new Error('The saved channel schema or archived state differs from the accepted preview.');
   const actual = definition.preview;
   if (!expected.content_hash || actual?.preview_id !== expected.preview_id || actual.content_hash !== expected.content_hash) throw new Error('The saved definition does not match the accepted preview identity and content hash.');
-  if (actual.schema_version !== expected.schema_version || canonicalJSON(actual.request) !== canonicalJSON(expected.request) || canonicalJSON(actual.entries) !== canonicalJSON(expected.entries)) throw new Error('The saved definition changed the preview policy, source, ordered entries, locks, or resume offsets.');
+  if (actual.schema_version !== expected.schema_version || canonicalJSON(actual.request) !== canonicalJSON(expected.request) || canonicalJSON(actual.entries) !== canonicalJSON(expected.entries) || canonicalJSON(actual.authoring_provenance) !== canonicalJSON(expected.authoring_provenance)) throw new Error('The saved definition changed the preview policy, source, ordered entries, locks, or resume offsets.');
 }
 async function verifySavedChannel(record) {
   const saved = record.savedDefinition;
@@ -299,7 +309,7 @@ async function verifySavedChannel(record) {
   ]);
   verifyDefinition(definition, record.preview, saved.id);
   if (definition.revision !== saved.revision) throw new Error('The channel revision changed before readback completed. Inspect the channel in desktop.');
-  if (session.channel_id !== saved.id || session.lineup?.definition_revision !== saved.revision || session.lineup.content_hash !== record.preview.content_hash || canonicalJSON(session.lineup.entries) !== canonicalJSON(record.preview.entries)) throw new Error('The saved lineup differs from the accepted preview hash or ordered entries. Inspect the channel before starting it.');
+  if (session.channel_id !== saved.id || session.lineup?.definition_revision !== saved.revision || session.lineup.content_hash !== await expectedLineupHash(record.preview) || canonicalJSON(session.lineup.entries) !== canonicalJSON(record.preview.entries)) throw new Error('The saved lineup differs from the accepted preview hash or ordered entries. Inspect the channel before starting it.');
   if (session.status !== 'paused' || session.ticket !== null) throw new Error('The channel is no longer stopped. Another client may have started it before readback completed.');
   return definition;
 }
