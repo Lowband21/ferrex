@@ -365,6 +365,12 @@ iced_core = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "i
 iced_widget = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_widget" }
 iced_wgpu = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_wgpu" }
 
+# The original repository is unavailable. This mirror retains the exact locked
+# commit and tree; only the fetch location changes, not fonts or implementation.
+[patch."https://github.com/Redhawk18/iced_fonts.git"]
+iced_fonts = { git = "https://github.com/project-gauntlet/iced_fonts.git", rev = "31970b2526f8b956d11473b1d3d27e46f0d3a6ae" }
+iced_fonts_macros = { git = "https://github.com/project-gauntlet/iced_fonts.git", rev = "31970b2526f8b956d11473b1d3d27e46f0d3a6ae" }
+
 # [patch.crates-io]
 # iced = { path = "../../fxeco/iced_ferrex", package = "iced" }
 # iced_core = { path = "../../fxeco/iced_ferrex/core", package = "iced_core" }

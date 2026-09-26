@@ -399,8 +399,25 @@
                 );
             };
 
+          # The locked fonts commit is retained by the mirror but is outside its
+          # advertised branches. Fetch the exact SHA with a content hash rather
+          # than relying on builtins.fetchGit's branch-reachability discovery.
+          restoreIcedFontsSource = packages: checkout:
+            if nixpkgs.lib.any
+              (package: (package.source or "") == "git+https://github.com/project-gauntlet/iced_fonts.git?rev=31970b2526f8b956d11473b1d3d27e46f0d3a6ae#31970b2526f8b956d11473b1d3d27e46f0d3a6ae")
+              packages
+            then checkout.overrideAttrs (_: {
+              src = pkgsPlayer.fetchgit {
+                url = "https://github.com/project-gauntlet/iced_fonts.git";
+                rev = "31970b2526f8b956d11473b1d3d27e46f0d3a6ae";
+                hash = "sha256-hX+45thUQ0cX/Xo36jCS8dllZJxm1c3CSktHSrlu1dw=";
+              };
+            })
+            else checkout;
+
           stableCargoVendorDir = craneLibPlayer.vendorCargoDeps {
             inherit src;
+            overrideVendorGitCheckout = restoreIcedFontsSource;
           };
 
           vulkanMpv = mpvVulkanRenderPrototype.mpv;
@@ -493,7 +510,7 @@
                     '';
                   })
                 else
-                  checkout;
+                  restoreIcedFontsSource packages checkout;
             };
 
           mkCommonArgs =
@@ -600,6 +617,18 @@
               ++ vulkanPlayerMediaBuildInputs;
           });
 
+          # UI/API regressions must see the same patched Iced vendor and native
+          # media closure as the artifact. An ordinary dev shell is insufficient.
+          ferrexPlayerVulkanUiTests = craneLibPlayer.cargoTest (vulkanPlayerCommonArgs // {
+            cargoArtifacts = vulkanPlayerCargoArtifacts;
+            pname = "ferrex-player-vulkan-composited-ui-tests";
+            cargoExtraArgs = "--locked";
+            cargoTestExtraArgs = "-p ferrex-player-api -p ferrex-player-ui --features ferrex-player-ui/mpv-vulkan-composited --lib";
+            buildInputs =
+              vulkanPlayerCommonArgs.buildInputs
+              ++ vulkanPlayerMediaBuildInputs;
+          });
+
           ferrexServerBin = craneLib.buildPackage (commonArgs // {
             cargoArtifacts = serverCargoArtifacts;
             pname = "ferrex-server";
@@ -632,6 +661,7 @@
           ferrex-player-bin = ferrexPlayerBin;
           ferrex-player-vulkan-composited-bin = ferrexPlayerVulkanBin;
           ferrex-player-vulkan-composited-tests = ferrexPlayerVulkanTests;
+          ferrex-player-vulkan-composited-ui-tests = ferrexPlayerVulkanUiTests;
 
           # Nix-friendly wrapper:
           # - forces plugin discovery to the pinned GStreamer 1.28.4 set
@@ -672,6 +702,8 @@
       checks = forAllSystems (system: {
         ferrex-player-vulkan-composited-tests =
           self.packages.${system}.ferrex-player-vulkan-composited-tests;
+        ferrex-player-vulkan-composited-ui-tests =
+          self.packages.${system}.ferrex-player-vulkan-composited-ui-tests;
         regular-wayland-acceptance-contract =
           self.packages.${system}.regular-wayland-acceptance-contract;
       });

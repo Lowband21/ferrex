@@ -716,7 +716,11 @@ weston_cleanup() {
     wait "$weston_pid" 2>/dev/null || true
   fi
   if [[ -n "$runtime_dir" && "$runtime_dir" == /tmp/ferrex-weston-acceptance.* ]]; then
-    rm -rf -- "$runtime_dir"
+    if [[ ${FERREX_WAYLAND_KEEP_PROFILE:-0} == 1 ]]; then
+      printf 'FERREX_WAYLAND_DRIVER event=profile_retained path=%s\n' "$runtime_dir"
+    else
+      rm -rf -- "$runtime_dir"
+    fi
   fi
 }
 

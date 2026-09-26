@@ -3729,7 +3729,7 @@ dependencies = [
 [[package]]
 name = "iced_fonts"
 version = "0.3.0-dev"
-source = "git+https://github.com/Redhawk18/iced_fonts.git?rev=31970b2#31970b2526f8b956d11473b1d3d27e46f0d3a6ae"
+source = "git+https://github.com/project-gauntlet/iced_fonts.git?rev=31970b2526f8b956d11473b1d3d27e46f0d3a6ae#31970b2526f8b956d11473b1d3d27e46f0d3a6ae"
 dependencies = [
  "iced_core",
  "iced_fonts_macros",
@@ -3739,7 +3739,7 @@ dependencies = [
 [[package]]
 name = "iced_fonts_macros"
 version = "0.3.0-dev"
-source = "git+https://github.com/Redhawk18/iced_fonts.git?rev=31970b2#31970b2526f8b956d11473b1d3d27e46f0d3a6ae"
+source = "git+https://github.com/project-gauntlet/iced_fonts.git?rev=31970b2526f8b956d11473b1d3d27e46f0d3a6ae#31970b2526f8b956d11473b1d3d27e46f0d3a6ae"
 dependencies = [
  "proc-macro2",
  "quote",
