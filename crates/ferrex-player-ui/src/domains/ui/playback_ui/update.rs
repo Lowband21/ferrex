@@ -147,29 +147,28 @@ pub fn update_playback_ui(
     state: &mut State,
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
-    if state
-        .domains
-        .ui
-        .state
-        .channels
-        .mode
-        .mode
-        .active_channel_id
-        .is_some()
-        && matches!(
-            &message,
-            PlaybackMessage::PlayMediaWithId(_)
-                | PlaybackMessage::PlayMediaWithIdFromStart(_)
-                | PlaybackMessage::PlayMediaWithIdInMpv(_)
-                | PlaybackMessage::PlayMediaWithIdExternally(_)
-                | PlaybackMessage::PlaySeriesNextEpisode(_)
-        )
-    {
-        return super::super::channels::playback_bridge::defer_ordinary(
-            state, message,
-        );
-    }
+    let ordinary = matches!(
+        &message,
+        PlaybackMessage::PlayMediaWithId(_)
+            | PlaybackMessage::PlayMediaWithIdFromStart(_)
+            | PlaybackMessage::PlayMediaWithIdInMpv(_)
+            | PlaybackMessage::PlayMediaWithIdExternally(_)
+            | PlaybackMessage::PlaySeriesNextEpisode(_)
+    );
+    let reconcile = if ordinary {
+        super::super::channels::ordinary_transition::begin(state)
+    } else {
+        Task::none()
+    };
+    let mut result = update_playback_ui_inner(state, message);
+    result.task = Task::batch([result.task, reconcile]);
+    result
+}
 
+fn update_playback_ui_inner(
+    state: &mut State,
+    message: PlaybackMessage,
+) -> DomainUpdateResult {
     match message {
         PlaybackMessage::ContinueMedia {
             media_id,

@@ -1,4 +1,5 @@
 //! Ordinary desktop channel authoring. Opening, previewing and saving stay silent.
+pub(crate) mod ordinary_transition;
 pub(crate) mod playback_bridge;
 use super::{
     messages::UiMessage, tabs::CollectionPickerItem, types::ViewState,
@@ -20,7 +21,10 @@ use uuid::Uuid;
 pub struct ChannelsState {
     pub epoch: Uuid,
     pub server_url: Option<String>,
-    pub pending_ordinary_play: Option<super::playback_ui::PlaybackMessage>,
+    pub ordinary_selected: bool,
+    pub reconcile_pending: bool,
+    pub(crate) reconciliation_lease:
+        Option<ordinary_transition::ReconciliationLease>,
     pub definitions: Vec<ChannelDefinition>,
     pub mode: ChannelModeResponse,
     pub commands: ChannelCommandPort,
@@ -117,7 +121,7 @@ impl ChannelDraft {
 pub enum ChannelsMessage {
     Engine(ferrex_player_playback::channel_mode::ChannelCommand),
     PlayAcknowledged(ChannelPlaybackTicket),
-    PlayOrdinary(super::playback_ui::PlaybackMessage),
+    OrdinaryReconciled(Result<(ChannelModeResponse, Uuid), String>),
     Scoped(Uuid, Box<ChannelsMessage>),
     Open,
     Refresh,
@@ -232,6 +236,14 @@ fn send_command(
     command: ChannelCommand,
 ) -> Task<DomainMessage> {
     let s = &mut state.domains.ui.state.channels;
+    if matches!(
+        &command,
+        ChannelCommand::Start { .. }
+            | ChannelCommand::Resume { .. }
+            | ChannelCommand::Switch { .. }
+    ) {
+        ordinary_transition::select_channels(s);
+    }
     if matches!(
         &command,
         ChannelCommand::Start { .. }
@@ -353,11 +365,14 @@ pub fn update(
         ChannelsMessage::PlayAcknowledged(ticket) => {
             return playback_bridge::play_acknowledged(state, ticket.clone());
         }
-        ChannelsMessage::PlayOrdinary(message) => {
-            return super::playback_ui::update_playback_ui(
-                state,
-                message.clone(),
+        ChannelsMessage::OrdinaryReconciled(result) => {
+            let epoch = state.domains.ui.state.channels.epoch;
+            ordinary_transition::complete(
+                &mut state.domains.ui.state.channels,
+                epoch,
+                result.clone(),
             );
+            return DomainUpdateResult::task(Task::none());
         }
         ChannelsMessage::Switch => {
             if let Some(id) = state.domains.ui.state.channels.selected {
@@ -380,7 +395,7 @@ pub fn update(
         ChannelsMessage::Scoped(..)
         | ChannelsMessage::Engine(_)
         | ChannelsMessage::PlayAcknowledged(_)
-        | ChannelsMessage::PlayOrdinary(_) => unreachable!(),
+        | ChannelsMessage::OrdinaryReconciled(_) => unreachable!(),
         ChannelsMessage::Open => {
             state.domains.ui.state.view = ViewState::Channels;
             work = refresh(state);

@@ -59,6 +59,14 @@ fn active_ticket(state: &State) -> Option<ChannelPlaybackTicket> {
         .ticket
         .clone()
 }
+pub(super) fn accepts_channel_delivery(channels: &ChannelsState) -> bool {
+    !channels.ordinary_selected
+}
+pub(super) fn outgoing_observation(
+    state: &State,
+) -> Option<ChannelPlaybackObservation> {
+    active_ticket(state).and_then(|ticket| confirmed(state, &ticket))
+}
 pub(super) fn switch(
     state: &mut State,
     channel_id: Uuid,
@@ -104,6 +112,9 @@ pub(super) fn command(
     state: &mut State,
     command: engine::ChannelCommand,
 ) -> Task<DomainMessage> {
+    if !accepts_channel_delivery(&state.domains.ui.state.channels) {
+        return Task::none();
+    }
     let command = match command {
         engine::ChannelCommand::NeedsAttention { ticket, reason } => {
             let ticket = wire(ticket);
@@ -198,6 +209,9 @@ pub(super) fn command(
     send_command(state, command)
 }
 pub(super) fn deliver(state: &mut State) -> Task<DomainMessage> {
+    if !accepts_channel_delivery(&state.domains.ui.state.channels) {
+        return Task::none();
+    }
     let Some(ticket) =
         state.domains.ui.state.channels.commands.take_directive()
     else {
@@ -215,7 +229,9 @@ pub(super) fn play_acknowledged(
     state: &mut State,
     ticket: ChannelPlaybackTicket,
 ) -> DomainUpdateResult {
-    if active_ticket(state).as_ref() != Some(&ticket) {
+    if !accepts_channel_delivery(&state.domains.ui.state.channels)
+        || active_ticket(state).as_ref() != Some(&ticket)
+    {
         return DomainUpdateResult::task(Task::none());
     }
     let media = state
@@ -249,35 +265,6 @@ pub(super) fn play_acknowledged(
         ))
     }
 }
-pub(crate) fn defer_ordinary(
-    state: &mut State,
-    message: super::super::playback_ui::PlaybackMessage,
-) -> DomainUpdateResult {
-    state.domains.ui.state.channels.pending_ordinary_play = Some(message);
-    DomainUpdateResult::task(exit(state))
-}
 pub(super) fn after_ack(state: &mut State) -> Task<DomainMessage> {
-    if state
-        .domains
-        .ui
-        .state
-        .channels
-        .mode
-        .mode
-        .active_channel_id
-        .is_none()
-    {
-        if let Some(message) =
-            state.domains.ui.state.channels.pending_ordinary_play.take()
-        {
-            return Task::done(DomainMessage::Ui(
-                ChannelsMessage::Scoped(
-                    state.domains.ui.state.channels.epoch,
-                    Box::new(ChannelsMessage::PlayOrdinary(message)),
-                )
-                .into(),
-            ));
-        }
-    }
     deliver(state)
 }
