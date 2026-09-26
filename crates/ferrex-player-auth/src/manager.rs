@@ -1782,7 +1782,7 @@ impl AuthManager {
     ) -> AuthResult<()> {
         let epoch = self.session_epoch.load(Ordering::SeqCst);
         // Apply device preference under the same commit lock as refresh persistence.
-        {
+        let access_token = {
             let _commit = self.session_commit.lock().await;
             self.check_epoch(epoch)?;
             let AuthState::Authenticated {
@@ -1798,6 +1798,7 @@ impl AuthManager {
                 .set_auto_login(&user.id, enabled)
                 .await
                 .map_err(|e| AuthError::Internal(e.to_string()))?;
+            let access_token = token.access_token.clone();
             user.preferences.auto_login_enabled = enabled;
             self.auth_state.authenticate(
                 *user,
@@ -1809,13 +1810,15 @@ impl AuthManager {
                 *self.device_trust_expires_at.lock().await = None;
             }
             self.save_current_auth_locked().await?;
-        }
+            access_token
+        };
         if matches!(scope, AutoLoginScope::UserDefault) {
             self.check_epoch(epoch)?;
             self.api_client
-                .put::<_, serde_json::Value>(
+                .put_with_access_token::<_, serde_json::Value>(
                     v1::users::CURRENT_PREFERENCES,
                     &json!({"auto_login_enabled": enabled}),
+                    &access_token,
                 )
                 .await
                 .map_err(|e| {
@@ -1823,6 +1826,7 @@ impl AuthManager {
                         e.to_string(),
                     ))
                 })?;
+            self.check_epoch(epoch)?;
         }
         Ok(())
     }

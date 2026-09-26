@@ -811,6 +811,25 @@ impl ApiClient {
         self.execute_request(request).await
     }
 
+    /// PUT using authority captured by the caller for an account-scoped action.
+    ///
+    /// Unlike `put`, this never selects a different account's current bearer
+    /// while preparing the request. Recovery remains bounded and is permitted
+    /// only when the captured bearer belongs to the current session.
+    pub async fn put_with_access_token<T: Serialize, R: DeserializeOwned>(
+        &self,
+        path: &str,
+        body: &T,
+        access_token: &str,
+    ) -> Result<R> {
+        let request = self
+            .client
+            .put(self.build_url(path))
+            .bearer_auth(access_token)
+            .json(body);
+        self.execute_request(request).await
+    }
+
     /// DELETE request
     pub async fn delete<R: DeserializeOwned>(&self, path: &str) -> Result<R> {
         let url = self.build_url(path);
@@ -1382,6 +1401,47 @@ mod tests {
         assert!(client.get::<String>("test").await.is_err());
         assert_eq!(rotations.load(Ordering::SeqCst), 1);
         assert_eq!(client.get_token().await.unwrap().access_token, "new");
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn explicit_account_write_never_adopts_replacement_account() {
+        let (url, server) = fake_server(1, |request| {
+            assert!(request.starts_with("PUT /api/v1/users/me/preferences "));
+            let headers = request.to_ascii_lowercase();
+            assert_eq!(headers.matches("authorization:").count(), 1);
+            assert!(headers.contains("authorization: bearer old"));
+            assert!(!headers.contains("different-login"));
+            assert!(request.ends_with(r#"{"auto_login_enabled":false}"#));
+            ("401 Unauthorized", "text/plain", "expired")
+        });
+        let client = ApiClient::new(url);
+        client.set_token(Some(fake_token("old"))).await;
+        let captured = client.get_token().await.unwrap().access_token;
+        // The account changes after the operation captures its authority, but
+        // before the API starts preparing/sending its HTTP request.
+        client.set_token(Some(fake_token("different-login"))).await;
+        client.initialize_refresh_callback(|_| async {
+            panic!(
+                "a stale account write must not refresh the replacement session"
+            )
+        });
+        let error = client
+            .put_with_access_token::<_, serde_json::Value>(
+                "users/me/preferences",
+                &serde_json::json!({"auto_login_enabled": false}),
+                &captured,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error.downcast_ref::<HttpStatusError>().unwrap().status,
+            StatusCode::UNAUTHORIZED
+        );
+        assert_eq!(
+            client.get_token().await.unwrap().access_token,
+            "different-login"
+        );
         server.join().unwrap();
     }
 
