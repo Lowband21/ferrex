@@ -850,9 +850,11 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let mut tabs_vec: Vec<Element<UiMessage>> = Vec::new();
 
     let active_tab_id = state.tab_manager.active_tab_id();
+    let channels_active =
+        matches!(state.domains.ui.state.view, ViewState::Channels);
 
     // Home tab - curated collections across all libraries
-    let home_style = if active_tab_id == TabId::Home {
+    let home_style = if !channels_active && active_tab_id == TabId::Home {
         theme::Button::HeaderTabActive.style()
     } else {
         theme::Button::HeaderIcon.style()
@@ -868,11 +870,12 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
         .into(),
     );
 
-    let collections_style = if active_tab_id == TabId::Collections {
-        theme::Button::HeaderTabActive.style()
-    } else {
-        theme::Button::HeaderIcon.style()
-    };
+    let collections_style =
+        if !channels_active && active_tab_id == TabId::Collections {
+            theme::Button::HeaderTabActive.style()
+        } else {
+            theme::Button::HeaderIcon.style()
+        };
     tabs_vec.push(
         button(
             container(text("Collections").size(fonts.caption))
@@ -886,13 +889,19 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
     );
 
     tabs_vec.push(
-        button(text("Channels").size(fonts.caption))
-            .on_press(
-                crate::domains::ui::channels::ChannelsMessage::Open.into(),
-            )
-            .padding([0, 16])
-            .height(HEIGHT)
-            .into(),
+        button(
+            container(text("Channels").size(fonts.caption))
+                .center_y(Length::Fill),
+        )
+        .on_press(crate::domains::ui::channels::ChannelsMessage::Open.into())
+        .style(if channels_active {
+            theme::Button::HeaderTabActive.style()
+        } else {
+            theme::Button::HeaderIcon.style()
+        })
+        .padding([0, 16])
+        .height(HEIGHT)
+        .into(),
     );
 
     // Library tabs from server/library domain metadata
@@ -905,7 +914,7 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
         .filter(|l| l.enabled)
     {
         let tab_id = TabId::Library(library.id);
-        let button_style = if active_tab_id == tab_id {
+        let button_style = if !channels_active && active_tab_id == tab_id {
             theme::Button::HeaderTabActive.style()
         } else {
             theme::Button::HeaderIcon.style()

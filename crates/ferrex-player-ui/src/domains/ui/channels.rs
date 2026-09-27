@@ -869,26 +869,45 @@ fn init_tail(s: &mut ChannelsState) {
 }
 
 pub fn view(state: &State) -> Element<'_, UiMessage> {
+    use super::theme;
+
     let s = &state.domains.ui.state.channels;
     let action = |label: &'static str, message: ChannelsMessage| {
-        let b = button(text(label));
-        if s.busy {
-            b
-        } else {
-            b.on_press(message.into())
-        }
+        let style = match &message {
+            ChannelsMessage::Save
+            | ChannelsMessage::Start
+            | ChannelsMessage::Resume
+            | ChannelsMessage::Switch
+            | ChannelsMessage::ApplyTail => theme::Button::Primary,
+            ChannelsMessage::Preview if s.preview.is_none() => {
+                theme::Button::Primary
+            }
+            ChannelsMessage::Remove(_)
+            | ChannelsMessage::TailRemove(_)
+            | ChannelsMessage::Archive
+                if label != "Unarchive" =>
+            {
+                theme::Button::Destructive
+            }
+            _ => theme::Button::Secondary,
+        };
+        button(text(label))
+            .padding([8, 12])
+            .style(if s.busy {
+                theme::Button::Disabled.style()
+            } else {
+                style.style()
+            })
+            .on_press_maybe((!s.busy).then(|| message.into()))
     };
-    let mut body = column![
-        row![
-            text("Your channels").size(30),
-            action("Refresh", ChannelsMessage::Refresh)
-        ]
-        .spacing(20),
-        text(
-            "Start when you are ready. Other channels wait where you left them."
-        )
+    let heading = row![
+        text("Your channels").size(30).width(Length::Fill),
+        action("Refresh", ChannelsMessage::Refresh)
     ]
-    .spacing(14);
+    .align_y(iced::Alignment::Center)
+    .spacing(20);
+    let mut body = column![].spacing(14).width(Length::Fill);
+    let mut sidebar = column![text("Choose a channel").size(18)].spacing(10);
     if let Some(notice) = &s.runtime_notice {
         body = body.push(text(notice));
     }
@@ -901,14 +920,17 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 action("Retry", ChannelsMessage::RetryCommand),
                 action("Reload channels", ChannelsMessage::Recover)
             ]
-            .spacing(10),
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
         );
     }
     if s.busy {
         body = body.push(text("Working…"));
     }
     if !s.available {
-        return container(body).padding(24).into();
+        return container(column![heading, body].spacing(20))
+            .padding(24)
+            .into();
     }
     if let Some(library) = state
         .domains
@@ -918,8 +940,10 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         .iter()
         .find(|l| l.enabled)
     {
-        body =
-            body.push(action("New channel", ChannelsMessage::New(library.id)));
+        sidebar = sidebar.push(
+            action("New channel", ChannelsMessage::New(library.id))
+                .width(Length::Fill),
+        );
     }
     for d in &s.definitions {
         let session = s.mode.sessions.iter().find(|v| v.channel_id == d.id);
@@ -929,23 +953,39 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             "Empty"
         } else {
             match session.map(|v| v.status) {
-                Some(ChannelSessionStatus::Playing) => "Selected",
+                Some(ChannelSessionStatus::Playing) => "Playing",
+                Some(ChannelSessionStatus::Paused)
+                    if session.is_some_and(|session| !session.has_started) =>
+                {
+                    "Ready"
+                }
                 Some(ChannelSessionStatus::Paused) => "Paused",
                 Some(ChannelSessionStatus::Exhausted) => "Exhausted",
                 Some(ChannelSessionStatus::NeedsAttention) => "Needs attention",
                 None => "Ready",
             }
         };
-        body = body.push(
-            button(text(format!("{} · {status}", d.preview.request.title)))
-                .on_press(ChannelsMessage::Select(d.id).into()),
+        let selected = s.draft.is_none() && s.selected == Some(d.id);
+        sidebar = sidebar.push(
+            button(
+                column![text(&d.preview.request.title), text(status).size(14)]
+                    .spacing(4),
+            )
+            .width(Length::Fill)
+            .padding(12)
+            .style(if selected {
+                theme::Button::Primary.style()
+            } else {
+                theme::Button::Secondary.style()
+            })
+            .on_press(ChannelsMessage::Select(d.id).into()),
         );
     }
     if let Some(d) = &s.draft {
         body = body
             .push(
                 text(if d.editing.is_some() {
-                    "Edit channel — existing playback keeps its lineup"
+                    "Edit channel"
                 } else {
                     "Create a channel"
                 })
@@ -957,12 +997,24 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             )
             .push(
                 row![
-                    action("Choose titles", ChannelsMessage::Manual(true)),
-                    action("Filters", ChannelsMessage::Manual(false))
+                    action("Choose titles", ChannelsMessage::Manual(true))
+                        .style(if d.manual {
+                            theme::Button::Primary.style()
+                        } else {
+                            theme::Button::Secondary.style()
+                        }),
+                    action("Filters", ChannelsMessage::Manual(false)).style(
+                        if !d.manual {
+                            theme::Button::Primary.style()
+                        } else {
+                            theme::Button::Secondary.style()
+                        }
+                    )
                 ]
-                .spacing(10),
+                .spacing(10)
+                .align_y(iced::Alignment::Center),
             );
-        let mut libraries = row![text("Library:")].spacing(8);
+        let mut libraries = row![].spacing(8);
         for library in state
             .domains
             .library
@@ -974,31 +1026,50 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             libraries = libraries.push(
                 button(text(format!(
                     "{}{}",
-                    if d.library_id == library.id {
+                    if d.library_id == library.id
+                        && d.additional_library_ids.is_empty()
+                    {
                         "✓ "
                     } else {
                         ""
                     },
                     library.name
                 )))
+                .padding([8, 12])
+                .style(
+                    if d.library_id == library.id
+                        && d.additional_library_ids.is_empty()
+                    {
+                        theme::Button::Primary.style()
+                    } else {
+                        theme::Button::Secondary.style()
+                    },
+                )
                 .on_press(ChannelsMessage::Library(library.id).into()),
             );
         }
-        libraries = libraries.push(action(
-            "All accessible libraries",
-            ChannelsMessage::AllLibraries(
-                state
-                    .domains
-                    .library
-                    .state
-                    .libraries
-                    .iter()
-                    .filter(|l| l.enabled)
-                    .map(|l| l.id)
-                    .collect(),
-            ),
-        ));
-        body = body.push(libraries);
+        libraries = libraries.push(
+            action(
+                "All accessible libraries",
+                ChannelsMessage::AllLibraries(
+                    state
+                        .domains
+                        .library
+                        .state
+                        .libraries
+                        .iter()
+                        .filter(|l| l.enabled)
+                        .map(|l| l.id)
+                        .collect(),
+                ),
+            )
+            .style(if !d.additional_library_ids.is_empty() {
+                theme::Button::Primary.style()
+            } else {
+                theme::Button::Secondary.style()
+            }),
+        );
+        body = body.push(text("Library")).push(libraries.wrap());
         if d.manual {
             body = body.push(
                 row![
@@ -1007,7 +1078,8 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                         .on_submit(ChannelsMessage::Search.into()),
                     action("Search", ChannelsMessage::Search)
                 ]
-                .spacing(8),
+                .spacing(8)
+                .align_y(iced::Alignment::Center),
             );
             for item in s
                 .picker_results
@@ -1022,21 +1094,43 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             {
                 body = body.push(
                     row![
-                        text(item.title.clone()),
+                        text(item.title.clone()).width(Length::Fill),
                         action("Add", ChannelsMessage::Add(item.clone()))
                     ]
-                    .spacing(10),
+                    .spacing(10)
+                    .align_y(iced::Alignment::Center),
                 );
             }
             for (index, (_, title)) in d.items.iter().enumerate() {
                 body = body.push(
                     row![
-                        text(format!("{}. {title}", index + 1)),
-                        action("Up", ChannelsMessage::Move(index, true)),
-                        action("Down", ChannelsMessage::Move(index, false)),
+                        text(format!("{}. {title}", index + 1))
+                            .width(Length::Fill),
+                        action("Up", ChannelsMessage::Move(index, true))
+                            .style(if index == 0 {
+                                theme::Button::Disabled.style()
+                            } else {
+                                theme::Button::Secondary.style()
+                            })
+                            .on_press_maybe((!s.busy && index > 0).then(
+                                || ChannelsMessage::Move(index, true).into()
+                            )),
+                        action("Down", ChannelsMessage::Move(index, false))
+                            .style(if index + 1 == d.items.len() {
+                                theme::Button::Disabled.style()
+                            } else {
+                                theme::Button::Secondary.style()
+                            })
+                            .on_press_maybe(
+                                (!s.busy && index + 1 < d.items.len()).then(
+                                    || ChannelsMessage::Move(index, false)
+                                        .into()
+                                )
+                            ),
                         action("Remove", ChannelsMessage::Remove(index))
                     ]
-                    .spacing(8),
+                    .spacing(8)
+                    .align_y(iced::Alignment::Center),
                 );
             }
         } else {
@@ -1048,18 +1142,9 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 body = body.push(text("Saved filters are preserved until a filter field is changed."));
             }
         }
-        body = body
-            .push(text("First 50 concrete items maximum · Stop at end"))
-            .push(
-                row![
-                    action("Preview", ChannelsMessage::Preview),
-                    action("Cancel", ChannelsMessage::Cancel)
-                ]
-                .spacing(10),
-            );
         if let Some(preview) = &s.preview {
             body = body.push(
-                text(format!("Preview: {} items", preview.entries.len()))
+                text(format!("Preview · {} titles", preview.entries.len()))
                     .size(22),
             );
             for warning in &preview.warnings {
@@ -1073,7 +1158,6 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                     duration(entry.duration_ms)
                 )));
             }
-            body = body.push(action("Save channel", ChannelsMessage::Save));
         }
     } else if let Some(d) =
         s.definitions.iter().find(|d| Some(d.id) == s.selected)
@@ -1086,7 +1170,8 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                     ChannelsMessage::Archive
                 )
             ]
-            .spacing(10),
+            .spacing(10)
+            .align_y(iced::Alignment::Center),
         );
         if !d.archived && !d.preview.entries.is_empty() {
             let mut controls = row![].spacing(10);
@@ -1103,7 +1188,7 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                     .push(action("Resume channel", ChannelsMessage::Resume));
             } else {
                 controls = controls
-                    .push(action("Start channels", ChannelsMessage::Start));
+                    .push(action("Start channel", ChannelsMessage::Start));
             }
             if s.mode.mode.active_channel_id == s.selected {
                 controls = controls
@@ -1124,13 +1209,13 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         if let Some(session) = selected_session(s) {
             if let Some(current) = session.lineup.entries.get(session.cursor) {
                 body = body.push(text(format!(
-                    "Saved cursor: {} · {} seconds",
-                    current.title,
-                    session.position_ms / 1000
+                    "Resume at {}:{:02} · {}",
+                    session.position_ms / 60_000,
+                    (session.position_ms / 1000) % 60,
+                    current.title
                 )));
             }
-            body = body
-                .push(text("Upcoming — review moves/removals before applying"));
+            body = body.push(text("Up next"));
             let ids: Vec<_> = s.tail.clone().unwrap_or_else(|| {
                 session
                     .lineup
@@ -1154,17 +1239,42 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                                 index + 1,
                                 entry.title,
                                 duration(entry.duration_ms)
-                            )),
+                            ))
+                            .width(Length::Fill),
                             action(
                                 "Up",
                                 ChannelsMessage::TailMove(index, true)
+                            )
+                            .style(if index == 0 {
+                                theme::Button::Disabled.style()
+                            } else {
+                                theme::Button::Secondary.style()
+                            })
+                            .on_press_maybe(
+                                (!s.busy && index > 0).then(|| {
+                                    ChannelsMessage::TailMove(index, true)
+                                        .into()
+                                })
                             ),
                             action(
                                 "Down",
                                 ChannelsMessage::TailMove(index, false)
+                            )
+                            .style(if index + 1 == ids.len() {
+                                theme::Button::Disabled.style()
+                            } else {
+                                theme::Button::Secondary.style()
+                            })
+                            .on_press_maybe(
+                                (!s.busy && index + 1 < ids.len()).then(|| {
+                                    ChannelsMessage::TailMove(index, false)
+                                        .into()
+                                })
                             ),
                             if entry.locked {
                                 button(text("Locked"))
+                                    .padding([8, 12])
+                                    .style(theme::Button::Disabled.style())
                             } else {
                                 action(
                                     "Remove",
@@ -1172,7 +1282,8 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                                 )
                             }
                         ]
-                        .spacing(8),
+                        .spacing(8)
+                        .align_y(iced::Alignment::Center),
                     );
                 }
             }
@@ -1193,7 +1304,56 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             }
         }
     }
-    scrollable(container(body).padding(24).width(Length::Fill)).into()
+    if s.draft.is_none() && s.selected.is_none() {
+        body = body.push(text(
+            "Select a channel, or create one to choose what plays next.",
+        ));
+    }
+    let mut details = column![
+        scrollable(container(body).padding(4).width(Length::Fill))
+            .height(Length::Fill)
+    ]
+    .spacing(16)
+    .width(Length::Fill)
+    .height(Length::Fill);
+    if let Some(draft) = &s.draft {
+        let mut actions = row![].spacing(10).align_y(iced::Alignment::Center);
+        if s.preview.is_some() {
+            actions =
+                actions.push(action("Save channel", ChannelsMessage::Save));
+        }
+        actions = actions
+            .push(action(
+                if s.preview.is_some() {
+                    "Refresh preview"
+                } else {
+                    "Preview"
+                },
+                ChannelsMessage::Preview,
+            ))
+            .push(action("Cancel", ChannelsMessage::Cancel));
+        let mut footer =
+            column![text("Up to 50 titles · Stops at end"), actions]
+                .spacing(10);
+        if draft.editing.is_some() {
+            footer = footer.push(text("Your current lineup stays the same until you start the updated channel.").size(14));
+        }
+        details = details.push(
+            container(footer)
+                .padding(16)
+                .width(Length::Fill)
+                .style(theme::Container::Card.style()),
+        );
+    }
+    container(column![
+        heading,
+        text("Start when you are ready. Other channels wait where you left them."),
+        row![
+            scrollable(sidebar).width(240).height(Length::Fill),
+            details
+        ].spacing(24).height(Length::Fill)
+    ].spacing(16).height(Length::Fill))
+    .padding(24).width(Length::Fill).height(Length::Fill).into()
 }
 fn duration(ms: Option<u64>) -> String {
     ms.map(|ms| format!("{} min", ms / 60_000))
