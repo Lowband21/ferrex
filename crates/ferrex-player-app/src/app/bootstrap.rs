@@ -183,14 +183,15 @@ pub fn base_state(config: &AppConfig) -> State {
     state
 }
 
-#[cfg(any(test, feature = "iced_tester"))]
+// The screenshot CLI is available without iced_tester. Never silently retain
+// real auth/API services when a preset explicitly requests service isolation.
 fn apply_test_stubs(state: &mut State) {
     use crate::domains::search::SearchDomain;
-    use crate::infra::services::auth::AuthService;
-    use crate::infra::services::settings::SettingsService;
-    use crate::infra::testing::stubs::{
+    use crate::infra::preset_stubs::{
         StubAuthService, TestApiService, TestSettingsService,
     };
+    use crate::infra::services::auth::AuthService;
+    use crate::infra::services::settings::SettingsService;
 
     let api_stub: Arc<TestApiService> =
         Arc::new(TestApiService::new(state.server_url.clone()));
@@ -245,9 +246,6 @@ fn apply_test_stubs(state: &mut State) {
     state.domains.search =
         SearchDomain::new_with_metrics(Some(api_stub.clone()), None);
 }
-
-#[cfg(not(any(test, feature = "iced_tester")))]
-fn apply_test_stubs(_state: &mut State) {}
 
 /// Boot logic for the running application, returning the initial state and task batch.
 pub fn runtime_boot(config: &AppConfig) -> (State, Task<DomainMessage>) {

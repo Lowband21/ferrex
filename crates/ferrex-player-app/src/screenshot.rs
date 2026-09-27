@@ -616,6 +616,18 @@ fn capture_with_program<P>(
 where
     P: Program<State = State, Message = DomainMessage, Theme = Theme> + 'static,
 {
+    // iced_test's headless emulator currently uses default_font but does not
+    // register Settings::fonts (its LoadFont action is also unimplemented).
+    // Match the normal compositor's startup font registration before layout.
+    {
+        let mut fonts = iced_wgpu::graphics::text::font_system()
+            .write()
+            .expect("write screenshot font system");
+        for font in program.settings().fonts {
+            fonts.load_font(font);
+        }
+    }
+
     trace_step("select preset");
     let preset = find_preset(program, spec.preset)?;
     let (sender, mut receiver) = mpsc::channel(100);

@@ -46,7 +46,7 @@ pub mod domain;
 pub mod executor;
 pub mod mocks;
 pub mod recorder;
-pub mod stubs;
+pub use super::preset_stubs as stubs;
 pub mod time;
 pub mod utils;
 

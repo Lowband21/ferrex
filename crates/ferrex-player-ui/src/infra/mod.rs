@@ -31,6 +31,11 @@ pub mod repository;
 pub mod service_registry;
 pub mod services;
 
+// Preset services must also be available to the installed screenshot command.
+// Compiling them does not select them: runtime bootstrap defaults to real services.
+#[path = "testing/stubs/mod.rs"]
+pub mod preset_stubs;
+
 #[cfg(any(test, feature = "iced_tester"))]
 pub mod testing;
 

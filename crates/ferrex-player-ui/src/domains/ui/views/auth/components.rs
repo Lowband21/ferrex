@@ -215,7 +215,7 @@ pub fn error_message<'a>(
         text(error)
             .size(font_size)
             .style(|theme: &Theme| text::Style {
-                color: Some(theme.extended_palette().danger.base.color),
+                color: Some(theme.extended_palette().danger.weak.text),
             }),
     )
     .width(Length::Fill)
