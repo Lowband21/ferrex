@@ -384,6 +384,11 @@
               migrationsFilter = path: _type: (builtins.match ".*/migrations/.*\.sql$" path) != null;
               wgslFilter = path: _type: (builtins.match ".*\.wgsl$" path) != null;
               ttfFilter = path: _type: (builtins.match ".*\.ttf$" path) != null;
+              # The server embeds the Lab workbench with include_str!.
+              labAssetFilter = path: _type: builtins.elem (toString path) (
+                map (name: "${toString ./.}/crates/ferrex-server/lab/${name}")
+                  [ "index.html" "lab.js" "lab.css" ]
+              );
             in
             nixpkgs.lib.cleanSourceWith {
               src = ./.;
@@ -398,6 +403,7 @@
                   || (migrationsFilter path type)
                   || (wgslFilter path type)
                   || (ttfFilter path type)
+                  || (labAssetFilter path type)
                   || (craneLib.filterCargoSources path type)
                 );
             };
