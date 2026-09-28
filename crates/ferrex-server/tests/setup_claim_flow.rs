@@ -6,6 +6,7 @@ use chrono::Utc;
 use serde_json::json;
 use sqlx::PgPool;
 use std::net::SocketAddr;
+use uuid::Uuid;
 
 use ferrex_core::api::routes::v1;
 use ferrex_server::handlers::users::setup::claim::reset_claim_rate_limiter_for_tests;
@@ -53,16 +54,79 @@ async fn claim_flow_allows_admin_creation(pool: PgPool) -> Result<()> {
         .expect("claim token present")
         .to_string();
 
+    let password = format!("Setup-Fixture-9!{}", Uuid::new_v4());
     let create_admin = server
         .post(v1::setup::CREATE_ADMIN)
         .json(&json!({
             "username": "primaryadmin",
             "display_name": "Administrator",
-            "password": "StrongPass9",
+            "password": password,
             "claim_token": claim_token
         }))
         .await;
-    create_admin.assert_status_ok();
+    assert_eq!(create_admin.status_code(), StatusCode::OK);
+    let created: serde_json::Value = create_admin.json();
+    let bearer = format!(
+        "Bearer {}",
+        created["data"]["access_token"]
+            .as_str()
+            .expect("setup access token present")
+    );
+    let current = server
+        .get(v1::users::CURRENT)
+        .add_header("Authorization", bearer.clone())
+        .await;
+    assert_eq!(current.status_code(), StatusCode::OK);
+    let current_body: serde_json::Value = current.json();
+    assert_eq!(current_body["data"]["username"], "primaryadmin");
+    let user_id = current_body["data"]["id"]
+        .as_str()
+        .expect("user id present");
+    let permissions = server
+        .get(v1::roles::MY_PERMISSIONS)
+        .add_header("Authorization", bearer)
+        .await;
+    assert_eq!(permissions.status_code(), StatusCode::OK);
+    let permissions_body: serde_json::Value = permissions.json();
+    assert_eq!(permissions_body["data"]["user_id"], user_id);
+    assert!(
+        permissions_body["data"]["roles"]
+            .as_array()
+            .expect("roles present")
+            .iter()
+            .any(|role| role["name"] == "admin")
+    );
+
+    // Desktop setup next exchanges the new account password for a device session.
+    let device_login = server
+        .post(v1::auth::device::LOGIN)
+        .json(&json!({
+            "username": "primaryadmin",
+            "password": password,
+            "remember_device": false,
+            "device_info": {
+                "device_id": Uuid::new_v4(),
+                "device_name": "Setup fixture desktop",
+                "platform": "linux",
+                "app_version": "1.0.0"
+            }
+        }))
+        .await;
+    assert_eq!(device_login.status_code(), StatusCode::OK);
+    let device_body: serde_json::Value = device_login.json();
+    let device_bearer = format!(
+        "Bearer {}",
+        device_body["data"]["access_token"]
+            .as_str()
+            .expect("device access token present")
+    );
+    let device_current = server
+        .get(v1::users::CURRENT)
+        .add_header("Authorization", device_bearer)
+        .await;
+    assert_eq!(device_current.status_code(), StatusCode::OK);
+    let device_current_body: serde_json::Value = device_current.json();
+    assert_eq!(device_current_body["data"]["id"], user_id);
 
     let second_attempt = server
         .post(v1::setup::CREATE_ADMIN)
@@ -111,6 +175,11 @@ async fn claim_reset_revokes_pending_codes(pool: PgPool) -> Result<()> {
         .json(&json!({"claim_code": claim_code}))
         .await;
     confirm.assert_status_ok();
+    let confirmed: serde_json::Value = confirm.json();
+    let old_token = confirmed["data"]["claim_token"]
+        .as_str()
+        .expect("claim token present");
+    let password = format!("Setup-Recovery-9!{}", Uuid::new_v4());
 
     let revoked = state
         .setup_claim_service()
@@ -126,6 +195,17 @@ async fn claim_reset_revokes_pending_codes(pool: PgPool) -> Result<()> {
         .await;
     reuse.assert_status(StatusCode::BAD_REQUEST);
 
+    let stale_submission = server
+        .post(v1::setup::CREATE_ADMIN)
+        .json(&json!({
+            "username": "recoveredadmin",
+            "display_name": "Recovered Administrator",
+            "password": password,
+            "claim_token": old_token
+        }))
+        .await;
+    assert_eq!(stale_submission.status_code(), StatusCode::FORBIDDEN);
+
     reset_claim_rate_limiter_for_tests().await;
 
     let restart = server
@@ -138,6 +218,39 @@ async fn claim_reset_revokes_pending_codes(pool: PgPool) -> Result<()> {
         .as_str()
         .expect("new claim code present");
     assert_ne!(new_code, claim_code);
+    let reconfirm = server
+        .post(v1::setup::CLAIM_CONFIRM)
+        .json(&json!({"claim_code": new_code}))
+        .await;
+    assert_eq!(reconfirm.status_code(), StatusCode::OK);
+    let reconfirmed: serde_json::Value = reconfirm.json();
+    let new_token = reconfirmed["data"]["claim_token"]
+        .as_str()
+        .expect("replacement claim token present");
+    let recovered = server
+        .post(v1::setup::CREATE_ADMIN)
+        .json(&json!({
+            "username": "recoveredadmin",
+            "display_name": "Recovered Administrator",
+            "password": password,
+            "claim_token": new_token
+        }))
+        .await;
+    assert_eq!(recovered.status_code(), StatusCode::OK);
+    let recovered_body: serde_json::Value = recovered.json();
+    let bearer = format!(
+        "Bearer {}",
+        recovered_body["data"]["access_token"]
+            .as_str()
+            .expect("recovered access token present")
+    );
+    let current = server
+        .get(v1::users::CURRENT)
+        .add_header("Authorization", bearer)
+        .await;
+    assert_eq!(current.status_code(), StatusCode::OK);
+    let current_body: serde_json::Value = current.json();
+    assert_eq!(current_body["data"]["username"], "recoveredadmin");
 
     Ok(())
 }
