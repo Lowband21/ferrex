@@ -90,15 +90,16 @@ pub fn view_navigation_buttons<'a>(
 ) -> Element<'a, DomainMessage> {
     let mut nav = row![].spacing(16).width(Length::Fill);
 
-    // Back button (not shown on Welcome or Complete steps)
+    // Final review still precedes account creation and must allow correction.
     if current_step.previous(setup_token_required).is_some() {
-        nav = nav.push(
-            secondary_button("Back", fonts.body)
-                .on_press(DomainMessage::Auth(
-                    auth::AuthMessage::SetupPreviousStep,
-                ))
-                .width(Length::FillPortion(1)),
-        );
+        let mut back =
+            secondary_button("Back", fonts.body).width(Length::FillPortion(1));
+        if !loading {
+            back = back.on_press(DomainMessage::Auth(
+                auth::AuthMessage::SetupPreviousStep,
+            ));
+        }
+        nav = nav.push(back);
     } else {
         nav = nav.push(Space::new().width(Length::FillPortion(1)));
     }

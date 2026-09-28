@@ -277,6 +277,7 @@ pub fn handle_setup_previous_step(
 ) -> Task<auth::AuthMessage> {
     if let AuthenticationFlow::FirstRunSetup {
         current_step,
+        loading,
         setup_token_required,
         error,
         transition_direction,
@@ -284,6 +285,9 @@ pub fn handle_setup_previous_step(
         ..
     } = &mut state.domains.auth.state.auth_flow
     {
+        if *loading {
+            return Task::none();
+        }
         *error = None;
 
         if let Some(prev) = current_step.previous(*setup_token_required) {
@@ -372,6 +376,11 @@ pub fn handle_submit_setup(state: &mut State) -> Task<auth::AuthMessage> {
         ..
     } = &mut state.domains.auth.state.auth_flow
     {
+        // The button is disabled while pending, but queued messages must also
+        // be fenced so one click sequence cannot create duplicate requests.
+        if *loading {
+            return Task::none();
+        }
         *error = None;
 
         if username.trim().is_empty() {
@@ -608,6 +617,7 @@ pub fn handle_start_setup_claim(state: &mut State) -> Task<auth::AuthMessage> {
         claim_loading,
         claim_status,
         claim_code,
+        claim_token,
         error,
         ..
     } = &mut state.domains.auth.state.auth_flow
@@ -616,6 +626,7 @@ pub fn handle_start_setup_claim(state: &mut State) -> Task<auth::AuthMessage> {
         *claim_loading = true;
         *claim_status = SetupClaimStatus::Pending;
         *claim_code = None;
+        *claim_token = None;
         *error = None;
 
         let api_service = state.domains.auth.state.api_service.clone();

@@ -14,7 +14,9 @@ use crate::{
         },
         ui::{
             theme,
-            views::auth::components::{error_message, primary_button},
+            views::auth::components::{
+                error_message, primary_button, secondary_button,
+            },
         },
     },
     infra::design_tokens::FontTokens,
@@ -331,6 +333,14 @@ pub fn view_device_claim_step<'a>(
         }
     }
 
+    if !claim_loading {
+        content = content.push(Space::new().height(16)).push(
+            secondary_button("Restart verification", fonts.body).on_press(
+                DomainMessage::Auth(auth::AuthMessage::StartSetupClaim),
+            ),
+        );
+    }
+
     // Error message
     if let Some(err) = error {
         content = content.push(Space::new().height(16));
@@ -440,23 +450,24 @@ pub fn view_pin_step<'a>(
     content.into()
 }
 
-/// Complete step - success confirmation
+/// Final review before the account is created
 pub fn view_complete_step<'a>(
+    error: Option<&'a str>,
     fonts: &FontTokens,
 ) -> Element<'a, DomainMessage> {
-    column![
-        text("You're All Set!")
+    let mut content = column![
+        text("Ready to Get Started")
             .size(fonts.title_lg)
             .align_x(Alignment::Center),
         Space::new().height(20),
-        text("Your admin account is ready.")
+        text("Your setup details are ready.")
             .size(fonts.body)
             .style(|theme: &Theme| iced::widget::text::Style {
                 color: Some(theme.extended_palette().background.strong.text),
             })
             .align_x(Alignment::Center),
         Space::new().height(32),
-        text("Click 'Get Started' to begin using Ferrex.")
+        text("Click 'Get Started' to create your admin account and sign in.")
             .size(fonts.caption)
             .style(|theme: &Theme| iced::widget::text::Style {
                 color: Some(theme.extended_palette().background.weak.text),
@@ -464,6 +475,16 @@ pub fn view_complete_step<'a>(
             .align_x(Alignment::Center),
     ]
     .align_x(Alignment::Center)
-    .width(Length::Fill)
-    .into()
+    .width(Length::Fill);
+
+    if let Some(error) = error {
+        content = content
+            .push(Space::new().height(16))
+            .push(error_message(error, fonts.caption))
+            .push(Space::new().height(8))
+            .push(text("Use Back to correct your details. If verification expired or the server was reset, go back to Device Binding and select Restart verification.")
+                .size(fonts.caption));
+    }
+
+    content.into()
 }

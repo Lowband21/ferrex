@@ -104,7 +104,7 @@ pub enum SetupStep {
     SetupToken,  // If required by server (conditional)
     DeviceClaim, // Secure claim verification (show code, wait for server confirmation)
     Pin,         // Optional secure PIN
-    Complete,    // Success message
+    Complete,    // Final review before account creation
 }
 
 impl SetupStep {
@@ -140,7 +140,7 @@ impl SetupStep {
                 }
             }
             Self::Pin => Some(Self::DeviceClaim),
-            Self::Complete => None, // Can't go back after completion
+            Self::Complete => Some(Self::Pin), // Account is not created until submission
         }
     }
 

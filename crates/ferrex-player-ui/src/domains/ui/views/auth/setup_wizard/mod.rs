@@ -84,7 +84,7 @@ pub fn view_setup_wizard<'a>(
             pin_entry_target,
             error,
         ),
-        SetupStep::Complete => steps::view_complete_step(fonts),
+        SetupStep::Complete => steps::view_complete_step(error, fonts),
     };
 
     // Make step content scrollable for overflow handling
