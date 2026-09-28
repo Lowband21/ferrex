@@ -655,6 +655,34 @@
               ++ vulkanPlayerMediaBuildInputs;
           });
 
+          # This integration test is deliberately separate from the --lib gate.
+          # It drives setup HTTP failures and actual Iced recovery controls.
+          ferrexPlayerSetupRecoveryTests = craneLibPlayer.cargoTest (vulkanPlayerCommonArgs // {
+            cargoArtifacts = vulkanPlayerCargoArtifacts;
+            pname = "ferrex-setup-recovery-tests";
+            cargoExtraArgs = "--locked";
+            cargoTestExtraArgs = "-p ferrex-player-ui --features ferrex-player-ui/mpv-vulkan-composited --test setup_submission_tests -- --test-threads=1";
+            preCheck = ''
+              isolated=$(mktemp -d)
+              export XDG_CONFIG_HOME="$isolated/config"
+              export XDG_DATA_HOME="$isolated/data"
+              export XDG_CACHE_HOME="$isolated/cache"
+              export XDG_STATE_HOME="$isolated/state"
+              export XDG_RUNTIME_DIR="$isolated/runtime"
+              mkdir -m 700 -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$XDG_CACHE_HOME" "$XDG_STATE_HOME" "$XDG_RUNTIME_DIR"
+              unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+              # The sandbox has no physical GPU; keep real WGPU rendering via lavapipe.
+              export ICED_TEST_BACKEND=wgpu
+              export WGPU_BACKEND=vulkan
+              export VK_DRIVER_FILES="$(echo ${pkgsPlayer.mesa}/share/vulkan/icd.d/lvp_icd.*.json)"
+              test -f "$VK_DRIVER_FILES"
+              export LD_LIBRARY_PATH="${pkgsPlayer.lib.makeLibraryPath [ pkgsPlayer.vulkan-loader ]}''${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+            '';
+            buildInputs =
+              vulkanPlayerCommonArgs.buildInputs
+              ++ vulkanPlayerMediaBuildInputs;
+          });
+
           ferrexServerBin = craneLib.buildPackage (commonArgs // {
             cargoArtifacts = serverCargoArtifacts;
             pname = "ferrex-server";
@@ -689,6 +717,7 @@
           ferrex-player-vulkan-composited-bin = ferrexPlayerVulkanBin;
           ferrex-player-vulkan-composited-tests = ferrexPlayerVulkanTests;
           ferrex-player-vulkan-composited-ui-tests = ferrexPlayerVulkanUiTests;
+          ferrex-player-setup-recovery-tests = ferrexPlayerSetupRecoveryTests;
 
           # Nix-friendly wrapper:
           # - forces plugin discovery to the pinned GStreamer 1.28.4 set
@@ -733,6 +762,8 @@
           self.packages.${system}.ferrex-player-vulkan-composited-tests;
         ferrex-player-vulkan-composited-ui-tests =
           self.packages.${system}.ferrex-player-vulkan-composited-ui-tests;
+        ferrex-player-setup-recovery-tests =
+          self.packages.${system}.ferrex-player-setup-recovery-tests;
         regular-wayland-acceptance-contract =
           self.packages.${system}.regular-wayland-acceptance-contract;
       });
