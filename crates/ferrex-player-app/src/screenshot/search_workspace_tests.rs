@@ -84,6 +84,60 @@ fn assert_last_visible(state: &State, size: Size) {
     );
 }
 
+/// A bounded visual recipe for the new material. Existing window and caller
+/// checks are separate; this capture never drives the user's desktop.
+#[test]
+#[ignore = "requires the native renderer and retained curated artwork"]
+fn native_search_result_material() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let temp = tempfile::tempdir().unwrap();
+    let evidence = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp.path().join("evidence"));
+    fs::create_dir_all(&evidence).unwrap();
+    let state = fixture();
+    let request = match state.domains.search.state.results[0]
+        .media_ref
+        .as_ref()
+        .unwrap()
+    {
+        Media::Movie(movie) => ferrex_model::ImageRequest::new(
+            movie.details.primary_backdrop_iid.unwrap(),
+            ferrex_model::ImageSize::Backdrop(
+                ferrex_model::BackdropSize::W1280,
+            ),
+        ),
+        _ => unreachable!(),
+    };
+    assert!(state.image_service.get(&request).is_some());
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while state
+        .image_service
+        .reflection(&request, 2.4, false)
+        .is_none()
+    {
+        assert!(
+            Instant::now() < deadline,
+            "loaded native fixture artwork must produce a reflection"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let mut state = stage(
+        state,
+        &[Step::Frames(12)],
+        &evidence.join("search-material.png"),
+        Size::new(2560.0, 1440.0),
+    );
+    state.domains.search.state.window_scroll_offset = 0.0;
+    stage(
+        state,
+        &[Step::Frames(4)],
+        &evidence.join("search-material-short.png"),
+        Size::new(1280.0, 700.0),
+    );
+}
+
 #[test]
 fn search_detail_hydrates_only_a_current_authorized_card() {
     let runtime = tokio::runtime::Runtime::new().unwrap();

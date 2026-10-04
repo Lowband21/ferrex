@@ -45,11 +45,24 @@ where
     C: SearchUpdateContext + 'static,
 {
     match message {
+        SearchMessage::ToggleExplanation(id) => {
+            let state = context.search_state_mut();
+            state.explanation_id = if state.explanation_id.as_ref() == Some(&id)
+            {
+                None
+            } else if state.results.iter().any(|result| result.group_id == id) {
+                Some(id)
+            } else {
+                None
+            };
+            DomainUpdateResult::task(DomainTask::none())
+        }
         SearchMessage::UpdateQuery(query) => {
             let cancel = cancel_active_discovery(context);
             let state = context.search_state_mut();
             state.generation = state.generation.wrapping_add(1);
             state.discovery = None;
+            state.explanation_id = None;
             state.discovery_id = None;
             state.is_discovering = false;
             state.discovery_started = None;
@@ -103,6 +116,7 @@ where
             let state = context.search_state_mut();
             state.generation = state.generation.wrapping_add(1);
             state.discovery = None;
+            state.explanation_id = None;
             state.discovery_id = None;
             state.is_discovering = true;
             state.discovery_started = Some(Instant::now());
@@ -541,6 +555,7 @@ fn execute_page<C: SearchUpdateContext + 'static>(
     let cancel = cancel_active_discovery(context);
     let state = context.search_state_mut();
     state.discovery = None;
+    state.explanation_id = None;
     state.discovery_id = None;
     state.is_discovering = false;
     state.discovery_started = None;

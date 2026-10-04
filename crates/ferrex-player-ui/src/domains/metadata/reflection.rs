@@ -3,7 +3,10 @@
 use ferrex_model::ImageRequest;
 use iced::widget::image::Handle;
 use image::{RgbaImage, imageops};
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex, mpsc},
+};
 
 const SOURCES: usize = 64;
 const DERIVATIVES: usize = 128;
@@ -34,6 +37,44 @@ pub(super) enum Request {
     Ready(Handle),
     Build(Key, Arc<RgbaImage>),
     Pending,
+}
+
+/// The native view thread is not necessarily entered into a Tokio runtime.
+/// One owned worker and a bounded queue keep decoration work off that thread.
+#[derive(Debug, Clone)]
+pub(super) struct Worker(Option<mpsc::SyncSender<(Key, Arc<RgbaImage>)>>);
+
+impl Worker {
+    pub fn new(
+        cache: Arc<Mutex<ReflectionCache>>,
+        wake: tokio::sync::mpsc::UnboundedSender<()>,
+    ) -> Self {
+        let (sender, receiver) = mpsc::sync_channel::<(Key, Arc<RgbaImage>)>(2);
+        let started = std::thread::Builder::new()
+            .name("art-reflections".into())
+            .spawn(move || {
+                while let Ok((key, pixels)) = receiver.recv() {
+                    let handle = derive(&key, &pixels);
+                    if let Ok(mut cache) = cache.lock() {
+                        cache.finish(key, handle);
+                    }
+                    let _ = wake.send(());
+                }
+            });
+        match started {
+            Ok(_) => Self(Some(sender)),
+            Err(error) => {
+                log::warn!("Artwork reflection worker unavailable: {error}");
+                Self(None)
+            }
+        }
+    }
+
+    pub fn submit(&self, key: Key, pixels: Arc<RgbaImage>) -> bool {
+        self.0
+            .as_ref()
+            .is_some_and(|sender| sender.try_send((key, pixels)).is_ok())
+    }
 }
 
 impl ReflectionCache {
@@ -117,6 +158,9 @@ impl ReflectionCache {
         {
             *value = Some(handle);
         }
+    }
+    pub fn discard(&mut self, key: &Key) {
+        self.images.retain(|(pending, _)| pending != key);
     }
 }
 

@@ -1,7 +1,7 @@
 //! Desktop Search/Discover uses the available window, without changing retrieval.
 use iced::widget::{
-    Stack, button, column, container, image, responsive, row, scrollable,
-    text_input, tooltip,
+    Space, Stack, button, column, container, image, responsive, row,
+    scrollable, text_input, tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding, Size};
 
@@ -238,25 +238,24 @@ fn workspace(
         });
 
     let available = (bounds.width - 2.0 * pad - 18.0).max(1.0);
-    let sideways = discovery
-        && bounds.height < 750.0 * scale
-        && available > 1000.0 * scale;
+    let sideways = bounds.height < 750.0 * scale && available > 1000.0 * scale;
     // Minimum readable card measure, not a viewport/device lookup table.
     // Preserve the approved broad media hierarchy: three cards at 1440p,
     // four at 4K, and artwork beside copy in a wide, short work area.
-    let minimum_card = if sideways { 1000.0 } else { 800.0 } * scale;
-    let columns = if discovery {
-        ((available + pad) / (minimum_card + pad)).floor().max(1.0) as usize
+    let minimum_card = if sideways {
+        1000.0
+    } else if discovery {
+        800.0
     } else {
-        1
-    };
+        600.0
+    } * scale;
+    let columns =
+        ((available + pad) / (minimum_card + pad)).floor().max(1.0) as usize;
     let card_width = (available - pad * (columns - 1) as f32) / columns as f32;
-    let mut body = column![]
-        .spacing(if discovery { pad } else { 6.0 * scale })
-        .padding(Padding {
-            right: 18.0,
-            ..Padding::ZERO
-        });
+    let mut body = column![].spacing(pad).padding(Padding {
+        right: 18.0,
+        ..Padding::ZERO
+    });
     if let Some(error) = &search.error {
         body = body.push(
             text(error)
@@ -275,10 +274,26 @@ fn workspace(
                 .padding(12.0 * scale),
         );
     }
-    for (chunk_index, chunk) in search.results.chunks(columns).enumerate() {
+    // Keep every returned episode attached to its series while retaining the
+    // original flat indexes used by keyboard focus and scroll restoration.
+    let mut groups = Vec::new();
+    let mut start = 0;
+    while start < search.results.len() {
+        let mut end = start + 1;
+        while !discovery
+            && end < search.results.len()
+            && search.results[end].is_episode_match
+            && search.results[end].group_id == search.results[start].group_id
+        {
+            end += 1;
+        }
+        groups.push((start, end));
+        start = end;
+    }
+    for chunk in groups.chunks(columns) {
         let mut cards = row![].spacing(pad);
-        for (offset, result) in chunk.iter().enumerate() {
-            let index = chunk_index * columns + offset;
+        for &(index, end) in chunk {
+            let result = &search.results[index];
             let card = result_card(
                 state,
                 result,
@@ -290,11 +305,40 @@ fn workspace(
                 scale,
                 surfaces,
             );
-            cards = cards.push(
+            let mut group = column![
                 container(card)
                     .width(card_width)
-                    .id(super::search_input_scope::result_id(index)),
-            );
+                    .id(super::search_input_scope::result_id(index))
+            ];
+            if end > index + 1 {
+                let mut episodes = column![].spacing(3.0 * scale);
+                for episode_index in index + 1..end {
+                    episodes = episodes.push(
+                        container(episode_card(
+                            state,
+                            &search.results[episode_index],
+                            episode_index,
+                            scale,
+                            surfaces,
+                        ))
+                        .id(
+                            super::search_input_scope::result_id(episode_index),
+                        ),
+                    );
+                }
+                group = group.push(container(episodes).padding(8.0 * scale));
+            }
+            cards = cards.push(container(group).width(card_width).style(
+                move |_| container::Style {
+                    background: Some(surfaces.surface(PLANE).into()),
+                    border: Border {
+                        color: surfaces.border(LINE),
+                        width: 1.0,
+                        radius: 5.0.into(),
+                    },
+                    ..Default::default()
+                },
+            ));
         }
         body = body.push(cards);
     }
@@ -398,23 +442,20 @@ fn input_action(
     .into()
 }
 
-fn lookup_card<'a>(
+fn episode_card<'a>(
     state: &'a State,
     result: &'a SearchResponse,
     index: usize,
-    width: f32,
     scale: f32,
     surfaces: SurfaceTokens,
 ) -> Element<'a, Message> {
     let selected = state.domains.search.state.selected_index == Some(index);
-    let metadata = [
-        result.subtitle.clone(),
-        result.year.map(|year| year.to_string()),
-    ]
-    .into_iter()
-    .flatten()
-    .collect::<Vec<_>>()
-    .join(" · ");
+    let metadata = [result.subtitle.clone(), Some(metadata(result))]
+        .into_iter()
+        .flatten()
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
     let mut copy = column![
         text(&result.title).size(18.0 * scale),
         text(metadata)
@@ -440,9 +481,6 @@ fn lookup_card<'a>(
         );
     }
     let mut line = row![].spacing(12.0 * scale).align_y(Alignment::Center);
-    if width > 640.0 * scale && !result.is_episode_match {
-        line = line.push(art(state, result, 40.0 * scale, 60.0 * scale, false));
-    }
     line = line.push(copy);
     let details =
         button(text("Details").size(13.0 * scale))
@@ -488,11 +526,7 @@ fn lookup_card<'a>(
             top: 8.0 * scale,
             right: 12.0 * scale,
             bottom: 8.0 * scale,
-            left: if result.is_episode_match {
-                28.0 * scale
-            } else {
-                12.0 * scale
-            },
+            left: 12.0 * scale,
         })
         .width(Length::Fill)
         .style(move |_| container::Style {
@@ -523,59 +557,84 @@ fn result_card<'a>(
     scale: f32,
     surfaces: SurfaceTokens,
 ) -> Element<'a, Message> {
-    if !discovery {
-        return lookup_card(state, result, index, width, scale, surfaces);
+    if result.is_episode_match {
+        return episode_card(state, result, index, scale, surfaces);
     }
     let selected = state.domains.search.state.selected_index == Some(index);
-    let heading: Element<'a, Message> = if result.media_ref.is_some() {
+    let hydrated = result.media_ref.is_some();
+    let poster_width = 76.0 * scale;
+    let poster_height = 114.0 * scale;
+    let mut heading = column![text(&result.title).size(23.0 * scale)]
+        .spacing(6.0 * scale)
+        .width(Length::Fill);
+    let facts = metadata(result);
+    if !facts.is_empty() {
+        heading = heading.push(text(facts).size(14.0 * scale).color(MUTED));
+    }
+    let genres = genres(result);
+    if !genres.is_empty() {
+        heading = heading.push(text(genres).size(14.0 * scale).color(MUTED));
+    }
+    let heading: Element<'a, Message> = if sideways && hydrated {
         row![
-            art(state, result, 80.0 * scale, 120.0 * scale, false),
-            text(&result.title).size(24.0 * scale)
+            art(state, result, 64.0 * scale, 96.0 * scale, false),
+            heading
         ]
-        .spacing(14.0 * scale)
+        .spacing(12.0 * scale)
         .align_y(Alignment::Center)
         .into()
     } else {
-        text(&result.title).size(20.0 * scale).into()
+        container(row![
+            Space::new().height(if hydrated { 84.0 * scale } else { 0.0 }),
+            heading
+        ])
+        .padding(Padding {
+            left: if hydrated {
+                poster_width + 14.0 * scale
+            } else {
+                0.0
+            },
+            ..Padding::ZERO
+        })
+        .into()
     };
-    let mut copy = column![heading].spacing(9.0 * scale);
-    if let Some(subtitle) = &result.subtitle {
-        copy = copy.push(text(subtitle).size(15.0 * scale).color(MUTED));
+    let mut copy = column![heading].spacing(12.0 * scale);
+    if let Some(credits) = credits(result) {
+        copy = copy.push(text(credits).size(14.0 * scale).color(MUTED));
     }
-    let metadata = [
-        result.year.map(|y| y.to_string()),
-        Some(result.match_label.clone()),
-    ]
-    .into_iter()
-    .flatten()
-    .filter(|s| !s.is_empty())
-    .collect::<Vec<_>>()
-    .join(" · ");
-    copy = copy.push(text(metadata).size(14.0 * scale).color(MUTED));
-    if let Some(overview) = result.media_ref.as_ref().and_then(overview) {
-        copy = copy.push(text(overview).size(17.0 * scale));
+    if let Some(subtitle) = result
+        .subtitle
+        .as_deref()
+        .filter(|s| s.contains("matching episode"))
+    {
+        let count = subtitle
+            .split_once(" · ")
+            .map_or(subtitle, |(_, count)| count);
+        copy = copy.push(text(count).size(13.0 * scale).color(MUTED));
     }
-    if !result.discovery_facts.is_empty() {
-        copy = copy.push(
-            text(result.discovery_facts.join(" · "))
-                .size(14.0 * scale)
-                .color(MUTED),
-        );
-    }
-    if let Some(interpretation) = &result.discovery_interpretation {
-        copy = copy
-            .push(text("Why this fits").size(14.0 * scale).color(FOCUS))
-            .push(text(interpretation).size(17.0 * scale));
+    if !discovery
+        && !matches!(
+            result.match_field,
+            ferrex_core::query::types::SearchField::Title
+        )
+        && !result.match_label.is_empty()
+    {
+        let matched = result
+            .match_label
+            .split_once(" · ")
+            .map_or(result.match_label.as_str(), |(_, matched)| matched);
+        copy = copy.push(text(matched).size(14.0 * scale).color(FOCUS));
     }
     let mut actions = row![
         button(
-            text(if result.media_ref.is_some() {
+            text(if hydrated {
                 "Details"
             } else {
                 "Details unavailable"
             })
-            .size(15.0 * scale)
+            .size(14.0 * scale)
         )
+        .padding([7.0 * scale, 12.0 * scale])
         .on_press_maybe(result.media_ref.clone().map(|media| {
             Message::Search(SearchMessage::SelectResult(media))
         }))
@@ -590,7 +649,8 @@ fn result_card<'a>(
     {
         actions = actions.push(
             container(
-                button(text("Save").size(15.0 * scale))
+                button(text("Save").size(14.0 * scale))
+                    .padding([7.0 * scale, 12.0 * scale])
                     .on_press(Message::Ui(
                         CollectionSaveMessage::OpenFromSearch(media).into(),
                     ))
@@ -609,21 +669,64 @@ fn result_card<'a>(
             ))),
         );
     }
+    let expanded = state.domains.search.state.explanation_id.as_ref()
+        == Some(&result.group_id);
+    if discovery
+        && (result.discovery_interpretation.is_some()
+            || !result.discovery_facts.is_empty())
+    {
+        actions = actions.push(
+            button(
+                text(if expanded {
+                    "Hide explanation"
+                } else {
+                    "Why this?"
+                })
+                .size(14.0 * scale),
+            )
+            .padding([7.0 * scale, 12.0 * scale])
+            .on_press(Message::Search(SearchMessage::ToggleExplanation(
+                result.group_id.clone(),
+            )))
+            .style(workspace_button_style(surfaces, ButtonStyle::Secondary)),
+        );
+    }
     copy = copy.push(actions.wrap());
-    let reading = container(copy.max_width(680.0 * scale))
-        .padding(16.0 * scale)
-        .width(Length::Fill);
-    let content: Element<'a, Message> = if result.media_ref.is_none() {
+    // Plot descriptions and model explanations can reveal surprises. Keep the
+    // default card about media identity; explanation is an explicit inspection.
+    if expanded {
+        if !result.discovery_facts.is_empty() {
+            copy = copy.push(
+                text(result.discovery_facts.join(" · "))
+                    .size(14.0 * scale)
+                    .color(MUTED),
+            );
+        }
+        if let Some(interpretation) = &result.discovery_interpretation {
+            copy = copy.push(text(interpretation).size(16.0 * scale));
+        }
+    }
+    let art_width = if sideways { width * 0.45 } else { width };
+    let art_height = if sideways {
+        230.0 * scale
+    } else {
+        (width * 0.41).min((height * 0.34).clamp(130.0 * scale, 300.0 * scale))
+    };
+    let reading = container(row![
+        Space::new().height(if sideways && hydrated {
+            art_height - 32.0 * scale
+        } else {
+            0.0
+        }),
+        copy.width(Length::Fill)
+    ])
+    .padding(16.0 * scale)
+    .width(Length::Fill);
+    let content: Element<'a, Message> = if !hydrated {
         reading.into()
     } else {
-        let art_width = if sideways { width * 0.42 } else { width };
-        let art_height = if sideways {
-            (art_width * 0.64).min((height - 200.0 * scale).max(160.0 * scale))
-        } else {
-            (width * 0.42).min((height * 0.35).max(90.0 * scale))
-        };
         let reading: Element<'a, Message> = if let Some(handle) =
-            reflection(result, art_width / art_height, sideways)
+            reflection(state, result, art_width / art_height, sideways)
         {
             Stack::new()
                 .push(reading)
@@ -641,7 +744,26 @@ fn result_card<'a>(
             row![art(state, result, art_width, art_height, true), reading]
                 .into()
         } else {
-            column![art(state, result, art_width, art_height, true), reading]
+            // The poster bridges sharp art and reflection, matching approved G.
+            Stack::new()
+                .push(column![
+                    art(state, result, art_width, art_height, true),
+                    reading
+                ])
+                .push(
+                    container(art(
+                        state,
+                        result,
+                        poster_width,
+                        poster_height,
+                        false,
+                    ))
+                    .padding(Padding {
+                        top: art_height - 30.0 * scale,
+                        left: 16.0 * scale,
+                        ..Padding::ZERO
+                    }),
+                )
                 .into()
         }
     };
@@ -650,12 +772,8 @@ fn result_card<'a>(
         .style(move |_| container::Style {
             background: Some(surfaces.surface(PLANE).into()),
             border: Border {
-                color: if selected {
-                    surfaces.focus(FOCUS)
-                } else {
-                    surfaces.border(LINE)
-                },
-                width: if selected { 2.0 } else { 1.0 },
+                color: surfaces.focus(FOCUS),
+                width: if selected { 2.0 } else { 0.0 },
                 radius: surfaces.card_radius(5.0).into(),
             },
             text_color: Some(surfaces.primary(WHITE)),
@@ -664,13 +782,114 @@ fn result_card<'a>(
         .into()
 }
 
-fn overview(media: &Media) -> Option<&str> {
-    match media {
-        Media::Movie(m) => m.details.overview.as_deref(),
-        Media::Series(m) => m.details.overview.as_deref(),
-        Media::Season(m) => m.details.overview.as_deref(),
-        Media::Episode(m) => m.details.overview.as_deref(),
+fn metadata(result: &SearchResponse) -> String {
+    let mut parts = Vec::new();
+    let mut rating = None;
+    let mut score = None;
+    if !result.is_episode_match {
+        if let Some(media) = &result.media_ref {
+            parts.push(
+                match media {
+                    Media::Movie(_) => "Movie",
+                    Media::Series(_) => "Series",
+                    Media::Season(_) => "Season",
+                    Media::Episode(_) => "Episode",
+                }
+                .to_string(),
+            );
+        }
     }
+    if let Some(year) = result.year {
+        parts.push(year.to_string());
+    }
+    let duration = |minutes: u32| {
+        if minutes >= 60 {
+            format!("{}h {}m", minutes / 60, minutes % 60)
+        } else {
+            format!("{minutes}m")
+        }
+    };
+    match &result.media_ref {
+        Some(Media::Movie(movie)) => {
+            if let Some(runtime) = movie.details.runtime.filter(|v| *v > 0) {
+                parts.push(duration(runtime));
+            }
+            rating = movie.details.content_rating.as_deref();
+            score = movie.details.vote_average;
+        }
+        Some(Media::Series(series)) => {
+            let total = series.details.number_of_seasons;
+            if let Some(available) =
+                series.details.available_seasons.filter(|n| *n > 0)
+            {
+                parts.push(if total.is_some_and(|n| n > available) {
+                    format!("{available} of {} seasons", total.unwrap())
+                } else {
+                    format!(
+                        "{available} season{}",
+                        if available == 1 { "" } else { "s" }
+                    )
+                });
+            } else if let Some(total) = total.filter(|n| *n > 0) {
+                parts.push(format!(
+                    "{total} season{}",
+                    if total == 1 { "" } else { "s" }
+                ));
+            }
+            rating = series.details.content_rating.as_deref();
+            score = series.details.vote_average;
+        }
+        Some(Media::Episode(episode)) => {
+            if let Some(runtime) = episode.details.runtime.filter(|v| *v > 0) {
+                parts.push(duration(runtime));
+            }
+            score = episode.details.vote_average;
+        }
+        Some(Media::Season(season)) => {
+            if season.details.episode_count > 0 {
+                parts
+                    .push(format!("{} episodes", season.details.episode_count));
+            }
+        }
+        None => {}
+    }
+    if let Some(rating) = rating.filter(|v| !v.trim().is_empty()) {
+        parts.push(rating.to_owned());
+    }
+    if let Some(score) = score.filter(|v| v.is_finite() && *v > 0.0) {
+        parts.push(format!("★ {score:.1}/10"));
+    }
+    parts.join(" · ")
+}
+
+fn genres(result: &SearchResponse) -> String {
+    let genres = match &result.media_ref {
+        Some(Media::Movie(movie)) => &movie.details.genres,
+        Some(Media::Series(series)) => &series.details.genres,
+        _ => return String::new(),
+    };
+    genres
+        .iter()
+        .map(|genre| genre.name.as_str())
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ")
+}
+
+fn credits(result: &SearchResponse) -> Option<String> {
+    let cast = match &result.media_ref {
+        Some(Media::Movie(movie)) => &movie.details.cast,
+        Some(Media::Series(series)) => &series.details.cast,
+        _ => return None,
+    };
+    let names = cast
+        .iter()
+        .take(3)
+        .map(|person| person.name.as_str())
+        .filter(|name| !name.is_empty())
+        .collect::<Vec<_>>()
+        .join(" · ");
+    (!names.is_empty()).then_some(names)
 }
 
 fn art<'a>(
@@ -760,6 +979,7 @@ fn art<'a>(
 }
 
 fn reflection(
+    state: &State,
     result: &SearchResponse,
     aspect: f32,
     sideways: bool,
@@ -772,7 +992,7 @@ fn reflection(
             (m.details.primary_still_iid, ImageSize::thumbnail())
         }
     };
-    crate::infra::service_registry::get_image_service()?.reflection(
+    state.image_service.reflection(
         &ferrex_model::ImageRequest::new(iid?, size),
         aspect,
         sideways,

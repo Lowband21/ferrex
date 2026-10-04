@@ -118,6 +118,8 @@ pub struct SearchState {
     pub discovery:
         Option<ferrex_core::api::types::semantic_discovery::DiscoveryProposal>,
     pub discovery_id: Option<uuid::Uuid>,
+    /// An explanation is shown only after the user asks to inspect it.
+    pub explanation_id: Option<String>,
     pub is_discovering: bool,
     pub discovery_started: Option<Instant>,
     pub generation: u64,
@@ -181,6 +183,7 @@ impl Default for SearchState {
         Self {
             discovery: None,
             discovery_id: None,
+            explanation_id: None,
             is_discovering: false,
             discovery_started: None,
             generation: 0,
@@ -274,6 +277,7 @@ impl SearchState {
     /// Clear search state
     pub fn clear(&mut self) {
         self.discovery = None;
+        self.explanation_id = None;
         self.discovery_id = None;
         self.is_discovering = false;
         self.discovery_started = None;

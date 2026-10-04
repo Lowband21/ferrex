@@ -22,6 +22,7 @@ pub enum SearchMessage {
     /// Explicit semantic request; never emitted by typing or Search/Enter.
     Discover,
     CancelDiscovery,
+    ToggleExplanation(String),
     DiscoveryStarted {
         identity: SearchRequestIdentity,
         result: Result<
@@ -123,6 +124,7 @@ impl std::fmt::Debug for SearchMessage {
             Self::ExecuteSearch => write!(f, "ExecuteSearch"),
             Self::Discover => write!(f, "Discover"),
             Self::CancelDiscovery => write!(f, "CancelDiscovery"),
+            Self::ToggleExplanation(_) => write!(f, "ToggleExplanation"),
             Self::DiscoveryStarted { .. } => write!(f, "DiscoveryStarted"),
             Self::DiscoveryPolled { .. } => write!(f, "DiscoveryPolled"),
             Self::DiscoveryCancellationFinished { .. } => {
@@ -222,6 +224,7 @@ impl SearchMessage {
             Self::ExecuteSearch => "ExecuteSearch",
             Self::Discover => "Discover",
             Self::CancelDiscovery => "CancelDiscovery",
+            Self::ToggleExplanation(_) => "ToggleExplanation",
             Self::DiscoveryStarted { .. } => "DiscoveryStarted",
             Self::DiscoveryPolled { .. } => "DiscoveryPolled",
             Self::DiscoveryCancellationFinished { .. } => {
