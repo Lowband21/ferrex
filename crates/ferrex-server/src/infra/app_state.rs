@@ -39,6 +39,7 @@ use crate::demo::DemoCoordinator;
 pub struct AppState {
     context: Arc<AppContext>,
     discovery_runtime: Option<Arc<IntelligenceRunManager>>,
+    local_discovery_runtime: Option<Arc<IntelligenceRunManager>>,
     discovery_tmdb: Option<Arc<TmdbApiProvider>>,
     /// Track admin sessions per device for PIN authentication eligibility
     pub admin_sessions: Arc<Mutex<HashMap<Uuid, AdminSessionInfo>>>,
@@ -88,6 +89,7 @@ impl AppState {
         Self {
             context,
             discovery_runtime: None,
+            local_discovery_runtime: None,
             discovery_tmdb: None,
             admin_sessions,
             series_bundles_cache,
@@ -111,6 +113,18 @@ impl AppState {
     }
     pub fn discovery_runtime(&self) -> Option<Arc<IntelligenceRunManager>> {
         self.discovery_runtime.clone()
+    }
+    pub fn with_local_discovery_runtime(
+        mut self,
+        runtime: Option<Arc<IntelligenceRunManager>>,
+    ) -> Self {
+        self.local_discovery_runtime = runtime;
+        self
+    }
+    pub fn local_discovery_runtime(
+        &self,
+    ) -> Option<Arc<IntelligenceRunManager>> {
+        self.local_discovery_runtime.clone()
     }
     pub fn discovery_tmdb(&self) -> Option<Arc<TmdbApiProvider>> {
         self.discovery_tmdb.clone()

@@ -74,6 +74,8 @@ pub mod v1 {
     pub mod discovery {
         pub const RUNS: &str = v1_path!("/discovery/runs");
         pub const REFINEMENTS: &str = v1_path!("/discovery/refinements");
+        pub const COMPARISONS: &str = v1_path!("/discovery/comparisons");
+        pub const PROFILES: &str = v1_path!("/discovery/profiles");
         pub const REQUEST: &str = v1_path!("/discovery/requests/{request_id}");
         pub const PROPOSAL: &str =
             v1_path!("/discovery/proposals/{proposal_id}");

@@ -127,7 +127,7 @@ impl LiveCollectionRepository {
             tx.commit().await?;
             return Ok(receipt);
         }
-        let stored = sqlx::query!("SELECT proposal,request,refinement FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2 AND status='succeeded' AND NOT background", request.proposal_id, corpus.account_id())
+        let stored = sqlx::query!("SELECT proposal,request,refinement,comparison FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2 AND status='succeeded' AND NOT background", request.proposal_id, corpus.account_id())
             .fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::NotFound("Reviewed discovery proposal".into()))?;
         let proposal: DiscoveryProposal =
             serde_json::from_value(stored.proposal.ok_or_else(conflict)?)?;
@@ -135,8 +135,11 @@ impl LiveCollectionRepository {
             serde_json::from_value(stored.request)?;
         let context: Option<DiscoveryRefinementContext> =
             stored.refinement.map(serde_json::from_value).transpose()?;
+        let comparison: Option<DiscoveryComparisonContext> =
+            stored.comparison.map(serde_json::from_value).transpose()?;
         let rule = context
             .map(|c| c.rule)
+            .or_else(|| comparison.map(|c| c.rule))
             .unwrap_or_else(|| DiscoveryRule::from_request(&original));
         if request.proposal_revision != proposal_revision(&proposal, &rule)?
             || serde_json::to_value(&request.rule)?
@@ -149,6 +152,15 @@ impl LiveCollectionRepository {
         }
         let discovery = rule.to_request(proposal.request.request_id)?;
         validate_discovery_request(&discovery)?;
+        if discovery
+            .library_ids
+            .iter()
+            .any(|id| !corpus.permits_library(*id))
+        {
+            return Err(invalid(
+                "The accepted live rule must use currently authorized libraries",
+            ));
+        }
         if discovery.use_watch_history {
             return Err(invalid(
                 "Live collections do not retain watch-history consent; review a proposal without history first",

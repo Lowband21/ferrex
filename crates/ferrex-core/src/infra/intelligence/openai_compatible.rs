@@ -30,6 +30,21 @@ const LOCAL_NOOP_API_KEY: &str = "sk-noop";
 const CHAT_COMPLETIONS_PATH: &str = "chat/completions";
 const MODELS_PATH: &str = "models";
 
+/// Literal loopback endpoints only; no remote host alias or redirect fallback.
+pub fn is_local_discovery_endpoint(value: &str) -> bool {
+    url::Url::parse(value).is_ok_and(|url| {
+        matches!(url.scheme(), "http" | "https")
+            && url.username().is_empty()
+            && url.password().is_none()
+            && match url.host() {
+                Some(url::Host::Domain("localhost")) => true,
+                Some(url::Host::Ipv4(ip)) => ip.is_loopback(),
+                Some(url::Host::Ipv6(ip)) => ip.is_loopback(),
+                _ => false,
+            }
+    })
+}
+
 /// Configuration for a local OpenAI-compatible provider.
 #[derive(Debug, Clone)]
 pub struct OpenAiCompatibleProviderConfig {
@@ -307,13 +322,29 @@ impl IntelligenceModelProvider for OpenAiCompatibleProvider {
                 body["max_tokens"] = json!(policy.max_output_tokens);
                 body["reasoning"] =
                     json!({"enabled": policy.reasoning_enabled});
-                body["provider"] = json!({
-                    "order": [policy.provider], "only": [policy.provider],
-                    "allow_fallbacks": false, "require_parameters": true,
-                });
-                if policy.free_only {
-                    body["provider"]["max_price"] =
-                        json!({"prompt": 0, "completion": 0});
+                let local = self.config.provider_name
+                    == "local-discovery-comparison"
+                    && policy.provider == "local";
+                if local && !is_local_discovery_endpoint(&self.config.base_url)
+                {
+                    return Err(IntelligenceProviderError::InvalidRequest {
+                        message:
+                            "Local comparison requires a loopback endpoint"
+                                .into(),
+                    });
+                }
+                if local {
+                    body["chat_template_kwargs"] =
+                        json!({"enable_thinking":false});
+                } else {
+                    body["provider"] = json!({
+                        "order": [policy.provider], "only": [policy.provider],
+                        "allow_fallbacks": false, "require_parameters": true,
+                    });
+                    if policy.free_only {
+                        body["provider"]["max_price"] =
+                            json!({"prompt": 0, "completion": 0});
+                    }
                 }
             }
             if request.generation.is_some()
@@ -331,11 +362,17 @@ impl IntelligenceModelProvider for OpenAiCompatibleProvider {
             match self.post_chat(body, &options).await {
                 Ok(response) => {
                     if let Some(policy) = &request.generation {
-                        if !response.provider.as_deref().is_some_and(
-                            |provider| {
-                                provider.eq_ignore_ascii_case(&policy.provider)
-                            },
-                        ) {
+                        let local = self.config.provider_name
+                            == "local-discovery-comparison"
+                            && policy.provider == "local";
+                        if !local
+                            && !response.provider.as_deref().is_some_and(
+                                |provider| {
+                                    provider
+                                        .eq_ignore_ascii_case(&policy.provider)
+                                },
+                            )
+                        {
                             return Err(IntelligenceProviderError::ProviderRejectedOptions {
                                 message: "Bounded generation did not confirm the pinned provider".into(),
                             });
@@ -1754,6 +1791,80 @@ mod tests {
             json!({"prompt":0,"completion":0})
         );
         assert_eq!(body["reasoning"]["enabled"], false);
+    }
+
+    #[tokio::test]
+    async fn bounded_local_comparison_is_loopback_only_and_keeps_token_limits()
+    {
+        let mut body = chat_body(r#"{"title":"Arrival"}"#);
+        body["model"] = json!("fixture-local");
+        body["choices"][0]["finish_reason"] = json!("stop");
+        let transport = FakeTransport::new(vec![FakeResponse::Response {
+            status: 200,
+            body,
+        }]);
+        let config = OpenAiCompatibleProviderConfig {
+            provider_name: "local-discovery-comparison".into(),
+            base_url: "http://127.0.0.1:8081/v1".into(),
+            default_model: Some("fixture-local".into()),
+            max_retries: 0,
+            max_output_bytes: 32 * 1024,
+            ..Default::default()
+        };
+        let provider = OpenAiCompatibleProvider::with_transport(
+            config.clone(),
+            transport.clone(),
+        );
+        let mut request = chat_request();
+        request.model = Some("fixture-local".into());
+        request.generation =
+            Some(crate::domain::intelligence::IntelligenceGenerationPolicy {
+                max_output_tokens: 2500,
+                provider: "local".into(),
+                free_only: false,
+                reasoning_enabled: false,
+            });
+        let result = provider
+            .complete_chat(
+                request.clone(),
+                IntelligenceProviderRequestOptions {
+                    max_retries: Some(0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(result.model, "fixture-local");
+        let sent = transport.requests();
+        assert_eq!(sent.len(), 1);
+        let body = sent[0].body.as_ref().unwrap();
+        assert_eq!(body["max_tokens"], 2500);
+        assert!(body.get("provider").is_none());
+        assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);
+        let forbidden_transport = FakeTransport::new(vec![]);
+        let mut remote = config;
+        remote.base_url = "https://example.com/v1".into();
+        let provider = OpenAiCompatibleProvider::with_transport(
+            remote,
+            forbidden_transport.clone(),
+        );
+        assert!(matches!(
+            provider
+                .complete_chat(
+                    request,
+                    IntelligenceProviderRequestOptions::default()
+                )
+                .await,
+            Err(IntelligenceProviderError::InvalidRequest { .. })
+        ));
+        assert!(forbidden_transport.requests().is_empty());
+        assert!(!is_local_discovery_endpoint(
+            "http://localhost.example.com/v1"
+        ));
+        assert!(!is_local_discovery_endpoint(
+            "http://user:pass@localhost/v1"
+        ));
+        assert!(is_local_discovery_endpoint("http://[::1]:8081/v1"));
     }
     #[tokio::test]
     async fn bounded_discovery_rejects_missing_or_changed_provider_without_retry()

@@ -675,6 +675,9 @@ async fn wire_app_resources(
         None
     };
 
+    let local_discovery_runtime =
+        build_local_discovery_run_manager(&config, unit_of_work.clone())?
+            .map(Arc::new);
     let admin_sessions = Arc::new(Mutex::new(HashMap::new()));
     let app_context = Arc::new(AppContext::new(
         Arc::clone(&config),
@@ -700,6 +703,7 @@ async fn wire_app_resources(
         Arc::new(MovieBatchesCache::new()),
     )
     .with_discovery_runtime(discovery_runtime)
+    .with_local_discovery_runtime(local_discovery_runtime)
     .with_discovery_tmdb(tmdb_provider.clone());
 
     ferrex_server::handlers::live_collections::spawn_live_refresh_worker(
@@ -710,6 +714,56 @@ async fn wire_app_resources(
         context: app_context,
         state,
     })
+}
+
+fn build_local_discovery_run_manager(
+    config: &Config,
+    unit_of_work: Arc<AppUnitOfWork>,
+) -> anyhow::Result<Option<IntelligenceRunManager>> {
+    use ferrex_core::infra::intelligence::is_local_discovery_endpoint;
+    let runtime = &config.intelligence;
+    if !runtime.enabled
+        || !is_local_discovery_endpoint(&runtime.provider.base_url)
+    {
+        return Ok(None);
+    }
+    let model = runtime
+        .provider
+        .model
+        .clone()
+        .filter(|value| !value.trim().is_empty());
+    if model.is_none() {
+        return Ok(None);
+    }
+    let provider_config = OpenAiCompatibleProviderConfig {
+        provider_name: "local-discovery-comparison".into(),
+        base_url: runtime.provider.base_url.clone(),
+        api_key: runtime.provider.api_key.clone(),
+        default_model: model.clone(),
+        request_timeout: Duration::from_secs(60),
+        max_retries: 0,
+        max_output_bytes: 32 * 1024,
+        prefer_native_tools: false,
+    };
+    let manager_config = IntelligenceRunManagerConfig {
+        enabled: true,
+        provider_name: provider_config.provider_name.clone(),
+        default_model: model,
+        model_timeout: Duration::from_secs(60),
+        total_timeout: Duration::from_secs(180),
+        per_user_concurrency: 1,
+        max_malformed_retries: 1,
+        max_steps: 1,
+        max_tool_calls: 0,
+        max_output_bytes: 32 * 1024,
+        ..Default::default()
+    };
+    Ok(Some(IntelligenceRunManager::from_repositories(
+        manager_config,
+        unit_of_work.intelligence.clone(),
+        unit_of_work.query.clone(),
+        Arc::new(OpenAiCompatibleProvider::new(provider_config)?),
+    )))
 }
 
 fn build_intelligence_run_manager(

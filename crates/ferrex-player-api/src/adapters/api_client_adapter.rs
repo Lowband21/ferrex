@@ -695,6 +695,25 @@ impl ApiService for ApiClientAdapter {
             .map_err(map_collection_query_error)
     }
 
+    async fn compare_discovery(
+        &self,
+        request: ferrex_core::api::types::semantic_discovery::DiscoveryComparisonRequest,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+    > {
+        self.client
+            .compare_discovery(request)
+            .await
+            .map_err(map_collection_query_error)
+    }
+
+    async fn discovery_profiles(&self) -> RepositoryResult<Vec<ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile>>{
+        self.client
+            .discovery_profiles()
+            .await
+            .map_err(map_collection_query_error)
+    }
+
     async fn start_discovery(
         &self,
         request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,

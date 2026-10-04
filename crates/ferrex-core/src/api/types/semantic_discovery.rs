@@ -177,6 +177,54 @@ pub struct DiscoveryOperation {
     pub proposal_revision: Option<String>,
     pub rule: DiscoveryRule,
     pub refinement: Option<DiscoveryRefinementRequest>,
+    pub comparison: Option<DiscoveryComparisonResult>,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryComparisonProfile {
+    Local,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryComparisonRequest {
+    pub request_id: Uuid,
+    pub base_proposal_id: Uuid,
+    pub base_revision: String,
+    pub profile: DiscoveryComparisonProfile,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryProviderProfile {
+    pub id: String,
+    pub model: String,
+    pub is_default: bool,
+    pub max_output_tokens: u32,
+}
+
+/// Server-only persisted comparison input. A client cannot supply evidence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryComparisonContext {
+    pub request: DiscoveryComparisonRequest,
+    pub rule: DiscoveryRule,
+    pub base_proposal: DiscoveryProposal,
+    pub retained_order: Option<DiscoveryRefinementContext>,
+    pub model: String,
+    pub evidence_revision: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryComparisonResult {
+    pub request: DiscoveryComparisonRequest,
+    pub evidence_revision: String,
+    pub requested_model: String,
+    pub actual_model: Option<String>,
+    /// Wall time including queue time; null while unfinished.
+    pub elapsed_ms: Option<i64>,
+    pub accounted_tokens: i64,
+    pub usage_known: bool,
+    pub provider_requests: i64,
 }
 
 /// An advisory annotation cannot replace explicit account or selection policy.

@@ -352,6 +352,27 @@ pub trait ApiService: Send + Sync + Debug {
         )
     }
 
+    async fn compare_discovery(
+        &self,
+        _request: ferrex_core::api::types::semantic_discovery::DiscoveryComparisonRequest,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+    > {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Discovery comparison is unavailable on this server".into(),
+            ),
+        )
+    }
+
+    async fn discovery_profiles(&self) -> RepositoryResult<Vec<ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile>>{
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Discovery comparison is unavailable on this server".into(),
+            ),
+        )
+    }
+
     async fn start_discovery(
         &self,
         _request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,

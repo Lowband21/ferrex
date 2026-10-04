@@ -157,19 +157,99 @@ pub async fn read(
         repository(&state).read(&corpus, id).await?,
     )))
 }
+
+pub async fn profiles(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<Vec<DiscoveryProviderProfile>>>> {
+    let mut profiles = Vec::new();
+    if state.discovery_runtime().is_some() {
+        profiles.push(DiscoveryProviderProfile {
+            id: "super".into(),
+            model: NEMOTRON_MODEL.into(),
+            is_default: true,
+            max_output_tokens: 2500,
+        });
+    }
+    if let Some(profile) = state
+        .local_discovery_runtime()
+        .and_then(|runtime| runtime.local_discovery_profile())
+    {
+        profiles.push(profile);
+    }
+    Ok(Json(ApiResponse::success(profiles)))
+}
+
+pub async fn compare(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Json(request): Json<DiscoveryComparisonRequest>,
+) -> AppResult<Json<ApiResponse<DiscoveryStartResponse>>> {
+    let repository = repository(&state);
+    if let Some(record) =
+        repository.lookup_comparison(&corpus, &request).await?
+    {
+        return Ok(Json(ApiResponse::success(start_response(record))));
+    }
+    let runtime = state.local_discovery_runtime().ok_or_else(|| {
+        AppError::new(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Local comparison is not configured",
+        )
+    })?;
+    let prepared = runtime
+        .prepare_discovery_comparison(
+            corpus.clone(),
+            request.clone(),
+            repository.clone(),
+            state.unit_of_work().content_access.clone(),
+        )
+        .await;
+    let prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            if let Some(record) =
+                repository.lookup_comparison(&corpus, &request).await?
+            {
+                return Ok(Json(ApiResponse::success(start_response(record))));
+            }
+            return Err(error.into());
+        }
+    };
+    let response = DiscoveryStartResponse {
+        proposal_id: prepared.proposal_id,
+        run_id: prepared.run_id,
+    };
+    tokio::spawn(async move {
+        if let Err(error) = runtime.execute_discovery(prepared).await {
+            tracing::warn!(error_kind = ?std::mem::discriminant(&error), "Comparison ended without a proposal");
+        }
+    });
+    Ok(Json(ApiResponse::success(response)))
+}
 pub async fn cancel(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Path(id): Path<Uuid>,
     Json(request): Json<IntelligenceRunCancelRequest>,
 ) -> AppResult<Json<ApiResponse<IntelligenceRunCancelResponse>>> {
-    let record = repository(&state).read(&corpus, id).await?;
-    let runtime = state.discovery_runtime().ok_or_else(|| {
+    let operation = repository(&state)
+        .operation_for_proposal(&corpus, id)
+        .await?;
+    let runtime = if operation.comparison.is_some() {
+        state.local_discovery_runtime()
+    } else {
+        state.discovery_runtime()
+    }
+    .ok_or_else(|| {
         AppError::new(StatusCode::SERVICE_UNAVAILABLE, "Discovery is disabled")
     })?;
     Ok(Json(ApiResponse::success(
         runtime
-            .cancel_run(record.run_id, Some(corpus.account_id()), request)
+            .cancel_run(
+                operation.record.run_id,
+                Some(corpus.account_id()),
+                request,
+            )
             .await?,
     )))
 }

@@ -69,6 +69,22 @@ impl SemanticDiscoveryRepository {
         background: bool,
         refinement: Option<&DiscoveryRefinementContext>,
     ) -> Result<()> {
+        self.reserve_operation(
+            id, run_id, corpus, request, background, refinement, None,
+        )
+        .await
+    }
+
+    pub async fn reserve_operation(
+        &self,
+        id: Uuid,
+        run_id: Uuid,
+        corpus: &AuthorizedCorpus,
+        request: &DiscoveryRequest,
+        background: bool,
+        refinement: Option<&DiscoveryRefinementContext>,
+        comparison: Option<&DiscoveryComparisonContext>,
+    ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
         let policy=sqlx::query!("SELECT background_enabled,monthly_token_budget,monthly_request_budget FROM semantic_discovery_budget WHERE singleton=true FOR UPDATE").fetch_one(&mut *tx).await?;
         // Worst-case bounded prompts + three 2500-token generations. Unknown
@@ -98,7 +114,8 @@ impl SemanticDiscoveryRepository {
         }
         let payload = serde_json::to_value(request)?;
         let refinement = refinement.map(serde_json::to_value).transpose()?;
-        let inserted=sqlx::query!("INSERT INTO semantic_discovery_runs(id,run_id,owner_id,request_id,policy_revision,corpus_revision,request,status,background,reserved_tokens,server_id,refinement) VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,$10,$11)",id,run_id,corpus.account_id(),request.request_id,corpus.policy_revision(),corpus.corpus_revision(),payload,background,reserved_tokens,corpus.server_id(),refinement).execute(&mut *tx).await;
+        let comparison = comparison.map(serde_json::to_value).transpose()?;
+        let inserted=sqlx::query!("INSERT INTO semantic_discovery_runs(id,run_id,owner_id,request_id,policy_revision,corpus_revision,request,status,background,reserved_tokens,server_id,refinement,comparison) VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,$10,$11,$12)",id,run_id,corpus.account_id(),request.request_id,corpus.policy_revision(),corpus.corpus_revision(),payload,background,reserved_tokens,corpus.server_id(),refinement,comparison).execute(&mut *tx).await;
         if let Err(sqlx::Error::Database(error)) = &inserted {
             if error.is_unique_violation() {
                 return Err(MediaError::ConcurrencyLimit("A discovery request is already active, or this request was already submitted".into()));
@@ -192,11 +209,12 @@ impl SemanticDiscoveryRepository {
         request: &DiscoveryRequest,
         background: bool,
     ) -> Result<Option<DiscoveryRunRecord>> {
-        let row=sqlx::query!("SELECT id,request,background,policy_revision,corpus_revision,server_id,refinement FROM semantic_discovery_runs WHERE owner_id=$1 AND request_id=$2",corpus.account_id(),request.request_id).fetch_optional(&self.pool).await?;
+        let row=sqlx::query!("SELECT id,request,background,policy_revision,corpus_revision,server_id,refinement,comparison FROM semantic_discovery_runs WHERE owner_id=$1 AND request_id=$2",corpus.account_id(),request.request_id).fetch_optional(&self.pool).await?;
         let Some(row) = row else {
             return Ok(None);
         };
         if row.refinement.is_some()
+            || row.comparison.is_some()
             || row.request != serde_json::to_value(request)?
             || row.background != background
         {
@@ -227,13 +245,16 @@ impl SemanticDiscoveryRepository {
         id: Uuid,
     ) -> Result<DiscoveryOperation> {
         let record = self.read(corpus, id).await?;
-        let row = sqlx::query!("SELECT request_id,request,refinement FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2", id, corpus.account_id()).fetch_one(&self.pool).await?;
+        let row = sqlx::query!("SELECT request_id,request,refinement,comparison,created_at,finished_at,accounted_tokens,usage_known,charged_requests FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2", id, corpus.account_id()).fetch_one(&self.pool).await?;
         let request: DiscoveryRequest = serde_json::from_value(row.request)?;
         let context: Option<DiscoveryRefinementContext> =
             row.refinement.map(serde_json::from_value).transpose()?;
+        let comparison: Option<DiscoveryComparisonContext> =
+            row.comparison.map(serde_json::from_value).transpose()?;
         let rule = context
             .as_ref()
             .map(|c| c.rule.clone())
+            .or_else(|| comparison.as_ref().map(|c| c.rule.clone()))
             .unwrap_or_else(|| DiscoveryRule::from_request(&request));
         let proposal_revision = record
             .proposal
@@ -244,6 +265,22 @@ impl SemanticDiscoveryRepository {
                 )
             })
             .transpose()?;
+        let comparison = comparison.map(|c| DiscoveryComparisonResult {
+            request: c.request,
+            evidence_revision: c.evidence_revision,
+            requested_model: c.model,
+            actual_model: record
+                .proposal
+                .as_ref()
+                .filter(|_| row.charged_requests > 0)
+                .map(|p| p.model.clone()),
+            elapsed_ms: row
+                .finished_at
+                .map(|finished| (finished - row.created_at).num_milliseconds()),
+            accounted_tokens: row.accounted_tokens,
+            usage_known: row.usage_known,
+            provider_requests: i64::from(row.charged_requests),
+        });
         Ok(DiscoveryOperation {
             request_id: row.request_id,
             authority: DiscoveryAuthority {
@@ -256,7 +293,113 @@ impl SemanticDiscoveryRepository {
             proposal_revision,
             rule,
             refinement: context.map(|c| c.request),
+            comparison,
         })
+    }
+
+    pub async fn lookup_comparison(
+        &self,
+        corpus: &AuthorizedCorpus,
+        request: &DiscoveryComparisonRequest,
+    ) -> Result<Option<DiscoveryRunRecord>> {
+        let row = sqlx::query!("SELECT id,comparison FROM semantic_discovery_runs WHERE owner_id=$1 AND request_id=$2", corpus.account_id(), request.request_id).fetch_optional(&self.pool).await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        let context: Option<DiscoveryComparisonContext> =
+            row.comparison.map(serde_json::from_value).transpose()?;
+        if context
+            .as_ref()
+            .map(|c| serde_json::to_value(&c.request))
+            .transpose()?
+            != Some(serde_json::to_value(request)?)
+        {
+            return Err(MediaError::Conflict(
+                "Discovery request identity was used with another command"
+                    .into(),
+            ));
+        }
+        self.read(corpus, row.id).await.map(Some)
+    }
+
+    pub async fn prepare_comparison_request(
+        &self,
+        corpus: &AuthorizedCorpus,
+        request: DiscoveryComparisonRequest,
+        model: String,
+    ) -> Result<DiscoveryComparisonContext> {
+        let operation = self
+            .operation_for_proposal(corpus, request.base_proposal_id)
+            .await?;
+        if request.request_id.is_nil()
+            || operation.proposal_revision.as_ref()
+                != Some(&request.base_revision)
+        {
+            return Err(MediaError::Conflict(
+                "Comparison parent changed".into(),
+            ));
+        }
+        let base = operation
+            .record
+            .proposal
+            .filter(|_| {
+                matches!(operation.record.status, ProposalStatus::Succeeded)
+            })
+            .ok_or_else(|| {
+                MediaError::Conflict(
+                    "Comparison requires a completed proposal".into(),
+                )
+            })?;
+        let row = sqlx::query!("SELECT refinement,comparison FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2", base.id, corpus.account_id()).fetch_one(&self.pool).await?;
+        let parent_comparison: Option<DiscoveryComparisonContext> =
+            row.comparison.map(serde_json::from_value).transpose()?;
+        let retained_order = row
+            .refinement
+            .map(serde_json::from_value)
+            .transpose()?
+            .or_else(|| parent_comparison.and_then(|c| c.retained_order));
+        let evidence_revision = canonical_hash(
+            &serde_json::json!({"intent":base.request.prompt,"filters":base.request.filters,"target_count":base.request.target_count,"retained":base.request.pinned_media_ids,"candidates":base.candidates,"references":base.reference_context,"coverage":base.coverage}),
+        )?;
+        self.revalidate_comparison_packet(corpus, &base).await?;
+        Ok(DiscoveryComparisonContext {
+            request,
+            rule: operation.rule,
+            base_proposal: base,
+            retained_order,
+            model,
+            evidence_revision,
+        })
+    }
+
+    pub async fn revalidate_comparison_packet(
+        &self,
+        corpus: &AuthorizedCorpus,
+        base: &DiscoveryProposal,
+    ) -> Result<()> {
+        if base.candidates.len() > DISCOVERY_CANDIDATE_LIMIT {
+            return Err(MediaError::InvalidMedia(
+                "Comparison packet is too large".into(),
+            ));
+        }
+        let mut proof = base.clone();
+        proof.choices = base
+            .candidates
+            .iter()
+            .map(|e| DiscoveryChoice {
+                card: None,
+                media_id: e.metadata.media_id,
+                title: e.metadata.title.clone(),
+                evidence_reference: e.reference.clone(),
+                facts: vec![],
+                interpretation: String::new(),
+            })
+            .collect();
+        let mut tx = self.pool.begin().await?;
+        self.revalidate_proposal_in_transaction(&mut tx, corpus, &proof)
+            .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn lookup_refinement(
@@ -316,6 +459,31 @@ impl SemanticDiscoveryRepository {
             )?;
         crate::application::intelligence_runtime::semantic_discovery::validate_discovery_request(&effective)?;
         Ok((effective, context))
+    }
+
+    pub async fn revalidate_refinement_parent(
+        &self,
+        corpus: &AuthorizedCorpus,
+        context: &DiscoveryRefinementContext,
+    ) -> Result<()> {
+        let operation = self
+            .operation_for_proposal(corpus, context.request.base_proposal_id)
+            .await?;
+        if operation.proposal_revision.as_ref()
+            != Some(&context.request.base_revision)
+        {
+            return Err(MediaError::Conflict(
+                "Refinement parent changed".into(),
+            ));
+        }
+        let parent = operation.record.proposal.ok_or_else(|| {
+            MediaError::Conflict("Refinement parent is unavailable".into())
+        })?;
+        let mut tx = self.pool.begin().await?;
+        self.revalidate_proposal_in_transaction(&mut tx, corpus, &parent)
+            .await?;
+        tx.commit().await?;
+        Ok(())
     }
 
     pub async fn update_budget(

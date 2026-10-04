@@ -45,6 +45,8 @@ enum Step {
     Unavailable,
 }
 struct ScriptedProvider {
+    model: String,
+    provider: String,
     steps: Mutex<VecDeque<Step>>,
     calls: Mutex<Vec<IntelligenceChatCompletionRequest>>,
     dispatched: Notify,
@@ -52,7 +54,16 @@ struct ScriptedProvider {
 }
 impl ScriptedProvider {
     fn new(steps: Vec<Step>) -> Arc<Self> {
+        Self::with_profile(steps, NEMOTRON_MODEL, NEMOTRON_PROVIDER)
+    }
+    fn with_profile(
+        steps: Vec<Step>,
+        model: &str,
+        provider: &str,
+    ) -> Arc<Self> {
         Arc::new(Self {
+            model: model.into(),
+            provider: provider.into(),
             steps: Mutex::new(steps.into()),
             calls: Mutex::new(Vec::new()),
             dispatched: Notify::new(),
@@ -86,11 +97,12 @@ impl IntelligenceModelProvider for ScriptedProvider {
         request: IntelligenceChatCompletionRequest,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<IntelligenceChatCompletion> {
-        assert_eq!(request.model.as_deref(), Some(NEMOTRON_MODEL));
+        assert_eq!(request.model.as_deref(), Some(self.model.as_str()));
         let policy = request.generation.as_ref().unwrap();
-        assert_eq!(policy.provider, NEMOTRON_PROVIDER);
+        assert_eq!(policy.provider, self.provider);
         assert_eq!(policy.max_output_tokens, 2500);
-        assert!(policy.free_only && !policy.reasoning_enabled);
+        assert_eq!(policy.free_only, self.provider == NEMOTRON_PROVIDER);
+        assert!(!policy.reasoning_enabled);
         assert_eq!(options.max_retries, Some(0));
         assert!(options.cancellation_token.is_some());
         assert!(
@@ -152,7 +164,7 @@ impl IntelligenceModelProvider for ScriptedProvider {
             }
         }
         Ok(IntelligenceChatCompletion {
-            model: NEMOTRON_MODEL.into(),
+            model: self.model.clone(),
             content,
             attempts: 1,
             usage: IntelligenceTokenUsage {
@@ -848,6 +860,18 @@ async fn contextual_refinement_retains_scope_and_recovers_original_command(
         .unwrap();
     assert_eq!(recovered.record.proposal_id, child.id);
     assert_eq!(recovered.rule.steering.len(), 1);
+    let saved = ferrex_core::database::repositories::live_collections::LiveCollectionRepository::new(pool.clone()).create_from_proposal(&f.corpus,
+        ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest {
+            request_id: Uuid::new_v4(), authority: recovered.authority.clone(), proposal_id: child.id,
+            proposal_revision: recovered.proposal_revision.clone().unwrap(), reviewed_media_ids: child.choices.iter().map(|c| c.media_id).collect(),
+            rule: recovered.rule.clone(), title: "Refined result reviewed explicitly".into(), automatic: false, refresh_interval_minutes: 60,
+            pinned_media_ids: vec![], excluded_media_ids: vec![],
+        }).await.unwrap();
+    assert!(
+        saved.pinned.is_empty(),
+        "A Keep must not silently become a live Pin"
+    );
+    assert_eq!(saved.rule.steering.len(), 1);
     assert_eq!(
         recovered.proposal_revision,
         Some(proposal_revision(&child, &recovered.rule).unwrap())
@@ -941,4 +965,187 @@ async fn contextual_refinement_retains_scope_and_recovers_original_command(
             .is_some()
     );
     assert_eq!(provider.calls.lock().unwrap().len(), 4);
+    // Metadata changing after reservation must fail before another provider call.
+    let mut stale = cancelled;
+    stale.request_id = Uuid::new_v4();
+    let (effective, context) = f
+        .repository
+        .prepare_refinement_request(&f.corpus, stale.clone())
+        .await
+        .unwrap();
+    let prepared = runtime
+        .prepare_discovery_with_refinement(
+            f.corpus.clone(),
+            effective,
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+            Some(context),
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE movie_metadata SET overview='Changed after refinement reservation' WHERE movie_id=$1").bind(parent.choices[0].media_id.as_uuid()).execute(&pool).await.unwrap();
+    assert!(runtime.execute_discovery(prepared).await.is_err());
+    assert_eq!(provider.calls.lock().unwrap().len(), 4);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn local_comparison_reuses_exact_packet_and_never_falls_back(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 6).await;
+    f.request.target_count = 3;
+    let super_provider =
+        ScriptedProvider::new(vec![Step::Intent, Step::PickAll]);
+    let super_runtime =
+        manager(&pool, super_provider.clone(), Duration::from_secs(120));
+    let run = super_runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let parent = super_runtime.execute_discovery(run).await.unwrap();
+    let local_provider = ScriptedProvider::with_profile(
+        vec![Step::PickAll, Step::Unavailable],
+        "fixture-local",
+        "local",
+    );
+    let local_runtime = IntelligenceRunManager::from_repositories(
+        IntelligenceRunManagerConfig {
+            enabled: true,
+            provider_name: "local-discovery-comparison".into(),
+            default_model: Some("fixture-local".into()),
+            model_timeout: Duration::from_secs(60),
+            total_timeout: Duration::from_secs(120),
+            ..Default::default()
+        },
+        Arc::new(PostgresIntelligenceRepository::new(pool.clone())),
+        Arc::new(PostgresQueryRepository::new(pool.clone())),
+        local_provider.clone(),
+    );
+    assert!(super_runtime.local_discovery_profile().is_none());
+    let operation = f
+        .repository
+        .operation(&f.corpus, f.request.request_id)
+        .await
+        .unwrap();
+    let request = DiscoveryComparisonRequest {
+        request_id: Uuid::new_v4(),
+        base_proposal_id: parent.id,
+        base_revision: operation.proposal_revision.unwrap(),
+        profile: DiscoveryComparisonProfile::Local,
+    };
+    let run = local_runtime
+        .prepare_discovery_comparison(
+            f.corpus.clone(),
+            request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+        )
+        .await
+        .unwrap();
+    let compared = local_runtime.execute_discovery(run).await.unwrap();
+    assert_eq!(compared.model, "fixture-local");
+    assert_eq!(
+        serde_json::to_value(&compared.candidates).unwrap(),
+        serde_json::to_value(&parent.candidates).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(&local_provider.calls.lock().unwrap()[0].messages)
+            .unwrap(),
+        serde_json::to_value(&super_provider.calls.lock().unwrap()[1].messages)
+            .unwrap()
+    );
+    let recovered = f
+        .repository
+        .operation(&f.corpus, request.request_id)
+        .await
+        .unwrap();
+    let comparison = recovered.comparison.unwrap();
+    assert_eq!(comparison.actual_model.as_deref(), Some("fixture-local"));
+    assert!(comparison.elapsed_ms.is_some());
+    assert!(comparison.usage_known);
+    assert_eq!(comparison.provider_requests, 1);
+    assert_eq!(
+        f.repository
+            .lookup_comparison(&f.corpus, &request)
+            .await
+            .unwrap()
+            .unwrap()
+            .proposal_id,
+        compared.id
+    );
+    assert!(
+        f.repository
+            .lookup_request(&f.corpus, &compared.request, false)
+            .await
+            .is_err()
+    );
+    // A compared proposal supports the same exact, provider-free creation contract.
+    let receipt = ferrex_core::database::repositories::live_collections::LiveCollectionRepository::new(pool.clone()).create_from_proposal(&f.corpus,
+        ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest {
+            request_id: Uuid::new_v4(), authority: recovered.authority, proposal_id: compared.id,
+            proposal_revision: recovered.proposal_revision.unwrap(), reviewed_media_ids: compared.choices.iter().map(|c| c.media_id).collect(),
+            rule: recovered.rule, title: "Local comparison accepted explicitly".into(), automatic: false, refresh_interval_minutes: 60,
+            pinned_media_ids: vec![], excluded_media_ids: vec![],
+        }).await.unwrap();
+    assert!(receipt.pinned.is_empty());
+    let mut failed = request.clone();
+    failed.request_id = Uuid::new_v4();
+    let run = local_runtime
+        .prepare_discovery_comparison(
+            f.corpus.clone(),
+            failed.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+        )
+        .await
+        .unwrap();
+    assert!(local_runtime.execute_discovery(run).await.is_err());
+    let failed = f
+        .repository
+        .operation(&f.corpus, failed.request_id)
+        .await
+        .unwrap();
+    assert!(matches!(failed.record.status, ProposalStatus::Failed));
+    assert!(!failed.comparison.unwrap().usage_known);
+    assert_eq!(super_provider.calls.lock().unwrap().len(), 2);
+    assert_eq!(local_provider.calls.lock().unwrap().len(), 2);
+    assert!(
+        f.repository
+            .read(&f.corpus, parent.id)
+            .await
+            .unwrap()
+            .proposal
+            .is_some()
+    );
+    let mut cancelled = request;
+    cancelled.request_id = Uuid::new_v4();
+    let run = local_runtime
+        .prepare_discovery_comparison(
+            f.corpus.clone(),
+            cancelled.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+        )
+        .await
+        .unwrap();
+    local_runtime.abandon_discovery(run).await.unwrap();
+    assert!(matches!(
+        f.repository
+            .operation(&f.corpus, cancelled.request_id)
+            .await
+            .unwrap()
+            .record
+            .status,
+        ProposalStatus::Cancelled
+    ));
+    assert_eq!(local_provider.calls.lock().unwrap().len(), 2);
 }

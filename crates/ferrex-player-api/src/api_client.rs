@@ -1284,6 +1284,19 @@ impl ApiClient {
         .await
     }
 
+    pub async fn compare_discovery(
+        &self,
+        request: ferrex_core::api::types::semantic_discovery::DiscoveryComparisonRequest,
+    ) -> Result<
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+    > {
+        self.post(v1::discovery::COMPARISONS, &request).await
+    }
+
+    pub async fn discovery_profiles(&self) -> Result<Vec<ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile>>{
+        self.get(v1::discovery::PROFILES).await
+    }
+
     pub async fn start_discovery(
         &self,
         request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,
