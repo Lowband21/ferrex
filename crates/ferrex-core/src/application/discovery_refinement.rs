@@ -26,8 +26,9 @@ impl DiscoveryRule {
         }
     }
 
-    /// Deterministic executable intent for the existing bounded discovery and
-    /// refresh pipeline. No model generates or modifies these hard constraints.
+    /// Deterministic persisted intent for discovery and live refresh. The runtime
+    /// binds steering identities to current authorized reference evidence before
+    /// any model sees it. No model generates or modifies the hard constraints.
     pub fn to_request(&self, request_id: Uuid) -> Result<DiscoveryRequest> {
         if self.version != 1 || self.steering.len() > 8 {
             return Err(invalid("Unsupported or overlong discovery rule"));

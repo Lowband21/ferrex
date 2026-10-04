@@ -34,6 +34,9 @@ use std::{
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+#[path = "semantic_discovery/reviewed_packets.rs"]
+mod reviewed_packets;
+
 #[derive(Clone)]
 enum Step {
     Intent,
@@ -51,6 +54,7 @@ struct ScriptedProvider {
     calls: Mutex<Vec<IntelligenceChatCompletionRequest>>,
     dispatched: Notify,
     revoke_on_bad_pick: Mutex<Option<(PgPool, Uuid)>>,
+    mutate_metadata_on_bad_output: Mutex<Option<(PgPool, MediaID)>>,
 }
 impl ScriptedProvider {
     fn new(steps: Vec<Step>) -> Arc<Self> {
@@ -68,6 +72,7 @@ impl ScriptedProvider {
             calls: Mutex::new(Vec::new()),
             dispatched: Notify::new(),
             revoke_on_bad_pick: Mutex::new(None),
+            mutate_metadata_on_bad_output: Mutex::new(None),
         })
     }
 }
@@ -116,6 +121,7 @@ impl IntelligenceModelProvider for ScriptedProvider {
             .pop_front()
             .expect("Unexpected extra model invocation");
         self.dispatched.notify_one();
+        let malformed = matches!(&step, Step::BadIntent | Step::BadPick);
         let content = match step {
             Step::Intent => {
                 json!({"themes":["drama"],"reference_titles":["Known Reference"]})
@@ -153,6 +159,13 @@ impl IntelligenceModelProvider for ScriptedProvider {
                 });
             }
         };
+        if malformed {
+            let mutation =
+                self.mutate_metadata_on_bad_output.lock().unwrap().take();
+            if let Some((pool, media_id)) = mutation {
+                sqlx::query("UPDATE movie_metadata SET overview='Changed during malformed provider response' WHERE movie_id=$1").bind(media_id.as_uuid()).execute(&pool).await.unwrap();
+            }
+        }
         if content
             .pointer("/items/0/reference")
             .and_then(Value::as_str)

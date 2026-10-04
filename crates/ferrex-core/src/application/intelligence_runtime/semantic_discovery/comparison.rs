@@ -71,6 +71,7 @@ impl IntelligenceRunManager {
                         run,
                         messages.clone(),
                         schema.clone(),
+                        &parent.reference_context,
                         deadline,
                     )
                     .await;
