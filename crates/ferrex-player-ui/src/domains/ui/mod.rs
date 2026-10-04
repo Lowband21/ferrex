@@ -86,6 +86,7 @@ pub enum LibraryMaintenanceAction {
 pub struct UIDomainState {
     pub channels: channels::ChannelsState,
     pub collection_save: collection_save::CollectionSaveState,
+    pub(crate) search_detail_return: Option<search_surface::SearchDetailReturn>,
     pub view: ViewState,
 
     pub repo_accessor: Accessor<ReadOnly>,

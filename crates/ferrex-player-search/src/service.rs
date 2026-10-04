@@ -97,16 +97,31 @@ impl SearchService {
         proposal
             .choices
             .iter()
-            .filter_map(|choice| {
-                choice.card.clone().map(|card| {
+            .map(|choice| {
+                let mut result = if let Some(card) = choice.card.clone() {
                     let group = card.id.clone();
-                    let mut result = convert_card(card, None, group, false);
-                    result.match_label = "Discovery suggestion".into();
-                    result.discovery_facts = choice.facts.clone();
-                    result.discovery_interpretation =
-                        Some(choice.interpretation.clone());
-                    result
-                })
+                    convert_card(card, None, group, false)
+                } else {
+                    SearchResponse {
+                        media_ref: None,
+                        title: choice.title.clone(),
+                        subtitle: Some("Details unavailable".into()),
+                        year: None,
+                        poster_url: None,
+                        match_label: String::new(),
+                        group_id: choice.media_id.as_uuid().to_string(),
+                        is_episode_match: false,
+                        discovery_facts: Vec::new(),
+                        discovery_interpretation: None,
+                        match_field: SearchField::Title,
+                        library_id: None,
+                    }
+                };
+                result.match_label = "Discovery suggestion".into();
+                result.discovery_facts = choice.facts.clone();
+                result.discovery_interpretation =
+                    Some(choice.interpretation.clone());
+                result
             })
             .collect()
     }
@@ -190,8 +205,13 @@ impl SearchService {
             );
             if episode_count > 0 {
                 parent.subtitle = Some(format!(
-                    "{} • {} matching episode{}",
+                    "{} · {}{} matching episode{}",
                     parent.subtitle.as_deref().unwrap_or("Series"),
+                    if group.episodes.len() < episode_count {
+                        format!("{} of ", group.episodes.len())
+                    } else {
+                        String::new()
+                    },
                     episode_count,
                     if episode_count == 1 { "" } else { "s" }
                 ));
@@ -249,7 +269,7 @@ fn convert_card(
 ) -> SearchResponse {
     let label = matched.as_ref().map_or_else(|| "Matching episodes".into(), |m| format!("{} · {}", match m.tier { ferrex_core::api::types::search::GlobalSearchMatchTier::Exact => "Exact", ferrex_core::api::types::search::GlobalSearchMatchTier::Prefix => "Prefix", ferrex_core::api::types::search::GlobalSearchMatchTier::FullToken => "All words", ferrex_core::api::types::search::GlobalSearchMatchTier::StrongFuzzy => "Close title" }, m.label));
     SearchResponse {
-        media_ref: card.media,
+        media_ref: Some(card.media),
         title: card.title,
         subtitle: card.subtitle,
         year: card.year.map(i32::from),

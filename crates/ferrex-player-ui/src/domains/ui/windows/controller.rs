@@ -14,15 +14,18 @@ use crate::{
     state::State,
 };
 
-fn search_window_size() -> iced::Size {
-    iced::Size::new(layout::search::WINDOW_WIDTH, layout::search::WINDOW_HEIGHT)
+fn search_window_size(state: &State) -> iced::Size {
+    iced::Size::new(
+        state.window_size.width.max(640.0),
+        state.window_size.height.max(480.0),
+    )
 }
 
 fn search_window_position(state: &State) -> window::Position {
     if let Some(origin) = state.window_position {
         let width = state.window_size.width;
         let x =
-            origin.x + (width - layout::search::WINDOW_WIDTH).max(0.0) / 2.0;
+            origin.x + (width - search_window_size(state).width).max(0.0) / 2.0;
         let y = origin.y
             + layout::header::HEIGHT
             + layout::search::WINDOW_VERTICAL_OFFSET;
@@ -34,9 +37,10 @@ fn search_window_position(state: &State) -> window::Position {
 
 fn search_window_settings(state: &State) -> window::Settings {
     window::Settings {
-        size: search_window_size(),
+        size: search_window_size(state),
+        min_size: Some(iced::Size::new(400.0, 360.0)),
         position: search_window_position(state),
-        resizable: false,
+        resizable: true,
         decorations: true,
         transparent: true,
         level: window::Level::AlwaysOnTop,
@@ -313,17 +317,22 @@ pub fn on_search_opened(
 
 pub fn focus_search(state: &State) -> DomainUpdateResult {
     if let Some(id) = state.search_window_id {
-        DomainUpdateResult::task(Task::batch([
-            window::gain_focus(id),
-            super::focus::focus_search_window_input(),
-        ]))
+        DomainUpdateResult::task(
+            window::set_mode(id, window::Mode::Windowed)
+                .chain(window::gain_focus(id))
+                .chain(focus_search_input(state).task),
+        )
     } else {
         DomainUpdateResult::task(Task::none())
     }
 }
 
 pub fn focus_search_input(state: &State) -> DomainUpdateResult {
-    if state.domains.search.state.presentation.is_open() {
+    if state.domains.search.state.escape_pending {
+        DomainUpdateResult::task(iced::advanced::widget::operate(
+            iced::advanced::widget::operation::focusable::unfocus(),
+        ))
+    } else if state.domains.search.state.presentation.is_open() {
         DomainUpdateResult::task(super::focus::focus_active_search_input(state))
     } else {
         DomainUpdateResult::task(Task::none())

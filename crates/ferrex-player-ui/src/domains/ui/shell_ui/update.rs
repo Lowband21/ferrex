@@ -527,6 +527,9 @@ pub fn update_shell_ui(
             {
                 return result;
             }
+            if let Some(result) = crate::domains::ui::search_surface::return_from_detail(state) {
+                return result;
+            }
             // Navigate to the previous view in history
             let library_id =
                 state.domains.ui.state.scope.lib_id().map(|id| id.to_uuid());

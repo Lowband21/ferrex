@@ -530,7 +530,7 @@ pub async fn search_collection_picker(
         .map(|results| {
             results
                 .into_iter()
-                .map(collection_picker_item_from_search)
+                .filter_map(collection_picker_item_from_search)
                 .collect()
         })
         .map_err(|error| error.to_string())
@@ -2027,15 +2027,15 @@ fn is_version_conflict(message: &str) -> bool {
 
 fn collection_picker_item_from_search(
     response: SearchResponse,
-) -> CollectionPickerItem {
-    let media_id = media_id_from_media(&response.media_ref);
-    CollectionPickerItem {
+) -> Option<CollectionPickerItem> {
+    let media_id = media_id_from_media(response.media_ref.as_ref()?);
+    Some(CollectionPickerItem {
         media_id,
         title: response.title,
         subtitle: response.subtitle,
         media_kind: CollectionMediaKind::from(&media_id),
         library_id: response.library_id,
-    }
+    })
 }
 
 fn media_id_from_media(media: &Media) -> MediaID {

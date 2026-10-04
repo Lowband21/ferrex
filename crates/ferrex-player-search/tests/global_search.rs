@@ -76,6 +76,68 @@ fn api_page(next_cursor: Option<String>) -> GlobalSearchResponse {
         policy_revision: 1,
     }
 }
+
+#[test]
+fn discovery_preserves_order_and_unhydrated_last_choice() {
+    use ferrex_core::api::types::semantic_discovery::*;
+    let card = api_page(None).groups.remove(0).card;
+    let missing =
+        ferrex_model::MediaID::Movie(ferrex_model::MovieID(Uuid::new_v4()));
+    let proposal = DiscoveryProposal {
+        id: Uuid::new_v4(),
+        run_id: Uuid::new_v4(),
+        owner_id: Uuid::new_v4(),
+        server_id: Uuid::new_v4(),
+        policy_revision: 1,
+        corpus_revision: 1,
+        request: DiscoveryRequest {
+            request_id: Uuid::new_v4(),
+            prompt: "A quiet science fiction evening".into(),
+            library_ids: vec![],
+            filters: Default::default(),
+            reference_media_ids: vec![],
+            pinned_media_ids: vec![],
+            target_count: 8,
+            use_watch_history: false,
+            language: None,
+        },
+        candidates: vec![],
+        reference_context: vec![],
+        coverage: Default::default(),
+        notices: vec![],
+        model: NEMOTRON_MODEL.into(),
+        choices: vec![
+            DiscoveryChoice {
+                media_id: card.media_id,
+                title: card.title.clone(),
+                evidence_reference: "first".into(),
+                facts: vec!["2024".into()],
+                interpretation: "A grounded suggestion".into(),
+                card: Some(card),
+            },
+            DiscoveryChoice {
+                media_id: missing,
+                title: "Returned without a card".into(),
+                evidence_reference: "last".into(),
+                facts: vec!["Catalog fact".into()],
+                interpretation: "Retain this result for inspection".into(),
+                card: None,
+            },
+        ],
+    };
+    let rows = SearchService::discovery_results(&proposal);
+    assert_eq!(rows.len(), proposal.choices.len());
+    assert_eq!(rows[0].title, "Signal");
+    assert!(rows[0].media_ref.is_some());
+    assert_eq!(rows[1].group_id, missing.as_uuid().to_string());
+    assert_eq!(rows[1].title, "Returned without a card");
+    assert!(rows[1].media_ref.is_none());
+    assert_eq!(rows[1].discovery_facts, ["Catalog fact"]);
+    assert_eq!(
+        rows[1].discovery_interpretation.as_deref(),
+        Some("Retain this result for inspection")
+    );
+}
 #[test]
 fn late_success_and_error_cannot_cross_a_b_a_or_scope_changes() {
     let mut context = Context {

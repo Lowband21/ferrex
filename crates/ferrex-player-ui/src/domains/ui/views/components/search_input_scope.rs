@@ -12,14 +12,14 @@ use iced::{
 pub(super) fn scope(
     content: Element<'_, DomainMessage>,
     result_mode: bool,
-    has_results: bool,
+    result_count: usize,
     scroll_offset: f32,
     selected: Option<usize>,
 ) -> Element<'_, DomainMessage> {
     Element::new(SearchInputScope {
         content,
         result_mode,
-        has_results,
+        result_count,
         scroll_offset,
         selected,
     })
@@ -27,7 +27,7 @@ pub(super) fn scope(
 struct SearchInputScope<'a> {
     content: Element<'a, DomainMessage>,
     result_mode: bool,
-    has_results: bool,
+    result_count: usize,
     scroll_offset: f32,
     selected: Option<usize>,
 }
@@ -37,6 +37,30 @@ struct InputState {
     synchronized_offset: Option<f32>,
     revealed: Option<usize>,
     measured_offset: Option<f32>,
+    last_size: Option<Size>,
+    row_sizes: Vec<Size>,
+    anchor: Option<(usize, f32)>,
+}
+#[derive(Default)]
+struct QueryFocus(bool);
+impl Operation for QueryFocus {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+    fn focusable(
+        &mut self,
+        id: Option<&Id>,
+        _: Rectangle,
+        focus: &mut dyn operation::focusable::Focusable,
+    ) {
+        if id
+            == Some(&Id::from(
+                crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
+            ))
+        {
+            self.0 = focus.is_focused();
+        }
+    }
 }
 pub(super) fn result_id(index: usize) -> Id {
     Id::from(format!("search-result:{index}"))
@@ -44,6 +68,8 @@ pub(super) fn result_id(index: usize) -> Id {
 struct MeasureResult {
     target: Id,
     row: Option<Rectangle>,
+    targets: Vec<Id>,
+    rows: Vec<(usize, Rectangle)>,
     scroll: Option<(Rectangle, Rectangle, Vector)>,
 }
 impl Operation for MeasureResult {
@@ -53,6 +79,11 @@ impl Operation for MeasureResult {
     fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
         if id == Some(&self.target) {
             self.row = Some(bounds);
+        }
+        if let Some(index) =
+            self.targets.iter().position(|target| Some(target) == id)
+        {
+            self.rows.push((index, bounds));
         }
     }
     fn scrollable(
@@ -135,6 +166,60 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
             );
             local.synchronized_offset = Some(self.scroll_offset);
         }
+        let mut measured = MeasureResult {
+            target: result_id(usize::MAX),
+            row: None,
+            targets: (0..self.result_count).map(result_id).collect(),
+            rows: Vec::new(),
+            scroll: None,
+        };
+        self.content.as_widget_mut().operate(
+            &mut tree.children[0],
+            Layout::new(&node),
+            renderer,
+            &mut measured,
+        );
+        if let Some((viewport, content, translation)) = measured.scroll {
+            let maximum = (content.height - viewport.height).max(0.0);
+            let mut offset = translation.y.clamp(0.0, maximum);
+            let row_sizes: Vec<_> = measured
+                .rows
+                .iter()
+                .map(|(_, bounds)| bounds.size())
+                .collect();
+            if local.last_size.is_some_and(|size| size != node.size())
+                || (!local.row_sizes.is_empty() && local.row_sizes != row_sizes)
+            {
+                if let Some((index, relative)) = local.anchor {
+                    if let Some((_, bounds)) =
+                        measured.rows.iter().find(|(i, _)| *i == index)
+                    {
+                        offset = (bounds.y
+                            - content.y
+                            - relative.max(-bounds.height + 1.0))
+                        .clamp(0.0, maximum);
+                        set_scroll(
+                            &mut self.content,
+                            &mut tree.children[0],
+                            Layout::new(&node),
+                            renderer,
+                            offset,
+                        );
+                        local.synchronized_offset = Some(offset);
+                        local.measured_offset = Some(offset);
+                    }
+                }
+            }
+            local.row_sizes = row_sizes;
+            local.anchor = measured
+                .rows
+                .iter()
+                .find(|(_, bounds)| {
+                    bounds.y - content.y + bounds.height > offset
+                })
+                .map(|(index, bounds)| (*index, bounds.y - content.y - offset));
+        }
+        local.last_size = Some(node.size());
         // Reveal actual laid-out geometry, including wrapped title/metadata
         // heights. A pointer scroll does not reset an unchanged selection.
         if self.result_mode && local.revealed != self.selected {
@@ -142,6 +227,8 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                 let mut measure = MeasureResult {
                     target: result_id(selected),
                     row: None,
+                    targets: Vec::new(),
+                    rows: Vec::new(),
                     scroll: None,
                 };
                 self.content.as_widget_mut().operate(
@@ -156,7 +243,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                     let maximum = (content.height - viewport.height).max(0.0);
                     let old = translation.y.clamp(0.0, maximum);
                     let top = (row.y - content.y).max(0.0);
-                    let offset = if top < old {
+                    let offset = if row.height > viewport.height || top < old {
                         top
                     } else if top + row.height > old + viewport.height {
                         top + row.height - viewport.height
@@ -243,28 +330,58 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
             _ => {}
         }
         if !local.composing {
+            if crate::domains::search::messages::subscriptions::is_search_shortcut(event) {
+                shell.publish(DomainMessage::Ui(
+                    crate::domains::ui::shell_ui::UiShellMessage::OpenSearchOverlay.into(),
+                ));
+                shell.capture_event();
+                return;
+            }
             if let Event::Keyboard(keyboard::Event::KeyPressed {
                 key,
                 repeat,
+                modifiers,
                 ..
             }) = event
             {
+                if modifiers.control()
+                    && !modifiers.alt()
+                    && !modifiers.logo()
+                    && matches!(
+                        key,
+                        keyboard::Key::Named(keyboard::key::Named::Enter)
+                    )
+                    && !repeat
+                {
+                    shell.publish(DomainMessage::Search(
+                        crate::domains::search::SearchMessage::Discover,
+                    ));
+                    shell.capture_event();
+                    return;
+                }
+                let mut query_focus = QueryFocus::default();
+                self.content.as_widget_mut().operate(
+                    &mut tree.children[0],
+                    layout,
+                    renderer,
+                    &mut query_focus,
+                );
                 use keyboard::key::Named;
                 // Query editing and submission stay with the actual text input.
                 let owns = match key {
                     keyboard::Key::Named(Named::Enter) => {
-                        self.result_mode && !repeat
+                        self.result_mode && !query_focus.0 && !repeat
                     }
-                    keyboard::Key::Named(Named::Tab) => self.has_results,
+                    keyboard::Key::Named(Named::Tab) => self.result_count > 0,
                     keyboard::Key::Named(Named::Escape) => !repeat,
                     keyboard::Key::Named(Named::ArrowUp | Named::ArrowDown) => {
-                        self.result_mode
+                        self.result_count > 0
                     }
                     keyboard::Key::Character(value)
                         if value.eq_ignore_ascii_case("j")
                             || value.eq_ignore_ascii_case("k") =>
                     {
-                        self.result_mode
+                        self.result_mode && !query_focus.0
                     }
                     keyboard::Key::Character(value)
                         if value.eq_ignore_ascii_case("s") =>
@@ -292,6 +409,23 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
             shell,
             viewport,
         );
+        if self.result_mode
+            && matches!(
+                event,
+                Event::Mouse(mouse::Event::ButtonPressed(_)) | Event::Touch(_)
+            )
+        {
+            let mut query_focus = QueryFocus::default();
+            self.content.as_widget_mut().operate(
+                &mut tree.children[0],
+                layout,
+                renderer,
+                &mut query_focus,
+            );
+            if query_focus.0 {
+                shell.publish(DomainMessage::Search(crate::domains::search::messages::SearchMessage::QueryFocused));
+            }
+        }
     }
     fn mouse_interaction(
         &self,

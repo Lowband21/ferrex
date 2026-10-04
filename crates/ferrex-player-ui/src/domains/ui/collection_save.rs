@@ -119,7 +119,7 @@ struct CreationAttempt {
     body: CreateManualCollectionOnceRequest,
 }
 #[derive(Debug, Clone)]
-struct OriginContext {
+pub(crate) struct OriginContext {
     account: Account,
     history: Vec<ViewState>,
     view: ViewState,
@@ -704,12 +704,10 @@ pub fn update(
     match message {
         M::Open(media) => open(state, media, None),
         M::OpenSelectedSearch => {
-            let media = state
-                .domains
-                .search
-                .state
-                .get_selected()
-                .and_then(|r| search_media_id(&r.media_ref));
+            let media =
+                state.domains.search.state.get_selected().and_then(|r| {
+                    r.media_ref.as_ref().and_then(search_media_id)
+                });
             media
                 .map(|m| open_from_search(state, m))
                 .unwrap_or_else(none)
@@ -1316,6 +1314,31 @@ fn same_route(a: &ViewState, b: &ViewState) -> bool {
 }
 
 impl OriginContext {
+    pub(crate) fn is_parent_of_current(&self, state: &State) -> bool {
+        let ui = &state.domains.ui.state;
+        account(state).as_ref() == Some(&self.account)
+            && ui.scope == self.scope
+            && ui.current_library_id == self.current_library
+            && state.tab_manager.active_tab_id() == self.active_tab
+            && ui.navigation_history.len() == self.history.len() + 1
+            && self
+                .history_matches(&ui.navigation_history[..self.history.len()])
+            && ui
+                .navigation_history
+                .last()
+                .is_some_and(|view| same_route(view, &self.view))
+    }
+
+    pub(crate) fn return_to_origin(
+        &self,
+        state: &mut State,
+    ) -> Task<DomainMessage> {
+        state.domains.ui.state.navigation_history = self.history.clone();
+        state.domains.ui.state.view = self.view.clone();
+        state.domains.ui.state.scope = self.scope;
+        restore_origin(state, self)
+    }
+
     fn history_matches(&self, history: &[ViewState]) -> bool {
         history.len() == self.history.len()
             && history
@@ -1377,7 +1400,7 @@ fn clear_pointer_state(state: &mut State, poster: Option<&PosterInstanceKey>) {
     }
 }
 
-fn capture_origin(
+pub(crate) fn capture_origin(
     state: &State,
     poster: Option<PosterInstanceKey>,
 ) -> Option<OriginContext> {
@@ -1441,12 +1464,12 @@ fn capture_origin(
             .search
             .state
             .presentation
-            .is_overlay()
+            .is_open()
             .then(|| state.domains.search.state.clone()),
     })
 }
 
-fn restore_origin(
+pub(crate) fn restore_origin(
     state: &mut State,
     origin: &OriginContext,
 ) -> Task<DomainMessage> {
@@ -1510,6 +1533,7 @@ fn restore_origin(
             super::windows::focus::focus_active_search_input(state)
         };
         Task::batch([
+            super::search_surface::resume_current(state),
             browse_scroll,
             scroll_to(
                 crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID,
@@ -1539,27 +1563,28 @@ pub fn search_media_id(
 fn open_from_search(state: &mut State, media: MediaID) -> DomainUpdateResult {
     let search = &state.domains.search.state;
     if account(state).is_none()
-        || !search.presentation.is_overlay()
+        || !search.presentation.is_open()
         || search.is_searching
         || search.query.is_empty()
         || state.interface_mode.is_tenfoot()
     {
         return none();
     }
-    let Some(index) = search
-        .results
-        .iter()
-        .position(|r| search_media_id(&r.media_ref) == Some(media))
-    else {
+    let Some(index) = search.results.iter().position(|r| {
+        r.media_ref.as_ref().and_then(search_media_id) == Some(media)
+    }) else {
         return none();
     };
+    if !super::search_surface::prepare_result(state, index) {
+        return none();
+    }
     state.domains.search.state.selected_index = Some(index);
     state.domains.search.state.escape_pending = true;
     state.domains.search.state.save_focused = true;
-    let result = open(state, media, None);
+    let mut result = open(state, media, None);
     if state.domains.ui.state.collection_save.visible {
-        state.domains.search.state.presentation =
-            crate::domains::search::SearchPresentation::Hidden;
+        result.task =
+            super::search_surface::suspend_for_child(state).chain(result.task);
     }
     result
 }

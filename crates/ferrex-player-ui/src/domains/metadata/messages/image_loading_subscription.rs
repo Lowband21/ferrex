@@ -89,6 +89,8 @@ pub(crate) fn image_loading(
 fn cache_theater_plate_analysis_from_encoded_bytes(
     request: &ImageRequest,
     bytes: &[u8],
+    epoch: u64,
+    token: &str,
 ) {
     if !matches!(
         request.size,
@@ -100,10 +102,6 @@ fn cache_theater_plate_analysis_from_encoded_bytes(
     let Some(image_service) = get_image_service() else {
         return;
     };
-
-    if image_service.get_theater_plate_analysis(request).is_some() {
-        return;
-    }
 
     let decoded = match image::load_from_memory(bytes) {
         Ok(decoded) => decoded,
@@ -118,6 +116,7 @@ fn cache_theater_plate_analysis_from_encoded_bytes(
         }
     };
     let rgba = decoded.to_rgba8();
+    image_service.cache_reflection_source(request.clone(), token, epoch, &rgba);
     let (width, height) = rgba.dimensions();
     let context = TheaterPlateSourceContext::backdrop(
         request.clone(),
@@ -129,8 +128,11 @@ fn cache_theater_plate_analysis_from_encoded_bytes(
         context,
     ) {
         Ok(analysis) => {
-            image_service
-                .cache_theater_plate_analysis(request.clone(), analysis);
+            image_service.cache_theater_plate_analysis(
+                request.clone(),
+                analysis,
+                epoch,
+            );
         }
         Err(err) => {
             log::debug!(
@@ -360,7 +362,7 @@ fn image_loader_stream_concurrent(
                                             .read_bytes(&request_for_fetch)
                                             .await
                                     {
-                                        cache_theater_plate_analysis_from_encoded_bytes(&request_for_fetch, &bytes);
+                                        cache_theater_plate_analysis_from_encoded_bytes(&request_for_fetch, &bytes, authority_epoch, &token);
                                         let (handle, estimated_bytes) =
                                             handle_from_encoded_bytes(
                                                 &request_for_fetch,
@@ -477,6 +479,8 @@ fn image_loader_stream_concurrent(
                                     cache_theater_plate_analysis_from_encoded_bytes(
                                         &request_for_fetch,
                                         &bytes,
+                                        authority_epoch,
+                                        &token,
                                     );
 
                                     if let Some(cache) = disk_cache.as_ref() {

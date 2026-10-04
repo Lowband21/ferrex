@@ -7,9 +7,9 @@ use ferrex_player_search::messages::subscriptions::{
 };
 use iced::Subscription;
 use iced::event;
-use iced::keyboard::{self, Key, Modifiers};
+use iced::keyboard::{self, Key};
 
-/// Subscribe to top-level keyboard events and seed dropdown search when appropriate.
+/// Open Search only through an explicit shortcut on a content-browsing route.
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     if state.domains.ui.state.collection_save.visible {
         return Subscription::none();
@@ -37,96 +37,37 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         return Subscription::none();
     }
 
-    if state.interface_mode.is_tenfoot() {
-        event::listen().map(|event| {
-            let iced::Event::Keyboard(keyboard::Event::KeyPressed {
-                key,
-                modifiers,
-                ..
-            }) = event
-            else {
-                return DomainMessage::NoOp;
-            };
-
-            handle_tenfoot_search_key_press(key, modifiers)
-                .unwrap_or(DomainMessage::NoOp)
-        })
-    } else {
-        event::listen_with(desktop_search_key_handler)
-    }
+    event::listen_with(desktop_search_key_handler)
 }
 
 fn desktop_search_key_handler(
     event: iced::Event,
-    _status: iced::event::Status,
+    status: iced::event::Status,
     _id: iced::window::Id,
 ) -> Option<DomainMessage> {
-    let iced::Event::Keyboard(keyboard::Event::KeyPressed {
-        key,
-        modifiers,
-        ..
-    }) = event
-    else {
+    if status == event::Status::Captured || !is_search_shortcut(&event) {
         return None;
-    };
-
-    handle_search_key_press(key, modifiers)
+    }
+    Some(DomainMessage::Ui(UiShellMessage::OpenSearchOverlay.into()))
 }
 
-fn handle_tenfoot_search_key_press(
-    key: Key,
-    modifiers: Modifiers,
-) -> Option<DomainMessage> {
-    if modifiers.control() || modifiers.alt() || modifiers.logo() {
-        return None;
-    }
-
-    match key {
-        Key::Character(value)
-            if value.as_str() == "/"
-                || value.as_str().eq_ignore_ascii_case("s") =>
-        {
-            Some(DomainMessage::Ui(UiShellMessage::OpenSearchOverlay.into()))
-        }
-        _ => None,
-    }
-}
-
-fn handle_search_key_press(
-    key: Key,
-    modifiers: Modifiers,
-) -> Option<DomainMessage> {
-    if modifiers.control() || modifiers.alt() || modifiers.logo() {
-        return None;
-    }
-
-    match key {
-        Key::Character(value) => {
-            let text = value.as_str();
-            if text.len() != 1 {
-                return None;
-            }
-
-            let mut chars = text.chars();
-            let ch = chars.next().unwrap();
-
-            if !ch.is_ascii_alphanumeric() {
-                return None;
-            }
-
-            Some(DomainMessage::Ui(
-                UiShellMessage::OpenSearchOverlayWithSeed(text.to_string())
-                    .into(),
-            ))
-        }
-        _ => None,
-    }
+/// Shared with the open Search surface, where Ctrl+F returns focus to its query.
+pub(crate) fn is_search_shortcut(event: &iced::Event) -> bool {
+    matches!(event, iced::Event::Keyboard(keyboard::Event::KeyPressed {
+        key: Key::Character(value), modifiers, repeat: false, ..
+    }) if value.eq_ignore_ascii_case("f")
+        && modifiers.control()
+        && !modifiers.alt()
+        && !modifiers.logo()
+        && !modifiers.shift())
 }
 
 fn is_search_context(view: &ViewState) -> bool {
     matches!(
         view,
         ViewState::Library
+            | ViewState::Channels
+            | ViewState::CollectionDetail { .. }
             | ViewState::MovieDetail { .. }
             | ViewState::SeriesDetail { .. }
             | ViewState::SeasonDetail { .. }

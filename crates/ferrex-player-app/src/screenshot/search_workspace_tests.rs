@@ -1,0 +1,436 @@
+//! Native result reachability, resize and caller-restoration gate.
+use super::collection_save_tests::{Step, stage};
+use super::*;
+use crate::domains::search::{
+    SearchMessage, SearchPresentation, SearchResponse,
+};
+use crate::domains::ui::{messages::UiMessage, types::ViewState};
+use crate::infra::api_types::Media;
+use ferrex_core::{
+    api::types::semantic_discovery::*, query::types::SearchField,
+};
+use ferrex_model::{MediaID, MovieID};
+
+fn fixture() -> State {
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let mut state = PlayerScenario::DesktopAtmosphereLibrary.build(&config);
+    let media = state
+        .domains
+        .library
+        .state
+        .repo_accessor
+        .get_all_media()
+        .unwrap();
+    let rows: Vec<_> = media
+        .into_iter()
+        .filter(|m| matches!(m, Media::Movie(_)))
+        .map(|media| {
+            let Media::Movie(movie) = &media else {
+                unreachable!()
+            };
+            SearchResponse {
+                title: movie.title.to_string(),
+                group_id: movie.id.to_string(),
+                media_ref: Some(media.clone()),
+                subtitle: Some("Movie".into()),
+                year: movie
+                    .details
+                    .release_date
+                    .as_deref()
+                    .and_then(|date| date.get(..4))
+                    .and_then(|year| year.parse().ok()),
+                poster_url: None,
+                match_label: "Title match".into(),
+                is_episode_match: false,
+                discovery_facts: vec![],
+                discovery_interpretation: None,
+                match_field: SearchField::Title,
+                library_id: None,
+            }
+        })
+        .collect();
+    assert!(rows.len() >= 6);
+    let search = &mut state.domains.search.state;
+    search.query = "An evening of science fiction".into();
+    search.total_results = rows.len();
+    search.loaded_groups = rows.len();
+    search.results = rows;
+    search.presentation = SearchPresentation::Overlay;
+    state.domains.ui.state.search_query = search.query.clone();
+    state
+}
+
+fn assert_last_visible(state: &State, size: Size) {
+    let mut simulator = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(state)
+            .unwrap(),
+    );
+    let last = state.domains.search.state.results.len() - 1;
+    let target = simulator
+        .find(iced_test::selector::id(format!("search-result:{last}")))
+        .unwrap();
+    assert!(
+        target.visible_bounds().is_some_and(|b| b.height > 20.0),
+        "last result must be reachable at {size:?}"
+    );
+    let panel = simulator
+        .find(iced_test::selector::id("search-desktop-panel"))
+        .unwrap();
+    assert!(
+        panel.bounds().width > size.width - 2.0,
+        "search must use the window width"
+    );
+}
+
+#[test]
+fn search_detail_hydrates_only_a_current_authorized_card() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let mut state = fixture();
+    let media = state.domains.search.state.results[0]
+        .media_ref
+        .clone()
+        .unwrap();
+    let Media::Movie(movie) = &media else {
+        unreachable!()
+    };
+    let id = MediaID::Movie(movie.id);
+    state
+        .domains
+        .library
+        .state
+        .repo_accessor
+        .delete(&id)
+        .unwrap();
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .get_movie_yoke(&id)
+            .is_err()
+    );
+    let authority = state.content_access.take();
+    let _ = crate::domains::search::update::update(
+        &mut state,
+        SearchMessage::SelectResult(media.clone()),
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .get_movie_yoke(&id)
+            .is_err()
+    );
+    assert_eq!(
+        state.domains.search.state.presentation,
+        SearchPresentation::Overlay
+    );
+    state.content_access = authority;
+    let _ = crate::domains::search::update::update(
+        &mut state,
+        SearchMessage::SelectResult(media),
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .get_movie_yoke(&id)
+            .is_ok()
+    );
+    // Losing verified access must also clear the suspended Search caller.
+    // Back cannot resurrect the hydrated card or its original result list.
+    let _ = crate::common::messages::cross_domain::handle_event(
+        &mut state,
+        crate::common::messages::CrossDomainEvent::UserLoggedOut,
+    );
+    assert!(state.domains.search.state.results.is_empty());
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .get_movie_yoke(&id)
+            .is_err()
+    );
+    assert!(
+        crate::domains::ui::search_surface::return_from_detail(&mut state)
+            .is_none()
+    );
+}
+
+#[test]
+#[ignore = "requires native WGPU renderer and isolated XDG directories"]
+fn native_search_workspace_resize_last_result_and_detail_back() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let temp = tempfile::tempdir().unwrap();
+    let evidence = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp.path().join("evidence"));
+    fs::create_dir_all(&evidence).unwrap();
+    let mut state = fixture();
+    let size = Size::new(1280.0, 900.0);
+    let original = state
+        .domains
+        .search
+        .state
+        .results
+        .iter()
+        .map(|r| r.group_id.clone())
+        .collect::<Vec<_>>();
+    let generation = state.domains.search.state.generation;
+    let depth = state.domains.ui.state.navigation_history.len();
+    let count = original.len();
+    let mut steps = vec![Step::Input("type tab")];
+    steps.extend((1..count).map(|_| {
+        Step::Message(DomainMessage::Search(SearchMessage::SelectNext))
+    }));
+    steps.push(Step::Frames(12));
+    state = stage(state, &steps, &evidence.join("01-search-last.png"), size);
+    assert_eq!(state.domains.search.state.selected_index, Some(count - 1));
+    assert_last_visible(&state, size);
+    // Clicking back into the query must make j/k ordinary text again, even
+    // while the previous result selection is retained for orientation.
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::domains::ui::views::components::view_search_overlay(&state)
+                .unwrap(),
+        );
+        ui.click(iced_test::selector::id(
+            crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
+        ))
+        .unwrap();
+        ui.typewrite("jk");
+        ui.tap_key(iced::keyboard::key::Named::Enter);
+        let mut discover = iced_test::simulator::press_key(
+            iced::keyboard::key::Named::Enter,
+            None,
+        );
+        if let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            modifiers,
+            ..
+        }) = &mut discover
+        {
+            *modifiers = iced::keyboard::Modifiers::CTRL;
+        }
+        ui.simulate([discover]);
+        ui.click(iced_test::selector::id("search-lookup-action"))
+            .unwrap();
+        ui.click(iced_test::selector::id("search-discover-action"))
+            .unwrap();
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(messages.iter().any(|message| matches!(
+            message,
+            DomainMessage::Ui(UiMessage::Shell(UiShellMessage::ExecuteSearch))
+        )));
+        assert_eq!(
+            messages
+                .iter()
+                .filter(|message| matches!(
+                    message,
+                    DomainMessage::Search(SearchMessage::Discover)
+                ))
+                .count(),
+            2,
+            "only the explicit Ctrl+Enter gesture and Discover icon may request discovery"
+        );
+        assert!(messages.iter().any(|message| matches!(
+            message,
+            DomainMessage::Search(SearchMessage::QueryFocused)
+        )));
+        assert!(messages.iter().any(|message| matches!(
+            message,
+            DomainMessage::Ui(UiMessage::Shell(
+                UiShellMessage::UpdateSearchQuery(_)
+            ))
+        )));
+        assert!(!messages.iter().any(|message| matches!(
+            message,
+            DomainMessage::Search(
+                SearchMessage::SelectNext | SearchMessage::SelectPrevious
+            )
+        )));
+    }
+    let before = state.domains.search.state.clone();
+    let media = before.results.last().unwrap().media_ref.clone().unwrap();
+    // A server result must navigate even when no library batch contains it.
+    let Media::Movie(movie) = &media else {
+        unreachable!()
+    };
+    let id = MediaID::Movie(movie.id);
+    state
+        .domains
+        .library
+        .state
+        .repo_accessor
+        .delete(&id)
+        .unwrap();
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .get_movie_yoke(&id)
+            .is_err()
+    );
+    state = stage(
+        state,
+        &[
+            Step::Message(DomainMessage::Search(SearchMessage::SelectResult(
+                media,
+            ))),
+            Step::Frames(12),
+        ],
+        &evidence.join("02-detail.png"),
+        size,
+    );
+    assert!(matches!(
+        state.domains.ui.state.view,
+        ViewState::MovieDetail { .. }
+    ));
+    assert_eq!(state.domains.search.state.query, before.query);
+    state = stage(
+        state,
+        &[
+            Step::Message(DomainMessage::Ui(
+                UiShellMessage::NavigateBack.into(),
+            )),
+            Step::Frames(4),
+        ],
+        &evidence.join("03-exact-return.png"),
+        size,
+    );
+    assert_eq!(state.domains.ui.state.navigation_history.len(), depth);
+    assert_eq!(
+        state.domains.search.state.presentation,
+        SearchPresentation::Overlay
+    );
+    assert_eq!(
+        state.domains.search.state.selected_index,
+        before.selected_index
+    );
+    assert!(
+        (state.domains.search.state.window_scroll_offset
+            - before.window_scroll_offset)
+            .abs()
+            < 1.0
+    );
+    assert_last_visible(&state, size);
+
+    // Retain the complete proposal sequence, including a last choice without a card.
+    for row in &mut state.domains.search.state.results {
+        row.discovery_interpretation = Some("A considered suggestion with room to inspect the complete explanation. This deliberately long interpretation must wrap naturally instead of being clipped by a fixed-height result widget.".repeat(2));
+        row.discovery_facts =
+            vec!["Catalog fact, separate from interpretation".into()];
+    }
+    state.domains.search.state.results.push(SearchResponse {
+        media_ref: None, title: "The final returned suggestion".into(), subtitle: Some("Details unavailable".into()),
+        year: None, poster_url: None, match_label: "Discovery suggestion".into(), group_id: "missing-card-last".into(),
+        is_episode_match: false, discovery_facts: vec!["A retained server-grounded fact".into()],
+        discovery_interpretation: Some("This result stays inspectable even without its hydrated media card.".into()),
+        match_field: SearchField::Title, library_id: None,
+    });
+    let search = &mut state.domains.search.state;
+    search.selected_index = Some(search.results.len() - 1);
+    search.window_scroll_offset = 0.0;
+    search.discovery = Some(DiscoveryProposal {
+        id: uuid::Uuid::new_v4(),
+        run_id: uuid::Uuid::new_v4(),
+        owner_id: uuid::Uuid::new_v4(),
+        server_id: uuid::Uuid::new_v4(),
+        policy_revision: 1,
+        corpus_revision: 1,
+        request: DiscoveryRequest {
+            request_id: uuid::Uuid::new_v4(),
+            prompt: search.query.clone(),
+            library_ids: vec![],
+            filters: Default::default(),
+            reference_media_ids: vec![],
+            pinned_media_ids: vec![],
+            target_count: 8,
+            use_watch_history: false,
+            language: None,
+        },
+        candidates: vec![],
+        reference_context: vec![],
+        coverage: DiscoveryCoverage {
+            candidate_works: 24,
+            ..Default::default()
+        },
+        choices: search
+            .results
+            .iter()
+            .map(|r| DiscoveryChoice {
+                card: None,
+                media_id: MediaID::Movie(MovieID(uuid::Uuid::new_v4())),
+                title: r.title.clone(),
+                evidence_reference: r.group_id.clone(),
+                facts: r.discovery_facts.clone(),
+                interpretation: r
+                    .discovery_interpretation
+                    .clone()
+                    .unwrap_or_default(),
+            })
+            .collect(),
+        notices: vec![],
+        model: NEMOTRON_MODEL.into(),
+    });
+    let retained = search
+        .results
+        .iter()
+        .map(|r| r.group_id.clone())
+        .collect::<Vec<_>>();
+    state.domains.search.state.selected_index = Some(0);
+    state.domains.search.state.window_scroll_offset = 0.0;
+    state = stage(
+        state,
+        &[Step::Frames(20)],
+        &evidence.join("04-discover-overview.png"),
+        Size::new(2560.0, 1440.0),
+    );
+    state.domains.search.state.selected_index = Some(retained.len() - 1);
+    for (name, size, scale) in [
+        ("04-discover-minimum", Size::new(400.0, 360.0), 1.0),
+        ("04-discover-narrow", Size::new(640.0, 800.0), 1.0),
+        ("05-discover-short", Size::new(2560.0, 720.0), 1.0),
+        ("06-discover-large-text", Size::new(1280.0, 1440.0), 1.5),
+        ("07-discover-4k", Size::new(3840.0, 2160.0), 1.0),
+    ] {
+        state.domains.ui.state.scaling_context.set_user_scale(scale);
+        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        state = stage(
+            state,
+            &[Step::Frames(12)],
+            &evidence.join(format!("{name}.png")),
+            size,
+        );
+        assert_last_visible(&state, size);
+        assert_eq!(
+            state.domains.search.state.generation, generation,
+            "resize cannot issue a new request"
+        );
+        assert_eq!(
+            state
+                .domains
+                .search
+                .state
+                .results
+                .iter()
+                .map(|r| r.group_id.clone())
+                .collect::<Vec<_>>(),
+            retained
+        );
+    }
+}

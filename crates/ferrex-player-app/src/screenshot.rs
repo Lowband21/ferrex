@@ -33,6 +33,8 @@ mod collection_continuation_tests;
 mod poster_save_tests;
 #[cfg(test)]
 mod search_save_tests;
+#[cfg(test)]
+mod search_workspace_tests;
 
 use std::{
     ffi::OsString,

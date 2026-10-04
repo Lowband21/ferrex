@@ -572,9 +572,7 @@ fn update_scoped(
             }
             let valid = if state.domains.search.state.presentation.is_open() {
                 state.domains.search.state.results.iter().any(|r| {
-                    crate::domains::ui::collection_save::search_media_id(
-                        &r.media_ref,
-                    ) == Some(media)
+                    r.media_ref.as_ref().and_then(crate::domains::ui::collection_save::search_media_id) == Some(media)
                 })
             } else {
                 context.selected == Some(media)
@@ -716,9 +714,7 @@ pub(crate) fn before_navigation(
                     .state
                     .get_selected()
                     .and_then(|result| {
-                        crate::domains::ui::collection_save::search_media_id(
-                            &result.media_ref,
-                        )
+                        result.media_ref.as_ref().and_then(crate::domains::ui::collection_save::search_media_id)
                     });
             let search = state.domains.search.state.clone();
             if let Some(context) = session_mut(state)?.reference_search.as_mut()
@@ -1019,7 +1015,7 @@ mod tests {
         let media = s.domains.library.state.repo_accessor.get(&id).unwrap();
         s.domains.search.state.query = "Castle".into();
         s.domains.search.state.results = vec![SearchResponse {
-            media_ref: media.clone(),
+            media_ref: Some(media.clone()),
             title: "Castle".into(),
             subtitle: None,
             year: Some(2009),

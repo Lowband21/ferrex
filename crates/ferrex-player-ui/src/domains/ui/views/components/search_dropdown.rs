@@ -1,8 +1,8 @@
 //! Search overlay and detached window component
 
 use iced::widget::{
-    Id as TextInputId, Space, Stack, button, column, container, row,
-    scrollable, text, text_input,
+    Id as TextInputId, Space, button, column, container, row, scrollable, text,
+    text_input,
 };
 use iced::{Alignment, Color, Element, Length, Padding, Theme};
 
@@ -10,17 +10,15 @@ use crate::common::messages::DomainMessage;
 use crate::domains::search::{
     keyboard::{TenFootKeyboardKey, TenFootKeyboardState},
     messages::SearchMessage,
-    types::{SearchMode, SearchResponse},
+    types::SearchResponse,
 };
 use crate::domains::ui::messages::UiMessage;
 use crate::domains::ui::shell_ui::UiShellMessage;
-use crate::domains::ui::theme;
 use crate::domains::ui::theme::{Button as ButtonStyle, MediaServerTheme};
 use crate::domains::ui::widgets::image_for;
 use crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID;
 use crate::infra::api_types::{ImageSize, Media, Priority};
 use crate::infra::constants::layout;
-use crate::infra::design_tokens::SurfaceTokens;
 use crate::infra::theme::{accent, accent_glow};
 use crate::state::State;
 use ferrex_core::query::types::SearchField;
@@ -28,12 +26,6 @@ use lucide_icons::Icon;
 use uuid::Uuid;
 
 type Message = DomainMessage;
-
-#[derive(Clone, Copy)]
-enum SearchSurface {
-    Overlay,
-    Detached,
-}
 
 #[cfg_attr(
     any(
@@ -48,66 +40,33 @@ pub fn view_search_overlay(state: &State) -> Option<Element<'_, Message>> {
         return Some(view_tenfoot_search_overlay(state));
     }
 
-    let surfaces =
-        SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
-    let panel = view_search_panel(state, SearchSurface::Overlay);
-
-    let backdrop = button(
-        container(Space::new().width(Length::Fill).height(Length::Fill))
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .on_press(DomainMessage::Ui(UiShellMessage::CloseSearch.into()))
-    .style(
-        move |_theme: &Theme, _status: button::Status| button::Style {
-            background: Some(iced::Background::Color(
-                surfaces.backdrop(Color::from_rgba(0.0, 0.0, 0.0, 0.55), 0.55),
-            )),
-            border: iced::Border {
-                color: Color::TRANSPARENT,
-                width: 0.0,
-                radius: 0.0.into(),
-            },
-            shadow: iced::Shadow::default(),
-            text_color: Color::TRANSPARENT,
-            snap: false,
-        },
-    )
-    .width(Length::Fill)
-    .height(Length::Fill);
-
-    let panel_container = container(panel)
-        .width(Length::Fixed(layout::search::WINDOW_WIDTH))
-        .height(Length::Fixed(layout::search::WINDOW_HEIGHT));
-
-    let positioned_panel = column![
-        Space::new().height(Length::Fixed(
-            layout::header::HEIGHT + layout::search::WINDOW_VERTICAL_OFFSET
-        )),
-        container(panel_container)
-            .width(Length::Fill)
-            .center_x(Length::Fill),
-        Space::new().height(Length::Fill),
-    ]
-    .width(Length::Fill)
-    .height(Length::Fill);
-
-    Some(super::search_input_scope::scope(
-        Stack::new()
-            .push(backdrop)
-            .push(positioned_panel)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .into(),
-        state.domains.search.state.escape_pending,
-        !state.domains.search.state.results.is_empty(),
-        state.domains.search.state.window_scroll_offset,
-        state.domains.search.state.selected_index,
+    Some(desktop_scope(
+        state,
+        column![
+            Space::new().height(layout::header::HEIGHT),
+            super::search_workspace::view(state, false),
+        ]
+        .height(Length::Fill)
+        .into(),
     ))
 }
 
+fn desktop_scope<'a>(
+    state: &'a State,
+    content: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let search = &state.domains.search.state;
+    super::search_input_scope::scope(
+        content,
+        search.escape_pending,
+        search.results.len(),
+        search.window_scroll_offset,
+        search.selected_index,
+    )
+}
+
 pub fn view_search_window(state: &State) -> Element<'_, Message> {
-    view_search_panel(state, SearchSurface::Detached)
+    desktop_scope(state, super::search_workspace::view(state, true))
 }
 
 fn view_tenfoot_search_overlay(state: &State) -> Element<'_, Message> {
@@ -625,10 +584,23 @@ fn view_tenfoot_search_result(
     is_selected: bool,
     index: usize,
 ) -> Element<'_, Message> {
-    let media_type = media_type_label(&result.media_ref);
+    let Some(media) = result.media_ref.as_ref() else {
+        return container(
+            column![
+                text(&result.title).size(24),
+                text("Details unavailable").size(18),
+                discovery_annotation(result, 18.0)
+            ]
+            .spacing(12),
+        )
+        .padding(20)
+        .width(Length::Fill)
+        .into();
+    };
+    let media_type = media_type_label(media);
     let year = result
         .year
-        .or_else(|| media_year(&result.media_ref))
+        .or_else(|| media_year(media))
         .map(|year| year.to_string());
     let subtitle = result.subtitle.as_deref().unwrap_or(media_type).to_string();
 
@@ -663,7 +635,7 @@ fn view_tenfoot_search_result(
         info = info.push(discovery_annotation(result, 18.0));
     }
     let row_content = row![
-        tenfoot_result_art(&result.media_ref),
+        tenfoot_result_art(media),
         info,
         container(text(trailing).size(22).color(if is_selected {
             Color::WHITE
@@ -719,7 +691,7 @@ fn view_tenfoot_search_result(
     )
     .on_press(DomainMessage::Search(
         crate::domains::search::messages::SearchMessage::SelectResult(
-            result.media_ref.clone(),
+            media.clone(),
         ),
     ))
     .style(ButtonStyle::Text.style())
@@ -861,509 +833,6 @@ fn tenfoot_metadata_badge(label: String) -> Element<'static, Message> {
         .into()
 }
 
-fn view_search_panel(
-    state: &State,
-    surface: SearchSurface,
-) -> Element<'_, Message> {
-    let search_state = &state.domains.search.state;
-    let surfaces =
-        SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
-
-    let title = if search_state.query.is_empty() {
-        "Search your library".to_owned()
-    } else {
-        format!("Results for \"{}\"", search_state.query)
-    };
-
-    let displayed_results = search_state.results.len();
-
-    let subtitle = if search_state.is_searching {
-        "Searching...".to_owned()
-    } else if search_state.results.is_empty() && !search_state.query.is_empty()
-    {
-        "No matches yet - try a different phrase".to_owned()
-    } else if search_state.total_results > 0 {
-        format!(
-            "Showing {} of {} results",
-            displayed_results, search_state.total_results
-        )
-    } else {
-        "Find movies, shows, and episodes instantly".to_owned()
-    };
-
-    let mut header_row = row![
-        container(text("🔍").size(28))
-            .width(Length::Fixed(36.0))
-            .center_x(Length::Fixed(36.0))
-            .center_y(Length::Fixed(36.0)),
-        column![
-            text(title).size(22),
-            text(subtitle)
-                .size(14)
-                .color(surfaces.secondary(Color::from_rgb(0.7, 0.7, 0.75))),
-        ]
-        .spacing(4)
-        .width(Length::Fill),
-    ]
-    .spacing(12.0)
-    .align_y(Alignment::Center);
-
-    if matches!(surface, SearchSurface::Overlay) {
-        header_row = header_row.push(
-            button(text("Pop out").size(14))
-                .on_press(DomainMessage::Ui(
-                    UiShellMessage::PopOutSearch.into(),
-                ))
-                .style(theme::resolved_button_style(
-                    surfaces,
-                    ButtonStyle::Secondary,
-                )),
-        );
-    }
-
-    let header = container(header_row)
-        .padding(Padding::from([12.0, 16.0]))
-        .width(Length::Fill)
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(
-                surfaces.surface(MediaServerTheme::SOFT_GREY_DARK),
-            )),
-            border: iced::Border {
-                color: surfaces.border(Color::from_rgb(0.2, 0.2, 0.25)),
-                width: 1.0,
-                radius: surfaces.control_radius(8.0).into(),
-            },
-            shadow: iced::Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
-                offset: iced::Vector::new(0.0, 4.0),
-                blur_radius: 12.0,
-            },
-            text_color: surfaces.primary_override(),
-            ..Default::default()
-        });
-
-    let input_row = row![
-        text_input("Search...", &search_state.query)
-            .id(TextInputId::new(SEARCH_WINDOW_INPUT_ID))
-            .style(theme::resolved_input_style(surfaces, text_input::default))
-            .on_input(|value| DomainMessage::Ui(
-                UiShellMessage::UpdateSearchQuery(value).into(),
-            ))
-            .on_submit(DomainMessage::Ui(UiShellMessage::ExecuteSearch.into(),))
-            .padding(Padding::from([12.0, 16.0]))
-            .size(16)
-            .width(Length::FillPortion(4)),
-        button(text("Search").size(15))
-            .on_press(DomainMessage::Ui(UiShellMessage::ExecuteSearch.into(),))
-            .style(theme::resolved_button_style(surfaces, ButtonStyle::Primary))
-            .width(Length::FillPortion(1))
-            .height(Length::Fixed(46.0)),
-        discovery_action(state, 15.0),
-    ]
-    .spacing(12)
-    .align_y(Alignment::Center);
-
-    let input_panel =
-        container(column![input_row, discovery_status(state)].spacing(6))
-            .padding(Padding::from([12.0, 16.0]))
-            .width(Length::Fill)
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(iced::Background::Color(
-                    surfaces.surface(MediaServerTheme::SOFT_GREY_MEDIUM),
-                )),
-                border: iced::Border {
-                    color: surfaces.focus(accent()),
-                    width: 1.0,
-                    radius: surfaces.card_radius(10.0).into(),
-                },
-                shadow: iced::Shadow {
-                    color: accent_glow(),
-                    offset: iced::Vector::default(),
-                    blur_radius: 8.0,
-                },
-                text_color: surfaces.primary_override(),
-                ..Default::default()
-            });
-
-    let results = build_results_content(state).unwrap_or_else(|| {
-        container(
-            column![
-                text("Start typing to search your library").size(18),
-                text("We'll surface your best matches in real-time.")
-                    .size(14)
-                    .color(surfaces.secondary(Color::from_rgb(0.7, 0.7, 0.75))),
-            ]
-            .spacing(8)
-            .width(Length::Fill)
-            .align_x(Alignment::Center),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .center_x(Length::Fill)
-        .center_y(Length::Fill)
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(
-                surfaces.surface(Color::from_rgba(0.1, 0.1, 0.13, 0.65)),
-            )),
-            border: iced::Border {
-                color: surfaces.border(Color::from_rgba(0.2, 0.2, 0.3, 0.4)),
-                width: 1.0,
-                radius: surfaces.card_radius(12.0).into(),
-            },
-            shadow: iced::Shadow::default(),
-            text_color: surfaces.primary_override(),
-            ..Default::default()
-        })
-        .into()
-    });
-
-    container(
-        column![header, input_panel, results]
-            .spacing(16)
-            .width(Length::Fill)
-            .height(Length::Fill),
-    )
-    .id("search-desktop-panel")
-    .padding(Padding::from([16.0, 18.0]))
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(move |_theme: &Theme| container::Style {
-        background: Some(iced::Background::Color(
-            surfaces.background(MediaServerTheme::SURFACE_DIM),
-        )),
-        border: iced::Border {
-            color: surfaces.border(Color::from_rgb(0.08, 0.08, 0.1)),
-            width: 1.0,
-            radius: surfaces.card_radius(14.0).into(),
-        },
-        shadow: iced::Shadow {
-            color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
-            offset: iced::Vector::new(0.0, 18.0),
-            blur_radius: 28.0,
-        },
-        text_color: surfaces.primary_override(),
-        ..Default::default()
-    })
-    .into()
-}
-
-fn build_results_content(state: &State) -> Option<Element<'_, Message>> {
-    let search_state = &state.domains.search.state;
-    let surfaces =
-        SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
-
-    if search_state.query.is_empty()
-        && search_state.results.is_empty()
-        && !search_state.is_searching
-    {
-        return None;
-    }
-
-    let mut results_column = column![].spacing(6).padding(Padding {
-        right: 16.0,
-        ..Padding::ZERO
-    });
-
-    if search_state.is_searching {
-        results_column = results_column.push(
-            container(
-                row![
-                    text("Searching...").size(16),
-                    Space::new().width(Length::Fill),
-                    text("⏳").size(18),
-                ]
-                .align_y(Alignment::Center)
-                .spacing(10),
-            )
-            .padding(Padding::from([12.0, 20.0]))
-            .width(Length::Fill),
-        );
-    } else if let Some(error) = &search_state.error {
-        results_column = results_column.push(
-            container(
-                text(format!("Search error: {}", error))
-                    .size(16)
-                    .color(MediaServerTheme::ERROR),
-            )
-            .padding(Padding::from([12.0, 20.0]))
-            .width(Length::Fill),
-        );
-    } else if search_state.results.is_empty() {
-        results_column = results_column.push(
-            container(
-                text(format!("No results for \"{}\"", search_state.query))
-                    .size(16),
-            )
-            .padding(Padding::from([12.0, 20.0]))
-            .width(Length::Fill),
-        );
-    } else {
-        let displayed_count = search_state.results.len();
-
-        for (index, result) in search_state
-            .results
-            .iter()
-            .take(displayed_count)
-            .enumerate()
-        {
-            let is_selected = search_state.selected_index == Some(index);
-            results_column = results_column.push(
-                container(view_search_result(
-                    surfaces,
-                    result,
-                    is_selected,
-                    state.is_authenticated,
-                    is_selected && search_state.save_focused,
-                ))
-                .id(super::search_input_scope::result_id(index)),
-            );
-        }
-
-        if search_state.total_results > 0 {
-            results_column = results_column.push(
-                container(
-                    text(format!(
-                        "Showing {} of {} results",
-                        displayed_count, search_state.total_results
-                    ))
-                    .size(13),
-                )
-                .padding(Padding::from([8.0, 18.0]))
-                .width(Length::Fill)
-                .center_x(Length::Fill),
-            );
-        }
-    }
-
-    Some(
-        container(
-            {
-                let scrollable_view = scrollable(results_column);
-                scrollable_view
-                    .id(crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID)
-                    .on_scroll(|viewport| {
-                        DomainMessage::Search(SearchMessage::ResultsScrolled(
-                            viewport.absolute_offset().y,
-                        ))
-                    })
-                    .direction(scrollable::Direction::Vertical(
-                        scrollable::Scrollbar::default(),
-                    ))
-            }
-            .height(Length::Fill)
-            .width(Length::Fill),
-        )
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(
-                surfaces.surface(Color::from_rgba(0.08, 0.08, 0.1, 0.88)),
-            )),
-            border: iced::Border {
-                color: surfaces.border(Color::from_rgba(0.2, 0.25, 0.35, 0.6)),
-                width: 1.0,
-                radius: surfaces.card_radius(12.0).into(),
-            },
-            shadow: iced::Shadow {
-                color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
-                offset: iced::Vector::new(0.0, 10.0),
-                blur_radius: 20.0,
-            },
-            text_color: surfaces.primary_override(),
-            ..Default::default()
-        })
-        .max_height(f32::MAX)
-        .into(),
-    )
-}
-
-/// Render an individual search result item
-fn view_search_result(
-    surfaces: SurfaceTokens,
-    result: &SearchResponse,
-    is_selected: bool,
-    allow_save: bool,
-    save_focused: bool,
-) -> Element<'_, Message> {
-    let background = if is_selected {
-        surfaces.surface_hover(MediaServerTheme::CARD_HOVER)
-    } else {
-        surfaces.surface(MediaServerTheme::CARD_BG)
-    };
-
-    let border_color = if is_selected {
-        surfaces.focus(accent())
-    } else {
-        surfaces.border(MediaServerTheme::BORDER_COLOR)
-    };
-
-    let mut text_column = column![
-        text(if result.is_episode_match {
-            format!("↳ {}", result.title)
-        } else {
-            result.title.clone()
-        })
-        .size(17)
-    ]
-    .spacing(6);
-
-    if let Some(subtitle) = &result.subtitle {
-        text_column = text_column.push(
-            text(subtitle)
-                .size(14)
-                .color(surfaces.secondary(MediaServerTheme::TEXT_SECONDARY)),
-        );
-    }
-
-    let mut metadata_row = row![].spacing(8);
-
-    if let Some(year) = result.year {
-        metadata_row =
-            metadata_row.push(metadata_badge(surfaces, year.to_string()));
-    }
-
-    metadata_row = metadata_row.push(metadata_badge(
-        surfaces,
-        match_field_label(result.match_field).to_owned(),
-    ));
-    metadata_row =
-        metadata_row.push(metadata_badge(surfaces, result.match_label.clone()));
-
-    text_column = text_column.push(metadata_row);
-    if result.discovery_interpretation.is_some() {
-        text_column = text_column.push(discovery_annotation(result, 14.0));
-    }
-
-    let content_row = row![
-        container(text(get_media_icon(&result.media_ref)).size(26))
-            .width(Length::Fixed(48.0))
-            .height(Length::Fixed(48.0))
-            .center_x(Length::Fixed(48.0))
-            .center_y(Length::Fixed(48.0))
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(iced::Background::Color(
-                    surfaces.surface(Color::from_rgba(0.2, 0.2, 0.24, 0.65))
-                )),
-                border: iced::Border {
-                    color: surfaces
-                        .border(Color::from_rgba(0.35, 0.35, 0.45, 0.4)),
-                    width: 1.0,
-                    radius: surfaces.control_radius(8.0).into(),
-                },
-                text_color: surfaces.primary_override(),
-                ..Default::default()
-            }),
-        text_column,
-    ]
-    .spacing(14)
-    .align_y(Alignment::Center);
-
-    let details = button(
-        container(content_row)
-            .padding(Padding::from([14.0, 18.0]))
-            .width(Length::Fill)
-            .height(if result.discovery_interpretation.is_some() {
-                Length::Fixed(320.0)
-            } else {
-                Length::Shrink
-            })
-            .style(move |_theme: &Theme| container::Style {
-                background: Some(iced::Background::Color(background)),
-                border: iced::Border {
-                    color: border_color,
-                    width: if is_selected { 1.5 } else { 1.0 },
-                    radius: surfaces.card_radius(12.0).into(),
-                },
-                shadow: if is_selected {
-                    iced::Shadow {
-                        color: accent_glow(),
-                        offset: iced::Vector::default(),
-                        blur_radius: 14.0,
-                    }
-                } else {
-                    iced::Shadow::default()
-                },
-                text_color: surfaces.primary_override(),
-                ..Default::default()
-            }),
-    )
-    .on_press(DomainMessage::Search(
-        crate::domains::search::messages::SearchMessage::SelectResult(
-            result.media_ref.clone(),
-        ),
-    ))
-    .style(theme::resolved_button_style(surfaces, ButtonStyle::Text))
-    .width(Length::Fill)
-    .into();
-    search_save_row(surfaces, result, details, allow_save, save_focused)
-}
-
-fn search_save_row<'a>(
-    surfaces: SurfaceTokens,
-    result: &'a SearchResponse,
-    details: Element<'a, Message>,
-    allow_save: bool,
-    focused: bool,
-) -> Element<'a, Message> {
-    let Some(media) =
-        crate::domains::ui::collection_save::search_media_id(&result.media_ref)
-            .filter(|_| allow_save)
-    else {
-        return details;
-    };
-    let save = button(text("Save").size(14))
-        .on_press(DomainMessage::Ui(crate::domains::ui::collection_save::CollectionSaveMessage::OpenFromSearch(media).into()))
-        .style(theme::resolved_button_style(surfaces, if focused { ButtonStyle::Primary } else { ButtonStyle::Secondary }));
-    row![
-        details,
-        iced::widget::tooltip(
-            container(save).id(iced::widget::Id::from(format!(
-                "search-save:{}",
-                media.as_uuid()
-            ))),
-            text(format!("Save {} to collection · Ctrl+S", result.title)),
-            iced::widget::tooltip::Position::Top
-        )
-    ]
-    .spacing(8)
-    .width(Length::Fill)
-    .align_y(Alignment::Center)
-    .into()
-}
-
-/// Get an icon for the media type
-fn get_media_icon(media_ref: &Media) -> &'static str {
-    match media_ref {
-        Media::Movie(_) => "🎬",
-        Media::Series(_) => "📺",
-        Media::Season(_) => "📅",
-        Media::Episode(_) => "📹",
-    }
-}
-
-fn metadata_badge(
-    surfaces: SurfaceTokens,
-    label: String,
-) -> Element<'static, Message> {
-    container(text(label).size(12))
-        .padding(Padding::from([4.0, 8.0]))
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(
-                surfaces.surface(Color::from_rgba(0.2, 0.2, 0.28, 0.7)),
-            )),
-            border: iced::Border {
-                color: surfaces.border(Color::from_rgba(0.35, 0.45, 0.55, 0.6)),
-                width: 1.0,
-                radius: 999.0.into(),
-            },
-            text_color: Some(
-                surfaces.secondary(MediaServerTheme::TEXT_SECONDARY),
-            ),
-            ..Default::default()
-        })
-        .into()
-}
-
 fn match_field_label(field: SearchField) -> &'static str {
     match field {
         SearchField::Title => "Title",
@@ -1384,205 +853,11 @@ fn match_field_label(field: SearchField) -> &'static str {
     profiling::function
 )]
 pub fn view_search_fullscreen(state: &State) -> Element<'_, Message> {
-    let search_state = &state.domains.search.state;
-
-    // Header with back button
-    let header = row![
-        button(text("← Back").size(14))
-            .on_press(DomainMessage::Search(
-                crate::domains::search::messages::SearchMessage::SetMode(
-                    SearchMode::Dropdown
-                )
-            ))
-            .style(ButtonStyle::Text.style()),
-        Space::new().width(Length::Fixed(20.0)),
-        text(format!("Search Results for \"{}\"", search_state.query)).size(18),
-        Space::new().width(Length::Fill),
-        text(format!("{} results", search_state.total_results)).size(14)
-    ]
-    .padding(20)
-    .align_y(Alignment::Center);
-
-    // Search input for the dedicated search window
-    let input_row = row![
-        text_input("Search...", &search_state.query)
-            .id(TextInputId::new(SEARCH_WINDOW_INPUT_ID))
-            .on_input(|v| DomainMessage::Ui(
-                UiShellMessage::UpdateSearchQuery(v).into()
-            ))
-            .on_submit(DomainMessage::Ui(UiShellMessage::ExecuteSearch.into()))
-            .padding(Padding::from([12.0, 14.0]))
-            .size(14)
-            .width(Length::Fill),
-        button(text("Search").size(14))
-            .on_press(DomainMessage::Ui(UiShellMessage::ExecuteSearch.into()))
-            .style(ButtonStyle::Primary.style()),
-        discovery_action(state, 14.0),
-    ]
-    .spacing(8)
-    .padding(Padding::from([0.0, 20.0]))
-    .align_y(Alignment::Center);
-
-    // Results grid/list
-    let mut results_column = column![discovery_status(state)].spacing(4);
-
-    if search_state.is_searching {
-        results_column = results_column.push(
-            container(text("Searching...").size(16))
-                .padding(40)
-                .width(Length::Fill)
-                .center_x(Length::Fill),
-        );
-    } else if let Some(error) = &search_state.error {
-        results_column = results_column.push(
-            container(text(error).size(16).color(MediaServerTheme::ERROR))
-                .padding(20)
-                .width(Length::Fill),
-        );
-    } else if search_state.results.is_empty() {
-        results_column = results_column.push(
-            container(column![
-                text("No results found").size(20),
-                Space::new().height(Length::Fixed(10.0)),
-                text(format!(
-                    "Try adjusting your search query \"{}\"",
-                    search_state.query
-                ))
-                .size(14)
-            ])
-            .center_x(Length::Fill)
-            .align_y(Alignment::Center)
-            .padding(40)
-            .width(Length::Fill),
-        );
+    if state.interface_mode.is_tenfoot() {
+        view_tenfoot_search_overlay(state)
     } else {
-        // Show all results in a grid
-        for result in &search_state.results {
-            results_column = results_column.push(
-                view_search_result_fullscreen(result, state.is_authenticated),
-            );
-        }
-
-        // Load more button
-        if search_state.next_cursor.is_some() {
-            results_column = results_column.push(
-                container(
-                    button(text("Load More Results").size(14))
-                        .on_press(DomainMessage::Search(
-                            crate::domains::search::messages::SearchMessage::LoadMore,
-                        ))
-                        .style(ButtonStyle::Primary.style()),
-                )
-                .padding(20)
-                .width(Length::Fill)
-                .center_x(Length::Fill),
-            );
-        }
+        view_search_window(state)
     }
-
-    column![
-        header,
-        input_row,
-        container(scrollable(results_column).direction(
-            scrollable::Direction::Vertical(scrollable::Scrollbar::default())
-        ))
-        .width(Length::Fill)
-        .height(Length::Fill)
-        .padding(Padding::from([0.0, 20.0]))
-    ]
-    .into()
-}
-
-#[cfg_attr(
-    any(
-        feature = "profile-with-puffin",
-        feature = "profile-with-tracy",
-        feature = "profile-with-tracing"
-    ),
-    profiling::function
-)]
-fn view_search_result_fullscreen(
-    result: &SearchResponse,
-    allow_save: bool,
-) -> Element<'_, Message> {
-    let mut content_row = row![].spacing(16).align_y(Alignment::Center);
-
-    // Larger icon/poster area
-    content_row = content_row.push(
-        container(text(get_media_icon(&result.media_ref)).size(32))
-            .width(Length::Fixed(80.0))
-            .height(Length::Fixed(80.0))
-            .center_x(Length::Fixed(80.0))
-            .center_y(Length::Fixed(80.0))
-            .style(|_theme: &Theme| container::Style {
-                background: Some(iced::Background::Color(Color::from_rgba(
-                    0.2, 0.2, 0.2, 0.5,
-                ))),
-                border: iced::Border {
-                    color: Color::from_rgb(0.3, 0.3, 0.3),
-                    width: 1.0,
-                    radius: 4.0.into(),
-                },
-                ..Default::default()
-            }),
-    );
-
-    // Text information
-    let mut text_column = column![].spacing(4);
-    text_column = text_column.push(text(&result.title).size(16));
-
-    if let Some(subtitle) = &result.subtitle {
-        text_column = text_column.push(text(subtitle).size(14));
-    }
-
-    if let Some(year) = result.year {
-        text_column =
-            text_column.push(text(format!("Year: {}", year)).size(12));
-    }
-
-    if result.discovery_interpretation.is_some() {
-        text_column = text_column.push(discovery_annotation(result, 14.0));
-    }
-    content_row = content_row.push(text_column);
-
-    let details = button(
-        container(content_row)
-            .padding(Padding::from([12.0, 20.0]))
-            .width(Length::Fill)
-            .height(if result.discovery_interpretation.is_some() {
-                Length::Fixed(320.0)
-            } else {
-                Length::Shrink
-            })
-            .style(|_theme: &Theme| {
-                container::Style {
-                    background: Some(iced::Background::Color(
-                        Color::from_rgba(0.15, 0.15, 0.15, 0.8),
-                    )),
-                    border: iced::Border {
-                        color: Color::from_rgb(0.25, 0.25, 0.25),
-                        width: 1.0,
-                        radius: 0.0.into(), // Sharp corners
-                    },
-                    ..Default::default()
-                }
-            }),
-    )
-    .on_press(DomainMessage::Search(
-        crate::domains::search::messages::SearchMessage::SelectResult(
-            result.media_ref.clone(),
-        ),
-    ))
-    .style(ButtonStyle::Text.style())
-    .width(Length::Fill)
-    .into();
-    search_save_row(
-        SurfaceTokens::default(),
-        result,
-        details,
-        allow_save,
-        false,
-    )
 }
 
 fn discovery_action(state: &State, size: f32) -> Element<'_, Message> {

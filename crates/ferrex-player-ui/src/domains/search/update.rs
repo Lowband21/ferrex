@@ -100,35 +100,66 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
     profiling::scope!("search_update");
 
     match message {
+        SearchMessage::SelectResult(media) => {
+            crate::domains::ui::search_surface::inspect_result(state, media)
+        }
         SearchMessage::SelectPrevious => {
             if (state.interface_mode.is_tenfoot()
                 && !state.domains.search.state.tenfoot_keyboard.is_open())
-                || state.domains.search.state.escape_pending
+                || (!state.interface_mode.is_tenfoot()
+                    && state.domains.search.state.presentation.is_open())
             {
+                let entered = !state.domains.search.state.escape_pending
+                    && !state.interface_mode.is_tenfoot();
+                state.domains.search.state.escape_pending = true;
                 state.domains.search.state.save_focused = false;
                 state.domains.search.state.select_previous();
                 let scroll_task = scroll_selected_into_view(state);
-                return DomainUpdateResult::task(scroll_task);
+                return DomainUpdateResult::task(if entered {
+                    Task::batch([scroll_task, iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())])
+                } else {
+                    scroll_task
+                });
             }
             DomainUpdateResult::task(Task::none())
         }
 
         SearchMessage::SelectNext => {
+            // Continue through server pages with the same result-navigation
+            // gesture instead of wrapping to the first loaded result.
+            let search = &state.domains.search.state;
+            if !state.interface_mode.is_tenfoot()
+                && search.presentation.is_open()
+                && search.next_cursor.is_some()
+                && search
+                    .selected_index
+                    .is_some_and(|index| index + 1 == search.results.len())
+            {
+                return update_data_domain(state, SearchMessage::LoadMore);
+            }
             if (state.interface_mode.is_tenfoot()
                 && !state.domains.search.state.tenfoot_keyboard.is_open())
-                || state.domains.search.state.escape_pending
+                || (!state.interface_mode.is_tenfoot()
+                    && state.domains.search.state.presentation.is_open())
             {
+                let entered = !state.domains.search.state.escape_pending
+                    && !state.interface_mode.is_tenfoot();
+                state.domains.search.state.escape_pending = true;
                 state.domains.search.state.save_focused = false;
                 state.domains.search.state.select_next();
                 let scroll_task = scroll_selected_into_view(state);
-                return DomainUpdateResult::task(scroll_task);
+                return DomainUpdateResult::task(if entered {
+                    Task::batch([scroll_task, iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())])
+                } else {
+                    scroll_task
+                });
             }
             DomainUpdateResult::task(Task::none())
         }
 
         SearchMessage::ToggleSaveFocus { backward } => {
             let search = &mut state.domains.search.state;
-            if !search.presentation.is_overlay()
+            if !search.presentation.is_open()
                 || search.is_searching
                 || search.results.is_empty()
             {
@@ -137,9 +168,11 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
             search.selected_index.get_or_insert(0);
             let eligible = search.get_selected().is_some_and(|r| {
                 matches!(
-                    r.media_ref,
-                    ferrex_player_api::api_types::Media::Movie(_)
-                        | ferrex_player_api::api_types::Media::Series(_)
+                    r.media_ref.as_ref(),
+                    Some(
+                        ferrex_player_api::api_types::Media::Movie(_)
+                            | ferrex_player_api::api_types::Media::Series(_)
+                    )
                 )
             });
             if !search.escape_pending {
@@ -186,14 +219,11 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
 
                 search_state.escape_pending = false;
 
-                result.map(|res| res.media_ref)
+                result.and_then(|res| res.media_ref)
             };
 
             if let Some(media_ref) = selected_media {
-                update_data_domain(
-                    state,
-                    SearchMessage::SelectResult(media_ref),
-                )
+                update(state, SearchMessage::SelectResult(media_ref))
             } else {
                 DomainUpdateResult::task(Task::none())
             }
@@ -211,24 +241,9 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
                 ));
             }
 
-            if state.domains.search.state.escape_pending {
-                state.domains.search.state.escape_pending = false;
-                DomainUpdateResult::task(Task::done(DomainMessage::Ui(
-                    UiShellMessage::CloseSearch.into(),
-                )))
-            } else {
-                {
-                    let search_state = &mut state.domains.search.state;
-                    if search_state.selected_index.is_none()
-                        && !search_state.results.is_empty()
-                    {
-                        search_state.selected_index = Some(0);
-                    }
-                    search_state.escape_pending = true;
-                    search_state.save_focused = false;
-                }
-                DomainUpdateResult::task(scroll_selected_into_view(state))
-            }
+            DomainUpdateResult::task(Task::done(DomainMessage::Ui(
+                UiShellMessage::CloseSearch.into(),
+            )))
         }
 
         SearchMessage::TenFootKeyboardMove(direction) => {
@@ -511,7 +526,7 @@ fn selected_result_scroll_offset(
 }
 
 fn scroll_selected_into_view(state: &mut State) -> Task<DomainMessage> {
-    if state.domains.search.state.presentation.is_overlay()
+    if state.domains.search.state.presentation.is_open()
         && !state.interface_mode.is_tenfoot()
     {
         // The desktop overlay reveals measured widget geometry and reports its

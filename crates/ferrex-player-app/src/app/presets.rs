@@ -1930,7 +1930,7 @@ fn seed_theater_plate_fixture_backdrop(
             .expect("analyze Theater Plate fixture backdrop");
         state
             .image_service
-            .cache_theater_plate_analysis(request, analysis);
+            .cache_theater_plate_analysis(request, analysis, state.image_service.authority_epoch());
     }
 }
 

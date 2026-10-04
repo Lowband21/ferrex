@@ -54,6 +54,8 @@ pub struct TestApiService {
 
 #[derive(Debug, Clone)]
 struct InnerApiState {
+    content_access:
+        Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
     channel_fixture: Option<channels::ChannelFixture>,
     channel_acceptance: Option<channel_acceptance::ChannelAcceptanceFixture>,
     libraries: Vec<Library>,
@@ -125,6 +127,7 @@ impl TestApiService {
 
         Self {
             inner: Arc::new(RwLock::new(InnerApiState {
+                content_access: None,
                 channel_fixture: None,
                 channel_acceptance: None,
                 libraries: vec![library],
@@ -163,6 +166,17 @@ impl TestApiService {
             })),
             base_url: Arc::from(base_url_string),
         }
+    }
+
+    /// Explicit fixture authority for native subscription tests. An unseeded
+    /// adapter still rejects verification, just like an unsupported real API.
+    pub fn set_content_access_snapshot(
+        &self,
+        snapshot: Option<
+            ferrex_core::domain::content_access::ContentAccessSnapshot,
+        >,
+    ) {
+        self.inner.write().unwrap().content_access = snapshot;
     }
 
     pub fn set_discovery_response(
@@ -646,6 +660,22 @@ fn collection_detail_from_create(
 
 #[async_trait]
 impl ApiService for TestApiService {
+    async fn fetch_content_access_snapshot(
+        &self,
+    ) -> RepositoryResult<
+        ferrex_core::domain::content_access::ContentAccessSnapshot,
+    > {
+        self.inner
+            .read()
+            .unwrap()
+            .content_access
+            .clone()
+            .ok_or_else(|| {
+                RepositoryError::QueryFailed(
+                    "Fixture content access has not been verified".into(),
+                )
+            })
+    }
     async fn channel_capabilities(
         &self,
     ) -> RepositoryResult<ChannelCapabilities> {

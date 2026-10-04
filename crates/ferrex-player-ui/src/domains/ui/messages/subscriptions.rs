@@ -90,8 +90,7 @@ pub fn subscription_with_keyboard(
     // Search surface keyboard interactions (overlay or detached window)
     if keyboard_enabled
         && search_open
-        && !(state.domains.search.state.presentation.is_overlay()
-            && !state.interface_mode.is_tenfoot())
+        && state.interface_mode.is_tenfoot()
     {
         let tenfoot_search_overlay = state.interface_mode.is_tenfoot()
             && state.domains.search.state.presentation.is_overlay();

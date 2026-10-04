@@ -90,6 +90,7 @@ pub struct UnifiedImageService {
 
     // CPU analysis/downsample sidecars for Theater Plate detail backgrounds.
     theater_plate_analysis_cache: Arc<Mutex<TheaterPlateAnalysisCache>>,
+    reflections: Arc<Mutex<super::reflection::ReflectionCache>>,
 }
 
 #[cfg_attr(
@@ -119,6 +120,7 @@ impl UnifiedImageService {
             ram_max_bytes: Arc::new(AtomicU64::new(
                 memory_usage::MAX_RAM_BYTES,
             )),
+            reflections: Arc::new(Mutex::new(Default::default())),
             theater_plate_analysis_cache: Arc::new(Mutex::new(
                 TheaterPlateAnalysisCache::default(),
             )),
@@ -141,6 +143,9 @@ impl UnifiedImageService {
         for request in requests {
             self.cancel_inflight(&request);
         }
+        if let Ok(mut reflections) = self.reflections.lock() {
+            reflections.clear();
+        }
         self.cache.clear();
         self.ready_tokens.clear();
         self.loading.clear();
@@ -151,6 +156,88 @@ impl UnifiedImageService {
             *analysis = TheaterPlateAnalysisCache::default();
         }
         self.last_known_ram_usage.store(0, Ordering::Release);
+    }
+
+    /// Samples the already-decoded authorized image in the loader, never the view.
+    pub fn cache_reflection_source(
+        &self,
+        request: ImageRequest,
+        token: &str,
+        epoch: u64,
+        pixels: &image::RgbaImage,
+    ) {
+        if let Ok(mut cache) = self.reflections.lock() {
+            if epoch == self.authority_epoch()
+                && self.ready_token(&request).as_deref() == Some(token)
+            {
+                cache.source(request, token.into(), epoch, pixels);
+            }
+        }
+    }
+
+    /// Fixture/bootstrap seam for an already-decoded, in-memory image.
+    pub fn cache_reflection_handle(
+        &self,
+        request: ImageRequest,
+        token: &str,
+        handle: &Handle,
+    ) {
+        if let Handle::Rgba {
+            width,
+            height,
+            pixels,
+            ..
+        } = handle
+        {
+            if let Some(rgba) = image::RgbaImage::from_raw(
+                *width,
+                *height,
+                pixels.as_ref().to_vec(),
+            ) {
+                self.cache_reflection_source(
+                    request,
+                    token,
+                    self.authority_epoch(),
+                    &rgba,
+                );
+            }
+        }
+    }
+
+    pub fn reflection(
+        &self,
+        request: &ImageRequest,
+        aspect: f32,
+        sideways: bool,
+    ) -> Option<Handle> {
+        use super::reflection::{Request, derive};
+        // No decoration-only fetch: the exact displayed variant must be loaded.
+        self.get(request)?;
+        let runtime = tokio::runtime::Handle::try_current().ok()?;
+        let token = self.ready_token(request)?;
+        let mut cache = self.reflections.lock().ok()?;
+        match cache.request(
+            request,
+            &token,
+            self.authority_epoch(),
+            aspect,
+            sideways,
+        ) {
+            Request::Ready(handle) => Some(handle),
+            Request::Pending => None,
+            Request::Build(key, pixels) => {
+                let cache = self.reflections.clone();
+                let wake = self.load_sender.clone();
+                runtime.spawn_blocking(move || {
+                    let handle = derive(&key, &pixels);
+                    if let Ok(mut cache) = cache.lock() {
+                        cache.finish(key, handle);
+                    }
+                    let _ = wake.send(());
+                });
+                None
+            }
+        }
     }
 
     pub fn get_theater_plate_analysis(
@@ -167,9 +254,12 @@ impl UnifiedImageService {
         &self,
         request: ImageRequest,
         analysis: TheaterPlateAnalysis,
+        epoch: u64,
     ) {
         if let Ok(mut cache) = self.theater_plate_analysis_cache.lock() {
-            cache.insert(request, analysis);
+            if epoch == self.authority_epoch() {
+                cache.insert(request, analysis);
+            }
         }
     }
 

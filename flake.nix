@@ -384,6 +384,16 @@
               migrationsFilter = path: _type: (builtins.match ".*/migrations/.*\.sql$" path) != null;
               wgslFilter = path: _type: (builtins.match ".*\.wgsl$" path) != null;
               ttfFilter = path: _type: (builtins.match ".*\.ttf$" path) != null;
+              # Native presets embed these reviewed fixture sources at compile
+              # time. Keep the exact inputs without copying generated captures.
+              playerDesignSourceFilter = path: _type: builtins.elem (toString path) (
+                map (name: "${sourceRoot}/design/${name}") [
+                  "tokens.json"
+                  "fixtures/channel-acceptance-001.json"
+                  "fixtures/collection-continuation-catalog-001.json"
+                  "fixtures/pair-agency-001.json"
+                ]
+              );
               # The server embeds the Lab workbench with include_str!.
               labAssetFilter = path: _type: builtins.elem (toString path) (
                 map (name: "${toString ./.}/crates/ferrex-server/lab/${name}")
@@ -403,6 +413,7 @@
                   || (migrationsFilter path type)
                   || (wgslFilter path type)
                   || (ttfFilter path type)
+                  || (playerDesignSourceFilter path type)
                   || (labAssetFilter path type)
                   || (craneLib.filterCargoSources path type)
                 );

@@ -6,6 +6,7 @@ use iced::{
     Theme, window,
 };
 use iced_aw::ICED_AW_FONT_BYTES;
+const SEARCH_FONT: &[u8] = include_bytes!("../../../../design/assets/fonts/Inter.ttf");
 use log::LevelFilter;
 
 use crate::common::messages::DomainMessage;
@@ -144,6 +145,7 @@ impl IcedProgram for CompositedProgram {
     fn settings(&self) -> Settings {
         let mut settings = daemon_settings();
         settings.fonts.push(ICED_AW_FONT_BYTES.into());
+        settings.fonts.push(SEARCH_FONT.into());
         settings
             .fonts
             .push(lucide_icons::lucide_font_bytes().into());
@@ -223,6 +225,7 @@ fn run_standard(config: AppConfig) -> crate::Result {
     .settings(daemon_settings())
     .subscription(subscriptions::subscription)
     .font(ICED_AW_FONT_BYTES)
+    .font(SEARCH_FONT)
     .font(lucide_icons::lucide_font_bytes())
     .title(daemon_title)
     .theme(|state: &State, window| {
@@ -357,6 +360,7 @@ pub fn application(
     .title("Ferrex Player")
     .subscription(subscriptions::subscription)
     .font(ICED_AW_FONT_BYTES)
+    .font(SEARCH_FONT)
     .font(lucide_icons::lucide_font_bytes())
     .theme(app_theme)
     .window(window::Settings {
@@ -423,6 +427,7 @@ pub fn application_with_presets(
     .title("Ferrex Player")
     .subscription(subscriptions::subscription)
     .font(ICED_AW_FONT_BYTES)
+    .font(SEARCH_FONT)
     .font(lucide_icons::lucide_font_bytes())
     .theme(app_theme)
     .window(window::Settings {

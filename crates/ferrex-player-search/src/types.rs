@@ -56,7 +56,8 @@ pub enum SearchStrategy {
 #[derive(Debug, Clone)]
 pub struct SearchResponse {
     /// The media reference
-    pub media_ref: Media,
+    /// A returned Discovery identity may have no hydrated card. Keep its row.
+    pub media_ref: Option<Media>,
     /// Display title
     pub title: String,
     /// Subtitle (e.g., "Series • S01E05" or "2024 • Action")

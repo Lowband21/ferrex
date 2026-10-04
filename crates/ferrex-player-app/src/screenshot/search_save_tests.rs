@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     domains::{
         search::{
-            SearchMessage, SearchPresentation, SearchResponse, SearchStrategy,
+            SearchMessage, SearchPresentation, SearchResponse, SearchService,
         },
         ui::{
             collection_save::{CollectionSaveFocus, CollectionSaveOutcome},
@@ -19,7 +19,7 @@ use crate::{
 };
 use ferrex_core::{
     api::types::collections::ListCollectionItemsRequest,
-    query::types::SearchField,
+    player_prelude::MediaOps, query::types::SearchField,
 };
 use ferrex_model::{MediaID, MovieID};
 use std::sync::Arc;
@@ -52,7 +52,15 @@ fn assert_selected_row_visible(state: &State, size: Size) -> serde_json::Value {
         .expect("selected result must be on screen");
     let window = viewport.visible_bounds().unwrap();
     let target = crate::domains::ui::collection_save::search_media_id(
-        &state.domains.search.state.get_selected().unwrap().media_ref,
+        state
+            .domains
+            .search
+            .state
+            .get_selected()
+            .unwrap()
+            .media_ref
+            .as_ref()
+            .unwrap(),
     )
     .unwrap();
     let save = ui
@@ -137,6 +145,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
         crate::domains::settings::update::refresh_scaled_runtime(&mut state);
     }
     state.api_service = api.clone();
+    api.set_content_access_snapshot(state.content_access.clone());
     let target = MediaID::Movie(MovieID(uuid::Uuid::from_u128(
         0x2000_0000_0000_7000_8000_0000_0000_0000,
     )));
@@ -178,7 +187,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
                 Media::Episode(e) => e.details.name.clone(),
             };
             SearchResponse {
-                media_ref: media.clone(),
+                media_ref: Some(media.clone()),
                 title,
                 subtitle: Some(
                     match &media {
@@ -206,21 +215,88 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
             }
         })
         .collect();
-    // Deterministic search response cache, populated with actual repository media
-    // identities. The query still enters through the real production text input.
+    // Exercise the current server-card transport, including grouped episodes.
+    // The retired local search cache is deliberately not a source of results.
+    use ferrex_core::api::types::search::{
+        GlobalSearchCard, GlobalSearchEpisode, GlobalSearchGroup,
+        GlobalSearchMatch, GlobalSearchMatchTier, GlobalSearchResponse,
+    };
+    let card = |row: &SearchResponse| {
+        let media = row.media_ref.clone().unwrap();
+        let library_id = match &media {
+            Media::Movie(m) => m.library_id,
+            Media::Series(m) => m.library_id,
+            Media::Season(m) => m.library_id,
+            Media::Episode(m) => m.library_id,
+        };
+        GlobalSearchCard {
+            id: media.media_id().as_uuid().to_string(),
+            media_id: media.media_id(),
+            library_id,
+            title: row.title.clone(),
+            subtitle: row.subtitle.clone(),
+            year: row.year.and_then(|year| year.try_into().ok()),
+            poster_iid: None,
+            poster_path: None,
+            media,
+        }
+    };
+    let matched = || GlobalSearchMatch {
+        tier: GlobalSearchMatchTier::FullToken,
+        field: SearchField::All,
+        label: "Fixture title match".into(),
+    };
     results.sort_by_key(|r| {
-        crate::domains::ui::collection_save::search_media_id(&r.media_ref)
+        r.media_ref
+            .as_ref()
+            .and_then(crate::domains::ui::collection_save::search_media_id)
             == Some(target)
     });
-    let count = results.len();
+    let groups: Vec<_> = results
+        .iter()
+        .filter(|r| {
+            matches!(r.media_ref, Some(Media::Movie(_) | Media::Series(_)))
+        })
+        .map(|row| {
+            let episodes: Vec<_> = results
+                .iter()
+                .filter(|r| r.is_episode_match && r.group_id == row.group_id)
+                .map(|r| GlobalSearchEpisode {
+                    card: card(r),
+                    matched: matched(),
+                })
+                .collect();
+            GlobalSearchGroup {
+                id: row.group_id.clone(),
+                card: card(row),
+                primary_match: Some(matched()),
+                total_matching_episodes: episodes.len(),
+                episodes,
+            }
+        })
+        .collect();
+    let count: usize = groups.iter().map(|g| 1 + g.episodes.len()).sum();
     assert!(count > 5);
+    let group_count = groups.len();
+    api.set_global_search_response(GlobalSearchResponse {
+        groups,
+        total_groups: group_count,
+        next_cursor: None,
+        policy_revision: 1,
+    });
+    state.domains.search.service =
+        Arc::new(SearchService::new(Some(api.clone()), None));
     state.domains.search.state.search_fields = vec![SearchField::All];
     state.domains.search.state.fuzzy_matching = false;
-    state.domains.search.state.cache_results(
-        "a".into(),
-        results,
-        SearchStrategy::Server,
-    );
+    // Search is allowed to return cards that have never arrived in a library
+    // batch. Saving one must use that exact returned card, even from cold cache.
+    state
+        .domains
+        .library
+        .state
+        .repo_accessor
+        .delete(&target)
+        .unwrap();
     let depth = state.domains.ui.state.navigation_history.len();
     let size = Size::new(1280.0, 900.0);
     use Step::{Frames as W, Input as I, Message as M};
@@ -238,6 +314,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     assert_eq!(state.domains.search.state.query, "a");
     assert_eq!(state.domains.ui.state.search_query, "a");
     assert_eq!(state.domains.search.state.results.len(), count);
+    assert!(!api.global_search_requests().is_empty());
     state = stage(
         state,
         &[I("type tab")],
@@ -424,7 +501,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
     );
     assert_eq!(state.domains.search.state.query, "az");
     fs::write(evidence.join("proof.json"),serde_json::to_vec_pretty(&serde_json::json!({
-        "services":"isolated TestApiService; cached deterministic canonical repository search responses; production search widgets/Save/effects",
+        "services":"isolated TestApiService; deterministic server cards through current SearchService; production search widgets/Save/effects",
         "actual_keys":["production header Search opened by pointer","typed initial query","Tab enters selected results","Tab focuses adjacent Save","Enter opens Save","Escape Cancel restores exact search and Enter reopens same Save target","chooser destination/Submit Tab/Enter","return Tab restores query focus and typed edit"],
         "controller_messages":["SelectNext drives nonzero results scroll because pinned parser lacks arrows","NavigateBack returns from collection"],
         "verified":["exact canonical media and one accepted membership addition","query, search fields, fuzzy flag, selected result, Save focus and nonzero results scroll retained","Cancel and collection revisit return exact search overlay","restored actual text input accepts query editing","no playback"],
@@ -756,7 +833,7 @@ fn search_save_origin_cannot_cross_api_or_logout_authority() {
         state.domains.search.state.query = "a".into();
         state.domains.search.state.presentation = SearchPresentation::Overlay;
         state.domains.search.state.results = vec![SearchResponse {
-            media_ref: media,
+            media_ref: Some(media),
             title: "Aurora Transit".into(),
             subtitle: None,
             year: None,

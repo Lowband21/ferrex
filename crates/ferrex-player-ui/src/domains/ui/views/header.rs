@@ -16,7 +16,7 @@ use crate::{
 
 use iced::{
     Element, Length,
-    widget::{Space, Stack, button, container, row, text},
+    widget::{Space, Stack, button, container, row, text, tooltip},
 };
 
 use lucide_icons::Icon;
@@ -92,15 +92,7 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
                     .align_y(iced::alignment::Vertical::Center);
 
             // Right section - Controls
-            let search_button = button(
-                container(icon_text_with_size(Icon::Search, 16.0))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-            )
-            .on_press(UiShellMessage::OpenSearchOverlay.into())
-            .style(theme::Button::HeaderIcon.style())
-            .width(Length::Fixed(HEIGHT))
-            .height(HEIGHT);
+            let search_button = search_shortcut_button();
 
             let mut right_section = row![
                 search_button,
@@ -247,15 +239,7 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
                     .align_y(iced::alignment::Vertical::Center);
 
             // Right section - same controls as library view
-            let search_button = button(
-                container(icon_text_with_size(Icon::Search, 16.0))
-                    .center_x(Length::Fill)
-                    .center_y(Length::Fill),
-            )
-            .on_press(UiShellMessage::OpenSearchOverlay.into())
-            .style(theme::Button::HeaderIcon.style())
-            .width(Length::Fixed(HEIGHT))
-            .height(HEIGHT);
+            let search_button = search_shortcut_button();
 
             let right_section = row![
                 search_button,
@@ -743,11 +727,9 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
     .align_x(iced::alignment::Horizontal::Center)
     .align_y(iced::alignment::Vertical::Center);
 
-    let mut right_section = row![
-        shell_icon_button(Icon::Search, UiShellMessage::OpenSearchOverlay),
-        fullscreen_toggle_button(state),
-    ]
-    .align_y(iced::Alignment::Center);
+    let mut right_section =
+        row![search_shortcut_button(), fullscreen_toggle_button(state),]
+            .align_y(iced::Alignment::Center);
 
     if !state.domains.library.state.active_scans.is_empty() {
         let active_count = state.domains.library.state.active_scans.len();
@@ -793,6 +775,15 @@ fn view_tenfoot_primary_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
         .width(Length::Fill)
         .height(HEIGHT)
         .into()
+}
+
+fn search_shortcut_button<'a>() -> Element<'a, UiMessage> {
+    tooltip(
+        shell_icon_button(Icon::Search, UiShellMessage::OpenSearchOverlay),
+        "Search · Ctrl+F",
+        tooltip::Position::Bottom,
+    )
+    .into()
 }
 
 fn shell_icon_button<'a>(
@@ -855,9 +846,15 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
     // Home tab - curated collections across all libraries
     let home_style = if !channels_active && active_tab_id == TabId::Home {
-        if state.design_preview.as_ref().is_some_and(|p| p.atmosphere.is_some()) {
+        if state
+            .design_preview
+            .as_ref()
+            .is_some_and(|p| p.atmosphere.is_some())
+        {
             atmosphere_home_tab_style
-        } else { theme::Button::HeaderTabActive.style() }
+        } else {
+            theme::Button::HeaderTabActive.style()
+        }
     } else {
         theme::Button::HeaderIcon.style()
     };
@@ -942,11 +939,24 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
 // A bounded native material study keeps the production tab action and input,
 // with a quieter local active treatment. Ordinary navigation is unchanged.
-fn atmosphere_home_tab_style(_theme: &iced::Theme, status: button::Status) -> button::Style {
+fn atmosphere_home_tab_style(
+    _theme: &iced::Theme,
+    status: button::Status,
+) -> button::Style {
     button::Style {
-        background: Some(iced::Background::Color(if status == button::Status::Hovered { iced::Color::from_rgb8(34,63,69) } else { iced::Color::from_rgb8(23,38,43) })),
-        text_color: iced::Color::from_rgb8(170,225,230),
-        border: iced::Border { color: iced::Color::from_rgb8(52,105,111), width: 1., radius: 2.into() },
+        background: Some(iced::Background::Color(
+            if status == button::Status::Hovered {
+                iced::Color::from_rgb8(34, 63, 69)
+            } else {
+                iced::Color::from_rgb8(23, 38, 43)
+            },
+        )),
+        text_color: iced::Color::from_rgb8(170, 225, 230),
+        border: iced::Border {
+            color: iced::Color::from_rgb8(52, 105, 111),
+            width: 1.,
+            radius: 2.into(),
+        },
         ..Default::default()
     }
 }

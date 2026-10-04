@@ -64,6 +64,8 @@ pub enum SearchMessage {
     },
     /// Actual result-list scroll, retained across a Save modal.
     ResultsScrolled(f32),
+    /// The native query editor gained pointer or keyboard focus.
+    QueryFocused,
     /// Handle escape press inside search window
     HandleEscape,
     /// Move focus within the 10-foot on-screen keyboard.
@@ -140,6 +142,7 @@ impl std::fmt::Debug for SearchMessage {
                 write!(f, "ToggleSaveFocus({backward})")
             }
             Self::ResultsScrolled(y) => write!(f, "ResultsScrolled({y})"),
+            Self::QueryFocused => write!(f, "QueryFocused"),
             Self::HandleEscape => write!(f, "HandleEscape"),
             Self::TenFootKeyboardMove(direction) => {
                 write!(f, "TenFootKeyboardMove({direction:?})")
@@ -234,6 +237,7 @@ impl SearchMessage {
             Self::SelectCurrent => "SelectCurrent",
             Self::ToggleSaveFocus { .. } => "ToggleSaveFocus",
             Self::ResultsScrolled(_) => "ResultsScrolled",
+            Self::QueryFocused => "QueryFocused",
             Self::HandleEscape => "HandleEscape",
             Self::TenFootKeyboardMove(_) => "TenFootKeyboardMove",
             Self::TenFootKeyboardActivate => "TenFootKeyboardActivate",

@@ -276,7 +276,7 @@ where
             DomainUpdateResult::task(cancel)
         }
         SearchMessage::SelectResult(media_ref) => {
-            context.search_state_mut().clear();
+            // Navigation is temporary; the app owns exact caller restoration.
             let task = match (
                 context.navigate_to_media(media_ref),
                 context.close_search_message(),
@@ -295,6 +295,12 @@ where
             if y.is_finite() && y >= 0.0 {
                 context.search_state_mut().window_scroll_offset = y;
             }
+            DomainUpdateResult::task(DomainTask::none())
+        }
+        SearchMessage::QueryFocused => {
+            let search = context.search_state_mut();
+            search.escape_pending = false;
+            search.save_focused = false;
             DomainUpdateResult::task(DomainTask::none())
         }
         SearchMessage::LoadMore => {

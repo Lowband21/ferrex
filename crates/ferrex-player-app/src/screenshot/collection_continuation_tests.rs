@@ -275,7 +275,7 @@ fn native_accumulated_collection_scope_reference_and_exact_resume() {
         .results
         .iter()
         .position(|r| {
-            crate::domains::ui::collection_save::search_media_id(&r.media_ref)
+            r.media_ref.as_ref().and_then(crate::domains::ui::collection_save::search_media_id)
                 == Some(castle)
         })
         .expect(

@@ -2,6 +2,7 @@
 
 pub mod search_dropdown;
 mod search_input_scope;
+mod search_workspace;
 
 pub use search_dropdown::{
     view_search_fullscreen, view_search_overlay, view_search_window,
