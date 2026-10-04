@@ -584,9 +584,20 @@
             cargoExtraArgs = "-p ferrexctl";
           });
 
+          # The external subwave_unified crate calls this local patch's API.
+          # Crane must compile the real patch even while workspace crates are
+          # stubbed for dependency caching. Isolate its source hash so ordinary
+          # player edits do not invalidate the dependency cache.
+          subwaveAppsinkSource = nixpkgs.lib.cleanSource ./vendor/subwave-appsink;
+          restoreSubwaveDependencySource = ''
+            rm -r "$out/vendor/subwave-appsink"
+            cp -r ${subwaveAppsinkSource} "$out/vendor/subwave-appsink"
+          '';
+
           playerCargoArtifacts = craneLibPlayer.buildDepsOnly (playerCommonArgs // {
             pname = "ferrex-player-deps";
             cargoExtraArgs = "--locked -p ferrex-player";
+            extraDummyScript = restoreSubwaveDependencySource;
             buildInputs = playerCommonArgs.buildInputs ++ playerMediaBuildInputs;
           });
 
@@ -623,6 +634,7 @@
           vulkanPlayerCargoArtifacts = craneLibPlayer.buildDepsOnly (vulkanPlayerCommonArgs // {
             pname = "ferrex-player-vulkan-composited-deps";
             cargoExtraArgs = "--locked -p ferrex-player --features mpv-vulkan-composited";
+            extraDummyScript = restoreSubwaveDependencySource;
             buildInputs =
               vulkanPlayerCommonArgs.buildInputs
               ++ vulkanPlayerMediaBuildInputs;
