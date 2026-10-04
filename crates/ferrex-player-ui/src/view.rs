@@ -193,6 +193,12 @@ pub fn view(
         }
     };
 
+    // Pair preview composes below all production search/Save overlays.
+    let content = crate::domains::ui::views::pair::compose(state, content);
+    let content = crate::domains::ui::views::collection_continuation::compose(state, content);
+
+    let content = crate::domains::ui::views::atmosphere::compose(state, content);
+
     // Add the shared shell header whenever the active surface needs a top bar.
     // 10-foot home/detail routes are rendered through dedicated TV surfaces, but
     // they still use the same header container so the runtime mode switch stays

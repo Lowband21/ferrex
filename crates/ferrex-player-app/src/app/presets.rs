@@ -1,4 +1,7 @@
-mod channels;
+pub(crate) mod atmosphere;
+pub(crate) mod channels;
+pub(crate) mod collection_continuation;
+pub(crate) mod pair;
 
 use crate::{
     app::bootstrap::{self, AppConfig},
@@ -63,9 +66,10 @@ use ferrex_core::api::types::collections::{
 use ferrex_core::player_prelude::{
     BackdropSize, GenreInfo, ImageRequest, ImageSize, Library, LibraryId,
     LibraryType, Media, MediaFile, MediaID, MovieID, MovieReference,
-    MovieReferenceBatchSize, PosterSize, Priority, Role, Series, SeriesID,
-    TheaterPlateAnalyzer, TheaterPlateColor, TheaterPlateImage,
-    TheaterPlateSourceContext, TheaterPlateViewport, UserPermissions,
+    MovieReferenceBatchSize, PosterSize, Priority, Role, Series,
+    SeriesBundleResponse, SeriesID, TheaterPlateAnalyzer, TheaterPlateColor,
+    TheaterPlateImage, TheaterPlateSourceContext, TheaterPlateViewport,
+    UserPermissions,
 };
 use ferrex_model::{
     EnhancedMovieDetails, EnhancedSeriesDetails, EpisodeDetails, EpisodeID,
@@ -103,6 +107,16 @@ pub enum PlayerScenario {
     UserSelection,
     /// Desktop library home with seeded media and artwork.
     DesktopLibraryHome,
+    /// Curated local art and shared authored atmosphere materials.
+    DesktopAtmosphereLibrary,
+    /// Preview-only connected assisted-curation story with local simulated authoring.
+    DesktopAssistedCuration,
+    /// Accumulated collection exploration with isolated production Save operations.
+    DesktopCollectionContinuation,
+    /// Stateful authored pair exploration with isolated production collection saves.
+    DesktopPairDiscovery,
+    /// Same pair study, entering the asynchronous first comparison at preview boot.
+    DesktopPairComparison,
     /// Populated channel browse surface with a selected, not-started channel.
     DesktopChannelsBrowse,
     /// Manual channel draft with synthetic movie and episode choices.
@@ -111,6 +125,10 @@ pub enum PlayerScenario {
     DesktopChannelsPreview,
     /// Saved paused channel with cursor and upcoming management controls.
     DesktopChannelsManage,
+    /// Interactive upcoming edits against an isolated deterministic channel API.
+    DesktopChannelsUpcoming,
+    /// Reviewed five-occurrence channel draft with isolated Save/recovery authority.
+    DesktopChannelAcceptance,
     /// Desktop Collections list surface with manual create controls open.
     DesktopCollectionsCreateForm,
     /// Desktop Collections detail surface with manual editor controls open.
@@ -171,14 +189,21 @@ impl std::fmt::Display for PlayerScenario {
 
 impl PlayerScenario {
     /// Canonical scenarios exposed to agents.
-    pub const ALL: [Self; 32] = [
+    pub const ALL: [Self; 39] = [
         Self::FirstRunAuth,
         Self::UserSelection,
         Self::DesktopLibraryHome,
+        Self::DesktopAtmosphereLibrary,
+        Self::DesktopAssistedCuration,
+        Self::DesktopCollectionContinuation,
+        Self::DesktopPairDiscovery,
+        Self::DesktopPairComparison,
         Self::DesktopChannelsBrowse,
         Self::DesktopChannelsCreate,
         Self::DesktopChannelsPreview,
         Self::DesktopChannelsManage,
+        Self::DesktopChannelsUpcoming,
+        Self::DesktopChannelAcceptance,
         Self::DesktopCollectionsCreateForm,
         Self::DesktopCollectionsManualEditor,
         Self::DesktopMovieDetail,
@@ -211,11 +236,20 @@ impl PlayerScenario {
         match self {
             Self::FirstRunAuth => "FirstRunAuth",
             Self::UserSelection => "UserSelection",
+            Self::DesktopAtmosphereLibrary => "DesktopAtmosphereLibrary",
             Self::DesktopLibraryHome => "DesktopLibraryHome",
+            Self::DesktopAssistedCuration => "DesktopAssistedCuration",
+            Self::DesktopCollectionContinuation => {
+                "DesktopCollectionContinuation"
+            }
+            Self::DesktopPairDiscovery => "DesktopPairDiscovery",
+            Self::DesktopPairComparison => "DesktopPairComparison",
             Self::DesktopChannelsBrowse => "DesktopChannelsBrowse",
             Self::DesktopChannelsCreate => "DesktopChannelsCreate",
             Self::DesktopChannelsPreview => "DesktopChannelsPreview",
             Self::DesktopChannelsManage => "DesktopChannelsManage",
+            Self::DesktopChannelsUpcoming => "DesktopChannelsUpcoming",
+            Self::DesktopChannelAcceptance => "DesktopChannelAcceptance",
             Self::DesktopCollectionsCreateForm => {
                 "DesktopCollectionsCreateForm"
             }
@@ -259,12 +293,22 @@ impl PlayerScenario {
     /// Return a short description suitable for `ferrex-player screenshot list`.
     pub fn description(self) -> &'static str {
         match self {
+            Self::DesktopCollectionContinuation => {
+                "Accumulated collection fixture: scoped authored suggestions, independent production Save, reference-only search and exact return"
+            }
+            Self::DesktopPairDiscovery | Self::DesktopPairComparison => {
+                "Stateful pair fixture with real cached posters, authored connections and isolated production Save"
+            }
+            Self::DesktopAssistedCuration => {
+                "Connected assisted-curation preview: references, provisional candidates, saved members, scoped feedback, Undo and return; simulated authoring only"
+            }
             Self::FirstRunAuth => {
                 "First-run setup/auth welcome state with no stored users"
             }
             Self::UserSelection => {
                 "User picker populated with deterministic admin and guest users"
             }
+            Self::DesktopAtmosphereLibrary => "Real curated local artwork, production posters and native atmosphere materials",
             Self::DesktopLibraryHome => {
                 "Desktop home/library surface with seeded movie and series rails"
             }
@@ -279,6 +323,12 @@ impl PlayerScenario {
             }
             Self::DesktopChannelsManage => {
                 "Seeded saved channel with paused cursor and upcoming controls; no live playback"
+            }
+            Self::DesktopChannelsUpcoming => {
+                "Review, undo and apply upcoming changes through an isolated channel API; playback unavailable"
+            }
+            Self::DesktopChannelAcceptance => {
+                "Exact five-occurrence authored draft and eight source members; production Save recovery against an isolated API, no live account or model"
             }
             Self::DesktopCollectionsCreateForm => {
                 "Desktop Collections list surface with manual create defaults and optimistic error state"
@@ -456,11 +506,23 @@ impl PlayerScenario {
         match self {
             Self::FirstRunAuth => first_run_state(config),
             Self::UserSelection => user_selection_state(config),
+            Self::DesktopAtmosphereLibrary => atmosphere::state(config),
             Self::DesktopLibraryHome => desktop_library_home_state(config),
+            Self::DesktopAssistedCuration => assisted_curation_state(config),
+            Self::DesktopCollectionContinuation => {
+                collection_continuation::state(config)
+            }
+            Self::DesktopPairDiscovery | Self::DesktopPairComparison => {
+                pair::state(config)
+            }
             Self::DesktopChannelsBrowse
             | Self::DesktopChannelsCreate
             | Self::DesktopChannelsPreview
-            | Self::DesktopChannelsManage => channels::state(config, self),
+            | Self::DesktopChannelsManage
+            | Self::DesktopChannelsUpcoming => channels::state(config, self),
+            Self::DesktopChannelAcceptance => {
+                channels::acceptance_fixture(config).0
+            }
             Self::DesktopCollectionsCreateForm => {
                 desktop_collections_create_form_state(config)
             }
@@ -541,7 +603,7 @@ impl PlayerScenario {
         Preset::new(self.as_str(), move || self.build_with_task(&config))
     }
 
-    fn build_with_task(
+    pub(crate) fn build_with_task(
         self,
         config: &AppConfig,
     ) -> (State, Task<DomainMessage>) {
@@ -775,6 +837,7 @@ fn desktop_collections_manual_editor_state(config: &AppConfig) -> State {
                 .to_string(),
         );
         form.conflict = true;
+        tab.set_editor_open(collection_id, true);
         let picker = tab.picker_state_mut(collection_id);
         picker.query = "Signal".to_string();
         picker.error = Some("Signal Grove cannot be added because this collection accepts movies.".to_string());
@@ -806,6 +869,111 @@ fn desktop_movie_detail_state(config: &AppConfig) -> State {
     let movie_id = seed_movie_id(0);
     let _ = handle_view_movie_details(&mut state, movie_id);
     state.loading = false;
+    state
+}
+
+pub(crate) fn curation_catalog()
+-> Vec<crate::infra::design_preview::curation::CatalogTitle> {
+    use crate::infra::design_preview::curation::CatalogTitle;
+    [
+        (
+            "Aurora Transit",
+            "Reference: an intimate science-fiction rescue story.",
+            "Quiet science fiction",
+            false,
+        ),
+        (
+            "Copper Harbor",
+            "A quiet mystery; the mood fits, but it is not science fiction.",
+            "Small-town mystery",
+            false,
+        ),
+        (
+            "Quiet Orbit",
+            "Patient first contact, a small cast, and a hopeful ending.",
+            "Quiet science fiction",
+            false,
+        ),
+        (
+            "Bright Collision",
+            "Space battles and a loud rescue mission — possibly too intense.",
+            "Space spectacle",
+            true,
+        ),
+        (
+            "Signal Bloom",
+            "A radio operator follows a gentle mystery beyond Earth.",
+            "Quiet science fiction",
+            false,
+        ),
+        (
+            "The Last Outpost",
+            "An isolated repair crew under mounting pressure.",
+            "Space spectacle",
+            true,
+        ),
+        (
+            "Home Before Dawn",
+            "A road-trip comedy: a deliberately loose suggestion.",
+            "Comedy",
+            false,
+        ),
+        (
+            "After the Beacon",
+            "A hopeful solo explorer reconnects a silent station.",
+            "Quiet science fiction",
+            false,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(index, (title, note, direction, intense))| CatalogTitle {
+        id: seed_movie_id(index),
+        title: title.into(),
+        note: note.into(),
+        direction: direction.into(),
+        intense,
+    })
+    .collect()
+}
+
+fn assisted_curation_state(config: &AppConfig) -> State {
+    let mut state = desktop_movie_detail_state(config);
+    let library_id = seed_library_id(0);
+    let poster_size = ImageSize::Poster(
+        state.domains.settings.display.library_poster_quality,
+    );
+    let detail_size =
+        ImageSize::Poster(state.domains.settings.display.detail_poster_quality);
+    for (index, title) in curation_catalog().into_iter().enumerate().skip(2) {
+        let movie = seeded_movie(
+            index,
+            library_id,
+            &title.title,
+            &title.note,
+            "2024-03-01",
+            98 + index as u32,
+            7.2,
+            "#365B8C",
+        );
+        state
+            .domains
+            .library
+            .state
+            .repo_accessor
+            .upsert(Media::Movie(Box::new(movie.clone())), &library_id)
+            .expect("seed curation fixture title");
+        seed_media_artwork(
+            &state,
+            movie.details.primary_poster_iid,
+            movie.details.primary_backdrop_iid,
+            poster_size,
+            detail_size,
+            120 + index as u8,
+        );
+    }
+    state.tab_manager.refresh_all_tabs();
+    recompute_and_init_curated_carousels(&mut state);
     state
 }
 
@@ -1904,8 +2072,13 @@ struct SeededLibraryState {
 }
 
 fn seed_library_state(state: &mut State) -> SeededLibraryState {
-    let seed = seeded_media();
+    seed_library_state_from(state, seeded_media())
+}
 
+fn seed_library_state_from(
+    state: &mut State,
+    seed: SeededLibraryState,
+) -> SeededLibraryState {
     let library_bytes = to_bytes::<RkyvError>(&vec![
         seed.movies_library.clone(),
         seed.series_library.clone(),
@@ -1927,40 +2100,38 @@ fn seed_library_state(state: &mut State) -> SeededLibraryState {
             .expect("upsert seeded movie");
     }
     for series in &seed.series {
+        // Mirror production ingestion: child seasons/episodes belong inside
+        // the series bundle, not the library's top-level overlay index. Putting
+        // them in that index feeds child IDs to the Home series-card renderer.
+        let bundle = SeriesBundleResponse {
+            library_id: seed.series_library.id,
+            series_id: series.id,
+            series: series.clone(),
+            seasons: seed
+                .seasons
+                .iter()
+                .filter(|season| season.series_id == series.id)
+                .cloned()
+                .collect(),
+            episodes: seed
+                .episodes
+                .iter()
+                .filter(|episode| episode.series_id == series.id)
+                .cloned()
+                .collect(),
+        };
         state
             .domains
             .library
             .state
             .repo_accessor
-            .upsert(
-                Media::Series(Box::new(series.clone())),
-                &seed.series_library.id,
+            .install_series_bundle(
+                seed.series_library.id,
+                series.id,
+                to_bytes::<RkyvError>(&bundle)
+                    .expect("serialize screenshot series bundle"),
             )
-            .expect("upsert seeded series");
-    }
-    for season in &seed.seasons {
-        state
-            .domains
-            .library
-            .state
-            .repo_accessor
-            .upsert(
-                Media::Season(Box::new(season.clone())),
-                &seed.series_library.id,
-            )
-            .expect("upsert seeded season");
-    }
-    for episode in &seed.episodes {
-        state
-            .domains
-            .library
-            .state
-            .repo_accessor
-            .upsert(
-                Media::Episode(Box::new(episode.clone())),
-                &seed.series_library.id,
-            )
-            .expect("upsert seeded episode");
+            .expect("install seeded series bundle");
     }
 
     state.domains.library.state.libraries =
@@ -3062,7 +3233,7 @@ mod tests {
                 .get_library_media(&seed_library_id(1))
                 .expect("series media")
                 .len(),
-            10
+            1
         );
         assert_eq!(
             state
@@ -3092,7 +3263,19 @@ mod tests {
             panic!("home tab should exist");
         };
         assert!(!home.recent_movies.is_empty());
-        assert!(!home.recent_series.is_empty());
+        assert_eq!(home.recent_series, vec![seed_series_id(0).to_uuid()]);
+        assert_eq!(home.released_series, vec![seed_series_id(0).to_uuid()]);
+        // This is the typed access used by the production series card. The
+        // previous flattened fixture fed a child ID here and panicked.
+        for id in &home.recent_series {
+            state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .get_series_yoke(&MediaID::Series(SeriesID(*id)))
+                .expect("every series rail item is a series");
+        }
     }
 
     #[tokio::test(flavor = "current_thread")]

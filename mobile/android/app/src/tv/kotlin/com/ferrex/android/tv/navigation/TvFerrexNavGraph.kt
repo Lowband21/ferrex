@@ -10,6 +10,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import com.ferrex.android.core.collections.CollectionSaveController
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.auth.SessionState
@@ -40,6 +41,7 @@ import okhttp3.OkHttpClient
 @Composable
 fun TvFerrexNavGraph(
     authManager: AuthManager,
+    collectionSaveController: CollectionSaveController? = null,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
     imageRepository: ImageRepository? = null,
@@ -105,6 +107,7 @@ fun TvFerrexNavGraph(
         } else key(contentAuthority.snapshot?.cacheKey, contentAuthority.epoch) {
             TvHomeScreen(
             state = state,
+            collectionSaveController = collectionSaveController,
             libraryRepository = libraryRepository,
             libraryIndexTransport = libraryIndexTransport,
             imageRepository = imageRepository,

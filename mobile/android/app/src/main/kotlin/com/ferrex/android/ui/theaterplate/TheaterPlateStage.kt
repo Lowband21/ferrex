@@ -6,6 +6,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
@@ -491,6 +492,7 @@ fun TheaterPlateStage(
     contentDescription: String? = null,
     contentMaxWidth: Dp? = null,
     showStateLabel: Boolean = true,
+    contentPadding: PaddingValues? = null,
     backdrop: (@Composable BoxScope.() -> Unit)? = null,
     content: @Composable BoxScope.() -> Unit,
 ) {
@@ -514,10 +516,10 @@ fun TheaterPlateStage(
         Box(
             modifier = Modifier
                 .align(Alignment.TopCenter)
-                .padding(
+                .padding(contentPadding ?: PaddingValues(
                     horizontal = layoutSpec.horizontalPadding,
                     vertical = layoutSpec.verticalPadding,
-                )
+                ))
                 .widthIn(max = contentMaxWidth ?: layoutSpec.contentMaxWidth),
             content = content,
         )

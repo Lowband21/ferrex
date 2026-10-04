@@ -138,16 +138,16 @@ object FerrexDesignTokens {
     /** Approved dark slate / cyan / violet palette for active Android chrome and Compose surfaces. */
     object Palette {
         val SlateBlack = Color(0xFF020617)
-        val SlateCanvas = Color(0xFF050A12)
-        val SlatePanel = Color(0xFF0B1220)
+        val SlateCanvas get() = FerrexDesignPreviewTokens.color("color.background", Color(0xFF050A12))
+        val SlatePanel get() = FerrexDesignPreviewTokens.color("color.surface", Color(0xFF0B1220))
         val SlateSurface = Color(0xFF111827)
         val SlateElevated = Color(0xFF172033)
         val SlateLine = Color(0xFF334155)
-        val TextPrimary = Color(0xFFF8FAFC)
-        val TextSecondary = Color(0xFFCBD5E1)
+        val TextPrimary get() = FerrexDesignPreviewTokens.color("color.text.primary", Color(0xFFF8FAFC))
+        val TextSecondary get() = FerrexDesignPreviewTokens.color("color.text.secondary", Color(0xFFCBD5E1))
         val TextMuted = Color(0xFF94A3B8)
 
-        val SignalCyan = Color(0xFF67E8F9)
+        val SignalCyan get() = FerrexDesignPreviewTokens.color("color.accent", Color(0xFF67E8F9))
         val SignalCyanDim = Color(0xFF164E63)
         val SignalBlue = Color(0xFF38BDF8)
         val PrivateViolet = Color(0xFFA78BFA)
@@ -157,8 +157,8 @@ object FerrexDesignTokens {
         val Warning = Color(0xFFFBBF24)
         val Error = Color(0xFFFB7185)
         val ErrorDim = Color(0xFF7F1D1D)
-        val Cache = PrivateViolet
-        val Offline = TextMuted
+        val Cache get() = PrivateViolet
+        val Offline get() = TextMuted
 
         val PosterScrim = Color(0xCC020617)
         val PosterFallback = Color(0xFF1E293B)
@@ -171,9 +171,9 @@ object FerrexDesignTokens {
         val None = 0.dp
         val Xxs = 4.dp
         val Xs = 6.dp
-        val Sm = 8.dp
-        val Md = 12.dp
-        val Lg = 16.dp
+        val Sm get() = FerrexDesignPreviewTokens.dimension("space.sm", 8f).dp
+        val Md get() = FerrexDesignPreviewTokens.dimension("space.md", 12f).dp
+        val Lg get() = FerrexDesignPreviewTokens.dimension("space.lg", 16f).dp
         val Xl = 20.dp
         val Xxl = 24.dp
         val Xxxl = 28.dp
@@ -185,8 +185,8 @@ object FerrexDesignTokens {
 
     /** Radii document which chrome may stay rounded and which decorative containers must be flat. */
     object ShapeRadii {
-        val DecorativeContainer = 0.dp
-        val Button = 14.dp
+        val DecorativeContainer get() = FerrexDesignPreviewTokens.dimension("radius.card", 0f).dp
+        val Button get() = FerrexDesignPreviewTokens.dimension("radius.control", 14f).dp
         val FocusSurface = 16.dp
         val DialogPicker = 22.dp
         val Pill = 999.dp
@@ -194,20 +194,20 @@ object FerrexDesignTokens {
 
     /** Shape tokens for action buttons, layout-only containers, dialogs/pickers, and focus rings. */
     object Shapes {
-        val Button = RoundedCornerShape(ShapeRadii.Button)
-        val Card = RoundedCornerShape(ShapeRadii.DecorativeContainer)
-        val PosterCard = RoundedCornerShape(ShapeRadii.DecorativeContainer)
-        val PosterImage = RoundedCornerShape(ShapeRadii.DecorativeContainer)
-        val RecoveryCard = RoundedCornerShape(ShapeRadii.DecorativeContainer)
-        val FocusSurface = RoundedCornerShape(ShapeRadii.FocusSurface)
-        val DialogPicker = RoundedCornerShape(ShapeRadii.DialogPicker)
-        val Pill = RoundedCornerShape(ShapeRadii.Pill)
+        val Button get() = RoundedCornerShape(ShapeRadii.Button)
+        val Card get() = RoundedCornerShape(ShapeRadii.DecorativeContainer)
+        val PosterCard get() = RoundedCornerShape(ShapeRadii.DecorativeContainer)
+        val PosterImage get() = RoundedCornerShape(ShapeRadii.DecorativeContainer)
+        val RecoveryCard get() = RoundedCornerShape(ShapeRadii.DecorativeContainer)
+        val FocusSurface get() = RoundedCornerShape(ShapeRadii.FocusSurface)
+        val DialogPicker get() = RoundedCornerShape(ShapeRadii.DialogPicker)
+        val Pill get() = RoundedCornerShape(ShapeRadii.Pill)
     }
 
     /** Motion durations in milliseconds; keep short enough for D-pad repeat and recovery flows. */
     object Motion {
-        const val FocusMillis = 120
-        const val SurfaceMillis = 160
+        val FocusMillis get() = FerrexDesignPreviewTokens.duration("motion.focus", 120)
+        val SurfaceMillis get() = FerrexDesignPreviewTokens.duration("motion.surface", 160)
         const val PosterRevealMillis = 180
     }
 
@@ -215,16 +215,16 @@ object FerrexDesignTokens {
     object Poster {
         const val AspectRatio = 2f / 3f
         val PhoneCompactWidth = 150.dp
-        val PhoneWidth = 180.dp
+        val PhoneWidth get() = FerrexDesignPreviewTokens.dimension("poster.width", 180f).dp
         val PhoneGridMin = 148.dp
-        val TvWidth = 190.dp
+        val TvWidth get() = FerrexDesignPreviewTokens.dimension("poster.width", 190f).dp
         val TvGridMin = 190.dp
         val TvCardMinHeight = 338.dp
     }
 
     /** Dense full-library grid primitives used only by Android library grid routes. */
     object DenseLibraryGrid {
-        val phone = DenseLibraryGridSpec(
+        val phone get() = DenseLibraryGridSpec(
             minCellWidth = 96.dp,
             horizontalSpacing = 6.dp,
             verticalSpacing = Space.Sm,
@@ -233,7 +233,7 @@ object FerrexDesignTokens {
             cardMinHeight = 48.dp,
             minInteractiveSize = 48.dp,
         )
-        val tv = DenseLibraryGridSpec(
+        val tv get() = DenseLibraryGridSpec(
             minCellWidth = 128.dp,
             horizontalSpacing = Space.Md,
             verticalSpacing = Space.Lg,

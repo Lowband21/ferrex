@@ -1,6 +1,7 @@
 package com.ferrex.android.qa
 
 import android.os.Bundle
+import android.content.Intent
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import androidx.compose.foundation.BorderStroke
@@ -15,6 +16,9 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
@@ -29,7 +33,9 @@ import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.key
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -118,43 +124,171 @@ import com.ferrex.android.ui.theaterplate.TheaterPlateBackdropAdaptation
 import com.ferrex.android.ui.theaterplate.TheaterPlateStage
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 import com.ferrex.android.ui.theme.FerrexTheme
+import com.ferrex.android.ui.theme.FerrexDesignPreviewTokens
 
+/** Existing visual QA remains default-token based unless DESIGN_PREVIEW is explicitly requested. */
 class FerrexVisualQaActivity : ComponentActivity() {
+    private var scenario by mutableStateOf(FerrexVisualQaScenarios.defaultScenario)
+    private var preview by mutableStateOf(DesignPreviewLoadState())
+    private var designPreview by mutableStateOf(false)
+    private var previewChrome by mutableStateOf(true)
+    private var sceneGeneration by mutableStateOf(0)
+    private val platform get() = if (BuildConfig.FLAVOR == "tv") "android_tv" else "android_mobile"
+    private val stories get() = FerrexVisualQaScenarios.all.filter(::supportsProductionDesignStory)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        val scenarioId = FerrexVisualQaLaunch.resolveScenarioId(
-            rawId = intent?.getStringExtra(FerrexVisualQaLaunch.EXTRA_SCENARIO_ID),
-            isDebugBuild = BuildConfig.DEBUG,
-        )
-        if (scenarioId == null) {
-            finish()
-            return
-        }
-        val scenario = FerrexVisualQaScenarios.find(scenarioId) ?: FerrexVisualQaScenarios.defaultScenario
+        receiveLaunch(intent)
         setContent {
             FerrexTheme(tv = scenario.device == VisualQaDevice.Tv) {
-                FerrexVisualQaRoot(initialScenario = scenario)
+                FerrexVisualQaRoot(
+                    scenario = scenario,
+                    designPreview = designPreview,
+                    previewChrome = previewChrome,
+                    preview = preview,
+                    sceneGeneration = sceneGeneration,
+                    onReload = ::reloadBundle,
+                    onPrevious = { selectRelativeStory(-1) },
+                    onNext = { selectRelativeStory(1) },
+                    onExit = ::finish,
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        receiveLaunch(intent)
+    }
+
+    private fun receiveLaunch(intent: Intent) {
+        designPreview = intent.action == ACTION_DESIGN_PREVIEW
+        previewChrome = intent.getBooleanExtra(EXTRA_PREVIEW_CHROME, true)
+        val requested = intent.getStringExtra(FerrexVisualQaLaunch.EXTRA_SCENARIO_ID)
+        if (designPreview) {
+            val selected = requested?.let(FerrexVisualQaScenarios::find)
+            if (requested != null && (selected == null || !supportsProductionDesignStory(selected))) {
+                preview = preview.copy(error = "Unsupported production story for $platform: $requested")
+                if (!supportsProductionDesignStory(scenario)) scenario = stories.first()
+                return
+            }
+            scenario = selected ?: scenario.takeIf(::supportsProductionDesignStory) ?: stories.first()
+            reloadBundle()
+        } else {
+            FerrexDesignPreviewTokens.values = null
+            preview = DesignPreviewLoadState()
+            val id = FerrexVisualQaLaunch.resolveScenarioId(requested, BuildConfig.DEBUG)
+            if (id == null) {
+                finish()
+                return
+            }
+            scenario = FerrexVisualQaScenarios.find(id) ?: FerrexVisualQaScenarios.defaultScenario
+            sceneGeneration++
+        }
+    }
+
+    private fun reloadBundle() {
+        val file = java.io.File(filesDir, "design-preview/$platform.json")
+        preview = try {
+            require(file.isFile) { "Push the resolved bundle to files/design-preview/$platform.json, then Reload" }
+            require(file.length() <= DesignPreviewBundle.MAX_BYTES) { "Design bundle exceeds 128 KiB" }
+            preview.reload(file.readText(Charsets.UTF_8), platform)
+        } catch (failure: Exception) {
+            preview.copy(error = failure.message?.take(240) ?: "Cannot read design bundle")
+        }
+        if (preview.error == null) {
+            FerrexDesignPreviewTokens.values = preview.bundle?.values
+            sceneGeneration++
+        }
+    }
+
+    private fun selectRelativeStory(offset: Int) {
+        val index = stories.indexOfFirst { it.id == scenario.id }.coerceAtLeast(0)
+        scenario = stories[(index + offset + stories.size) % stories.size]
+        sceneGeneration++
+    }
+
+    companion object {
+        const val EXTRA_PREVIEW_CHROME = "com.ferrex.android.extra.DESIGN_PREVIEW_CHROME"
+        const val ACTION_DESIGN_PREVIEW = "com.ferrex.android.action.DESIGN_PREVIEW"
     }
 }
 
 @OptIn(ExperimentalComposeUiApi::class)
 @Composable
-private fun FerrexVisualQaRoot(initialScenario: VisualQaScenario) {
+private fun FerrexVisualQaRoot(
+    scenario: VisualQaScenario,
+    designPreview: Boolean,
+    previewChrome: Boolean,
+    preview: DesignPreviewLoadState,
+    sceneGeneration: Int,
+    onReload: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+    onExit: () -> Unit,
+) {
     Column(
         modifier = Modifier
             .fillMaxSize()
             .semantics { testTagsAsResourceId = true }
+            .then(if (designPreview) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier)
             .background(MaterialTheme.colorScheme.background),
     ) {
-        ScenarioHeader(scenario = initialScenario)
-        Box(
-            modifier = Modifier
-                .fillMaxWidth()
-                .weight(1f),
-        ) {
-            FerrexVisualQaScenarioContent(initialScenario)
+        if (designPreview && previewChrome) {
+            DesignPreviewHeader(scenario, preview, onReload, onPrevious, onNext)
+        } else if (!designPreview) {
+            ScenarioHeader(scenario)
+        }
+        Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+            key(scenario.id, sceneGeneration) {
+                if (!renderFlavorProductionStory(scenario, onExit)) {
+                    FerrexVisualQaScenarioContent(scenario)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun DesignPreviewHeader(
+    scenario: VisualQaScenario,
+    preview: DesignPreviewLoadState,
+    onReload: () -> Unit,
+    onPrevious: () -> Unit,
+    onNext: () -> Unit,
+) {
+    var mappingsVisible by remember { mutableStateOf(false) }
+    Column(
+        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface).padding(8.dp),
+    ) {
+        Text(
+            "Native design preview • ${scenario.id} • revision ${preview.bundle?.revision ?: "defaults"}",
+            modifier = Modifier.testTag("design-preview.revision"),
+            style = MaterialTheme.typography.labelLarge,
+            color = MaterialTheme.colorScheme.onSurface,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+        )
+        Text(
+            "${preview.bundle?.appliedKeys?.size ?: 0} tokens applied • ${preview.bundle?.unsupportedKeys?.size ?: 0} unsupported • synthetic data",
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            TextButton(onClick = onPrevious) { Text("Previous", maxLines = 1) }
+            TextButton(onClick = onNext) { Text("Next", maxLines = 1) }
+            TextButton(onClick = onReload) { Text("Reload", maxLines = 1) }
+            TextButton(onClick = { mappingsVisible = !mappingsVisible }) { Text("Tokens", maxLines = 1) }
+        }
+        preview.error?.let { Text(it, color = MaterialTheme.colorScheme.error, modifier = Modifier.testTag("design-preview.error")) }
+        if (mappingsVisible) {
+            Text(
+                "Source: ${preview.bundle?.source?.kind} • ${preview.bundle?.source?.reference} • ${preview.bundle?.source?.revision}\nApplied: ${preview.bundle?.appliedKeys?.sorted()?.joinToString()}\nUnsupported: ${preview.bundle?.unsupportedKeys?.sorted()?.joinToString()}\nSynthetic data; actions do not contact a server or start playback.",
+                modifier = Modifier.heightIn(max = 140.dp).verticalScroll(rememberScrollState()),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
         }
     }
 }

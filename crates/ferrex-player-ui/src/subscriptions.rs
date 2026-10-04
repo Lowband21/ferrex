@@ -27,7 +27,15 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         // UI domain subscriptions
         crate::domains::ui::messages::subscriptions::subscription(state),
         // Global focus traversal
-        crate::common::focus::subscription().map(DomainMessage::Focus),
+        if state.domains.ui.state.collection_save.visible
+            || (state.domains.search.state.presentation.is_overlay()
+                && !state.interface_mode.is_tenfoot()
+                && !state.domains.search.state.results.is_empty())
+        {
+            Subscription::none()
+        } else {
+            crate::common::focus::subscription().map(DomainMessage::Focus)
+        },
     ];
 
     Subscription::batch(subscriptions)

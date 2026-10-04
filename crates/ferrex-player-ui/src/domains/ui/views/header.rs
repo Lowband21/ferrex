@@ -855,7 +855,9 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
     // Home tab - curated collections across all libraries
     let home_style = if !channels_active && active_tab_id == TabId::Home {
-        theme::Button::HeaderTabActive.style()
+        if state.design_preview.as_ref().is_some_and(|p| p.atmosphere.is_some()) {
+            atmosphere_home_tab_style
+        } else { theme::Button::HeaderTabActive.style() }
     } else {
         theme::Button::HeaderIcon.style()
     };
@@ -936,4 +938,15 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
     }
 
     row(tabs_vec).into()
+}
+
+// A bounded native material study keeps the production tab action and input,
+// with a quieter local active treatment. Ordinary navigation is unchanged.
+fn atmosphere_home_tab_style(_theme: &iced::Theme, status: button::Status) -> button::Style {
+    button::Style {
+        background: Some(iced::Background::Color(if status == button::Status::Hovered { iced::Color::from_rgb8(34,63,69) } else { iced::Color::from_rgb8(23,38,43) })),
+        text_color: iced::Color::from_rgb8(170,225,230),
+        border: iced::Border { color: iced::Color::from_rgb8(52,105,111), width: 1., radius: 2.into() },
+        ..Default::default()
+    }
 }

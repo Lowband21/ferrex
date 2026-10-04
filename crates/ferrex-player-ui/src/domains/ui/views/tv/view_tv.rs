@@ -3,6 +3,7 @@ use crate::{
         media::selectors,
         ui::{
             background_ui::BackgroundMessage,
+            collection_save::CollectionSaveMessage,
             messages::UiMessage,
             playback_ui::PlaybackMessage,
             shell_ui::UiShellMessage,
@@ -16,8 +17,9 @@ use crate::{
                     DetailPageModel, DetailRailActivationPolicy,
                     DetailRailCardVariant, DetailRailItem, DetailRailKind,
                     DetailRelationshipRail, DetailSection, DetailTone,
-                    prioritize_metadata_items, registered_detail_rail_adapters,
-                    solve_detail_layout,
+                    model::DetailActionContext, prioritize_metadata_items,
+                    registered_detail_rail_adapters,
+                    solve_detail_layout_with_sizes,
                     view_detail_stage_with_registered_rails,
                 },
                 virtual_carousel::types::CarouselKey,
@@ -28,7 +30,7 @@ use crate::{
 };
 
 use ferrex_core::player_prelude::{
-    MediaIDLike, SeasonLike, SeriesDetailsLike, SeriesLike,
+    MediaIDLike, SeasonLike, SeriesDetailsLike, SeriesLike, UserWatchState,
 };
 use ferrex_model::{
     EpisodeID, EpisodeReference, MediaID, SeasonID, SeasonReference, SeriesID,
@@ -117,7 +119,9 @@ pub fn view_series_detail(
     };
 
     let next_episode =
-        selectors::select_next_episode_for_series(state, series_id);
+        selectors::select_next_episode_for_series(state, series_id)
+            .and_then(|episode_id| episode_playback_target(state, episode_id))
+            .filter(|target| target.series_id == series_id);
     let genres = series_details.genres().join(", ");
     let subtitle = if genres.is_empty() {
         "Series".to_string()
@@ -185,7 +189,10 @@ pub fn view_series_detail(
         format!("{} poster", series.title()),
     ));
     model.metadata = metadata;
-    model.actions = series_actions(series_id, next_episode);
+    model.actions = series_actions(series_id, next_episode.as_ref());
+    model.action_context = next_episode
+        .as_ref()
+        .map(|target| episode_action_context(target, &model.actions, true));
 
     if let Some(overview) = series_details.overview() {
         model.sections.push(DetailSection::Overview(
@@ -219,7 +226,7 @@ pub fn view_series_detail(
         model.sections.push(warning_notice(
             "Playback unavailable",
             format!(
-                "No local playable episode mapping is available for series {series_uuid}. The primary play action is disabled until an episode row exists."
+                "No local episode mapping is available for series {series_uuid}. The primary play action is disabled until an episode row exists."
             ),
         ));
     }
@@ -288,7 +295,9 @@ pub fn view_season_detail(
     let title = season_title(season.details.season_number.into());
     let poster_iid = archived_uuid(&season.details.primary_poster_iid);
     let next_episode =
-        selectors::select_next_episode_for_season(state, *season_id);
+        selectors::select_next_episode_for_season(state, *season_id)
+            .and_then(|episode_id| episode_playback_target(state, episode_id))
+            .filter(|target| target.season_id == *season_id);
 
     let episodes_result = state
         .domains
@@ -334,7 +343,10 @@ pub fn view_season_detail(
                 format!("{title} poster"),
             ));
     model.metadata = metadata;
-    model.actions = season_actions(*season_id, next_episode);
+    model.actions = season_actions(*season_id, next_episode.as_ref());
+    model.action_context = next_episode
+        .as_ref()
+        .map(|target| episode_action_context(target, &model.actions, true));
 
     if let Some(overview) = season.details.overview.as_ref() {
         model.sections.push(DetailSection::Overview(
@@ -368,7 +380,7 @@ pub fn view_season_detail(
         model.sections.push(warning_notice(
             "Playback unavailable",
             format!(
-                "No local playable episodes were found for season {season_uuid}. The primary play action is disabled until episode rows exist."
+                "No local episode rows were found for season {season_uuid}. The primary play action is disabled until episode rows exist."
             ),
         ));
     }
@@ -462,14 +474,29 @@ pub fn view_episode_detail(
     let mut model =
         DetailPageModel::new(DetailContentKind::Episode, episode_title.clone())
             .with_eyebrow("Episode Details")
-            .with_subtitle(episode_code)
+            .with_subtitle(episode_code.clone())
             .with_hero_art(DetailArtwork::still(
                 episode_uuid,
                 still_iid,
                 format!("{episode_title} still"),
             ));
     model.metadata = metadata;
-    model.actions = episode_actions(*episode_id);
+    let playback_target = EpisodePlaybackTarget {
+        id: *episode_id,
+        series_id: SeriesID(episode.series_id.0),
+        season_id: SeasonID(episode.season_id.0),
+        label: format!("{episode_code} · {episode_title}"),
+        watch: episode_watch_info(
+            state.domains.media.state.user_watch_state.as_ref(),
+            *episode_id,
+        ),
+    };
+    model.actions = episode_actions(&playback_target);
+    model.action_context = Some(episode_action_context(
+        &playback_target,
+        &model.actions,
+        false,
+    ));
 
     if let Some(overview) = episode.details.overview.as_ref() {
         model.sections.push(DetailSection::Overview(
@@ -478,7 +505,7 @@ pub fn view_episode_detail(
     } else {
         model.sections.push(warning_notice(
             "No overview available",
-            "This episode has a local playable row, but no synopsis was available in the repository metadata.",
+            "This episode has a local row, but no synopsis was available in the repository metadata.",
         ));
     }
 
@@ -558,7 +585,7 @@ fn detail_layout_for_model(
         | DetailArtwork::None { .. } => DetailArtAspect::Poster,
     };
 
-    solve_detail_layout(
+    solve_detail_layout_with_sizes(
         DetailLayoutInput::from_runtime(
             state.window_size.width,
             state.window_size.height,
@@ -568,6 +595,7 @@ fn detail_layout_for_model(
             &state.domains.ui.state.scaled_layout,
         )
         .with_hero_art_aspect(aspect),
+        &state.domains.ui.state.size_provider,
     )
 }
 
@@ -642,7 +670,7 @@ fn episodes_relationship_rail(
         id: carousel_key_id(&key),
         kind: DetailRailKind::Episodes,
         card_variant: DetailRailCardVariant::StillWide,
-        activation_policy: DetailRailActivationPolicy::Play,
+        activation_policy: DetailRailActivationPolicy::Navigate,
         carousel_key: Some(key),
         title: "Episodes".to_string(),
         empty_message: Some(format!(
@@ -662,14 +690,8 @@ fn episodes_relationship_rail(
                         episode.details.primary_still_iid,
                         format!("{} still", episode.details.name),
                     ),
-                    // Season episode cards keep their historical primary behavior:
-                    // clicking the card starts playback. Opening the episode detail
-                    // remains available through explicit navigation surfaces.
                     on_press: Some(
-                        PlaybackMessage::PlayMediaWithId(MediaID::Episode(
-                            episode.id,
-                        ))
-                        .into(),
+                        UiShellMessage::ViewEpisode(episode.id).into(),
                     ),
                 }
             })
@@ -723,7 +745,7 @@ fn episode_siblings_empty_state(season_id: SeasonID) -> DetailSection {
     DetailSection::Empty(DetailEmptyState {
         title: "No sibling episodes".to_string(),
         message: format!(
-            "No local episode rows were found for season {}. This episode can still be played directly.",
+            "No local episode rows were found for season {}. Playback can still be requested for this episode; file availability is checked when opening it.",
             season_id.to_uuid()
         ),
         icon: None,
@@ -751,85 +773,207 @@ fn episode_sibling_subtitle(
     parts.join(" • ")
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum EpisodeWatchInfo {
+    Unknown,
+    NoSavedPosition,
+    Completed,
+    Resume(f32),
+}
+
+fn episode_watch_info(
+    watch_state: Option<&UserWatchState>,
+    episode_id: EpisodeID,
+) -> EpisodeWatchInfo {
+    let Some(watch_state) = watch_state else {
+        return EpisodeWatchInfo::Unknown;
+    };
+    let id = episode_id.to_uuid();
+    if watch_state.completed.contains(&id) {
+        return EpisodeWatchInfo::Completed;
+    }
+    match watch_state.get_by_media_id(&id) {
+        Some(item)
+            if item.media_id == id
+                && item.position.is_finite()
+                && item.duration.is_finite()
+                && item.position > 0.0
+                && item.duration > item.position =>
+        {
+            EpisodeWatchInfo::Resume(item.position)
+        }
+        Some(_) => EpisodeWatchInfo::Unknown,
+        None => EpisodeWatchInfo::NoSavedPosition,
+    }
+}
+
+struct EpisodePlaybackTarget {
+    id: EpisodeID,
+    series_id: SeriesID,
+    season_id: SeasonID,
+    label: String,
+    watch: EpisodeWatchInfo,
+}
+
+fn episode_playback_target(
+    state: &State,
+    episode_id: EpisodeID,
+) -> Option<EpisodePlaybackTarget> {
+    let ferrex_model::Media::Episode(episode) = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get(&MediaID::Episode(episode_id))
+        .ok()?
+    else {
+        return None;
+    };
+    if episode.id != episode_id {
+        return None;
+    }
+    Some(EpisodePlaybackTarget {
+        id: episode_id,
+        series_id: episode.series_id,
+        season_id: episode.season_id,
+        label: format!(
+            "{} · {}",
+            episode_code(&episode),
+            episode_sibling_title(&episode),
+        ),
+        watch: episode_watch_info(
+            state.domains.media.state.user_watch_state.as_ref(),
+            episode_id,
+        ),
+    })
+}
+
 fn series_actions(
     series_id: SeriesID,
-    next_episode: Option<EpisodeID>,
+    next_episode: Option<&EpisodePlaybackTarget>,
 ) -> Vec<DetailAction> {
-    if let Some(next_episode_id) = next_episode {
-        let media_id = MediaID::Episode(next_episode_id);
-        vec![
-            DetailAction::primary(
-                "play-next",
-                "Play next",
-                PlaybackMessage::PlaySeriesNextEpisode(series_id).into(),
-            )
-            .with_subtitle("Next local episode"),
-            DetailAction::secondary(
-                "play-next-mpv",
-                "Play in MPV",
-                PlaybackMessage::PlayMediaWithIdInMpv(media_id).into(),
-            )
-            .with_subtitle("External player"),
-        ]
+    let mut actions = if let Some(target) = next_episode {
+        bound_episode_actions(target, "play-next", "play-next-mpv")
     } else {
         vec![
-            DetailAction::disabled("play-next", "Play next episode")
+            DetailAction::disabled("play-next", "Play episode")
                 .with_subtitle("No local episode rows available"),
             back_action(),
             home_action(),
         ]
-    }
+    };
+    actions.push(DetailAction::secondary(
+        "save-to-collection",
+        "Save to collection",
+        CollectionSaveMessage::Open(MediaID::Series(series_id)).into(),
+    ));
+    actions
 }
 
 fn season_actions(
     season_id: SeasonID,
-    next_episode: Option<EpisodeID>,
+    next_episode: Option<&EpisodePlaybackTarget>,
 ) -> Vec<DetailAction> {
-    if let Some(episode_id) = next_episode {
-        let media_id = MediaID::Episode(episode_id);
-        vec![
-            DetailAction::primary(
-                "play-season",
-                "Play season",
-                PlaybackMessage::PlayMediaWithId(media_id).into(),
-            )
-            .with_subtitle("Next local episode"),
-            DetailAction::secondary(
-                "play-season-mpv",
-                "Play in MPV",
-                PlaybackMessage::PlayMediaWithIdInMpv(media_id).into(),
-            )
-            .with_subtitle("External player"),
-        ]
+    if let Some(target) = next_episode {
+        bound_episode_actions(target, "play-season", "play-season-mpv")
     } else {
         vec![
-            DetailAction::disabled("play-season", "Play season").with_subtitle(
-                format!(
-                    "No playable episodes found for {}",
+            DetailAction::disabled("play-season", "Play episode")
+                .with_subtitle(format!(
+                    "No local episode rows found for {}",
                     season_id.to_uuid()
-                ),
-            ),
+                )),
             back_action(),
             home_action(),
         ]
     }
 }
 
-fn episode_actions(episode_id: EpisodeID) -> Vec<DetailAction> {
-    let media_id = MediaID::Episode(episode_id);
-    vec![
-        DetailAction::primary(
-            "play-episode",
-            "Play episode",
-            PlaybackMessage::PlayMediaWithId(media_id).into(),
-        ),
-        DetailAction::secondary(
-            "play-episode-mpv",
-            "Play in MPV",
-            PlaybackMessage::PlayMediaWithIdInMpv(media_id).into(),
+fn episode_actions(target: &EpisodePlaybackTarget) -> Vec<DetailAction> {
+    bound_episode_actions(target, "play-episode", "play-episode-mpv")
+}
+
+fn episode_action_context(
+    target: &EpisodePlaybackTarget,
+    actions: &[DetailAction],
+    show_target_label: bool,
+) -> DetailActionContext {
+    let media_id = MediaID::Episode(target.id);
+    DetailActionContext {
+        media_id,
+        action_ids: actions
+            .iter()
+            .filter(|action| {
+                matches!(
+                    action.on_press.as_ref(),
+                    Some(UiMessage::Playback(
+                        PlaybackMessage::PlayMediaWithIdAt(id, _)
+                        | PlaybackMessage::PlayMediaWithIdFromStart(id)
+                        | PlaybackMessage::PlayMediaWithIdInMpv(id)
+                    )) if *id == media_id
+                )
+            })
+            .map(|action| action.id.clone())
+            .collect(),
+        label: show_target_label.then(|| target.label.clone()),
+        status: match target.watch {
+            EpisodeWatchInfo::Unknown => {
+                Some("Saved position unavailable".into())
+            }
+            EpisodeWatchInfo::NoSavedPosition => {
+                Some("No saved position".into())
+            }
+            EpisodeWatchInfo::Completed => Some("Watched".into()),
+            EpisodeWatchInfo::Resume(_) => None,
+        },
+    }
+}
+
+fn bound_episode_actions(
+    target: &EpisodePlaybackTarget,
+    primary_id: &str,
+    mpv_id: &str,
+) -> Vec<DetailAction> {
+    let media_id = MediaID::Episode(target.id);
+    let mut actions = match target.watch {
+        EpisodeWatchInfo::Resume(position) => vec![
+            DetailAction::primary(
+                primary_id,
+                format!("Resume · {}", episode_position_label(position)),
+                PlaybackMessage::PlayMediaWithIdAt(media_id, position).into(),
+            ),
+            DetailAction::secondary(
+                format!("{primary_id}-from-start"),
+                "Play from beginning",
+                PlaybackMessage::PlayMediaWithIdFromStart(media_id).into(),
+            ),
+        ],
+        _ => vec![DetailAction::primary(
+            primary_id,
+            "Play from beginning",
+            PlaybackMessage::PlayMediaWithIdFromStart(media_id).into(),
+        )],
+    };
+    actions.push(DetailAction::secondary(
+        mpv_id,
+        "Play in MPV",
+        PlaybackMessage::PlayMediaWithIdInMpv(media_id).into(),
+    ));
+    actions
+}
+
+fn episode_position_label(position: f32) -> String {
+    let seconds = position as u64;
+    if seconds >= 3600 {
+        format!(
+            "{}:{:02}:{:02}",
+            seconds / 3600,
+            seconds / 60 % 60,
+            seconds % 60
         )
-        .with_subtitle("Open externally"),
-    ]
+    } else {
+        format!("{:02}:{:02}", seconds / 60, seconds % 60)
+    }
 }
 
 fn ensure_recovery_actions(actions: &mut Vec<DetailAction>) {
@@ -1047,7 +1191,8 @@ mod tests {
     fn missing_row_recovery_actions_include_back_and_home() {
         let series_id = SeriesID(Uuid::from_u128(1));
         let episode_id = EpisodeID(Uuid::from_u128(2));
-        let mut actions = series_actions(series_id, Some(episode_id));
+        let target = test_target(episode_id, EpisodeWatchInfo::NoSavedPosition);
+        let mut actions = series_actions(series_id, Some(&target));
 
         ensure_recovery_actions(&mut actions);
         ensure_recovery_actions(&mut actions);
@@ -1066,7 +1211,8 @@ mod tests {
     fn series_mpv_action_selects_the_explicit_mpv_route() {
         let series_id = SeriesID(Uuid::from_u128(1));
         let episode_id = EpisodeID(Uuid::from_u128(2));
-        let actions = series_actions(series_id, Some(episode_id));
+        let target = test_target(episode_id, EpisodeWatchInfo::NoSavedPosition);
+        let actions = series_actions(series_id, Some(&target));
 
         let mpv_action = actions
             .iter()
@@ -1083,6 +1229,193 @@ mod tests {
             other => {
                 panic!("expected MPV episode playback action, got {other:?}")
             }
+        }
+    }
+
+    fn test_target(
+        id: EpisodeID,
+        watch: EpisodeWatchInfo,
+    ) -> EpisodePlaybackTarget {
+        EpisodePlaybackTarget {
+            id,
+            series_id: SeriesID(Uuid::from_u128(10)),
+            season_id: SeasonID(Uuid::from_u128(20)),
+            label: "S02E03 · The Relay".to_string(),
+            watch,
+        }
+    }
+
+    #[test]
+    fn episode_rail_opens_the_selected_episode_without_playback() {
+        let id = EpisodeID(Uuid::from_u128(30));
+        let target = test_target(id, EpisodeWatchInfo::NoSavedPosition);
+        let episode: EpisodeReference = serde_json::from_value(serde_json::json!({
+            "id": id,
+            "library_id": Uuid::from_u128(40),
+            "episode_number": 3,
+            "season_number": 2,
+            "season_id": target.season_id,
+            "series_id": target.series_id,
+            "tmdb_series_id": 50,
+            "details": {"id": 60, "episode_number": 3, "season_number": 2, "name": "The Relay"},
+            "endpoint": "/fixture/episode",
+            "file": {
+                "id": Uuid::from_u128(70),
+                "media_id": MediaID::Episode(id),
+                "path": "/fixture/not-playable.mkv",
+                "filename": "not-playable.mkv",
+                "size": 0,
+                "discovered_at": "2026-10-02T00:00:00Z",
+                "created_at": "2026-10-02T00:00:00Z",
+                "library_id": Uuid::from_u128(40)
+            }
+        })).unwrap();
+        let rail = episodes_relationship_rail(target.season_id, &[episode]);
+        assert_eq!(
+            rail.activation_policy,
+            DetailRailActivationPolicy::Navigate
+        );
+        assert_eq!(rail.items[0].title, "S02E03");
+        assert!(matches!(
+            rail.items[0].on_press,
+            Some(UiMessage::Shell(UiShellMessage::ViewEpisode(actual))) if actual == id
+        ));
+    }
+
+    #[test]
+    fn all_tv_resume_controls_bind_the_displayed_episode_and_position() {
+        let id = EpisodeID(Uuid::from_u128(30));
+        let target = test_target(id, EpisodeWatchInfo::Resume(522.0));
+        for (actions, show_target_label) in [
+            (series_actions(target.series_id, Some(&target)), true),
+            (season_actions(target.season_id, Some(&target)), true),
+            (episode_actions(&target), false),
+        ] {
+            let context =
+                episode_action_context(&target, &actions, show_target_label);
+            assert_eq!(context.media_id, MediaID::Episode(id));
+            assert_eq!(
+                context.label.as_deref(),
+                show_target_label.then_some("S02E03 · The Relay")
+            );
+            assert!(context.status.is_none());
+            assert_eq!(context.action_ids.len(), 3);
+            assert!(
+                !context
+                    .action_ids
+                    .iter()
+                    .any(|id| id == "save-to-collection")
+            );
+            let resume = &actions[0];
+            assert_eq!(resume.label, "Resume · 08:42");
+            assert!(resume.subtitle.is_none());
+            assert!(context.action_ids.contains(&resume.id));
+            assert!(matches!(
+                resume.on_press,
+                Some(UiMessage::Playback(PlaybackMessage::PlayMediaWithIdAt(MediaID::Episode(actual), position)))
+                    if actual == id && position == 522.0
+            ));
+            let start = actions
+                .iter()
+                .find(|a| a.label == "Play from beginning")
+                .unwrap();
+            assert!(start.subtitle.is_none());
+            assert!(context.action_ids.contains(&start.id));
+            assert!(matches!(
+                start.on_press,
+                Some(UiMessage::Playback(PlaybackMessage::PlayMediaWithIdFromStart(MediaID::Episode(actual))))
+                    if actual == id
+            ));
+            assert!(!actions.iter().any(|a| matches!(
+                a.on_press,
+                Some(UiMessage::Playback(
+                    PlaybackMessage::PlaySeriesNextEpisode(_)
+                ))
+            )));
+        }
+    }
+
+    #[test]
+    fn unavailable_invalid_or_completed_watch_state_never_invents_resume() {
+        use ferrex_core::player_prelude::InProgressItem;
+        let id = EpisodeID(Uuid::from_u128(30));
+        let mut watch = UserWatchState {
+            in_progress: Default::default(),
+            completed: Default::default(),
+        };
+        assert_eq!(episode_watch_info(None, id), EpisodeWatchInfo::Unknown);
+        assert_eq!(
+            episode_watch_info(Some(&watch), id),
+            EpisodeWatchInfo::NoSavedPosition
+        );
+        for (position, duration, item_id) in [
+            (0.0, 1440.0, id.to_uuid()),
+            (522.0, 0.0, id.to_uuid()),
+            (1440.0, 1440.0, id.to_uuid()),
+            (f32::NAN, 1440.0, id.to_uuid()),
+            (522.0, f32::INFINITY, id.to_uuid()),
+            (522.0, 1440.0, Uuid::from_u128(31)),
+        ] {
+            watch.in_progress.insert(
+                id.to_uuid(),
+                InProgressItem {
+                    media_id: item_id,
+                    position,
+                    duration,
+                    last_watched: 0,
+                },
+            );
+            assert_eq!(
+                episode_watch_info(Some(&watch), id),
+                EpisodeWatchInfo::Unknown
+            );
+        }
+        watch.in_progress.insert(
+            id.to_uuid(),
+            InProgressItem {
+                media_id: id.to_uuid(),
+                position: 522.0,
+                duration: 1440.0,
+                last_watched: 0,
+            },
+        );
+        assert_eq!(
+            episode_watch_info(Some(&watch), id),
+            EpisodeWatchInfo::Resume(522.0)
+        );
+        watch.completed.insert(id.to_uuid());
+        assert_eq!(
+            episode_watch_info(Some(&watch), id),
+            EpisodeWatchInfo::Completed
+        );
+        for status in [
+            EpisodeWatchInfo::Unknown,
+            EpisodeWatchInfo::NoSavedPosition,
+            EpisodeWatchInfo::Completed,
+        ] {
+            let target = test_target(id, status);
+            let actions = episode_actions(&target);
+            let context = episode_action_context(&target, &actions, false);
+            assert_eq!(context.media_id, MediaID::Episode(id));
+            assert!(context.label.is_none());
+            assert_eq!(context.action_ids.len(), 2);
+            assert_eq!(
+                context.status.as_deref(),
+                Some(match status {
+                    EpisodeWatchInfo::Unknown => "Saved position unavailable",
+                    EpisodeWatchInfo::NoSavedPosition => "No saved position",
+                    EpisodeWatchInfo::Completed => "Watched",
+                    EpisodeWatchInfo::Resume(_) => unreachable!(),
+                })
+            );
+            assert_eq!(actions[0].label, "Play from beginning");
+            assert!(actions.iter().all(|action| action.subtitle.is_none()));
+            assert!(!actions.iter().any(|a| a.label.starts_with("Resume")));
+            assert!(matches!(
+                actions[0].on_press,
+                Some(UiMessage::Playback(PlaybackMessage::PlayMediaWithIdFromStart(MediaID::Episode(actual))))
+                    if actual == id
+            ));
         }
     }
 }

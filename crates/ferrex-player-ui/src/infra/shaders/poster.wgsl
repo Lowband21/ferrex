@@ -399,7 +399,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
     }
 
     // Calculate SDF and AA coverage once for reuse
-    let dist = rounded_rect_sdf_normalized(input.local_pos, input.corner_radius_normalized);
+    let dist = rounded_rect_sdf_aspect(input.local_pos, input.corner_radius_normalized, input.aspect_ratio);
     // Use gradient length instead of fwidth for direction-independent AA
     let grad = vec2<f32>(dpdx(dist), dpdy(dist));
     let aa = max(1e-3, length(grad));
@@ -517,7 +517,7 @@ fn fs_main(input: VertexOutput) -> @location(0) vec4<f32> {
 
     // Render drop shadow behind when significantly elevated
     if z_depth > 1.0 && shadow_intensity > 0.1 {
-        let shadow = render_drop_shadow(input.local_pos, input.corner_radius_normalized, shadow_intensity, z_depth);
+        let shadow = render_drop_shadow(input.local_pos, input.corner_radius_normalized, shadow_intensity, z_depth, input.aspect_ratio);
         let shadow_pm = to_premul(shadow);
         final_color = over(final_color, shadow_pm);
     }

@@ -34,7 +34,16 @@ const APPLICATION_ID: &str = "io.github.lowband21.FerrexPlayer";
 /// Run the installed Ferrex player binary using environment-derived settings.
 pub fn run() -> crate::Result {
     init_runtime_hooks();
-    run_with_config(AppConfig::from_environment())
+    let mut config = AppConfig::from_environment();
+    config.design_preview = crate::design_preview::DesignPreviewConfig::parse(
+        std::env::args().skip(1),
+    )
+    .map_err(|error| {
+        iced::Error::WindowCreationFailed(Box::new(std::io::Error::other(
+            error,
+        )))
+    })?;
+    run_with_config(config)
 }
 
 /// Initialize logging and optional profiling integrations for the app runtime.
@@ -238,21 +247,33 @@ fn daemon_boot(
     config: &AppConfig,
     tenfoot_enabled: bool,
 ) -> (State, Task<DomainMessage>) {
-    #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
-    let (mut state, boot_task) = if smoke_harness::SmokeHarness::requested() {
-        let mut state = bootstrap::base_state(config);
-        // Local fixture validation renders the player without restoring an
-        // account. This is only a UI gate; no credentials or user are created.
-        state.is_authenticated = true;
-        (state, Task::none())
-    } else {
-        bootstrap::runtime_boot(config)
-    };
-    #[cfg(not(all(feature = "mpv-vulkan-composited", target_os = "linux")))]
-    let (mut state, boot_task) = bootstrap::runtime_boot(config);
+    let (mut state, boot_task) =
+        if let Some(preview) = config.design_preview.as_ref() {
+            crate::design_preview::boot(config, preview)
+        } else {
+            #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
+            {
+                if smoke_harness::SmokeHarness::requested() {
+                    let mut state = bootstrap::base_state(config);
+                    state.is_authenticated = true;
+                    (state, Task::none())
+                } else {
+                    bootstrap::runtime_boot(config)
+                }
+            }
+            #[cfg(not(all(
+                feature = "mpv-vulkan-composited",
+                target_os = "linux"
+            )))]
+            {
+                bootstrap::runtime_boot(config)
+            }
+        };
 
     let (main_id, open) = window::open(window::Settings {
-        size: if tenfoot_enabled {
+        size: if let Some(preview) = config.design_preview.as_ref() {
+            preview.viewport
+        } else if tenfoot_enabled {
             iced::Size::new(1920.0, 1080.0)
         } else {
             iced::Size::new(1620.0, 1080.0)
@@ -302,7 +323,19 @@ fn daemon_title(state: &State, window_id: window::Id) -> String {
     {
         "Ferrex Search".to_string()
     } else {
-        "Ferrex Player".to_string()
+        if let Some(preview) = state.design_preview.as_ref() {
+            format!(
+                "Ferrex Design Preview · {} · {}",
+                preview.scenario,
+                preview
+                    .bundle
+                    .as_ref()
+                    .map(|b| b.revision.as_str())
+                    .unwrap_or("compiled defaults")
+            )
+        } else {
+            "Ferrex Player".to_string()
+        }
     }
 }
 

@@ -202,13 +202,11 @@ fn update_frame_tick(state: &mut State, now: Instant) -> DomainUpdateResult {
     // ========== BACKGROUND + POSTER MENU TRANSITIONS ==========
     // When keep-alive is active, or any transitions are running, tick transitions.
     // `update_background_ui` further gates work internally.
-    let poster_anim_active = state
-        .domains
-        .ui
-        .state
-        .poster_anim_active_until
-        .map(|until| until >= now)
-        .unwrap_or(false);
+    let poster_anim_active = super::menu::needs_animation_frame(
+        now,
+        state.domains.ui.state.poster_anim_active_until,
+        state.domains.ui.state.poster_menu_states.values(),
+    );
 
     let shader_state = &state.domains.ui.state.background_shader_state;
     let transitions_active = shader_state.color_transitions.is_transitioning()

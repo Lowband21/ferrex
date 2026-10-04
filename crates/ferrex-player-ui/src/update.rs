@@ -257,7 +257,9 @@ pub fn update(
         }
 
         // Cross-domain messages
-        DomainMessage::NoOp => DomainUpdateResult::task(Task::none()),
+        DomainMessage::NoOp | DomainMessage::DesignPreview(_) => {
+            DomainUpdateResult::task(Task::none())
+        }
 
         DomainMessage::ClearError => {
             state.domains.ui.state.error_message = None;

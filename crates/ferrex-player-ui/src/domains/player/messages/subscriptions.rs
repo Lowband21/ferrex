@@ -27,7 +27,12 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
             .and_then(|session| session.event_signal()),
         is_playing: playback.is_some_and(|snapshot| snapshot.is_playing()),
         tenfoot_mode: state.interface_mode.is_tenfoot(),
-        search_open: state.domains.search.state.presentation.is_open()
+        keyboard_owned_by_overlay: state
+            .domains
+            .search
+            .state
+            .presentation
+            .is_open()
             || state.domains.ui.state.collection_save.visible,
     };
 

@@ -15,6 +15,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -75,7 +76,7 @@ fun PhoneSearchPanel(
     density: FerrexStageDensityFamily = FerrexStageDensityFamily.Standard,
     searchFilters: com.ferrex.android.core.search.SearchMediaFilters = com.ferrex.android.core.search.SearchMediaFilters(),
 ) {
-    var query by remember(scope.directoryName, initialQuery) { mutableStateOf(initialQuery) }
+    var query by rememberSaveable(scope.directoryName, initialQuery) { mutableStateOf(initialQuery) }
     var pageCursor by remember(scope.directoryName, query, selectedLibraryId, searchFilters) { mutableStateOf<String?>(null) }
     var accumulated by remember(scope.directoryName, query, selectedLibraryId, searchFilters) { mutableStateOf<MediaSearchOutcome.Results?>(null) }
     var discoveryRequested by remember(scope.directoryName, query, selectedLibraryId, searchFilters) { mutableStateOf(false) }

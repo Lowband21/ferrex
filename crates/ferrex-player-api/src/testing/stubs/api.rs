@@ -7,6 +7,7 @@ use chrono::{Duration, Utc};
 use ferrex_core::api::types::admin::{
     ResetDatabaseRequest, ResetDatabaseResult,
 };
+use ferrex_core::api::types::channels::*;
 use ferrex_core::api::types::collections::*;
 use ferrex_core::domain::users::auth::{
     device::AuthDeviceStatus, domain::value_objects::SessionScope,
@@ -35,6 +36,16 @@ use crate::api_types::{DemoResetRequest, DemoStatus};
 use crate::services::api::{ApiService, ImageFetchResult};
 use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 
+#[path = "channels.rs"]
+mod channels;
+pub use channels::ChannelFixtureEffect;
+#[path = "channel_acceptance.rs"]
+mod channel_acceptance;
+pub use channel_acceptance::{
+    ChannelAcceptanceConfig, ChannelAcceptanceSnapshot,
+    ChannelAcceptanceWriteRequest,
+};
+
 #[derive(Debug, Clone)]
 pub struct TestApiService {
     inner: Arc<RwLock<InnerApiState>>,
@@ -43,8 +54,12 @@ pub struct TestApiService {
 
 #[derive(Debug, Clone)]
 struct InnerApiState {
+    channel_fixture: Option<channels::ChannelFixture>,
+    channel_acceptance: Option<channel_acceptance::ChannelAcceptanceFixture>,
     libraries: Vec<Library>,
     library_media: HashMap<Uuid, Vec<Media>>,
+    media_query_fixture: Vec<(String, MediaID)>,
+    media_query_requests: Vec<MediaQuery>,
     collections: HashMap<CollectionId, CollectionRecord>,
     collection_order: Vec<CollectionId>,
     shelf_placements: Vec<ShelfPlacement>,
@@ -76,6 +91,7 @@ struct InnerApiState {
     discovery_cancellations: Vec<Uuid>,
     global_search_response:
         Option<ferrex_core::api::types::search::GlobalSearchResponse>,
+    global_search_fixture: Vec<ferrex_core::api::types::search::GlobalSearchCard>,
     global_search_error: Option<String>,
     global_search_requests:
         Vec<ferrex_core::api::types::search::GlobalSearchRequest>,
@@ -108,8 +124,12 @@ impl TestApiService {
 
         Self {
             inner: Arc::new(RwLock::new(InnerApiState {
+                channel_fixture: None,
+                channel_acceptance: None,
                 libraries: vec![library],
                 library_media: HashMap::new(),
+                media_query_fixture: vec![],
+                media_query_requests: vec![],
                 collections,
                 collection_order,
                 shelf_placements: Vec::new(),
@@ -136,6 +156,7 @@ impl TestApiService {
                 discovery_requests: Vec::new(),
                 discovery_cancellations: Vec::new(),
                 global_search_response: None,
+                global_search_fixture: Vec::new(),
                 global_search_error: None,
                 global_search_requests: Vec::new(),
             })),
@@ -167,6 +188,14 @@ impl TestApiService {
     ) {
         self.inner.write().unwrap().global_search_response = Some(response);
     }
+    /// Explicit canonical cards for authored native previews. Substring title
+    /// matching only; this does not emulate production ranking or fuzzy search.
+    pub fn set_global_search_fixture(
+        &self,
+        cards: Vec<ferrex_core::api::types::search::GlobalSearchCard>,
+    ) {
+        self.inner.write().unwrap().global_search_fixture = cards;
+    }
     pub fn fail_next_global_search(&self, error: impl Into<String>) {
         self.inner.write().unwrap().global_search_error = Some(error.into());
     }
@@ -176,10 +205,80 @@ impl TestApiService {
         self.inner.read().unwrap().global_search_requests.clone()
     }
 
+    /// Explicit isolated title-search data. Does not emulate fuzzy or field search.
+    pub fn set_media_query_fixture(&self, rows: Vec<(String, MediaID)>) {
+        self.inner
+            .write()
+            .expect("lock poisoned")
+            .media_query_fixture = rows;
+    }
+    pub fn media_query_requests(&self) -> Vec<MediaQuery> {
+        self.inner
+            .read()
+            .expect("lock poisoned")
+            .media_query_requests
+            .clone()
+    }
+
     pub fn set_setup_required(&self, value: bool) {
         if let Ok(mut guard) = self.inner.write() {
             guard.setup_required = value;
         }
+    }
+
+    /// Opt into read-only channel definitions and ApplyUpcoming commands over
+    /// seeded paused sessions. Normal stubs continue to report unavailable.
+    pub fn set_channel_fixture(
+        &self,
+        definitions: Vec<ChannelDefinition>,
+        mode: ChannelModeResponse,
+    ) -> RepositoryResult<()> {
+        let fixture = channels::ChannelFixture::new(definitions, mode)?;
+        let mut state = self.inner.write().expect("lock poisoned");
+        if state.channel_acceptance.is_some() {
+            return Err(RepositoryError::UpdateFailed("Acceptance and upcoming-only channel fixtures are mutually exclusive".into()));
+        }
+        state.channel_fixture = Some(fixture);
+        Ok(())
+    }
+
+    pub fn channel_fixture_snapshot(&self) -> Option<ChannelModeResponse> {
+        self.inner
+            .read()
+            .expect("lock poisoned")
+            .channel_fixture
+            .as_ref()
+            .map(|fixture| fixture.mode.clone())
+    }
+
+    /// All command attempts, including rejected requests and receipt retries.
+    pub fn channel_fixture_requests(&self) -> Vec<ChannelCommandRequest> {
+        self.inner
+            .read()
+            .expect("lock poisoned")
+            .channel_fixture
+            .as_ref()
+            .map(|fixture| fixture.requests.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn channel_fixture_effects(&self) -> Vec<ChannelFixtureEffect> {
+        self.inner
+            .read()
+            .expect("lock poisoned")
+            .channel_fixture
+            .as_ref()
+            .map(|fixture| fixture.effects.clone())
+            .unwrap_or_default()
+    }
+
+    pub fn channel_fixture_watch_observations(
+        &self,
+    ) -> Vec<ChannelPlaybackObservation> {
+        self.channel_fixture_effects()
+            .into_iter()
+            .filter_map(|effect| effect.watch_observation)
+            .collect()
     }
 
     pub fn set_requires_setup_token(&self, value: bool) {
@@ -306,6 +405,13 @@ impl TestApiService {
             guard.next_collection_write_error = Some(message.into());
         }
     }
+
+    /// Simulate a committed fixture addition whose transport response was lost.
+
+    /// Simulate creation committed successfully but its transport response lost.
+
+
+    /// Count submissions, including failed attempts, to detect blind retries.
 }
 
 impl InnerApiState {
@@ -546,6 +652,169 @@ fn collection_detail_from_create(
 
 #[async_trait]
 impl ApiService for TestApiService {
+    async fn channel_capabilities(
+        &self,
+    ) -> RepositoryResult<ChannelCapabilities> {
+        let state = self.inner.read().expect("lock poisoned");
+        let acceptance = state.channel_acceptance.as_ref().is_some_and(|f| {
+            state
+                .current_user
+                .as_ref()
+                .is_some_and(|u| u.id == f.owner_id)
+        });
+        if state.channel_fixture.is_some() || acceptance {
+            Ok(ChannelCapabilities::default())
+        } else {
+            Err(RepositoryError::QueryFailed(
+                "Channels are unavailable on this server".into(),
+            ))
+        }
+    }
+
+    async fn list_channels(&self) -> RepositoryResult<Vec<ChannelDefinition>> {
+        let state = self.inner.read().expect("lock poisoned");
+        if let Some(fixture) = &state.channel_acceptance {
+            if state.current_user.as_ref().map(|u| u.id)
+                != Some(fixture.owner_id)
+            {
+                return Err(RepositoryError::QueryFailed(
+                    "Fixture owner authority changed".into(),
+                ));
+            }
+            return Ok(fixture.definitions.clone());
+        }
+        state
+            .channel_fixture
+            .as_ref()
+            .map(|fixture| fixture.definitions.clone())
+            .ok_or_else(|| {
+                RepositoryError::QueryFailed(
+                    "Channels are unavailable on this server".into(),
+                )
+            })
+    }
+
+    async fn channel_mode(&self) -> RepositoryResult<ChannelModeResponse> {
+        let state = self.inner.read().expect("lock poisoned");
+        if let Some(fixture) = &state.channel_acceptance {
+            if state.current_user.as_ref().map(|u| u.id)
+                != Some(fixture.owner_id)
+            {
+                return Err(RepositoryError::QueryFailed(
+                    "Fixture owner authority changed".into(),
+                ));
+            }
+            return Ok(fixture.mode.clone());
+        }
+        drop(state);
+        self.channel_fixture_snapshot().ok_or_else(|| {
+            RepositoryError::QueryFailed(
+                "Channels are unavailable on this server".into(),
+            )
+        })
+    }
+
+    async fn channel_command(
+        &self,
+        request: ChannelCommandRequest,
+    ) -> RepositoryResult<ChannelCommandResponse> {
+        let mut state = self.inner.write().expect("lock poisoned");
+        let owner = state.current_user.as_ref().map(|u| u.id);
+        if let Some(fixture) = &mut state.channel_acceptance {
+            if owner != Some(fixture.owner_id) {
+                return Err(RepositoryError::UpdateFailed(
+                    "Fixture owner authority changed".into(),
+                ));
+            }
+            return fixture.command(request);
+        }
+        state
+            .channel_fixture
+            .as_mut()
+            .ok_or_else(|| {
+                RepositoryError::UpdateFailed(
+                    "Channels are unavailable on this server".into(),
+                )
+            })?
+            .command(request)
+    }
+
+    async fn preview_channel(
+        &self,
+        request: ChannelPreviewRequest,
+    ) -> RepositoryResult<ChannelPreview> {
+        let mut state = self.inner.write().expect("lock poisoned");
+        let owner = state.current_user.as_ref().map(|u| u.id);
+        let fixture = state.channel_acceptance.as_mut().ok_or_else(|| {
+            RepositoryError::QueryFailed(
+                "Channels are unavailable on this server".into(),
+            )
+        })?;
+        if owner != Some(fixture.owner_id) {
+            return Err(RepositoryError::QueryFailed(
+                "Fixture owner authority changed".into(),
+            ));
+        }
+        fixture.preview(request)
+    }
+
+    async fn save_channel(
+        &self,
+        request: SaveChannelRequest,
+    ) -> Result<ChannelDefinition, crate::channels::ChannelWriteError> {
+        let mut state = self.inner.write().expect("lock poisoned");
+        let owner = state.current_user.as_ref().map(|u| u.id);
+        let fixture = state
+            .channel_acceptance
+            .as_mut()
+            .ok_or(crate::channels::ChannelWriteError::Unavailable)?;
+        if owner != Some(fixture.owner_id) {
+            return Err(crate::channels::ChannelWriteError::Unknown(
+                "Fixture owner authority changed".into(),
+            ));
+        }
+        fixture.write(ChannelAcceptanceWriteRequest::Save(request))
+    }
+
+    async fn update_channel(
+        &self,
+        id: Uuid,
+        request: UpdateChannelRequest,
+    ) -> Result<ChannelDefinition, crate::channels::ChannelWriteError> {
+        let mut state = self.inner.write().expect("lock poisoned");
+        let owner = state.current_user.as_ref().map(|u| u.id);
+        let fixture = state
+            .channel_acceptance
+            .as_mut()
+            .ok_or(crate::channels::ChannelWriteError::Unavailable)?;
+        if owner != Some(fixture.owner_id) {
+            return Err(crate::channels::ChannelWriteError::Unknown(
+                "Fixture owner authority changed".into(),
+            ));
+        }
+        fixture.write(ChannelAcceptanceWriteRequest::Update { id, request })
+    }
+
+    async fn archive_channel(
+        &self,
+        id: Uuid,
+        request: ArchiveChannelRequest,
+    ) -> RepositoryResult<ChannelDefinition> {
+        let mut state = self.inner.write().expect("lock poisoned");
+        let owner = state.current_user.as_ref().map(|u| u.id);
+        let fixture = state.channel_acceptance.as_mut().ok_or_else(|| {
+            RepositoryError::UpdateFailed(
+                "Channels are unavailable on this server".into(),
+            )
+        })?;
+        if owner != Some(fixture.owner_id) {
+            return Err(RepositoryError::UpdateFailed(
+                "Fixture owner authority changed".into(),
+            ));
+        }
+        fixture.archive(id, request)
+    }
+
     async fn get_rkyv(
         &self,
         _path: &str,
@@ -1087,26 +1356,82 @@ impl ApiService for TestApiService {
         request: ferrex_core::api::types::search::GlobalSearchRequest,
     ) -> RepositoryResult<ferrex_core::api::types::search::GlobalSearchResponse>
     {
+        use ferrex_core::api::types::search::{
+            GlobalSearchGroup, GlobalSearchMatch, GlobalSearchMatchTier,
+            GlobalSearchResponse,
+        };
+        use ferrex_core::query::types::SearchField;
+
         let mut state = self.inner.write().unwrap();
-        state.global_search_requests.push(request);
+        state.global_search_requests.push(request.clone());
         if let Some(error) = state.global_search_error.take() {
             return Err(RepositoryError::QueryFailed(error));
         }
-        Ok(state.global_search_response.clone().unwrap_or(
-            ferrex_core::api::types::search::GlobalSearchResponse {
-                groups: Vec::new(),
-                total_groups: 0,
-                next_cursor: None,
-                policy_revision: 1,
-            },
-        ))
+        if let Some(response) = &state.global_search_response {
+            return Ok(response.clone());
+        }
+        let needle = request.text.to_lowercase();
+        let groups: Vec<_> = state.global_search_fixture.iter()
+            .filter(|card| {
+                request.fields.contains(&SearchField::Title)
+                    && card.title.to_lowercase().contains(&needle)
+                    && (request.filters.library_ids.is_empty()
+                        || request.filters.library_ids.contains(&card.library_id.0))
+            })
+            .map(|card| GlobalSearchGroup {
+                id: card.id.clone(),
+                card: card.clone(),
+                primary_match: Some(GlobalSearchMatch {
+                    tier: if card.title.eq_ignore_ascii_case(&request.text) {
+                        GlobalSearchMatchTier::Exact
+                    } else if card.title.to_lowercase().starts_with(&needle) {
+                        GlobalSearchMatchTier::Prefix
+                    } else {
+                        GlobalSearchMatchTier::FullToken
+                    },
+                    field: SearchField::Title,
+                    label: "Fixture title match".into(),
+                }),
+                episodes: Vec::new(),
+                total_matching_episodes: 0,
+            }).collect();
+        let total_groups = groups.len();
+        let offset = match request.cursor.as_deref() {
+            None => 0,
+            Some(cursor) => cursor.strip_prefix("fixture:")
+                .and_then(|value| value.parse::<usize>().ok())
+                .ok_or_else(|| RepositoryError::QueryFailed("Invalid fixture cursor".into()))?,
+        };
+        let page_size = request.page_size.clamp(1, 100);
+        let next = offset.saturating_add(page_size);
+        Ok(GlobalSearchResponse {
+            groups: groups.into_iter().skip(offset).take(page_size).collect(),
+            total_groups,
+            next_cursor: (next < total_groups).then(|| format!("fixture:{next}")),
+            policy_revision: 1,
+        })
     }
 
     async fn query_media(
         &self,
-        _query: MediaQuery,
+        query: MediaQuery,
     ) -> RepositoryResult<Vec<MediaWithStatus>> {
-        Ok(Vec::new())
+        let mut state = self.inner.write().expect("lock poisoned");
+        let needle = query
+            .search
+            .as_ref()
+            .map(|search| search.text.to_lowercase())
+            .unwrap_or_default();
+        state.media_query_requests.push(query);
+        Ok(state
+            .media_query_fixture
+            .iter()
+            .filter(|(title, _)| title.to_lowercase().contains(&needle))
+            .map(|(_, id)| MediaWithStatus {
+                id: *id,
+                watch_status: None,
+            })
+            .collect())
     }
 
     async fn list_collections(
@@ -1241,9 +1566,10 @@ impl ApiService for TestApiService {
             .items
             .iter()
             .filter(|item| {
-                request
-                    .availability
-                    .is_none_or(|status| item.availability.status == status)
+                item.availability.status
+                    == request.availability.unwrap_or(
+                        CollectionMemberAvailabilityStatus::Available,
+                    )
             })
             .cloned()
             .collect();
@@ -1256,6 +1582,8 @@ impl ApiService for TestApiService {
             version: record.detail.summary.version.clone(),
         })
     }
+
+
 
     async fn create_manual_collection_once(
         &self,
@@ -1334,6 +1662,7 @@ impl ApiService for TestApiService {
         );
         Ok(CreateCollectionResponse { collection: detail })
     }
+
 
     async fn update_collection(
         &self,
@@ -2378,6 +2707,60 @@ fn sample_permissions(user_id: Uuid) -> UserPermissions {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn manual_create_once_lost_response_replays_without_duplicate_or_payload_retarget()
+     {
+        let service = TestApiService::default();
+        let request = CreateManualCollectionOnceRequest {
+            request_id: Uuid::new_v4(),
+            collection: create_request("New destination"),
+        };
+        let before = service
+            .list_collections(ListCollectionsRequest::default())
+            .await
+            .unwrap()
+            .collections
+            .len();
+        service.lose_next_collection_create_response();
+        assert!(
+            service
+                .create_manual_collection_once(request.clone())
+                .await
+                .is_err()
+        );
+        let recovered = service
+            .create_manual_collection_once(request.clone())
+            .await
+            .unwrap();
+        assert!(recovered.replayed);
+        let repeated = service
+            .create_manual_collection_once(request.clone())
+            .await
+            .unwrap();
+        assert_eq!(
+            recovered.collection.summary.identity.id,
+            repeated.collection.summary.identity.id
+        );
+        let mut changed = request;
+        changed.collection.title = "Different destination".into();
+        assert!(
+            service
+                .create_manual_collection_once(changed)
+                .await
+                .is_err()
+        );
+        assert_eq!(
+            service
+                .list_collections(ListCollectionsRequest::default())
+                .await
+                .unwrap()
+                .collections
+                .len(),
+            before + 1
+        );
+        assert_eq!(service.collection_create_attempts(), 4);
+    }
 
     fn create_request(title: &str) -> CreateCollectionRequest {
         CreateCollectionRequest {

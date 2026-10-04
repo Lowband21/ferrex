@@ -24,12 +24,14 @@ import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Stable
 import androidx.compose.runtime.getValue
@@ -71,6 +73,8 @@ import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 import com.ferrex.android.ui.theme.TvFocusTreatmentRole
 
+val LocalTvFocusAllowed = compositionLocalOf { true }
+
 @Stable
 class TvFocusRestorer internal constructor(
     val screen: String,
@@ -107,6 +111,7 @@ fun TvScaffold(
     verticalArrangement: Arrangement.Vertical = Arrangement.Center,
     horizontalAlignment: Alignment.Horizontal = Alignment.CenterHorizontally,
     scrollable: Boolean = false,
+    retainedScrollState: ScrollState? = null,
     content: @Composable ColumnScope.() -> Unit,
 ) {
     Surface(
@@ -127,7 +132,7 @@ fun TvScaffold(
                 Modifier
                     .widthIn(max = contentMaxWidth)
                     .fillMaxSize()
-                    .verticalScroll(rememberScrollState())
+                    .verticalScroll(retainedScrollState ?: rememberScrollState())
             } else {
                 Modifier
                     .widthIn(max = contentMaxWidth)

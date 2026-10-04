@@ -4,8 +4,98 @@ use iced::{
 };
 
 use crate::domains::ui::types::ViewState;
+use crate::infra::design_tokens::SurfaceTokens;
 use crate::infra::theme::{accent, accent_glow, accent_hover};
 use crate::state::State;
+
+/// Wrap an existing component style; absent preview values leave it intact.
+pub fn resolved_button_style(
+    surfaces: SurfaceTokens,
+    variant: Button,
+) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
+    let secondary = matches!(variant, Button::Secondary);
+    let original = variant.style();
+    move |theme, status| {
+        let mut style = original(theme, status);
+        style.text_color = surfaces.primary(style.text_color);
+        style.border.radius =
+            surfaces.control_radius(style.border.radius.top_left).into();
+        if secondary {
+            let hot = matches!(
+                status,
+                button::Status::Hovered | button::Status::Pressed
+            );
+            if let Some(Background::Color(color)) = style.background {
+                style.background = Some(Background::Color(if hot {
+                    surfaces.surface_hover(color)
+                } else {
+                    surfaces.surface(color)
+                }));
+            }
+            style.border.color = if hot {
+                surfaces.focus(style.border.color)
+            } else {
+                surfaces.border(style.border.color)
+            };
+        }
+        style
+    }
+}
+
+pub fn resolved_input_style(
+    surfaces: SurfaceTokens,
+    original: fn(&Theme, text_input::Status) -> text_input::Style,
+) -> impl Fn(&Theme, text_input::Status) -> text_input::Style + Copy {
+    move |theme, status| {
+        let mut style = original(theme, status);
+        if let Background::Color(color) = style.background {
+            style.background = Background::Color(surfaces.background(color));
+        }
+        style.value = surfaces.primary(style.value);
+        style.placeholder = surfaces.secondary(style.placeholder);
+        style.selection = surfaces.focus(style.selection);
+        style.border.color =
+            if matches!(status, text_input::Status::Focused { .. }) {
+                surfaces.focus(style.border.color)
+            } else {
+                surfaces.border(style.border.color)
+            };
+        style.border.radius =
+            surfaces.control_radius(style.border.radius.top_left).into();
+        style
+    }
+}
+
+pub fn resolved_modal_style(
+    surfaces: SurfaceTokens,
+) -> impl Fn(&Theme) -> container::Style + Copy {
+    move |theme| {
+        let mut style = Container::Modal.style()(theme);
+        style.text_color = Some(surfaces.primary(
+            style.text_color.unwrap_or(MediaServerTheme::TEXT_PRIMARY),
+        ));
+        if let Some(Background::Color(color)) = style.background {
+            style.background = Some(Background::Color(surfaces.surface(color)));
+        }
+        style.border.color = surfaces.border(style.border.color);
+        style.border.radius =
+            surfaces.card_radius(style.border.radius.top_left).into();
+        style
+    }
+}
+
+pub fn resolved_modal_backdrop(
+    surfaces: SurfaceTokens,
+) -> impl Fn(&Theme) -> container::Style + Copy {
+    move |theme| {
+        let mut style = Container::ModalOverlay.style()(theme);
+        if let Some(Background::Color(color)) = style.background {
+            style.background =
+                Some(Background::Color(surfaces.backdrop(color, 0.7)));
+        }
+        style
+    }
+}
 
 /// Pure black theme with high contrast electric blue accents
 #[derive(Debug, Clone, Copy)]
@@ -103,11 +193,45 @@ impl MediaServerTheme {
             Self::BACKGROUND
         };
         palette.text = Self::TEXT_PRIMARY;
-        palette.primary = Self::ACCENT;
+        palette.primary = if state
+            .design_preview
+            .as_ref()
+            .is_some_and(|p| p.bundle.is_some())
+        {
+            accent()
+        } else {
+            Self::ACCENT
+        };
         palette.success = Self::SUCCESS;
         palette.danger = Self::ERROR;
 
         Theme::custom("Ferrex Dark", palette)
+    }
+}
+
+/// Explicit preview overrides for detail styles, preserving their historical
+/// compiled colors in ordinary startup.
+pub fn design_accent() -> Color {
+    if crate::infra::design_preview::is_active() {
+        accent()
+    } else {
+        MediaServerTheme::ACCENT
+    }
+}
+
+pub fn design_accent_hover() -> Color {
+    if crate::infra::design_preview::is_active() {
+        accent_hover()
+    } else {
+        MediaServerTheme::ACCENT_HOVER
+    }
+}
+
+pub fn design_accent_glow() -> Color {
+    if crate::infra::design_preview::is_active() {
+        accent_glow()
+    } else {
+        MediaServerTheme::ACCENT_GLOW
     }
 }
 

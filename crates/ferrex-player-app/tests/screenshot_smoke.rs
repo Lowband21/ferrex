@@ -10,6 +10,7 @@ fn screenshot_smoke_captures_small_png_or_skips_without_renderer() {
     let temp_dir = tempfile::tempdir().expect("create temp dir");
     let output = temp_dir.path().join("ferrex-screenshot-smoke.png");
     let spec = ScreenshotSpec {
+        design_bundle: None,
         preset: ScreenshotPreset::FirstRunAuth,
         viewport: Viewport {
             width: 320,

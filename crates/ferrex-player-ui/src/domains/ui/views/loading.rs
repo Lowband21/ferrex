@@ -33,7 +33,7 @@ pub fn view_loading_video<'a>(
     content = content.push(
         container(
             button(
-                row![icon_text(Icon::ArrowLeft), text(" Back to Library")]
+                row![icon_text(Icon::ArrowLeft), text(" Cancel playback")]
                     .spacing(5)
                     .align_y(iced::Alignment::Center),
             )

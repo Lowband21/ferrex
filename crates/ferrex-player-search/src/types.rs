@@ -284,6 +284,7 @@ impl SearchState {
         self.results.clear();
         self.is_searching = false;
         self.selected_index = None;
+        self.save_focused = false;
         self.window_scroll_offset = 0.0;
         self.error = None;
         self.total_results = 0;

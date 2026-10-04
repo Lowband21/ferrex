@@ -370,6 +370,22 @@ class AuthManagerTest {
         assertEquals(storedDeviceId, fixture.api.loginCalls.single().deviceInfo.deviceId)
     }
 
+    @Test
+    fun sameUserLogoutLoginCreatesNewSessionFence() = runTest {
+        val fixture = Fixture(reconnectScope = backgroundScope)
+        fixture.storage.serverUrl = "http://ferrex.local"
+        fixture.storage.accessToken = "saved-access"
+        fixture.storage.refreshToken = "saved-refresh"
+        fixture.api.currentUserResults += ApiResult.Success(testUser)
+        fixture.manager.initialize()
+        val first = (fixture.manager.sessionState.value as SessionState.Authenticated).sessionKey
+        fixture.manager.signOut()
+        fixture.api.currentUserResults += ApiResult.Success(testUser)
+        fixture.manager.loginWithPassword("grayson", "password")
+        val second = (fixture.manager.sessionState.value as SessionState.Authenticated).sessionKey
+        org.junit.Assert.assertNotEquals(first, second)
+    }
+
     private class Fixture(
         val resetClears: MutableList<Pair<String, String?>> = mutableListOf(),
         reconnectScope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Default),

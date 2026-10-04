@@ -871,8 +871,13 @@ fun FerrexDetailStage(
     fallbackPolicy: MediaArtFallbackPolicy = MediaArtFallbackPolicy(),
     contentPadding: PaddingValues = detailStageContentPadding(interactionMode),
     containerColor: Color = FerrexDesignTokens.Palette.SlateCanvas,
+    phoneComposition: PhoneDetailComposition? = null,
     header: (@Composable () -> Unit)? = null,
 ) {
+    if (phoneComposition != null && interactionMode == DetailSurfaceInteractionMode.PhoneTouch) {
+        PhoneCompactDetail(page, phoneComposition, imageResolutions, imageLoader, serverUrl, callbacks, modifier)
+        return
+    }
     val presentation = remember(page, interactionMode) { DetailPrimitivePresenter.stage(page, interactionMode) }
     val visiblePageActions = remember(page.actions, interactionMode) { page.actions.visibleForDetailMode(interactionMode) }
     val visibleRecoveryActions = remember(page.recovery.actions, interactionMode) { page.recovery.actions.visibleForDetailMode(interactionMode) }
@@ -1035,6 +1040,7 @@ fun FerrexDetailMediaObject(
     modifier: Modifier = Modifier,
     fallbackPolicy: MediaArtFallbackPolicy = MediaArtFallbackPolicy(),
     extraBadges: List<String> = emptyList(),
+    singleBadgeLayer: Boolean = false,
 ) {
     val mediaArt = art.mediaArt
     val renderArt = remember(mediaArt, presentation.grounding) {
@@ -1064,7 +1070,7 @@ fun FerrexDetailMediaObject(
         } else {
             DetailImageFallbackSurface(
                 label = presentation.fallbackLabel,
-                badges = combinedBadges,
+                badges = if (singleBadgeLayer) emptyList() else combinedBadges,
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(presentation.sizing.aspectRatio),
@@ -1213,6 +1219,7 @@ fun FerrexDetailRail(
     callbacks: DetailPrimitiveCallbacks,
     modifier: Modifier = Modifier,
     fallbackPolicy: MediaArtFallbackPolicy = MediaArtFallbackPolicy(),
+    concise: Boolean = false,
 ) {
     FerrexStageSurface(
         variant = FerrexStageSurfaceVariant.RailBand,
@@ -1229,9 +1236,11 @@ fun FerrexDetailRail(
                     role = TheaterPlateTypographyRole.RailTitle,
                     densityRole = interactionMode.toTypographyDensity(),
                 )
-                DetailTextBadge(label = presentation.stateLabel)
-                DetailTextBadge(label = presentation.activationPolicyLabel)
-                DetailTextBadge(label = presentation.containmentLabel)
+                if (!concise) {
+                    DetailTextBadge(label = presentation.stateLabel)
+                    DetailTextBadge(label = presentation.activationPolicyLabel)
+                    DetailTextBadge(label = presentation.containmentLabel)
+                }
             }
             presentation.emptyOrUnavailableMessage?.let { message ->
                 TheaterPlateText(
@@ -1262,6 +1271,7 @@ fun FerrexDetailRail(
                             interactionMode = interactionMode,
                             callbacks = callbacks,
                             fallbackPolicy = fallbackPolicy,
+                            concise = concise,
                         )
                     }
                 }
@@ -1281,6 +1291,7 @@ private fun FerrexDetailRailItem(
     interactionMode: DetailSurfaceInteractionMode,
     callbacks: DetailPrimitiveCallbacks,
     fallbackPolicy: MediaArtFallbackPolicy,
+    concise: Boolean,
 ) {
     val focusRequester = remember(presentation.renderKey) { FocusRequester() }
     val baseModifier = Modifier
@@ -1300,12 +1311,13 @@ private fun FerrexDetailRailItem(
         Column(verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xs)) {
             FerrexDetailMediaObject(
                 art = item.art,
-                presentation = presentation.media,
+                presentation = if (concise) presentation.media.copy(badges = emptyList()) else presentation.media,
                 imageResolutions = imageResolutions,
                 imageLoader = imageLoader,
                 serverUrl = serverUrl,
                 fallbackPolicy = fallbackPolicy,
-                extraBadges = presentation.badges,
+                extraBadges = if (concise) listOfNotNull(item.badge) else presentation.badges,
+                singleBadgeLayer = concise,
             )
             TheaterPlateText(
                 text = item.title,

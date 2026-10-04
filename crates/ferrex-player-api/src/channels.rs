@@ -4,6 +4,45 @@
 //! explicit command may do so. Retrying a pending command preserves its identity.
 use crate::ApiClient;
 use ferrex_core::api::types::channels::*;
+/// Channel authoring failures preserve transport uncertainty separately from a
+/// server rejection. Human-readable error text is never used as authority.
+#[derive(Debug, Clone)]
+pub enum ChannelWriteError {
+    Rejected { status: u16, detail: String },
+    Unknown(String),
+    Unavailable,
+}
+impl std::fmt::Display for ChannelWriteError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Rejected { status, detail } => {
+                write!(f, "Channel request rejected ({status}): {detail}")
+            }
+            Self::Unknown(detail) => {
+                write!(f, "Channel Save outcome is not confirmed: {detail}")
+            }
+            Self::Unavailable => {
+                f.write_str("Channel authoring is unavailable on this service")
+            }
+        }
+    }
+}
+impl std::error::Error for ChannelWriteError {}
+impl ChannelWriteError {
+    pub fn from_http(error: anyhow::Error) -> Self {
+        if let Some(status) =
+            error.downcast_ref::<crate::api_client::HttpStatusError>()
+        {
+            if matches!(status.status.as_u16(), 400 | 404 | 409 | 410 | 422) {
+                return Self::Rejected {
+                    status: status.status.as_u16(),
+                    detail: status.detail.clone(),
+                };
+            }
+        }
+        Self::Unknown(error.to_string())
+    }
+}
 
 impl ApiClient {
     pub async fn channel_capabilities(
@@ -138,5 +177,40 @@ mod tests {
         port.begin(request).unwrap();
         assert!(port.acknowledge(command_id, &response));
         assert!(port.take_directive().is_none());
+    }
+}
+
+#[cfg(test)]
+mod write_error_tests {
+    use super::*;
+    #[test]
+    fn rejection_requires_typed_http_status_not_human_error_text() {
+        for code in [400, 404, 409, 410, 422] {
+            let error =
+                anyhow::Error::new(crate::api_client::HttpStatusError {
+                    status: reqwest::StatusCode::from_u16(code).unwrap(),
+                    detail: "rejected".into(),
+                });
+            assert!(
+                matches!(ChannelWriteError::from_http(error), ChannelWriteError::Rejected { status, .. } if status == code)
+            );
+        }
+        for code in [401, 403, 500, 502, 503] {
+            let error =
+                anyhow::Error::new(crate::api_client::HttpStatusError {
+                    status: reqwest::StatusCode::from_u16(code).unwrap(),
+                    detail: "not definitive about an earlier write".into(),
+                });
+            assert!(matches!(
+                ChannelWriteError::from_http(error),
+                ChannelWriteError::Unknown(_)
+            ));
+        }
+        assert!(matches!(
+            ChannelWriteError::from_http(anyhow::anyhow!(
+                "409 conflict: text is not authority"
+            )),
+            ChannelWriteError::Unknown(_)
+        ));
     }
 }

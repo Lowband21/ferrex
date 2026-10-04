@@ -109,6 +109,16 @@ pgsock/*
 
 # Local Deps
 vendor/
+# Keep only the pinned, repository-owned appsink repair in source control.
+!/vendor/
+/vendor/*
+!/vendor/subwave-appsink/
 
 # release-please
 version.txt
+
+# Verified deterministic master outputs; prepare before serving or publishing.
+/design/master/frames/*.svg
+/design/master/scenes/*.json
+/design/master/frames.json
+/design/master/scale/synthetic-metadata.jsonl.gz

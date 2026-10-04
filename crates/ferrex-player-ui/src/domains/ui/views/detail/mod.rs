@@ -54,7 +54,7 @@ pub use layout::{
     DetailReadableCopyLobe, DetailSafeGutters, DetailSectionBandLayout,
     DetailSectionGridLayout, DetailSurfaceIntensityTokens,
     DetailTheaterPlateLayout, DetailTheaterPlateRect, solve_detail_layout,
-    solve_detail_layout_from_runtime,
+    solve_detail_layout_from_runtime, solve_detail_layout_with_sizes,
 };
 pub use model::{
     DetailAction, DetailActionMenuItem, DetailActionRole, DetailArtwork,

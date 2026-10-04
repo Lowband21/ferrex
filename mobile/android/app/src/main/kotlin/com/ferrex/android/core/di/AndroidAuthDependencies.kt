@@ -10,6 +10,12 @@ import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.api.TokenRefreshAuthenticator
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.core.contentaccess.ContentAccessSessionMonitor
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.collections.CollectionAuthority
+import com.ferrex.android.core.collections.CollectionCredentials
+import com.ferrex.android.core.collections.CollectionSaveController
+import com.ferrex.android.core.collections.OkHttpCollectionTransport
 import com.ferrex.android.core.auth.EncryptedAuthStorage
 import com.ferrex.android.core.diagnostics.AndroidDiagnosticsCore
 import com.ferrex.android.core.image.FerrexImagePipeline
@@ -37,6 +43,9 @@ import com.ferrex.android.core.watch.WatchStateInvalidationBus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
@@ -144,6 +153,26 @@ class AndroidAuthDependencies(
         reconnectScope = authScope,
     )
 
+    private fun collectionAuthority(): CollectionAuthority? =
+        (authManager.sessionState.value as? SessionState.Authenticated)?.let {
+            CollectionAuthority.fromVerifiedSession(it.serverUrl, it.user.id, it.sessionKey)
+        }
+
+    // A membership POST is never transparently replayed or re-authenticated into a different session.
+    private val collectionHttpClient = httpClient.newBuilder()
+        .authenticator(okhttp3.Authenticator.NONE)
+        .retryOnConnectionFailure(false)
+        .build()
+    val collectionTransport = OkHttpCollectionTransport(collectionHttpClient, credentials = {
+        collectionAuthority()?.let { authority ->
+            authInterceptor.accessToken?.let { CollectionCredentials(authority, it) }
+        }
+    })
+    val collectionSaveController = CollectionSaveController(
+        collectionTransport, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+        authorityStillCurrent = { collectionAuthority() == it },
+    )
+
     private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
     private val reconnectNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -161,6 +190,11 @@ class AndroidAuthDependencies(
                 scopedImageCacheClearer.clearAllImages(scope)
             }
         }.start(authScope)
+        authScope.launch(Dispatchers.Main.immediate) {
+            combine(authManager.sessionState, ContentAccessAuthority.state) { _, _ ->
+                collectionAuthority()
+            }.distinctUntilChanged().collect { collectionSaveController.bind(it) }
+        }
         connectivityManager?.registerDefaultNetworkCallback(reconnectNetworkCallback)
     }
 }

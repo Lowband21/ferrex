@@ -1,0 +1,332 @@
+{
+  "schema_version": 1,
+  "revision": "collection-continuation-catalog-001",
+  "packet": {
+    "path": "target/design-study/pair-evaluation-corpus/corpus.json",
+    "sha256": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+    "transmitted": false
+  },
+  "boundary": "Finite authored routes and synthetic IDs for isolated native preview; no provider calls, history inference or recommendation-quality claim. Repeated current titles may yield no new suggestions.",
+  "destination_title": "Strange company",
+  "initial_members": [
+    "movie-11",
+    "movie-09"
+  ],
+  "media": {
+    "movie-02": {
+      "study_ref": "movie-02",
+      "kind": "movie",
+      "title": "The Contractor",
+      "year": 2022,
+      "overview": "A soldier who has lost his place in the army takes private work to keep his family afloat. When a secret job abroad goes wrong, the people who hired him become the ones he must outrun to get home.",
+      "genres": [
+        "Action",
+        "Thriller"
+      ],
+      "runtime_minutes": 103
+    },
+    "movie-05": {
+      "study_ref": "movie-05",
+      "kind": "movie",
+      "title": "The Ides of March",
+      "year": 2011,
+      "overview": "A gifted young campaign aide believes in his candidate, until a close primary shows him what loyalty costs and what everyone around him is ready to trade.",
+      "genres": [
+        "Drama"
+      ],
+      "runtime_minutes": 101
+    },
+    "movie-06": {
+      "study_ref": "movie-06",
+      "kind": "movie",
+      "title": "The In Between",
+      "year": 2022,
+      "overview": "A teenager who survived the crash that killed her boyfriend starts to notice signs she cannot explain, and wonders whether he is still trying to reach her.",
+      "genres": [
+        "Drama",
+        "Science Fiction",
+        "Romance"
+      ],
+      "runtime_minutes": 116
+    },
+    "movie-07": {
+      "study_ref": "movie-07",
+      "kind": "movie",
+      "title": "The King's Man",
+      "year": 2021,
+      "overview": "With Europe sliding toward the First World War, a duke who swore off violence builds a private network to expose the conspirators pushing nations to fight.",
+      "genres": [
+        "Adventure",
+        "Action",
+        "Thriller"
+      ],
+      "runtime_minutes": 131
+    },
+    "movie-09": {
+      "study_ref": "movie-09",
+      "kind": "movie",
+      "title": "The Lego Movie",
+      "year": 2014,
+      "overview": "A cheerful builder who always follows the instructions is taken for the hero of a prophecy, and has to learn to make something of his own before the world is glued in place.",
+      "genres": [
+        "Adventure",
+        "Fantasy",
+        "Animation",
+        "Comedy",
+        "Family"
+      ],
+      "runtime_minutes": 100
+    },
+    "movie-10": {
+      "study_ref": "movie-10",
+      "kind": "movie",
+      "title": "The Lego Movie 2: The Second Part",
+      "year": 2019,
+      "overview": "Years after the last battle left their city in ruins, a band of friends is carried off to a glittering star system whose rulers are not what they seem.",
+      "genres": [
+        "Adventure",
+        "Animation",
+        "Action",
+        "Comedy",
+        "Family"
+      ],
+      "runtime_minutes": 107
+    },
+    "movie-11": {
+      "study_ref": "movie-11",
+      "kind": "movie",
+      "title": "The Lighthouse",
+      "year": 2019,
+      "overview": "Two men tend a lamp on a bare rock in the 1890s. As the relief boat fails to come, drink, storms and suspicion wear away what holds them together.",
+      "genres": [
+        "Fantasy",
+        "Drama",
+        "Thriller"
+      ],
+      "runtime_minutes": 109
+    },
+    "series-01": {
+      "study_ref": "series-01",
+      "kind": "series",
+      "title": "1883",
+      "year": 2021,
+      "overview": "A family leaves Texas by wagon and joins settlers heading north. The land is wide, help is far away, and every river crossing takes something from them.",
+      "genres": [
+        "Drama",
+        "Western"
+      ],
+      "runtime_minutes": null
+    },
+    "series-03": {
+      "study_ref": "series-03",
+      "kind": "series",
+      "title": "A.P. Bio",
+      "year": 2018,
+      "overview": "A philosopher who has wrecked his university career ends up teaching biology in his home town, and enlists his brightest pupils in his petty schemes instead of the lessons.",
+      "genres": [
+        "Comedy"
+      ],
+      "runtime_minutes": null
+    },
+    "series-04": {
+      "study_ref": "series-04",
+      "kind": "series",
+      "title": "Arcane",
+      "year": 2021,
+      "overview": "Two sisters are parted by a disaster and grow up on opposite sides of a divided city, where a new union of science and magic pushes rich and poor toward open conflict.",
+      "genres": [
+        "Animation",
+        "Action & Adventure",
+        "Sci-Fi & Fantasy"
+      ],
+      "runtime_minutes": null
+    },
+    "series-05": {
+      "study_ref": "series-05",
+      "kind": "series",
+      "title": "Avatar: The Last Airbender",
+      "year": 2024,
+      "overview": "A boy wakes after a century in the ice to find his people gone and the nations at war. With new friends he sets out to learn the elements he was born to balance.",
+      "genres": [
+        "Drama",
+        "Family",
+        "Action & Adventure",
+        "Sci-Fi & Fantasy"
+      ],
+      "runtime_minutes": null
+    },
+    "series-07": {
+      "study_ref": "series-07",
+      "kind": "series",
+      "title": "Ben 10",
+      "year": 2005,
+      "overview": "On a summer road trip a boy finds a strange watch that turns him into aliens, a different one each time, and learns that being a hero is harder than showing off.",
+      "genres": [
+        "Animation",
+        "Comedy",
+        "Action & Adventure",
+        "Kids",
+        "Sci-Fi & Fantasy"
+      ],
+      "runtime_minutes": null
+    },
+    "series-08": {
+      "study_ref": "series-08",
+      "kind": "series",
+      "title": "Blood of Zeus",
+      "year": 2020,
+      "overview": "A young man raised as an outcast learns who his father is just as a buried evil returns, and is drawn into an old quarrel among the gods.",
+      "genres": [
+        "Animation",
+        "Action & Adventure",
+        "Sci-Fi & Fantasy"
+      ],
+      "runtime_minutes": null
+    },
+    "series-09": {
+      "study_ref": "series-09",
+      "kind": "series",
+      "title": "Bones",
+      "year": 2005,
+      "overview": "A forensic anthropologist who trusts only evidence and an agent who trusts his instincts solve murders from the remains that nobody else can read.",
+      "genres": [
+        "Drama",
+        "Crime"
+      ],
+      "runtime_minutes": null
+    },
+    "series-10": {
+      "study_ref": "series-10",
+      "kind": "series",
+      "title": "Castle",
+      "year": 2009,
+      "overview": "A crime writer in need of ideas begins to follow a New York detective at work. She did not ask for the company, but his guesses are right too often to ignore.",
+      "genres": [
+        "Drama",
+        "Crime"
+      ],
+      "runtime_minutes": null
+    },
+    "series-11": {
+      "study_ref": "series-11",
+      "kind": "series",
+      "title": "Casual",
+      "year": 2015,
+      "overview": "Newly divorced, a therapist moves with her teenage daughter into her brother's house, and the three of them try dating, honesty and each other's patience.",
+      "genres": [
+        "Comedy"
+      ],
+      "runtime_minutes": null
+    },
+    "series-12": {
+      "study_ref": "series-12",
+      "kind": "series",
+      "title": "Community",
+      "year": 2009,
+      "overview": "A lawyer whose degree turns out to be worthless enrols at a community college, starts a false study group to meet a classmate, and finds that he has started a real one.",
+      "genres": [
+        "Comedy"
+      ],
+      "runtime_minutes": null
+    }
+  },
+  "facets": [
+    {
+      "id": "world-rules",
+      "label": "Worlds with their own rules",
+      "evidence": "An interpretation of The Lego Movie synopsis: an ordinary minifigure joins a quest against a tyrant."
+    },
+    {
+      "id": "animation",
+      "label": "Animation",
+      "evidence": "Animation appears in the supplied Ben 10 genres."
+    },
+    {
+      "id": "dating",
+      "label": "Dating",
+      "evidence": "The supplied Casual synopsis explicitly describes navigating the modern dating scene."
+    },
+    {
+      "id": "investigations",
+      "label": "Unusual investigations",
+      "evidence": "The supplied Castle synopsis describes a novelist joining an investigation after a killer imitates his novels."
+    },
+    {
+      "id": "unexpected",
+      "label": "More unexpected",
+      "evidence": "Explicit exploration direction, not a claim about a title or inferred viewing history."
+    }
+  ],
+  "routes": [
+    {
+      "operation": "Initial",
+      "source": null,
+      "facet": null,
+      "results": [
+        "series-12",
+        "series-04",
+        "series-08",
+        "series-07",
+        "series-03",
+        "movie-10",
+        "series-05",
+        "movie-07"
+      ]
+    },
+    {
+      "operation": "Replace",
+      "source": "series-07",
+      "facet": "animation",
+      "results": [
+        "series-11"
+      ]
+    },
+    {
+      "operation": "Replace",
+      "source": "series-11",
+      "facet": "dating",
+      "results": [
+        "movie-06"
+      ]
+    },
+    {
+      "operation": "Remaining",
+      "source": null,
+      "facet": "animation",
+      "results": [
+        "movie-05",
+        "series-11",
+        "movie-02",
+        "series-09",
+        "movie-07"
+      ]
+    },
+    {
+      "operation": "Append",
+      "source": null,
+      "facet": "animation",
+      "results": [
+        "series-11",
+        "movie-05"
+      ]
+    },
+    {
+      "operation": "Append",
+      "source": null,
+      "facet": "investigations",
+      "results": [
+        "series-09",
+        "movie-05"
+      ]
+    },
+    {
+      "operation": "Append",
+      "source": null,
+      "facet": "unexpected",
+      "results": [
+        "movie-02",
+        "series-01"
+      ]
+    }
+  ]
+}

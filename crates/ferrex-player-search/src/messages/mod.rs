@@ -58,10 +58,10 @@ pub enum SearchMessage {
     SelectNext,
     /// Select current highlighted result
     SelectCurrent,
-    /// Move between a selected result and its collection Save action.
-    ToggleSaveFocus {
-        backward: bool,
-    },
+    /// Focus the adjacent Save action, or return to the query input.
+    ToggleSaveFocus { backward: bool },
+    /// Actual result-list scroll, retained across a Save modal.
+    ResultsScrolled(f32),
     /// Handle escape press inside search window
     HandleEscape,
     /// Move focus within the 10-foot on-screen keyboard.
@@ -137,6 +137,7 @@ impl std::fmt::Debug for SearchMessage {
             Self::ToggleSaveFocus { backward } => {
                 write!(f, "ToggleSaveFocus({backward})")
             }
+            Self::ResultsScrolled(y) => write!(f, "ResultsScrolled({y})"),
             Self::HandleEscape => write!(f, "HandleEscape"),
             Self::TenFootKeyboardMove(direction) => {
                 write!(f, "TenFootKeyboardMove({direction:?})")
@@ -230,6 +231,7 @@ impl SearchMessage {
             Self::SelectNext => "SelectNext",
             Self::SelectCurrent => "SelectCurrent",
             Self::ToggleSaveFocus { .. } => "ToggleSaveFocus",
+            Self::ResultsScrolled(_) => "ResultsScrolled",
             Self::HandleEscape => "HandleEscape",
             Self::TenFootKeyboardMove(_) => "TenFootKeyboardMove",
             Self::TenFootKeyboardActivate => "TenFootKeyboardActivate",

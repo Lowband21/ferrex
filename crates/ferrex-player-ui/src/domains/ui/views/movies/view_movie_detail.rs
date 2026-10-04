@@ -1,6 +1,7 @@
 use crate::{
     domains::ui::{
         background_ui::BackgroundMessage,
+        collection_save::CollectionSaveMessage,
         messages::UiMessage,
         playback_ui::PlaybackMessage,
         theme,
@@ -315,6 +316,11 @@ fn movie_actions(
             "play",
             "Play",
             PlaybackMessage::PlayMediaWithId(media_id).into(),
+        ),
+        DetailAction::secondary(
+            "save-to-collection",
+            "Save to collection",
+            CollectionSaveMessage::Open(media_id).into(),
         ),
         DetailAction::menu(
             "more",

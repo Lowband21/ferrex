@@ -1281,6 +1281,106 @@ impl ApiClient {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn manual_create_once_uses_dedicated_route_and_never_falls_back_on_404()
+     {
+        let request_id = Uuid::new_v4();
+        let (url, server) = fake_server(1, move |wire| {
+            assert!(wire.starts_with(
+                "POST /api/v1/collections/manual:create-once HTTP/1.1"
+            ));
+            let body: serde_json::Value =
+                serde_json::from_str(wire.split("\r\n\r\n").nth(1).unwrap())
+                    .unwrap();
+            assert_eq!(body["request_id"], request_id.to_string());
+            assert_eq!(body["collection"]["title"], "Inline collection");
+            ("404 Not Found", "text/plain", "unsupported endpoint")
+        });
+        let client = ApiClient::new(url);
+        let request = CreateManualCollectionOnceRequest {
+            request_id,
+            collection: serde_json::from_value(
+                serde_json::json!({"title":"Inline collection"}),
+            )
+            .unwrap(),
+        };
+        assert!(
+            client
+                .create_manual_collection_once(&request)
+                .await
+                .is_err()
+        );
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn collection_edit_reads_emit_authorized_projection_and_never_fallback()
+     {
+        let (url, server) = fake_server(3, |request| {
+            let line = request.lines().next().unwrap();
+            if line.contains("cursor=edit-page") {
+                assert!(line.contains("mode=edit"));
+                assert!(line.contains("limit=7"));
+                assert!(line.contains("availability=missing"));
+                ("403 Forbidden", "text/plain", "edit read denied")
+            } else if line.contains("include_rule=") {
+                assert!(line.contains("mode=edit"));
+                assert!(line.contains("include_items_preview=false"));
+                ("404 Not Found", "text/plain", "collection missing")
+            } else {
+                assert!(line.contains("cursor=normal-page"));
+                assert!(!line.contains("mode="));
+                ("403 Forbidden", "text/plain", "normal read denied")
+            }
+        });
+        let client = ApiClient::new(url);
+        let id = CollectionId::new();
+        let edit_error = client
+            .list_collection_items_for_edit(
+                id,
+                &ListCollectionItemsRequest {
+                    page: CollectionPagination {
+                        cursor: Some("edit-page".into()),
+                        limit: 7,
+                    },
+                    availability: Some(
+                        CollectionMemberAvailabilityStatus::Missing,
+                    ),
+                },
+            )
+            .await
+            .expect_err("edit membership must propagate denial");
+        assert!(edit_error.to_string().contains("403"));
+        let detail_error = client
+            .get_collection_detail_for_edit(
+                id,
+                &GetCollectionDetailRequest {
+                    include_rule: false,
+                    include_items_preview: false,
+                    include_shelf_placements: false,
+                },
+            )
+            .await
+            .expect_err("edit detail must propagate missing collection");
+        assert!(detail_error.to_string().contains("404"));
+        assert!(
+            client
+                .list_collection_items(
+                    id,
+                    &ListCollectionItemsRequest {
+                        page: CollectionPagination {
+                            cursor: Some("normal-page".into()),
+                            limit: 7
+                        },
+                        availability: None
+                    }
+                )
+                .await
+                .is_err()
+        );
+        server.join().unwrap();
+    }
+
     use super::*;
     use ferrex_model::{MediaID, MovieID};
     use uuid::Uuid;

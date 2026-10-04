@@ -11,6 +11,7 @@ use crate::{
         messages::UiMessage,
         theme,
     },
+    infra::design_tokens::SurfaceTokens,
     state::State,
 };
 use iced::{
@@ -32,15 +33,16 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
         return None;
     }
     let sizes = &state.domains.ui.state.size_provider;
+    let surfaces = SurfaceTokens::from_sizes(sizes);
     let fonts = &sizes.font;
     let gap = sizes.spacing.sm;
     let mut body = column![
         text("Save to collection")
             .size(fonts.title)
-            .color(theme::MediaServerTheme::TEXT_PRIMARY),
+            .color(surfaces.primary(theme::MediaServerTheme::TEXT_PRIMARY)),
         text(save.title.as_str())
             .size(fonts.body_lg)
-            .color(theme::MediaServerTheme::TEXT_PRIMARY),
+            .color(surfaces.primary(theme::MediaServerTheme::TEXT_PRIMARY)),
     ]
     .spacing(gap);
 
@@ -51,7 +53,9 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
         body = body.push(
             text(format!("Destination: {destination}"))
                 .size(fonts.body)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                .color(
+                    surfaces.secondary(theme::MediaServerTheme::TEXT_SECONDARY),
+                ),
         );
     }
 
@@ -60,13 +64,16 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
             body = body.push(
                 text("No collections to save to yet. Create one below.")
                     .size(fonts.body)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                    .color(
+                        surfaces
+                            .secondary(theme::MediaServerTheme::TEXT_SECONDARY),
+                    ),
             );
         } else {
             body = body.push(
-                text("Choose a destination")
-                    .size(fonts.caption)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                text("Choose a destination").size(fonts.caption).color(
+                    surfaces.secondary(theme::MediaServerTheme::TEXT_SECONDARY),
+                ),
             );
             let mut destinations = column![].spacing(gap);
             for destination in save.visible_destinations() {
@@ -81,6 +88,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
                     label.push_str(" · Needs membership check");
                 }
                 destinations = destinations.push(action(
+                    surfaces,
                     label,
                     CollectionSaveMessage::Choose(id),
                     CollectionSaveFocus::Destination(id),
@@ -95,6 +103,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
                 let mut pages = row![].spacing(gap);
                 if save.can_previous_page() {
                     pages = pages.push(action(
+                        surfaces,
                         "Previous destinations",
                         CollectionSaveMessage::PreviousPage,
                         CollectionSaveFocus::PreviousPage,
@@ -106,6 +115,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
                 }
                 if save.can_next_page() {
                     pages = pages.push(action(
+                        surfaces,
                         "More destinations",
                         CollectionSaveMessage::NextPage,
                         CollectionSaveFocus::NextPage,
@@ -130,7 +140,10 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
                         .id(name_input_id())
                         .size(fonts.body)
                         .padding(sizes.scale(10.0))
-                        .style(theme::TextInput::style())
+                        .style(theme::resolved_input_style(
+                            surfaces,
+                            theme::TextInput::style(),
+                        ))
                         .on_input(|value| {
                             CollectionSaveMessage::NewCollectionNameChanged(
                                 value,
@@ -143,7 +156,10 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
             .push(
                 text("Private · Movies and series. You can rename it later.")
                     .size(fonts.caption)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                    .color(
+                        surfaces
+                            .secondary(theme::MediaServerTheme::TEXT_SECONDARY),
+                    ),
             );
     }
     if matches!(
@@ -156,7 +172,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
                 save.new_collection_name.trim()
             ))
             .size(fonts.body)
-            .color(theme::MediaServerTheme::TEXT_PRIMARY),
+            .color(surfaces.primary(theme::MediaServerTheme::TEXT_PRIMARY)),
         );
     }
     if save.created_collection == save.selected
@@ -165,16 +181,17 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
         body = body.push(
             text("Collection created. Saving the title is a separate step.")
                 .size(fonts.caption)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                .color(
+                    surfaces.secondary(theme::MediaServerTheme::TEXT_SECONDARY),
+                ),
         );
     }
 
     if let Some(copy) = status_copy(save) {
-        body = body.push(
-            text(copy)
-                .size(fonts.body)
-                .color(theme::MediaServerTheme::TEXT_PRIMARY),
-        );
+        body =
+            body.push(text(copy).size(fonts.body).color(
+                surfaces.primary(theme::MediaServerTheme::TEXT_PRIMARY),
+            ));
     }
     if let Some(error) = &save.error {
         body = body.push(
@@ -187,7 +204,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
         body = body.push(
             text(if save.phase == CollectionSavePhase::Loading { "You can close this panel and return to the title." } else { "You can close this panel. An in-progress change may still finish." })
                 .size(fonts.caption)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                .color(surfaces.secondary(theme::MediaServerTheme::TEXT_SECONDARY)),
         );
     }
 
@@ -197,6 +214,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     if save.phase == CollectionSavePhase::NewCollection {
         if save.can_create_and_save() {
             actions = actions.push(action(
+                surfaces,
                 "Create collection and save",
                 CollectionSaveMessage::CreateAndSave,
                 CollectionSaveFocus::CreateAndSave,
@@ -207,6 +225,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
             ));
         }
         actions = actions.push(action(
+            surfaces,
             "Back to collections",
             CollectionSaveMessage::CancelNewCollection,
             CollectionSaveFocus::CancelNewCollection,
@@ -218,6 +237,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     if save.can_continue_creation() {
         actions = actions.push(action(
+            surfaces,
             "Continue creating this collection",
             CollectionSaveMessage::ContinueCreation,
             CollectionSaveFocus::ContinueCreation,
@@ -227,12 +247,13 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
             sizes.scale(10.0),
         ));
         actions = actions.push(text("This continues the original creation request. It will not create another collection.")
-            .size(fonts.caption).color(theme::MediaServerTheme::TEXT_SECONDARY));
+            .size(fonts.caption).color(surfaces.secondary(theme::MediaServerTheme::TEXT_SECONDARY)));
     }
     if save.can_save() {
         let destination =
             save.selected_title().unwrap_or("selected collection");
         actions = actions.push(action(
+            surfaces,
             format!("Save {} → {destination}", save.title),
             CollectionSaveMessage::Submit,
             CollectionSaveFocus::Submit,
@@ -244,6 +265,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     if save.can_new_collection() {
         actions = actions.push(action(
+            surfaces,
             "New collection",
             CollectionSaveMessage::NewCollection,
             CollectionSaveFocus::NewCollection,
@@ -255,6 +277,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     if save.can_retry() {
         actions = actions.push(action(
+            surfaces,
             if save.can_check_membership() {
                 "Check membership"
             } else {
@@ -270,6 +293,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     if save.can_undo() {
         actions = actions.push(action(
+            surfaces,
             format!("Undo saving {}", save.title),
             CollectionSaveMessage::Undo,
             CollectionSaveFocus::Undo,
@@ -282,12 +306,16 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
             actions = actions.push(
                 text("Undo removes this title. The new collection remains.")
                     .size(fonts.caption)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                    .color(
+                        surfaces
+                            .secondary(theme::MediaServerTheme::TEXT_SECONDARY),
+                    ),
             );
         }
     }
     if save.can_view_collection() {
         actions = actions.push(action(
+            surfaces,
             format!("View {}", save.selected_title().unwrap_or("collection")),
             CollectionSaveMessage::ViewCollection,
             CollectionSaveFocus::ViewCollection,
@@ -299,6 +327,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     if save.can_change_destination() {
         actions = actions.push(action(
+            surfaces,
             "Choose another collection",
             CollectionSaveMessage::ChangeDestination,
             CollectionSaveFocus::ChangeDestination,
@@ -311,12 +340,16 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
             actions = actions.push(
                 text("Choosing another collection ends Undo for this save.")
                     .size(fonts.caption)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
+                    .color(
+                        surfaces
+                            .secondary(theme::MediaServerTheme::TEXT_SECONDARY),
+                    ),
             );
         }
     }
     body = body.push(Space::new().height(gap)).push(actions);
     let close = action(
+        surfaces,
         "Close",
         CollectionSaveMessage::Dismiss,
         CollectionSaveFocus::Dismiss,
@@ -342,14 +375,14 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
         (state.window_size.width - 2.0 * sizes.spacing.md).max(1.0),
     )))
     .max_height((state.window_size.height - 2.0 * sizes.spacing.md).max(1.0))
-    .style(theme::Container::Modal.style());
+    .style(theme::resolved_modal_style(surfaces));
     let surface = container(dialog)
         .width(Length::Fill)
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
         .padding(sizes.spacing.md)
-        .style(theme::Container::ModalOverlay.style());
+        .style(theme::resolved_modal_backdrop(surfaces));
     Some(Element::new(ModalScope {
         content: surface.into(),
         focus: save.focus.clone(),
@@ -357,6 +390,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
 }
 
 fn action<'a>(
+    surfaces: SurfaceTokens,
     label: impl Into<String>,
     message: CollectionSaveMessage,
     target: CollectionSaveFocus,
@@ -373,12 +407,19 @@ fn action<'a>(
             .padding(padding)
             .style(move |theme, status| {
                 let mut style = if primary {
-                    theme::Button::Primary.style()(theme, status)
+                    theme::resolved_button_style(
+                        surfaces,
+                        theme::Button::Primary,
+                    )(theme, status)
                 } else {
-                    theme::Button::Secondary.style()(theme, status)
+                    theme::resolved_button_style(
+                        surfaces,
+                        theme::Button::Secondary,
+                    )(theme, status)
                 };
                 if focused {
-                    style.border.color = theme::MediaServerTheme::TEXT_PRIMARY;
+                    style.border.color =
+                        surfaces.focus(theme::MediaServerTheme::TEXT_PRIMARY);
                     style.border.width = 3.0;
                 }
                 style

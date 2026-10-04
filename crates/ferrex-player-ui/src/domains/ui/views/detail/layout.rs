@@ -431,6 +431,16 @@ pub enum DetailRailScrollbarPolicy {
 /// interface mode, and pre-scaled design-token dimensions copied into
 /// [`DetailLayoutInput`].
 pub fn solve_detail_layout(input: DetailLayoutInput) -> DetailLayoutPlan {
+    let sizes =
+        SizeProvider::new(ScalingContext::new().with_user_scale(input.scale));
+    solve_detail_layout_with_sizes(input, &sizes)
+}
+
+/// Runtime solver entry point preserving validated native design overrides.
+pub fn solve_detail_layout_with_sizes(
+    input: DetailLayoutInput,
+    sizes: &SizeProvider,
+) -> DetailLayoutPlan {
     let viewport_width = input.viewport_width.max(1.0);
     let viewport_height = input.viewport_height.max(1.0);
     let scale = input.scale.clamp(0.5, 3.0);
@@ -459,9 +469,25 @@ pub fn solve_detail_layout(input: DetailLayoutInput) -> DetailLayoutPlan {
         DetailComposition::BalancedDesktop
     };
 
-    let page_padding_x = page_padding_x(composition, scale, viewport_width);
+    let dimension = |name, fallback| {
+        sizes
+            .design
+            .as_ref()
+            .and_then(|d| d.dimension(name))
+            .map(|v| v * scale)
+            .unwrap_or(fallback)
+    };
+    let page_padding_x = sizes
+        .design
+        .as_ref()
+        .and_then(|d| d.dimension("detail.page_padding_x"))
+        .map(|v| (v * scale).min((viewport_width - 1.0).max(0.0) / 2.0))
+        .unwrap_or_else(|| page_padding_x(composition, scale, viewport_width));
     let page_padding_y = page_padding_y(composition, scale, available_height);
-    let content_max_width = content_max_width(composition, scale);
+    let content_max_width = dimension(
+        "detail.content_max_width",
+        content_max_width(composition, scale),
+    );
     let content_width = (viewport_width - page_padding_x * 2.0)
         .max(1.0)
         .min(content_max_width);
@@ -475,6 +501,12 @@ pub fn solve_detail_layout(input: DetailLayoutInput) -> DetailLayoutPlan {
         },
         scale,
     );
+    let hero_gap = sizes
+        .design
+        .as_ref()
+        .and_then(|d| d.dimension("detail.hero_gap"))
+        .map(|v| (v * scale).min(content_width * 0.25))
+        .unwrap_or(hero_gap);
 
     let hero_art = hero_art_layout(
         composition,
@@ -497,7 +529,7 @@ pub fn solve_detail_layout(input: DetailLayoutInput) -> DetailLayoutPlan {
         input.scaled_poster_gap,
     );
     let typography = DetailTypography::from_size_provider(
-        &SizeProvider::new(ScalingContext::new().with_user_scale(scale)),
+        sizes,
         DetailTypographyInput {
             composition,
             scale,
@@ -547,14 +579,17 @@ pub fn solve_detail_layout_from_runtime(
     size_provider: &SizeProvider,
     scaled_layout: &ScaledLayout,
 ) -> DetailLayoutPlan {
-    solve_detail_layout(DetailLayoutInput::from_runtime(
-        viewport_width,
-        viewport_height,
-        header_height,
-        interface_mode,
+    solve_detail_layout_with_sizes(
+        DetailLayoutInput::from_runtime(
+            viewport_width,
+            viewport_height,
+            header_height,
+            interface_mode,
+            size_provider,
+            scaled_layout,
+        ),
         size_provider,
-        scaled_layout,
-    ))
+    )
 }
 
 fn page_padding_x(

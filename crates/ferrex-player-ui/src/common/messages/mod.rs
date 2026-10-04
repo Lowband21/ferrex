@@ -96,6 +96,8 @@ impl ContentTaskAuthority {
 /// The main domain message router
 #[derive(Clone)]
 pub enum DomainMessage {
+    /// Explicit development preview controls, handled by the application shell.
+    DesignPreview(crate::infra::design_preview::DesignPreviewMessage),
     /// Authentication domain
     Auth(auth::messages::AuthMessage),
 
@@ -214,6 +216,7 @@ impl From<FocusMessage> for DomainMessage {
 impl DomainMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::DesignPreview(_) => "DomainMessage::DesignPreview",
             Self::Auth(msg) => msg.name(),
             Self::Library(msg) => msg.name(),
             Self::Media(msg) => msg.name(),
@@ -238,6 +241,9 @@ impl DomainMessage {
 impl std::fmt::Debug for DomainMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::DesignPreview(msg) => {
+                f.debug_tuple("DesignPreview").field(msg).finish()
+            }
             Self::Auth(msg) => write!(f, "DomainMessage::Auth({:?})", msg),
             Self::Library(msg) => {
                 write!(f, "DomainMessage::Library({:?})", msg)

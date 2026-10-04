@@ -1,8 +1,11 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.ScrollState
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
@@ -124,6 +127,9 @@ fun TvMediaDetailScreen(
     onPlaybackContract: (PlaybackRouteContract) -> Unit,
     onOpenDetail: (MediaRouteArgs) -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onSave: (() -> Unit)? = null,
+    retainedFocusRestorer: TvFocusRestorer? = null,
+    retainedScrollState: ScrollState? = null,
 ) {
     BackHandler(onBack = onBack)
 
@@ -147,7 +153,8 @@ fun TvMediaDetailScreen(
         }
     }
     val focusPageKey = page?.stableKey ?: detailResult?.route?.stableKey ?: "loading"
-    val focusRestorer = rememberTvFocusRestorer(TvDetailFocusPolicy.screen(focusPageKey))
+    val localRestorer = rememberTvFocusRestorer(TvDetailFocusPolicy.screen(focusPageKey))
+    val focusRestorer = retainedFocusRestorer ?: localRestorer
     val initialBackTarget = TvDetailFocusPolicy.initialDetailTarget(focusPageKey)
     val lastFocusTarget = focusRestorer.state.lastTarget(focusRestorer.screen)
     val shouldAutoFocusBack = lastFocusTarget == null || lastFocusTarget.surface == initialBackTarget.surface
@@ -185,10 +192,13 @@ fun TvMediaDetailScreen(
         verticalPadding = FerrexDesignTokens.Tv.DetailVerticalPadding,
         verticalArrangement = Arrangement.Top,
         scrollable = true,
+        retainedScrollState = retainedScrollState,
     ) {
         key(focusPageKey) {
             TvDetailActionShelf(
-                buttons = listOf(backButton),
+                buttons = listOf(backButton) + listOfNotNull(onSave?.let { save -> TvDetailButton(
+                    key = "collection-save", label = "Save", role = DetailActionRole.Primary, enabled = connectionStatus.networkActionsEnabled,
+                    testTag = "tv-detail-save", contentDescription = "Save ${page?.title.orEmpty()} to collection", onSelect = save) }),
                 surfaceKey = TvDetailFocusPolicy.SURFACE_BACK,
                 focusRestorer = focusRestorer,
                 autoFocus = shouldAutoFocusBack,
@@ -589,8 +599,9 @@ private fun TvDetailRail(
                 val restoredKey = keys.firstOrNull()?.let { fallback ->
                     focusRestorer.restoreItem(surfaceKey, keys, fallback)
                 }
-                LaunchedEffect(autoFocus, restoredKey, keys) {
-                    if (autoFocus && restoredKey != null) {
+                val focusAllowed = LocalTvFocusAllowed.current
+    LaunchedEffect(focusAllowed, autoFocus, restoredKey, keys) {
+                    if (focusAllowed && autoFocus && restoredKey != null) {
                         runCatching { requesters[restoredKey]?.requestFocus() }
                     }
                 }
@@ -761,8 +772,9 @@ private fun TvDetailActionShelf(
     val restoredKey = enabledKeys.firstOrNull()?.let { fallback ->
         focusRestorer?.restoreItem(surfaceKey, enabledKeys, fallback) ?: fallback
     }
-    LaunchedEffect(autoFocus, restoredKey, keys) {
-        if (autoFocus && restoredKey != null) {
+    val focusAllowed = LocalTvFocusAllowed.current
+    LaunchedEffect(focusAllowed, autoFocus, restoredKey, keys) {
+        if (focusAllowed && autoFocus && restoredKey != null) {
             runCatching { requesters[restoredKey]?.requestFocus() }
         }
     }
@@ -894,6 +906,9 @@ private fun DetailPageAction.dispatchDetailAction(
     onMarkSeriesWatched: (Long, Boolean) -> Unit,
     onPlaybackContract: (PlaybackRouteContract) -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onSave: (() -> Unit)? = null,
+    retainedFocusRestorer: TvFocusRestorer? = null,
+    retainedScrollState: ScrollState? = null,
 ) {
     playbackContract?.let {
         onPlaybackContract(it)

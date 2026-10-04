@@ -32,6 +32,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
@@ -40,10 +41,14 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
+import com.ferrex.android.core.collections.*
+import com.ferrex.android.ui.collections.CollectionSaveDialog
+import com.ferrex.android.ui.collections.PhoneCollectionsScreen
 import com.ferrex.android.core.auth.AuthConnectionHealth
 import com.ferrex.android.core.auth.AuthenticatedConnectionSurface
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
@@ -157,6 +162,7 @@ fun PhoneHomeScreen(
     imageRepository: ImageRepository? = null,
     imagePipeline: FerrexImagePipeline? = null,
     searchRepository: MediaSearchRepository? = null,
+    collectionSaveController: CollectionSaveController? = null,
     continueWatchingRepository: ContinueWatchingRepository? = null,
     watchRepository: WatchRepository? = null,
     watchStateInvalidationBus: WatchStateInvalidationBus? = null,
@@ -171,6 +177,7 @@ fun PhoneHomeScreen(
     onRetryConnection: () -> Unit,
     onPlaybackSessionInvalidated: () -> Unit = {},
     onOpenDiagnostics: () -> Unit = {},
+    onCollectionNavigationObserved: (String) -> Unit = {},
 ) {
     val scope = remember(state.serverUrl, state.user.id) { ServerCacheScope.from(state.serverUrl, state.user.id) }
     val emptyRepositoryState = remember { mutableStateOf<LibraryRepositoryState?>(null) }
@@ -180,8 +187,16 @@ fun PhoneHomeScreen(
     val emptyWatchState = remember { mutableStateOf(WatchRepositoryState()) }
     val watchState by watchRepository?.state?.collectAsState() ?: emptyWatchState
     val coroutineScope = rememberCoroutineScope()
-    val routePersistenceScope = remember(state.serverUrl, state.user.id) {
-        PlaybackRoutePersistence.scopeKey(state.serverUrl, state.user.id)
+    val emptyCollectionState = remember { mutableStateOf(CollectionSaveState()) }
+    val collectionState by collectionSaveController?.state?.collectAsState() ?: emptyCollectionState
+    val callerStateHolder = rememberSaveableStateHolder()
+    val collectionGridStates = remember(state.serverUrl, state.user.id, state.sessionKey) { mutableMapOf<String, LazyGridState>() }
+    val collectionGridState = collectionGridStates.getOrPut(collectionState.inspection?.navigationId ?: "directory") { LazyGridState() }
+    LaunchedEffect(collectionSaveController, state.sessionKey, state.serverUrl, state.user.id) {
+        collectionSaveController?.bind(CollectionAuthority(state.serverUrl, state.user.id, state.sessionKey))
+    }
+    val routePersistenceScope = remember(state.serverUrl, state.user.id, state.sessionKey) {
+        PlaybackRoutePersistence.scopeKey(state.serverUrl, state.user.id) + ":" + state.sessionKey
     }
     var selectedDestination by rememberSaveable(
         routePersistenceScope,
@@ -313,11 +328,18 @@ fun PhoneHomeScreen(
     val shelves = remember(movieLibraries, seriesLibraries) {
         LibraryBrowseModels.homeShelves(movieLibraries, seriesLibraries)
     }
+    val collectionCards = remember(movieLibraries, seriesLibraries) {
+        movieLibraries.flatMap { LibraryBrowseModels.movieGridCards(it) } +
+            seriesLibraries.flatMap { LibraryBrowseModels.seriesGridCards(it) }
+    }
     val imageLoader = rememberScopedImageLoader(imagePipeline, scope)
     val libraryGridState = rememberLazyGridState()
     val libraryGridVisibleIndices by remember {
         derivedStateOf { libraryGridState.layoutInfo.visibleItemsInfo.map { it.index } }
     }
+    // Observe scroll in composition; reading it only inside SideEffect misses physical scroll updates.
+    val collectionNavigationObservation = "${selectedDestination.name}|${selectedDetailRoute?.stableKey ?: "browse"}|${movieFilter.name}|${movieSort.name}|${libraryGridState.firstVisibleItemIndex},${libraryGridState.firstVisibleItemScrollOffset}|${collectionGridState.firstVisibleItemIndex},${collectionGridState.firstVisibleItemScrollOffset}|${selectedTab.name}|${selectedMovieLibraryId}|${selectedSeriesLibraryId}"
+    SideEffect { onCollectionNavigationObserved(collectionNavigationObservation) }
     val detailResult = remember(repositoryState, selectedDetailRoute) {
         selectedDetailRoute?.let { DetailCache.resolve(repositoryState, it) }
     }
@@ -364,7 +386,7 @@ fun PhoneHomeScreen(
             prefetchLimit = GRID_IMAGE_PREFETCH_LIMIT,
         )
     }
-    val imageKeys = remember(continueState, shelves, activeGridCardsForImages, gridImageKeys, detailResult) {
+    val imageKeys = remember(continueState, shelves, activeGridCardsForImages, gridImageKeys, detailResult, collectionState.inspection, collectionCards) {
         buildList {
             HomeBackdropModels.keys(HomeBackdropModels.candidatesFromShelves(shelves)).forEach(::add)
             HomeBackdropModels.keys(HomeBackdropModels.candidatesFromCards(activeGridCardsForImages)).forEach(::add)
@@ -372,6 +394,10 @@ fun PhoneHomeScreen(
             shelves.flatMap { it.items }.mapNotNullTo(this) { it.imageKey }
             addAll(gridImageKeys)
             DetailCache.imageKeys(detailResult).forEach(::add)
+            if (collectionState.inspection != null) {
+                val keys = collectionState.inspection?.snapshot?.members.orEmpty().map { it.mediaId.itemKey }.toSet()
+                collectionCards.filter { "${it.route.mediaType.routeValue}:${it.route.mediaId}" in keys }.mapNotNull { it.imageKey }.forEach(::add)
+            }
         }.distinctBy { it.cacheKey }.toSet()
     }
     val visibleImageState = rememberVisibleImageResolutionState(
@@ -506,7 +532,32 @@ fun PhoneHomeScreen(
         target.toMediaRouteArgs()?.let { selectedDetailRoute = it }
     }
 
+    fun closeCollection() {
+        collectionSaveController?.closeInspection()?.let { caller -> selectedDetailRoute = caller.route }
+    }
+    fun inspectCollection(id: String, title: String) {
+        collectionSaveController?.inspect(id, title, CollectionCaller(selectedDetailRoute, selectedDestination.name))
+        selectedDetailRoute = null
+    }
+    fun saveCurrentDetail(expectedRoute: MediaRouteArgs) {
+        if (selectedDetailRoute != expectedRoute) return
+        val detail = detailResult ?: return
+        val mediaId = CollectionMediaId.saveTarget(detail.route) ?: return
+        val title = when (detail) {
+            is DetailLoadResult.Movie -> detail.detail.title
+            is DetailLoadResult.Series -> detail.detail.series.title
+            else -> return
+        }
+        collectionSaveController?.open(CollectionSaveTarget(mediaId, title, CollectionCaller(detail.route, selectedDestination.name)))
+    }
     fun handleExplicitBack() {
+        if (collectionState.chooser != null || collectionState.visibleOperation != null) {
+            collectionSaveController?.dismiss(); return
+        }
+        if (activePlaybackContract == null && collectionState.inspection != null) {
+            if (selectedDetailRoute != null) selectedDetailRoute = null else closeCollection()
+            return
+        }
         when (AuthenticatedHomeBackPolicy.phoneExplicitBackAction(activePlaybackContract != null, selectedDetailRoute != null)) {
             PhoneExplicitBackAction.CloseDiagnostics -> Unit
             PhoneExplicitBackAction.ClosePlayback -> activePlaybackContract = null
@@ -520,8 +571,10 @@ fun PhoneHomeScreen(
         hasSelectedDetail = selectedDetailRoute != null,
         currentDestination = selectedDestination,
     )
-    BackHandler(enabled = phoneBackAction != PhoneSystemBackAction.ExitApp) {
-        when (phoneBackAction) {
+    BackHandler(enabled = phoneBackAction != PhoneSystemBackAction.ExitApp || collectionState.inspection != null) {
+        if (collectionState.inspection != null && activePlaybackContract == null) {
+            if (selectedDetailRoute != null) selectedDetailRoute = null else closeCollection()
+        } else when (phoneBackAction) {
             PhoneSystemBackAction.CloseDiagnostics -> Unit
             PhoneSystemBackAction.ClosePlayback -> activePlaybackContract = null
             PhoneSystemBackAction.CloseDetail -> selectedDetailRoute = null
@@ -536,6 +589,7 @@ fun PhoneHomeScreen(
             .testTag(FerrexQaTags.Phone.Shell),
         color = MaterialTheme.colorScheme.background,
     ) {
+        Box(Modifier.fillMaxSize()) {
         val playbackContract = activePlaybackContract
         if (
             playbackContract != null &&
@@ -569,6 +623,7 @@ fun PhoneHomeScreen(
                 onOpenDiagnostics = onOpenDiagnostics,
             )
         } else if (detailResult != null && selectedDetailRoute != null) {
+            callerStateHolder.SaveableStateProvider(routePersistenceScope + ":detail:" + selectedDetailRoute!!.stableKey) {
             PhoneDetailScreen(
                 detailResult = detailResult,
                 watchState = watchState,
@@ -596,11 +651,19 @@ fun PhoneHomeScreen(
                 onOpenDiagnostics = onOpenDiagnostics,
                 libraryFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedDetailRoute?.libraryId }?.freshness,
                 onOpenDetail = { selectedDetailRoute = it },
+                callerLabel = collectionState.inspection?.title ?: selectedDestination.name,
+                onSave = if (collectionSaveController != null && (detailResult is DetailLoadResult.Movie || detailResult is DetailLoadResult.Series)) ({ saveCurrentDetail(detailResult.route) }) else null,
             )
+            }
+        } else if (collectionState.inspection != null && collectionSaveController != null) {
+            PhoneCollectionsScreen(collectionState, collectionSaveController, collectionCards, imageResolutions, imageLoader,
+                scope.canonicalServerUrl, collectionGridState, ::inspectCollection,
+                onMember = { selectedDetailRoute = it.route }, onBack = ::closeCollection)
         } else {
+            callerStateHolder.SaveableStateProvider(routePersistenceScope + ":" + selectedDestination.name) {
             AuthenticatedPhoneShell(
                 selectedDestination = selectedDestination,
-                onDestinationSelected = { selectedDestination = it },
+                onDestinationSelected = { selectedDestination = it; if (it == PhoneShellDestination.Collections) collectionSaveController?.loadDirectory() },
             ) { contentPadding ->
                 when (selectedDestination) {
                     PhoneShellDestination.Home -> HomeDestinationContent(
@@ -680,6 +743,13 @@ fun PhoneHomeScreen(
                         onOpenAccountServer = { selectedDestination = PhoneShellDestination.AccountServer },
                         onOpenDiagnostics = onOpenDiagnostics,
                     )
+                    PhoneShellDestination.Collections -> if (collectionSaveController != null) {
+                        LaunchedEffect(collectionSaveController, state.sessionKey) { collectionSaveController.loadDirectory() }
+                        PhoneCollectionsScreen(collectionState, collectionSaveController, collectionCards, imageResolutions, imageLoader,
+                            scope.canonicalServerUrl, collectionGridState, ::inspectCollection,
+                            onMember = { selectedDetailRoute = it.route }, onBack = ::closeCollection,
+                            modifier = Modifier.padding(contentPadding))
+                    } else { Text("Collections unavailable", modifier = Modifier.padding(contentPadding)) }
                     PhoneShellDestination.AccountServer -> AccountServerDestinationContent(
                         contentPadding = contentPadding,
                         state = state,
@@ -699,6 +769,13 @@ fun PhoneHomeScreen(
                     )
                 }
             }
+            }
+        }
+        if (collectionSaveController != null) {
+            CollectionSaveDialog(collectionState, collectionSaveController) { operation ->
+                inspectCollection(operation.destination.identity.id, operation.destination.title)
+            }
+        }
         }
     }
 }
@@ -1652,6 +1729,7 @@ private fun PhoneShellDestination.navIcon(): String = when (this) {
     PhoneShellDestination.Home -> "H"
     PhoneShellDestination.Libraries -> "L"
     PhoneShellDestination.Search -> "S"
+    PhoneShellDestination.Collections -> "C"
     PhoneShellDestination.AccountServer -> "A"
 }
 

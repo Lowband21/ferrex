@@ -172,15 +172,29 @@ fn apply_scale_preset_runtime(
     refresh_scaled_runtime(state);
 }
 
-fn refresh_scaled_runtime(state: &mut State) {
+pub fn refresh_scaled_runtime(state: &mut State) {
     let effective_scale =
         state.domains.ui.state.scaling_context.effective_scale();
     let poster_gap = state.domains.settings.display.grid_poster_gap;
-    state.domains.ui.state.size_provider =
-        SizeProvider::new(state.domains.ui.state.scaling_context);
-    state.domains.ui.state.scaled_layout =
-        ScaledLayout::new(effective_scale, poster_gap);
-    poster::set_text_scale(effective_scale);
+    let design = state.design_preview.as_ref().and_then(|p| p.bundle.clone());
+    let mut sizes = SizeProvider::new(state.domains.ui.state.scaling_context);
+    if let Some(bundle) = design.as_ref() {
+        sizes = sizes.with_design(bundle.clone());
+    }
+    state.domains.ui.state.size_provider = sizes;
+    state.domains.ui.state.scaled_layout = ScaledLayout::with_design(
+        effective_scale,
+        poster_gap,
+        design.as_deref(),
+    );
+    // Poster text uses its existing SDF atlas; only its runtime scale changes.
+    let text_scale = state.domains.ui.state.size_provider.font.caption
+        / crate::infra::design_tokens::FontTokens::BASE.caption;
+    poster::set_text_scale(if design.is_some() {
+        text_scale
+    } else {
+        effective_scale
+    });
     refresh_grid_instances(state);
     refresh_carousel_instances(state);
 }
@@ -189,8 +203,14 @@ pub(crate) fn refresh_grid_layout(state: &mut State) {
     let effective_scale =
         state.domains.ui.state.scaling_context.effective_scale();
     let poster_gap = state.domains.settings.display.grid_poster_gap;
-    state.domains.ui.state.scaled_layout =
-        ScaledLayout::new(effective_scale, poster_gap);
+    state.domains.ui.state.scaled_layout = ScaledLayout::with_design(
+        effective_scale,
+        poster_gap,
+        state
+            .design_preview
+            .as_ref()
+            .and_then(|p| p.bundle.as_deref()),
+    );
     refresh_grid_instances(state);
 }
 
@@ -205,10 +225,67 @@ fn refresh_grid_instances(state: &mut State) {
 }
 
 fn refresh_carousel_instances(state: &mut State) {
+    use crate::domains::ui::views::{
+        detail::{DetailRailCardVariant, solve_detail_layout_from_runtime},
+        virtual_carousel::types::CarouselKey,
+    };
+    let layout = state.domains.ui.state.scaled_layout;
+    let design_active = state
+        .design_preview
+        .as_ref()
+        .is_some_and(|p| p.bundle.is_some());
+    let detail = solve_detail_layout_from_runtime(
+        state.window_size.width,
+        state.window_size.height,
+        state.domains.ui.state.view.header_height().unwrap_or(0.0),
+        state.interface_mode,
+        &state.domains.ui.state.size_provider,
+        &layout,
+    );
     for key in state.domains.ui.state.carousel_registry.keys() {
         if let Some(carousel) =
             state.domains.ui.state.carousel_registry.get_mut(&key)
         {
+            // Preview geometry and virtualized strides must move together.
+            // Keep the ordinary runtime's existing layout behavior untouched.
+            if design_active {
+                let variant = match key {
+                    CarouselKey::DetailCast { .. } => {
+                        Some(DetailRailCardVariant::Profile)
+                    }
+                    CarouselKey::ShowSeasons(_)
+                    | CarouselKey::DetailRelated { .. } => {
+                        Some(DetailRailCardVariant::Poster)
+                    }
+                    CarouselKey::SeasonEpisodes(_)
+                    | CarouselKey::DetailSeriesEpisodes(_)
+                    | CarouselKey::DetailEpisodeSiblings(_) => {
+                        Some(DetailRailCardVariant::StillWide)
+                    }
+                    _ => None,
+                };
+                if let Some(variant) = variant {
+                    let metrics = detail.rail.metrics_for(variant);
+                    carousel.item_width = metrics.card_width;
+                    carousel.item_spacing = metrics.gap;
+                } else if matches!(
+                    key,
+                    CarouselKey::AllMovies
+                        | CarouselKey::AllSeries
+                        | CarouselKey::LibraryMovies(_)
+                        | CarouselKey::LibrarySeries(_)
+                        | CarouselKey::Custom(
+                            "ContinueWatching"
+                                | "RecentlyAddedMovies"
+                                | "RecentlyAddedSeries"
+                                | "RecentlyReleasedMovies"
+                                | "RecentlyReleasedSeries"
+                        )
+                ) {
+                    carousel.item_width = layout.container_width;
+                    carousel.item_spacing = layout.poster_gap;
+                }
+            }
             carousel.update_dimensions(state.window_size.width.max(1.0));
         }
     }

@@ -57,7 +57,17 @@ use iced::time;
     profiling::function
 )]
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
-    let keyboard_enabled = !state.domains.ui.state.collection_save.visible;
+    subscription_with_keyboard(state, true)
+}
+
+/// Preview scopes can own keyboard input without dropping window or animation events.
+pub fn subscription_with_keyboard(
+    state: &State,
+    keyboard_enabled: bool,
+) -> Subscription<DomainMessage> {
+    // The modal widget owns input while preserving window/animation events.
+    let keyboard_enabled =
+        keyboard_enabled && !state.domains.ui.state.collection_save.visible;
     let mut subscriptions = vec![];
     let mut needs_frame_tick = false;
     let search_open = state.domains.search.state.presentation.is_open();
@@ -78,7 +88,11 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     );
 
     // Search surface keyboard interactions (overlay or detached window)
-    if keyboard_enabled && search_open {
+    if keyboard_enabled
+        && search_open
+        && !(state.domains.search.state.presentation.is_overlay()
+            && !state.interface_mode.is_tenfoot())
+    {
         let tenfoot_search_overlay = state.interface_mode.is_tenfoot()
             && state.domains.search.state.presentation.is_overlay();
         let tenfoot_keyboard_open = tenfoot_search_overlay
@@ -140,68 +154,80 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         && !tenfoot_detail_active
         && !tenfoot_playback_surface_active
     {
-        subscriptions.push(event::listen().map(|ev| match ev {
-            RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
-                key,
-                modifiers,
-                ..
-            }) => {
-                if modifiers.control() || modifiers.alt() || modifiers.logo() {
-                    return DomainMessage::NoOp;
-                }
-                use iced::keyboard::key::Named;
-                match key {
-                    Key::Named(Named::ArrowRight) => {
-                        if modifiers.shift() {
+        if keyboard_enabled {
+            subscriptions.push(event::listen().map(|ev| match ev {
+                RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
+                    key,
+                    modifiers,
+                    ..
+                }) => {
+                    if modifiers.control()
+                        || modifiers.alt()
+                        || modifiers.logo()
+                    {
+                        return DomainMessage::NoOp;
+                    }
+                    use iced::keyboard::key::Named;
+                    match key {
+                        Key::Named(Named::ArrowRight) => {
+                            if modifiers.shift() {
+                                DomainMessage::Ui(UiMessage::VirtualCarousel(
+                                    VCM::NextPageActive,
+                                ))
+                            } else {
+                                // Disable kinetic hold: step by one item with snap
+                                DomainMessage::Ui(UiMessage::VirtualCarousel(
+                                    VCM::NextItemActive,
+                                ))
+                            }
+                        }
+                        Key::Named(Named::ArrowLeft) => {
+                            if modifiers.shift() {
+                                DomainMessage::Ui(UiMessage::VirtualCarousel(
+                                    VCM::PrevPageActive,
+                                ))
+                            } else {
+                                // Disable kinetic hold: step by one item with snap
+                                DomainMessage::Ui(UiMessage::VirtualCarousel(
+                                    VCM::PrevItemActive,
+                                ))
+                            }
+                        }
+                        Key::Named(Named::Shift) => {
                             DomainMessage::Ui(UiMessage::VirtualCarousel(
-                                VCM::NextPageActive,
-                            ))
-                        } else {
-                            // Disable kinetic hold: step by one item with snap
-                            DomainMessage::Ui(UiMessage::VirtualCarousel(
-                                VCM::NextItemActive,
+                                VCM::SetBoostActive(true),
                             ))
                         }
+                        _ => DomainMessage::NoOp,
                     }
-                    Key::Named(Named::ArrowLeft) => {
-                        if modifiers.shift() {
+                }
+                RuntimeEvent::Keyboard(keyboard::Event::KeyReleased {
+                    key,
+                    modifiers,
+                    ..
+                }) => {
+                    if modifiers.control()
+                        || modifiers.alt()
+                        || modifiers.logo()
+                    {
+                        return DomainMessage::NoOp;
+                    }
+                    use iced::keyboard::key::Named;
+                    match key {
+                        // With kinetic hold disabled for carousels, ignore Arrow releases
+                        Key::Named(Named::ArrowRight) => DomainMessage::NoOp,
+                        Key::Named(Named::ArrowLeft) => DomainMessage::NoOp,
+                        Key::Named(Named::Shift) => {
                             DomainMessage::Ui(UiMessage::VirtualCarousel(
-                                VCM::PrevPageActive,
-                            ))
-                        } else {
-                            // Disable kinetic hold: step by one item with snap
-                            DomainMessage::Ui(UiMessage::VirtualCarousel(
-                                VCM::PrevItemActive,
+                                VCM::SetBoostActive(false),
                             ))
                         }
+                        _ => DomainMessage::NoOp,
                     }
-                    Key::Named(Named::Shift) => DomainMessage::Ui(
-                        UiMessage::VirtualCarousel(VCM::SetBoostActive(true)),
-                    ),
-                    _ => DomainMessage::NoOp,
                 }
-            }
-            RuntimeEvent::Keyboard(keyboard::Event::KeyReleased {
-                key,
-                modifiers,
-                ..
-            }) => {
-                if modifiers.control() || modifiers.alt() || modifiers.logo() {
-                    return DomainMessage::NoOp;
-                }
-                use iced::keyboard::key::Named;
-                match key {
-                    // With kinetic hold disabled for carousels, ignore Arrow releases
-                    Key::Named(Named::ArrowRight) => DomainMessage::NoOp,
-                    Key::Named(Named::ArrowLeft) => DomainMessage::NoOp,
-                    Key::Named(Named::Shift) => DomainMessage::Ui(
-                        UiMessage::VirtualCarousel(VCM::SetBoostActive(false)),
-                    ),
-                    _ => DomainMessage::NoOp,
-                }
-            }
-            _ => DomainMessage::NoOp,
-        }));
+                _ => DomainMessage::NoOp,
+            }));
+        }
 
         // Track mouse movement globally to gate hover-driven focus switches
         subscriptions.push(event::listen().map(|ev| match ev {
@@ -219,7 +245,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         && !tenfoot_playback_surface_active
         && matches!(state.domains.ui.state.scope, Scope::Home)
         && matches!(state.tab_manager.active_tab_id(), TabId::Home);
-    if in_all_curated {
+    if keyboard_enabled && in_all_curated {
         subscriptions.push(event::listen().map(|ev| match ev {
             RuntimeEvent::Keyboard(keyboard::Event::KeyPressed {
                 key,
@@ -323,13 +349,11 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         needs_frame_tick = true;
     }
 
-    let poster_anim_active = state
-        .domains
-        .ui
-        .state
-        .poster_anim_active_until
-        .map(|until| until >= Instant::now())
-        .unwrap_or(false);
+    let poster_anim_active = crate::domains::ui::menu::needs_animation_frame(
+        Instant::now(),
+        state.domains.ui.state.poster_anim_active_until,
+        state.domains.ui.state.poster_menu_states.values(),
+    );
 
     if poster_anim_active {
         needs_frame_tick = true;
@@ -499,7 +523,7 @@ fn tenfoot_detail_key_handler(
     Some(DomainMessage::Ui(msg.into()))
 }
 
-fn search_surface_key_handler(
+pub(crate) fn search_surface_key_handler(
     event: RuntimeEvent,
     tenfoot_search_overlay: bool,
     tenfoot_keyboard_open: bool,

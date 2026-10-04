@@ -159,13 +159,13 @@ fn render_atlas_label(pos: vec2<f32>, btn_index: i32, size: f32, aspect: f32) ->
         coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 5.0, btn_y_center), 4, char_scale, aspect)); // E
         coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 6.0, btn_y_center), 3, char_scale, aspect)); // D
     }
-    // SOON (4 chars - placeholder for disabled button)
-    else if btn_index == BTN_WATCHLIST {
+    // SAVE (4 chars)
+    else if btn_index == BTN_SAVE {
         let start_x = label_right - 3.0 * char_spacing; // 4 chars: positions 0-3
         coverage = max(coverage, render_char(pos, vec2<f32>(start_x, btn_y_center), 18, char_scale, aspect)); // S
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing, btn_y_center), 14, char_scale, aspect)); // O
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 2.0, btn_y_center), 14, char_scale, aspect)); // O
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 3.0, btn_y_center), 13, char_scale, aspect)); // N
+        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing, btn_y_center), 0, char_scale, aspect)); // A
+        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 2.0, btn_y_center), 21, char_scale, aspect)); // V
+        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 3.0, btn_y_center), 4, char_scale, aspect)); // E
     }
     // EDIT (4 chars)
     else if btn_index == BTN_EDIT {
@@ -269,7 +269,7 @@ const NUM_BUTTONS: i32 = 5;
 const BTN_PLAY: i32 = 0;
 const BTN_DETAILS: i32 = 1;
 const BTN_WATCHED: i32 = 2;
-const BTN_WATCHLIST: i32 = 3;
+const BTN_SAVE: i32 = 3;
 const BTN_EDIT: i32 = 4;
 
 // Returns which button index the point is in, or -1 if none
@@ -498,6 +498,12 @@ fn letter_sdf(p: vec2<f32>, char_code: i32, size: f32) -> f32 {
         let leg = icon_box_sdf(p + vec2<f32>(-w * 0.15, -h * 0.45), vec2<f32>(t, h * 0.35), 0.0);
         return min(min(min(stem, top), min(mid, curve)), leg);
     }
+    // V
+    if char_code == 15 {
+        let left = sd_segment(p, vec2<f32>(-w * 0.3, -h * 0.85), vec2<f32>(0.0, h * 0.85));
+        let right = sd_segment(p, vec2<f32>(0.0, h * 0.85), vec2<f32>(w * 0.3, -h * 0.85));
+        return min(left, right) - t;
+    }
     return 1000.0; // Unknown character
 }
 
@@ -537,12 +543,12 @@ fn render_label(pos: vec2<f32>, btn_index: i32, size: f32) -> f32 {
         d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 2.0, 0.0), 5, size));
         d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 3.0, 0.0), 4, size));
     }
-    // SOON = S(8) O(13) O(13) N(12) (placeholder for disabled)
-    else if btn_index == BTN_WATCHLIST {
+    // SAVE = S(8) A(2) V(15) E(5)
+    else if btn_index == BTN_SAVE {
         d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 1.5, 0.0), 8, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 0.5, 0.0), 13, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 0.5, 0.0), 13, size));
-        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 1.5, 0.0), 12, size));
+        d = min(d, letter_sdf(local_p + vec2<f32>(char_spacing * 0.5, 0.0), 2, size));
+        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 0.5, 0.0), 15, size));
+        d = min(d, letter_sdf(local_p + vec2<f32>(-char_spacing * 1.5, 0.0), 5, size));
     }
     // EDIT = E(5) D(4) I(7) T(6)
     else if btn_index == BTN_EDIT {
@@ -579,7 +585,7 @@ fn render_icon(pos: vec2<f32>, btn_index: i32, size: f32, aspect: f32) -> f32 {
         d = min(circle, min(dot, stem));
     } else if btn_index == BTN_WATCHED {
         d = icon_check_sdf(local_p, icon_size);
-    } else if btn_index == BTN_WATCHLIST {
+    } else if btn_index == BTN_SAVE {
         d = icon_list_sdf(local_p, icon_size);
     } else if btn_index == BTN_EDIT {
         d = icon_edit_sdf(local_p, icon_size);
@@ -587,18 +593,6 @@ fn render_icon(pos: vec2<f32>, btn_index: i32, size: f32, aspect: f32) -> f32 {
 
     let aa = max(0.001, fwidth(d));
     return 1.0 - smoothstep(0.0, aa * 1.5, d);
-}
-
-// Aspect-corrected rounded rect SDF for uniform border thickness
-fn rounded_rect_sdf_aspect(p: vec2<f32>, radius_normalized: f32, aspect: f32) -> f32 {
-    // p is in range 0-1, with (0.5, 0.5) at center
-    // Correct for aspect ratio so corners are truly circular
-    let centered = p - vec2<f32>(0.5);
-    let corrected = vec2<f32>(centered.x * aspect, centered.y);
-    let half_size = vec2<f32>(0.5 * aspect, 0.5);
-    let radius = radius_normalized * aspect; // Scale radius with aspect
-    let d = abs(corrected) - half_size + radius;
-    return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0) - radius;
 }
 
 @fragment
@@ -647,8 +641,8 @@ fn fs_main_back(input: VertexOutput) -> @location(0) vec4<f32> {
         let btn_coverage = 1.0 - smoothstep(0.0, btn_aa, btn_dist);
 
         if btn_coverage > 0.0 {
-            // Determine button state (grayed for Watchlist and Edit)
-            let is_grayed = (i == BTN_WATCHLIST) || (i == BTN_EDIT);
+            // Watched and Edit have no implemented menu action.
+            let is_grayed = (i == BTN_WATCHED) || (i == BTN_EDIT);
             let is_selected = (i == selected_btn) && !is_grayed;
             let is_hovered = (i == hovered_btn) && !is_grayed;
             let is_active = is_selected || is_hovered;
@@ -690,7 +684,7 @@ fn fs_main_back(input: VertexOutput) -> @location(0) vec4<f32> {
 
     // Render icons and labels on top of buttons
     for (var i: i32 = 0; i < NUM_BUTTONS; i = i + 1) {
-        let is_grayed = (i == BTN_WATCHLIST) || (i == BTN_EDIT);
+        let is_grayed = (i == BTN_WATCHED) || (i == BTN_EDIT);
         let is_selected = (i == selected_btn) && !is_grayed;
         let is_hovered = (i == hovered_btn) && !is_grayed;
 

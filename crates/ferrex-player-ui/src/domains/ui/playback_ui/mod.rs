@@ -1,3 +1,4 @@
+pub(crate) mod origin;
 pub mod update;
 
 use crate::domains::ui::messages::UiMessage;
@@ -7,6 +8,14 @@ pub use update::update_playback_ui;
 
 #[derive(Clone)]
 pub enum PlaybackMessage {
+    PreparedOverlay {
+        attempt: u64,
+    },
+    NoPlayableEpisode {
+        attempt: u64,
+        epoch: uuid::Uuid,
+        server_url: String,
+    },
     ResolvedOrdinary {
         attempt: u64,
         epoch: uuid::Uuid,
@@ -24,6 +33,8 @@ pub enum PlaybackMessage {
     },
     PlayMediaWithId(MediaID),
     PlayMediaWithIdFromStart(MediaID),
+    /// Resume the exact episode at the offset presented by the action.
+    PlayMediaWithIdAt(MediaID, f32),
     PlayMediaWithIdInMpv(MediaID),
     PlayMediaWithIdExternally(MediaID),
     PlaySeriesNextEpisode(SeriesID),
@@ -38,10 +49,13 @@ impl From<PlaybackMessage> for UiMessage {
 impl PlaybackMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::PreparedOverlay { .. } => "UI::PreparedOverlay",
+            Self::NoPlayableEpisode { .. } => "UI::NoPlayableEpisode",
             Self::ResolvedOrdinary { .. } => "UI::ResolvedOrdinary",
             Self::ContinueMedia { .. } => "UI::ContinueMedia",
             Self::NavigateAfterPlayback { .. } => "UI::NavigateAfterPlayback",
             Self::PlayMediaWithId(_) => "UI::PlayMediaWithId",
+            Self::PlayMediaWithIdAt(_, _) => "UI::PlayMediaWithIdAt",
             Self::PlayMediaWithIdFromStart(_) => "UI::PlayMediaWithIdFromStart",
             Self::PlayMediaWithIdInMpv(_) => "UI::PlayMediaWithIdInMpv",
             Self::PlayMediaWithIdExternally(_) => {
@@ -55,6 +69,12 @@ impl PlaybackMessage {
 impl std::fmt::Debug for PlaybackMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::PreparedOverlay { attempt } => {
+                write!(f, "UI::PreparedOverlay({attempt})")
+            }
+            Self::NoPlayableEpisode { attempt, .. } => {
+                write!(f, "UI::NoPlayableEpisode({attempt})")
+            }
             Self::ResolvedOrdinary { epoch, .. } => {
                 write!(f, "UI::ResolvedOrdinary({epoch})")
             }
@@ -66,6 +86,9 @@ impl std::fmt::Debug for PlaybackMessage {
             }
             Self::PlayMediaWithId(id) => {
                 write!(f, "UI::PlayMediaWithId({:?})", id)
+            }
+            Self::PlayMediaWithIdAt(id, position) => {
+                write!(f, "UI::PlayMediaWithIdAt({id:?}, {position})")
             }
             Self::PlayMediaWithIdFromStart(id) => {
                 write!(f, "UI::PlayMediaWithIdFromStart({:?})", id)
@@ -82,3 +105,6 @@ impl std::fmt::Debug for PlaybackMessage {
         }
     }
 }
+
+#[cfg(test)]
+mod origin_tests;

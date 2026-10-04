@@ -25,6 +25,7 @@ missing_docs = "allow"
 missing_debug_implementations = "warn"
 
 [dependencies]
+ferrex-design = { workspace = true }
 ash = { version = "0.38", default-features = false, features = ["debug"], optional = true }
 ferrex-core = { path = "../ferrex-core", default-features = false, features = [
   "rkyv",
@@ -71,6 +72,7 @@ chrono.workspace = true
 uuid.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+tokio.workspace = true
 rkyv.workspace = true
 thiserror.workspace = true
 url = { workspace = true, optional = true }
@@ -118,4 +120,3 @@ profiling-stats = ["ferrex-player-ui/profiling-stats"]
 [dev-dependencies]
 tempfile.workspace = true
 ferrex-player-ui = { workspace = true, features = ["iced_tester"] }
-tokio.workspace = true

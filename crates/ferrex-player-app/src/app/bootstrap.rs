@@ -12,6 +12,7 @@ use crate::state::{InterfaceMode, State};
 
 #[derive(Clone, Debug)]
 pub struct AppConfig {
+    pub design_preview: Option<crate::design_preview::DesignPreviewConfig>,
     pub server_url: Arc<str>,
     pub use_test_stubs: bool,
     pub tenfoot_mode: bool,
@@ -24,6 +25,7 @@ pub struct AppConfig {
 impl AppConfig {
     pub fn new(server_url: impl Into<String>) -> Self {
         Self {
+            design_preview: None,
             server_url: Arc::from(server_url.into()),
             use_test_stubs: false,
             tenfoot_mode: false,
@@ -70,6 +72,7 @@ impl AppConfig {
             );
 
             Self {
+                design_preview: None,
                 server_url: Arc::from(server_url),
                 use_test_stubs: false,
                 tenfoot_mode,
@@ -81,6 +84,7 @@ impl AppConfig {
         #[cfg(not(feature = "demo"))]
         {
             Self {
+                design_preview: None,
                 server_url: Arc::from(server_url),
                 use_test_stubs: false,
                 tenfoot_mode,
@@ -203,11 +207,16 @@ fn apply_test_stubs(state: &mut State) {
     let settings_service: Arc<dyn SettingsService> = settings_stub.clone();
 
     state.api_service = api_stub.clone();
+    // Interactive fixture settings must never clear or persist a real user's
+    // per-server caches. These options also fence the image-loading adapter.
+    state.disk_image_cache = None;
+    state.disk_media_repo_cache = None;
 
     state.domains.auth.state.api_service = api_stub.clone();
     state.domains.auth.state.auth_service = auth_service.clone();
 
     state.domains.settings.auth_service = auth_service;
+    state.domains.settings.api_service = api_stub.clone();
     state.domains.settings.settings_service = settings_service;
 
     let stub_devices = settings_stub.devices();
@@ -241,6 +250,10 @@ fn apply_test_stubs(state: &mut State) {
     }
 
     state.domains.user_management.state.api_service = Some(api_stub.clone());
+    // The typed admin adapter is a separate transport from api_service. Until
+    // admin fixtures have their own implementation, fail locally, never fall
+    // through to the real adapter constructed by State::new.
+    state.domains.user_management.state.user_admin_service = None;
     state.domains.player.api_service = Some(api_stub.clone());
 
     state.domains.search =

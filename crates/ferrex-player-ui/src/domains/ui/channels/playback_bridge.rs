@@ -49,6 +49,40 @@ fn confirmed(
         duration_ms: observation.duration_ms,
     })
 }
+/// Controls carry the completed sample captured before local suspension.
+/// Reject malformed bindings instead of downgrading them to an unobserved exit.
+fn local_ticket_matches(state: &State, ticket: &ChannelPlaybackTicket) -> bool {
+    matches!(&state.domains.player.state.playback_context,
+        engine::PlaybackContext::Channel(current) if wire(current.clone()) == *ticket)
+}
+fn control_observation(
+    state: &State,
+    ticket: &ChannelPlaybackTicket,
+    observation: Option<engine::ChannelObservation>,
+) -> Result<Option<ChannelPlaybackObservation>, ()> {
+    if !local_ticket_matches(state, ticket) {
+        return Err(());
+    }
+    observation
+        .map(|observation| {
+            if observation.local_engine_generation
+                != state.domains.player.state.playback_generation.get()
+                || wire(observation.ticket) != *ticket
+                || observation.kind
+                    != engine::ChannelObservationKind::ConfirmedPosition
+            {
+                return Err(());
+            }
+            Ok(ChannelPlaybackObservation {
+                ticket: ticket.clone(),
+                local_engine_generation: observation.local_engine_generation,
+                event_sequence: observation.event_sequence,
+                position_ms: observation.position_ms,
+                duration_ms: observation.duration_ms,
+            })
+        })
+        .transpose()
+}
 fn active_ticket(state: &State) -> Option<ChannelPlaybackTicket> {
     let channels = &state.domains.ui.state.channels;
     channels
@@ -58,6 +92,108 @@ fn active_ticket(state: &State) -> Option<ChannelPlaybackTicket> {
         .find(|s| Some(s.channel_id) == channels.mode.mode.active_channel_id)?
         .ticket
         .clone()
+}
+/// Local decoder identity at submission of an Advance or Exit request. This is not
+/// server authority; only the matching accepted response can retire it.
+#[derive(Debug, Clone)]
+pub(crate) struct TerminalBinding {
+    pub command_id: Uuid,
+    ticket: ChannelPlaybackTicket,
+    engine_generation: u64,
+    exiting: bool,
+}
+pub(super) fn terminal_binding(
+    state: &State,
+    command: &ChannelCommand,
+) -> Option<TerminalBinding> {
+    let (ticket, exiting) = match command {
+        ChannelCommand::Advance { ticket, .. } => (ticket.clone(), false),
+        ChannelCommand::Exit { .. } => (active_ticket(state)?, true),
+        _ => return None,
+    };
+    local_ticket_matches(state, &ticket).then(|| TerminalBinding {
+        command_id: Uuid::nil(),
+        ticket,
+        engine_generation: state.domains.player.state.playback_generation.get(),
+        exiting,
+    })
+}
+/// Complete a terminal receipt synchronously before another directive can
+/// replace the player. The authoritative session and local decoder must both
+/// still identify the submitted occurrence. A late response never closes a
+/// newer ordinary or channel player, nor steals a different browsing route.
+pub(super) fn retire_completed(
+    state: &mut State,
+    binding: Option<TerminalBinding>,
+) -> DomainUpdateResult {
+    let Some(binding) = binding else {
+        return DomainUpdateResult::task(Task::none());
+    };
+    let channels = &state.domains.ui.state.channels;
+    let authority_matches = if binding.exiting {
+        channels.mode.mode.active_channel_id.is_none()
+            && binding.ticket.server_generation.checked_add(1)
+                == Some(channels.mode.mode.generation)
+    } else {
+        channels.mode.mode.active_channel_id == Some(binding.ticket.channel_id)
+            && channels.mode.mode.generation == binding.ticket.server_generation
+    };
+    if !accepts_channel_delivery(channels)
+        || !authority_matches
+        || !channels.mode.sessions.iter().any(|session| {
+            session.id == binding.ticket.session_id
+                && session.channel_id == binding.ticket.channel_id
+                && session.ticket.is_none()
+                && if binding.exiting {
+                    session.status != ChannelSessionStatus::Playing
+                } else {
+                    session.status == ChannelSessionStatus::Exhausted
+                        && session.cursor >= session.lineup.entries.len()
+                }
+        })
+        || !local_ticket_matches(state, &binding.ticket)
+        || state.domains.player.state.playback_generation.get()
+            != binding.engine_generation
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    let return_to_guide = matches!(
+        state.domains.ui.state.view,
+        ViewState::Player
+            | ViewState::LoadingVideo { .. }
+            | ViewState::VideoError { .. }
+    );
+    let result = crate::domains::player::update::update_player(
+        state,
+        crate::domains::player::messages::PlayerMessage::ResetAfterStop,
+    );
+    crate::domains::ui::playback_ui::origin::abandon(state);
+    if return_to_guide {
+        state.domains.ui.state.view = ViewState::Channels;
+        state.domains.ui.state.channels.selected =
+            Some(binding.ticket.channel_id);
+    }
+    result
+}
+/// Recheck unsent queued observations when they are eventually dispatched.
+/// An already submitted immutable request is retried through retry_command.
+pub(super) fn accepts_observed_command(
+    state: &State,
+    command: &ChannelCommand,
+) -> bool {
+    let observation = match command {
+        ChannelCommand::Checkpoint { observation }
+        | ChannelCommand::Pause { observation } => Some(observation),
+        ChannelCommand::Advance { observation, .. }
+        | ChannelCommand::Switch { observation, .. }
+        | ChannelCommand::Exit { observation } => observation.as_ref(),
+        _ => None,
+    };
+    observation.is_none_or(|sample| {
+        local_ticket_matches(state, &sample.ticket)
+            && sample.local_engine_generation
+                == state.domains.player.state.playback_generation.get()
+    })
 }
 pub(super) fn accepts_channel_delivery(channels: &ChannelsState) -> bool {
     !channels.ordinary_selected
@@ -87,15 +223,33 @@ pub(super) fn next(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     };
     let observation = confirmed(state, &ticket);
+    skip_with_checkpoint(state, ticket, observation)
+}
+/// UserSkip itself has no watch effect. Both player Next and guide Next first
+/// enqueue the exact observed checkpoint, then Advance behind its receipt.
+fn skip_with_checkpoint(
+    state: &mut State,
+    ticket: ChannelPlaybackTicket,
+    observation: Option<ChannelPlaybackObservation>,
+) -> Task<DomainMessage> {
     pause_engine(state);
-    send_command(
+    let checkpoint = observation.as_ref().map_or_else(Task::none, |sample| {
+        send_command(
+            state,
+            ChannelCommand::Checkpoint {
+                observation: sample.clone(),
+            },
+        )
+    });
+    let advance = send_command(
         state,
         ChannelCommand::Advance {
             ticket,
             observation,
             reason: ChannelAdvanceReason::UserSkip,
         },
-    )
+    );
+    Task::batch([checkpoint, advance])
 }
 pub(super) fn exit(state: &mut State) -> Task<DomainMessage> {
     let observation =
@@ -131,7 +285,11 @@ pub(super) fn command(
         }
         engine::ChannelCommand::Observation(observation) => {
             let ticket = wire(observation.ticket);
-            if active_ticket(state).as_ref() != Some(&ticket) {
+            if active_ticket(state).as_ref() != Some(&ticket)
+                || !local_ticket_matches(state, &ticket)
+                || observation.local_engine_generation
+                    != state.domains.player.state.playback_generation.get()
+            {
                 return Task::none();
             }
             let sample = ChannelPlaybackObservation {
@@ -159,23 +317,35 @@ pub(super) fn command(
                 }
             }
         }
-        engine::ChannelCommand::Skip { ticket } => {
+        engine::ChannelCommand::Skip {
+            ticket,
+            observation,
+        } => {
             let ticket = wire(ticket);
             if active_ticket(state).as_ref() != Some(&ticket) {
                 return Task::none();
             }
-            ChannelCommand::Advance {
-                observation: confirmed(state, &ticket),
-                ticket,
-                reason: ChannelAdvanceReason::UserSkip,
-            }
+            let Ok(observation) =
+                control_observation(state, &ticket, observation)
+            else {
+                return Task::none();
+            };
+            return skip_with_checkpoint(state, ticket, observation);
         }
-        engine::ChannelCommand::Pause { ticket } => {
+        engine::ChannelCommand::Pause {
+            ticket,
+            observation,
+        } => {
             let ticket = wire(ticket);
             if active_ticket(state).as_ref() != Some(&ticket) {
                 return Task::none();
             }
-            let Some(observation) = confirmed(state, &ticket) else {
+            let Ok(observation) =
+                control_observation(state, &ticket, observation)
+            else {
+                return Task::none();
+            };
+            let Some(observation) = observation else {
                 state.domains.ui.state.channels.error = Some(
                     "Waiting for confirmed player position before saving pause"
                         .into(),
@@ -193,14 +363,20 @@ pub(super) fn command(
                 channel_id: ticket.channel_id,
             }
         }
-        engine::ChannelCommand::Exit { ticket } => {
+        engine::ChannelCommand::Exit {
+            ticket,
+            observation,
+        } => {
             let ticket = wire(ticket);
             if active_ticket(state).as_ref() != Some(&ticket) {
                 return Task::none();
             }
-            ChannelCommand::Exit {
-                observation: confirmed(state, &ticket),
-            }
+            let Ok(observation) =
+                control_observation(state, &ticket, observation)
+            else {
+                return Task::none();
+            };
+            ChannelCommand::Exit { observation }
         }
     };
     if !matches!(&command, ChannelCommand::Checkpoint { .. }) {
@@ -268,3 +444,6 @@ pub(super) fn play_acknowledged(
 pub(super) fn after_ack(state: &mut State) -> Task<DomainMessage> {
     deliver(state)
 }
+
+#[cfg(test)]
+mod tests;

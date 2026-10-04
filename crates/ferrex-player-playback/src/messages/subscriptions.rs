@@ -21,7 +21,7 @@ pub struct PlaybackSubscriptionState {
     pub event_signal: Option<PlaybackEventSignal>,
     pub is_playing: bool,
     pub tenfoot_mode: bool,
-    pub search_open: bool,
+    pub keyboard_owned_by_overlay: bool,
 }
 
 /// Creates all core playback subscriptions (keyboard + overlay timers).
@@ -116,7 +116,7 @@ fn playback_event_stream(
 fn keyboard_shortcuts(
     state: PlaybackSubscriptionState,
 ) -> Subscription<PlayerMessage> {
-    if state.tenfoot_mode || state.search_open {
+    if state.tenfoot_mode || state.keyboard_owned_by_overlay {
         return Subscription::none();
     }
 

@@ -1,0 +1,17 @@
+[package]
+name = "subwave_appsink"
+version = "0.1.0"
+edition = "2024"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/Lowband21/subwave"
+
+# Standalone copy of only this package; dependency identities remain pinned by
+# the Ferrex root lockfile. The original upstream workspace is not vendored.
+[dependencies]
+iced = { git = "https://github.com/Lowband21/iced-ferrex.git", default-features = false, features = ["advanced", "wgpu", "thread-pool", "wayland-hack", "wayland"] }
+iced_wgpu = { git = "https://github.com/Lowband21/iced-ferrex.git" }
+log = "0.4"
+url = "2"
+gstreamer = { git = "https://gitlab.freedesktop.org/gstreamer/gstreamer-rs.git", branch = "main" }
+gstreamer-app = { git = "https://gitlab.freedesktop.org/gstreamer/gstreamer-rs.git", branch = "main" }
+subwave_core = { git = "https://github.com/Lowband21/subwave.git", rev = "ccccb555752fd38da94160919251f0b8830c5d4b" }

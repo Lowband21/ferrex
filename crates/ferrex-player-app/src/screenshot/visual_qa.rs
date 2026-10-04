@@ -82,6 +82,7 @@ pub struct VisualQaCase {
 impl VisualQaCase {
     fn screenshot_spec(self, output: PathBuf) -> ScreenshotSpec {
         ScreenshotSpec {
+            design_bundle: None,
             preset: self.preset,
             viewport: self.viewport,
             scale_factor: 1.0,

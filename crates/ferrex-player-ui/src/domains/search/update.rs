@@ -511,6 +511,13 @@ fn selected_result_scroll_offset(
 }
 
 fn scroll_selected_into_view(state: &mut State) -> Task<DomainMessage> {
+    if state.domains.search.state.presentation.is_overlay()
+        && !state.interface_mode.is_tenfoot()
+    {
+        // The desktop overlay reveals measured widget geometry and reports its
+        // actual absolute offset. Do not race that owner with estimated rows.
+        return Task::none();
+    }
     if !state.domains.search.state.presentation.is_open() {
         return Task::none();
     }

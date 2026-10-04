@@ -9,7 +9,17 @@ pub fn view(
     state: &State,
     window_id: iced::window::Id,
 ) -> Element<'_, DomainMessage, Theme, iced::Renderer> {
-    ferrex_player_ui::view::view(state, window_id)
+    let content = ferrex_player_ui::view::view(state, window_id);
+    if state.design_preview.is_some()
+        && state
+            .windows
+            .get(crate::domains::ui::windows::WindowKind::Main)
+            == Some(window_id)
+    {
+        crate::design_preview::view(state, content)
+    } else {
+        content
+    }
 }
 
 /// Get the lucide font used by player UI surfaces.

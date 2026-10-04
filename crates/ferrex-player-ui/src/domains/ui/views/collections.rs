@@ -14,7 +14,7 @@ use ferrex_core::{
     },
     player_prelude::{EpisodeID, MovieID, SeriesID},
 };
-use ferrex_model::MediaID;
+use ferrex_model::{ImageSize, MediaID};
 use iced::{
     Element, Length,
     widget::{
@@ -22,6 +22,8 @@ use iced::{
         text_input,
     },
 };
+use rkyv::option::ArchivedOption;
+use uuid::Uuid;
 
 use crate::{
     domains::ui::{
@@ -37,7 +39,9 @@ use crate::{
             CollectionRefreshState, CollectionsLoadState,
         },
         theme,
+        widgets::image_for::image_for,
     },
+    infra::shader_widgets::poster::{PosterFace, PosterInstanceKey},
     state::State,
 };
 
@@ -111,6 +115,7 @@ impl CollectionItemAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CollectionItemRow {
     pub item_key: CollectionMemberKey,
+    pub media_id: MediaID,
     pub position: u32,
     pub title: String,
     pub subtitle: String,
@@ -158,6 +163,7 @@ pub fn collection_item_rows(
         .into_iter()
         .map(|item| CollectionItemRow {
             item_key: item.item_key.clone(),
+            media_id: item.media_id,
             position: item.position,
             title: item.title.clone(),
             subtitle: item.subtitle.clone().unwrap_or_else(|| {
@@ -188,19 +194,23 @@ pub fn collection_items_view_model(
         .and_then(|state| state.page.as_ref().map(|page| page.total))
         .unwrap_or(summary_item_count as u64);
     let can_load_more = item_state.is_some_and(CollectionItemsState::has_more);
-    let status_summary = if loaded_count == 0 {
-        format!("{} reported by API", item_count_label_u64(total_count))
+    let visible_count = rows.len() as u64;
+    let status_summary = if loaded_count == 0 || visible_count == total_count {
+        format!(
+            "{total_count} title{}",
+            if total_count == 1 { "" } else { "s" }
+        )
+    } else if visible_count < total_count {
+        format!("Showing {visible_count} of {total_count} titles")
     } else {
         format!(
-            "Showing {} visible of {} loaded · {} reported by API",
-            rows.len(),
-            loaded_count,
-            item_count_label_u64(total_count)
+            "{visible_count} title{}",
+            if visible_count == 1 { "" } else { "s" }
         )
     };
     let hidden_summary = (hidden_count > 0).then(|| {
         format!(
-            "{} unavailable or missing item{} hidden from the normal detail view",
+            "{} unavailable or missing title{} not shown",
             hidden_count,
             if hidden_count == 1 { "" } else { "s" }
         )
@@ -343,6 +353,7 @@ pub fn view_collection_detail(
                 .map(|summary| summary.title.clone())
                 .unwrap_or_else(|| "Collection detail".to_string());
             detail_shell(
+                collection_id,
                 title,
                 column![
                     error_banner(message.clone()),
@@ -365,6 +376,7 @@ pub fn view_collection_detail(
                 .map(|summary| summary.title.clone())
                 .unwrap_or_else(|| "Collection detail".to_string());
             detail_shell(
+                collection_id,
                 title,
                 center_panel(
                     "Loading collection detail…",
@@ -671,111 +683,186 @@ fn collection_detail_content<'a>(
     item_state: Option<&'a CollectionItemsState>,
     refresh_state: Option<&'a CollectionRefreshState>,
 ) -> Element<'a, UiMessage> {
-    let fonts = &state.domains.ui.state.size_provider.font;
+    let sizes = &state.domains.ui.state.size_provider;
+    let fonts = &sizes.font;
     let summary = &detail.summary;
-    let row_model = collection_summary_row(summary);
-    let status = collection_status_summary(detail, item_state, refresh_state);
-    let items_model =
-        collection_items_view_model(item_state, summary.item_count);
     let collection_id = summary.identity.id;
-    let can_edit = collections::is_manual_collection(summary);
+    let can_edit = collections::can_edit_collection(state, summary);
     let tab = collections::collections_tab(state);
+    let editor_open =
+        can_edit && tab.is_some_and(|tab| tab.editor_is_open(collection_id));
+    let details_open =
+        tab.is_some_and(|tab| tab.details_are_open(collection_id));
     let edit_form = tab.and_then(|tab| tab.edit_forms.get(&collection_id));
-    let picker_state =
-        tab.and_then(|tab| tab.picker_states.get(&collection_id));
-    let item_action_state =
-        tab.and_then(|tab| tab.item_action_states.get(&collection_id));
-
-    let mut content = column![
-        collection_detail_header_card(row_model.clone(), can_edit, fonts),
-        collection_status_cards(
-            status,
+    let picker = tab.and_then(|tab| tab.picker_states.get(&collection_id));
+    let action = tab.and_then(|tab| tab.item_action_states.get(&collection_id));
+    let row_model = collection_summary_row(summary);
+    let mut heading = column![].spacing(sizes.spacing.sm);
+    if let Some(description) = summary
+        .description
+        .as_deref()
+        .filter(|value| !value.trim().is_empty())
+    {
+        heading = heading.push(
+            text(description)
+                .size(fonts.body)
+                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+        );
+    }
+    let mut controls = row![
+        text(format!(
+            "{} · {}",
+            row_model.item_count, row_model.media_scope
+        ))
+        .size(fonts.caption)
+        .color(theme::MediaServerTheme::TEXT_SECONDARY),
+        Space::new().width(Length::Fill),
+    ]
+    .spacing(sizes.spacing.sm)
+    .align_y(iced::Alignment::Center);
+    if can_edit {
+        controls = controls.push(
+            button(
+                text(if editor_open {
+                    "Close editor"
+                } else {
+                    "Edit collection"
+                })
+                .size(fonts.body),
+            )
+            .on_press(CollectionsMessage::ToggleEditor(collection_id).into())
+            .style(theme::Button::Secondary.style()),
+        );
+    }
+    heading = heading.push(controls);
+    if row_model.is_stale || summary.timestamps.archived_at.is_some() {
+        heading = heading.push(
+            text(format!(
+                "{} · {}",
+                row_model.status, row_model.materialization
+            ))
+            .size(fonts.caption)
+            .color(theme::MediaServerTheme::WARNING),
+        );
+    }
+    // This survives closing the editor; closing is never cancellation of a write.
+    let mut activity = Vec::new();
+    if edit_form.is_some_and(|form| form.saving) {
+        activity.push("Saving metadata…");
+    }
+    if edit_form.is_some_and(|form| form.archiving) {
+        activity.push("Archiving collection…");
+    }
+    if edit_form.is_some_and(|form| form.is_dirty) {
+        activity.push("Unsaved metadata changes");
+    }
+    if picker.is_some_and(|picker| picker.searching) {
+        activity.push("Searching for media…");
+    }
+    if picker.is_some_and(|picker| picker.adding.is_some()) {
+        activity.push("Adding media…");
+    }
+    if matches!(refresh_state, Some(CollectionRefreshState::Refreshing)) {
+        activity.push("Updating collection items…");
+    }
+    if let Some(in_flight) = action.and_then(|action| action.in_flight.as_ref())
+    {
+        activity.push(match in_flight {
+            CollectionItemMutationKind::Removing(_) => "Removing media…",
+            CollectionItemMutationKind::Reordering(_) => {
+                "Saving collection order…"
+            }
+        });
+    }
+    let conflict = edit_form.is_some_and(|form| form.conflict)
+        || picker.is_some_and(|picker| picker.conflict)
+        || action.is_some_and(|action| action.conflict);
+    if conflict {
+        activity
+            .push("Collection changed on the server · review before retrying");
+    }
+    if !activity.is_empty() {
+        heading = heading.push(
+            text(activity.join(" · "))
+                .size(fonts.caption)
+                .color(theme::MediaServerTheme::WARNING),
+        );
+    }
+    for error in [
+        edit_form.and_then(|form| form.error.as_deref()),
+        picker.and_then(|picker| picker.error.as_deref()),
+        action.and_then(|action| action.error.as_deref()),
+    ]
+    .into_iter()
+    .flatten()
+    {
+        heading = heading.push(
+            text(error)
+                .size(fonts.caption)
+                .color(theme::MediaServerTheme::ERROR),
+        );
+    }
+    if let Some(CollectionRefreshState::Error(message)) = refresh_state {
+        heading = heading.push(
+            text(format!("Refresh failed: {message}"))
+                .size(fonts.caption)
+                .color(theme::MediaServerTheme::ERROR),
+        );
+    }
+    let mut content = column![heading].spacing(sizes.spacing.md);
+    if editor_open {
+        content = content.push(if let Some(form) = edit_form {
+            collection_manual_editing_section(
+                collection_id,
+                form,
+                picker,
+                fonts,
+            )
+        } else {
+            collection_editor_state_notice(fonts)
+        });
+    }
+    content = content.push(collection_items_section(
+        collection_items_view_model(item_state, summary.item_count),
+        item_state,
+        collection_id,
+        editor_open,
+        can_edit,
+        action,
+        state,
+    ));
+    if editor_open {
+        content = content.push(collection_status_cards(
+            collection_status_summary(detail, item_state, refresh_state),
             detail,
             collection_id,
             refresh_state,
             fonts,
-        ),
-    ]
-    .spacing(18);
-
-    content = if can_edit {
-        if let Some(edit_form) = edit_form {
-            content.push(collection_manual_editing_section(
-                collection_id,
-                edit_form,
-                picker_state,
-                fonts,
-            ))
-        } else {
-            content.push(collection_editor_state_notice(fonts))
-        }
+        ));
     } else {
-        content.push(collection_read_only_notice(summary, fonts))
-    };
-
-    content = content.push(collection_items_section(
-        items_model,
-        item_state,
-        collection_id,
-        can_edit,
-        item_action_state,
-        fonts,
-    ));
-
-    detail_shell(row_model.title.clone(), content.into(), fonts)
-}
-
-fn collection_detail_header_card<'a>(
-    row_model: CollectionSummaryRow,
-    editable: bool,
-    fonts: &crate::infra::design_tokens::fonts::FontTokens,
-) -> Element<'a, UiMessage> {
-    container(
-        row![
-            collection_art_block(
-                row_model.artwork.clone(),
-                row_model.theme.clone(),
-                fonts.caption,
-            ),
-            column![
-                text(row_model.description.clone())
-                    .size(fonts.body)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                row(vec![
-                    badge(row_model.kind.clone(), fonts.caption),
-                    badge(row_model.source.clone(), fonts.caption),
-                    badge(row_model.visibility.clone(), fonts.caption),
-                    badge(row_model.status.clone(), fonts.caption),
-                    badge(
-                        if editable {
-                            "Manual editing enabled"
-                        } else {
-                            "Read-only"
-                        },
-                        fonts.caption,
-                    ),
-                ])
-                .spacing(8),
-                text(row_model.media_scope.clone())
-                    .size(fonts.caption)
-                    .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                text(row_model.materialization.clone())
-                    .size(fonts.caption)
-                    .color(if row_model.is_stale {
-                        theme::MediaServerTheme::WARNING
-                    } else {
-                        theme::MediaServerTheme::TEXT_SECONDARY
-                    }),
-            ]
-            .spacing(8)
-            .width(Length::Fill),
-        ]
-        .spacing(16)
-        .align_y(iced::Alignment::Center),
-    )
-    .padding(18)
-    .style(theme::Container::Card.style())
-    .into()
+        content = content.push(
+            button(
+                text(if details_open {
+                    "Hide collection details"
+                } else {
+                    "Show collection details"
+                })
+                .size(fonts.caption),
+            )
+            .on_press(CollectionsMessage::ToggleDetails(collection_id).into())
+            .style(theme::Button::Text.style()),
+        );
+        if details_open {
+            content = content.push(collection_status_cards(
+                collection_status_summary(detail, item_state, refresh_state),
+                detail,
+                collection_id,
+                refresh_state,
+                fonts,
+            ));
+        }
+    }
+    detail_shell(collection_id, summary.title.clone(), content.into(), fonts)
 }
 
 fn collection_status_cards<'a>(
@@ -879,32 +966,6 @@ fn metadata_tile<'a>(
     .into()
 }
 
-fn collection_read_only_notice<'a>(
-    summary: &CollectionSummary,
-    fonts: &crate::infra::design_tokens::fonts::FontTokens,
-) -> Element<'a, UiMessage> {
-    container(
-        column![
-            text("Read-only collection")
-                .size(fonts.subtitle)
-                .color(theme::MediaServerTheme::TEXT_PRIMARY),
-            text(format!(
-                "{} collections are intentionally locked in the desktop editor.",
-                source_label(summary.source)
-            ))
-            .size(fonts.body)
-            .color(theme::MediaServerTheme::TEXT_SECONDARY),
-            text("Manual metadata, membership, and ordering controls are available only for manual collections. Dynamic rule-builder UI is intentionally out of scope here.")
-                .size(fonts.caption)
-                .color(theme::MediaServerTheme::TEXT_SECONDARY),
-        ]
-        .spacing(8),
-    )
-    .padding(18)
-    .style(theme::Container::Card.style())
-    .into()
-}
-
 fn collection_editor_state_notice<'a>(
     fonts: &crate::infra::design_tokens::fonts::FontTokens,
 ) -> Element<'a, UiMessage> {
@@ -927,10 +988,10 @@ fn collection_manual_editing_section<'a>(
     let mut section = column![
         row![
             column![
-                text("Manual collection editor")
+                text("Edit collection")
                     .size(fonts.subtitle)
                     .color(theme::MediaServerTheme::TEXT_PRIMARY),
-                text("Update metadata, archive the collection, and add existing media. Dynamic rule-builder controls are not part of this manual flow.")
+                text("Closing this editor keeps your draft. Saves, additions, and removals continue.")
                     .size(fonts.caption)
                     .color(theme::MediaServerTheme::TEXT_SECONDARY),
             ]
@@ -985,45 +1046,56 @@ fn collection_metadata_editor<'a>(
             archive.on_press(CollectionsMessage::Archive(collection_id).into());
     }
 
+    let mut title_input = text_input("Collection title", &form.title)
+        .padding(12)
+        .size(fonts.body)
+        .style(theme::TextInput::style());
+    let mut description_input = text_input("Description", &form.description)
+        .padding(12)
+        .size(fonts.body)
+        .style(theme::TextInput::style());
+    if !busy {
+        title_input = title_input
+            .on_input(move |value| {
+                CollectionsMessage::EditTitleChanged(collection_id, value)
+                    .into()
+            })
+            .on_submit(CollectionsMessage::SaveMetadata(collection_id).into());
+        description_input = description_input.on_input(move |value| {
+            CollectionsMessage::EditDescriptionChanged(collection_id, value)
+                .into()
+        });
+    }
+    let scope: Element<'a, UiMessage> = if busy {
+        text(form.media_scope.label())
+            .size(fonts.body)
+            .color(theme::MediaServerTheme::TEXT_SECONDARY)
+            .into()
+    } else {
+        pick_list(
+            CollectionMediaScopeChoice::OPTIONS,
+            Some(form.media_scope),
+            move |scope| {
+                CollectionsMessage::EditScopeChanged(collection_id, scope)
+                    .into()
+            },
+        )
+        .placeholder("Media scope")
+        .width(Length::Fixed(220.0))
+        .into()
+    };
     let mut content = column![
         text("Metadata")
             .size(fonts.body)
             .color(theme::MediaServerTheme::TEXT_PRIMARY),
-        text_input("Collection title", &form.title)
-            .padding(12)
-            .size(fonts.body)
-            .style(theme::TextInput::style())
-            .on_input(move |value| CollectionsMessage::EditTitleChanged(
-                collection_id,
-                value
-            )
-            .into())
-            .on_submit(CollectionsMessage::SaveMetadata(collection_id).into()),
-        text_input("Description", &form.description)
-            .padding(12)
-            .size(fonts.body)
-            .style(theme::TextInput::style())
-            .on_input(move |value| CollectionsMessage::EditDescriptionChanged(
-                collection_id,
-                value
-            )
-            .into()),
+        title_input,
+        description_input,
         row![
             column![
                 text("Media scope")
                     .size(fonts.caption)
                     .color(theme::MediaServerTheme::TEXT_SECONDARY),
-                pick_list(
-                    CollectionMediaScopeChoice::OPTIONS,
-                    Some(form.media_scope),
-                    move |scope| CollectionsMessage::EditScopeChanged(
-                        collection_id,
-                        scope
-                    )
-                    .into(),
-                )
-                .placeholder("Media scope")
-                .width(Length::Fixed(220.0)),
+                scope,
             ]
             .spacing(6),
             Space::new().width(Length::Fill),
@@ -1046,7 +1118,7 @@ fn collection_metadata_editor<'a>(
 
     if form.conflict {
         content = content.push(
-            text("The server has a newer revision. Reload latest, review the recovered values, then retry your change.")
+            text("The server has a newer revision. Reload latest replaces your unsaved draft with the latest values.")
                 .size(fonts.caption)
                 .color(theme::MediaServerTheme::WARNING),
         );
@@ -1208,7 +1280,7 @@ fn conflict_recovery_banner<'a>(
 ) -> Element<'a, UiMessage> {
     container(
         row![
-            text("A stale-version conflict was detected. Reload the latest collection state, then retry the action.")
+            text("The collection changed on the server. Reload latest replaces your unsaved metadata draft; review the latest values before retrying.")
                 .size(fonts.caption)
                 .color(theme::MediaServerTheme::WARNING),
             Space::new().width(Length::Fill),
@@ -1229,15 +1301,17 @@ fn collection_items_section<'a>(
     item_state: Option<&'a CollectionItemsState>,
     collection_id: ferrex_core::api::types::collections::CollectionId,
     editable: bool,
+    can_edit: bool,
     action_state: Option<&'a CollectionItemActionState>,
-    fonts: &crate::infra::design_tokens::fonts::FontTokens,
+    state: &'a State,
 ) -> Element<'a, UiMessage> {
+    let fonts = &state.domains.ui.state.size_provider.font;
     let order_help = if editable && model.can_load_more {
         "Load all items before reordering so the saved order is stable"
     } else if editable {
         "Move up/down controls save an explicit stable order"
     } else {
-        "Stable collection order"
+        "Collection order"
     };
 
     let mut section = column![
@@ -1297,7 +1371,17 @@ fn collection_items_section<'a>(
         section = section.push(if loading {
             center_panel(
                 "Loading collection items…",
-                "Fetching the first page of materialized members.",
+                "Fetching the titles in this collection.",
+                None,
+                fonts,
+            )
+        } else if matches!(
+            item_state.map(|state| &state.load_state),
+            Some(CollectionItemsLoadState::Error(_))
+        ) {
+            center_panel(
+                "Collection items unavailable",
+                "Retry items to load this collection.",
                 None,
                 fonts,
             )
@@ -1312,9 +1396,11 @@ fn collection_items_section<'a>(
             center_panel(
                 "No items in this collection",
                 if editable {
-                    "Search for existing media above to add the first manual item."
+                    "Search in the editor to add a title, or use Save to collection from a title’s detail view."
+                } else if can_edit {
+                    "Save a title here from its detail view, or open Edit collection to add media."
                 } else {
-                    "The API did not return visible materialized members for this collection."
+                    "No available titles have been added to this collection."
                 },
                 None,
                 fonts,
@@ -1326,7 +1412,7 @@ fn collection_items_section<'a>(
             collection_id,
             editable,
             action_state,
-            fonts,
+            state,
         ));
     }
 
@@ -1421,29 +1507,191 @@ fn collection_item_grid<'a>(
     collection_id: ferrex_core::api::types::collections::CollectionId,
     editable: bool,
     action_state: Option<&'a CollectionItemActionState>,
-    fonts: &crate::infra::design_tokens::fonts::FontTokens,
+    state: &'a State,
 ) -> Element<'a, UiMessage> {
+    let fonts = &state.domains.ui.state.size_provider.font;
     let total = rows.len();
-    let mut grid = column![].spacing(12);
-    for (chunk_index, chunk) in rows.chunks(3).enumerate() {
+    let layout = &state.domains.ui.state.scaled_layout;
+    let gap = state.domains.ui.state.size_provider.spacing.md;
+    // The detail shell and item section own 32px and 18px insets respectively.
+    // Use native poster dimensions; wider viewports show more members rather
+    // than stretching text cards across the available space.
+    let columns = if editable {
+        3
+    } else {
+        ((state.window_size.width - 100.0 + gap) / (layout.poster_width + gap))
+            .floor()
+            .max(1.0) as usize
+    };
+    let mut grid = column![].spacing(gap);
+    for (chunk_index, chunk) in rows.chunks(columns).enumerate() {
         let mut cards = Vec::new();
         for (offset, row_model) in chunk.iter().enumerate() {
-            cards.push(collection_item_card(
-                row_model.clone(),
-                collection_id,
-                editable,
-                chunk_index * 3 + offset,
-                total,
-                action_state,
-                fonts,
-            ));
+            let card = if !editable
+                && matches!(
+                    row_model.media_id,
+                    MediaID::Movie(_) | MediaID::Series(_)
+                ) {
+                collection_member_poster(state, row_model, collection_id)
+            } else {
+                let card = collection_item_card(
+                    row_model.clone(),
+                    collection_id,
+                    editable,
+                    chunk_index * columns + offset,
+                    total,
+                    action_state,
+                    fonts,
+                );
+                if editable {
+                    card
+                } else {
+                    container(card)
+                        .width(Length::Fixed(layout.poster_width))
+                        .into()
+                }
+            };
+            cards.push(card);
         }
-        for _ in chunk.len()..3 {
-            cards.push(Space::new().width(Length::FillPortion(1)).into());
+        if editable {
+            for _ in chunk.len()..columns {
+                cards.push(Space::new().width(Length::FillPortion(1)).into());
+            }
         }
-        grid = grid.push(row(cards).spacing(12));
+        grid = grid.push(row(cards).spacing(gap));
     }
     grid.into()
+}
+
+/// Resolve artwork by the member's typed identity. Unlike generic grid fallback,
+/// a missing Movie must never silently become a Series with the same UUID.
+fn collection_member_poster_iid(
+    state: &State,
+    media_id: MediaID,
+) -> Option<Uuid> {
+    let accessor = &state.domains.ui.state.repo_accessor;
+    match media_id {
+        MediaID::Movie(_) => {
+            accessor
+                .get_movie_yoke(&media_id)
+                .ok()
+                .and_then(|yoke| match yoke.get().details.primary_poster_iid {
+                    ArchivedOption::Some(iid) => Some(iid),
+                    ArchivedOption::None => None,
+                })
+        }
+        MediaID::Series(_) => accessor
+            .get_series_yoke(&media_id)
+            .ok()
+            .and_then(|yoke| match yoke.get().details.primary_poster_iid {
+                ArchivedOption::Some(iid) => Some(iid),
+                ArchivedOption::None => None,
+            }),
+        _ => None,
+    }
+}
+
+fn collection_member_poster<'a>(
+    state: &'a State,
+    member: &CollectionItemRow,
+    collection_id: ferrex_core::api::types::collections::CollectionId,
+) -> Element<'a, UiMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    let layout = &state.domains.ui.state.scaled_layout;
+    let uuid = *member.media_id.as_uuid();
+    let item_identity =
+        format!("collection:{collection_id}:{}", member.item_key);
+    let instance = PosterInstanceKey::standalone(uuid)
+        .with_item_identity(Some(item_identity.clone()));
+    let hovered =
+        state.domains.ui.state.hovered_media_id.as_ref() == Some(&instance);
+    let iid = collection_member_poster_iid(state, member.media_id);
+    // This is the production shader/image-service component used by library
+    // and detail views. Native captions keep collection title overrides and
+    // long/unknown titles intact, independently of shader atlas limits.
+    let mut poster = image_for(uuid)
+        .iid(iid)
+        .skip_request(iid.is_none())
+        .request_size(ImageSize::Poster(
+            state.domains.settings.display.library_poster_quality,
+        ))
+        .display_size(layout.poster_width, layout.poster_height)
+        .radius(layout.corner_radius)
+        .item_identity(item_identity)
+        .tight_bounds()
+        .priority(ferrex_core::player_prelude::Priority::Visible)
+        .hover_scale_enabled(false)
+        .is_hovered(hovered);
+    let mut front = true;
+    if let Some(menu) = state.domains.ui.state.poster_menu_states.get(&instance)
+    {
+        let face = menu.face_from_angle();
+        front = face == PosterFace::Front;
+        poster = poster.face(face).rotation_y(menu.angle);
+    } else if state.domains.ui.state.poster_menu_open.as_ref()
+        == Some(&instance)
+    {
+        front = false;
+        poster = poster
+            .face(PosterFace::Back)
+            .rotation_y(std::f32::consts::PI);
+    }
+    use crate::domains::ui::playback_ui::PlaybackMessage;
+    poster = match member.media_id {
+        MediaID::Movie(_) => poster
+            .on_play(PlaybackMessage::PlayMediaWithId(member.media_id).into()),
+        MediaID::Series(id) => {
+            poster.on_play(PlaybackMessage::PlaySeriesNextEpisode(id).into())
+        }
+        _ => poster,
+    };
+    let mut body = column![
+        poster,
+        text(member.title.clone())
+            .size(sizes.font.body)
+            .color(theme::MediaServerTheme::TEXT_PRIMARY),
+    ]
+    .spacing(sizes.spacing.xs)
+    .width(Length::Fixed(layout.poster_width));
+    if !member.subtitle.trim().is_empty()
+        && !member
+            .subtitle
+            .trim()
+            .eq_ignore_ascii_case(member.media_kind.trim())
+    {
+        body = body.push(
+            text(member.subtitle.clone())
+                .size(sizes.font.caption)
+                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+        );
+    }
+    body = body.push(
+        text(format!("{} · {}", member.media_kind, member.availability))
+            .size(sizes.font.caption)
+            .color(theme::MediaServerTheme::TEXT_SECONDARY),
+    );
+    let card: Element<'a, UiMessage> =
+        if let Some(action) = member.action.filter(|_| front) {
+            // Wrapping the shader also keeps missing/loading artwork and captions
+            // inspectable and supplies the ordinary native keyboard button target.
+            container(
+                button(body)
+                    .padding(0)
+                    .on_press(action.shell_message().into())
+                    .style(theme::Button::MediaCard.style()),
+            )
+            .id(collections::collection_member_focus_id(
+                collection_id,
+                member.media_id,
+            ))
+            .into()
+        } else {
+            body.into()
+        };
+    iced::widget::mouse_area(card)
+        .on_enter(crate::domains::ui::interaction_ui::InteractionMessage::MediaHovered(instance.clone()).into())
+        .on_exit(crate::domains::ui::interaction_ui::InteractionMessage::MediaUnhovered(instance).into())
+        .into()
 }
 
 fn collection_item_card<'a>(
@@ -1467,14 +1715,26 @@ fn collection_item_card<'a>(
         text(row_model.title.clone())
             .size(fonts.body)
             .color(theme::MediaServerTheme::TEXT_PRIMARY),
-        text(row_model.subtitle.clone())
-            .size(fonts.caption)
-            .color(theme::MediaServerTheme::TEXT_SECONDARY),
+    ]
+    .spacing(8);
+
+    if !row_model.subtitle.trim().is_empty()
+        && !row_model
+            .subtitle
+            .trim()
+            .eq_ignore_ascii_case(row_model.media_kind.trim())
+    {
+        body = body.push(
+            text(row_model.subtitle.clone())
+                .size(fonts.caption)
+                .color(theme::MediaServerTheme::TEXT_SECONDARY),
+        );
+    }
+    body = body.push(
         text(row_model.availability.clone())
             .size(fonts.caption)
             .color(theme::MediaServerTheme::TEXT_SECONDARY),
-    ]
-    .spacing(8);
+    );
 
     if editable {
         body = body.push(collection_item_controls(
@@ -1582,6 +1842,7 @@ fn collection_item_controls<'a>(
 }
 
 fn detail_shell<'a>(
+    collection_id: ferrex_core::api::types::collections::CollectionId,
     title: String,
     content: Element<'a, UiMessage>,
     fonts: &crate::infra::design_tokens::fonts::FontTokens,
@@ -1596,6 +1857,14 @@ fn detail_shell<'a>(
         .spacing(18)
         .padding(32),
     )
+    .id(collections::collection_detail_scroll_id(collection_id))
+    .on_scroll(move |viewport| {
+        CollectionsMessage::DetailScrolled(
+            collection_id,
+            viewport.absolute_offset().y,
+        )
+        .into()
+    })
     .width(Length::Fill)
     .height(Length::Fill)
     .into()

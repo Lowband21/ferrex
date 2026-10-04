@@ -2110,9 +2110,9 @@ mod tests {
         assert!(home.move_poster_menu_selection(SpatialDirection::Down));
         assert_eq!(home.selected_menu_button, MenuButton::Details);
         assert!(home.move_poster_menu_selection(SpatialDirection::Down));
-        assert_eq!(home.selected_menu_button, MenuButton::Watched);
+        assert_eq!(home.selected_menu_button, MenuButton::Save);
         assert!(!home.move_poster_menu_selection(SpatialDirection::Down));
-        assert_eq!(home.selected_menu_button, MenuButton::Watched);
+        assert_eq!(home.selected_menu_button, MenuButton::Save);
 
         assert!(home.move_poster_menu_selection(SpatialDirection::Up));
         assert_eq!(home.selected_menu_button, MenuButton::Details);

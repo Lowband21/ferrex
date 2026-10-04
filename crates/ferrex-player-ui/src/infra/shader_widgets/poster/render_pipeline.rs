@@ -309,7 +309,7 @@ impl Pipeline {
     }
 }
 
-fn poster_position_and_size(
+pub(super) fn poster_position_and_size(
     bounds: &Rectangle,
     animated_bounds: Option<&animation::AnimatedPosterBounds>,
 ) -> ([f32; 2], [f32; 2]) {
@@ -589,6 +589,8 @@ pub fn create_placeholder_instance(
     progress_color: Color,
     _face: PosterFace,
     selected_menu_button: Option<MenuButton>,
+    title: Option<&str>,
+    meta: Option<&str>,
 ) -> batch_state::PosterInstance {
     let selected_menu_button = selected_menu_button
         .map(|button| button.shader_index() as f32)
@@ -623,6 +625,15 @@ pub fn create_placeholder_instance(
     // Convert colors to linear once to avoid redundant conversions
     let [theme_r, theme_g, theme_b, _] = theme_color.into_linear();
     let [prog_r, prog_g, prog_b, _] = progress_color.into_linear();
+    // Artwork residency must not decide whether a title can be identified.
+    // The same reserved caption zone is available while an upload is deferred.
+    let (title_chars, title_len) =
+        title.map(pack_title).unwrap_or(([0xFFFFFFFF; 6], 0));
+    let (meta_chars, meta_len) =
+        meta.map(pack_meta).unwrap_or(([0xFFFFFFFF; 4], 0));
+    let text_zone_height = animated_bounds
+        .map(|bounds| bounds.text_zone_height())
+        .unwrap_or(0.0);
 
     PosterInstance {
         position_and_size: [
@@ -650,9 +661,9 @@ pub fn create_placeholder_instance(
         atlas_uvs: [-1.0, -1.0, -1.0, -1.0],
         atlas_layer: 0,
         _pad_atlas_layer: [0, 0, 0],
-        title_chars: [0xFFFFFFFF; 6], // No text for placeholder
-        meta_chars: [0xFFFFFFFF; 4],
-        text_params: [0.0, 0.0, 0.0, 0.0],
+        title_chars,
+        meta_chars,
+        text_params: [title_len as f32, meta_len as f32, text_zone_height, 0.0],
     }
 }
 
@@ -918,7 +929,7 @@ mod tests {
     }
 
     #[test]
-    fn placeholders_use_visible_poster_bounds_inside_reserved_layout() {
+    fn placeholders_preserve_captions_inside_reserved_layout() {
         let animated_bounds =
             animation::AnimatedPosterBounds::new(100.0, 150.0)
                 .with_text_zone_height(50.0);
@@ -940,13 +951,18 @@ mod tests {
             Color::WHITE,
             PosterFace::Front,
             None,
+            Some("The Relay"),
+            Some("S02E03"),
         );
 
         assert_eq!(instance.position_and_size[0], layout.x + offset_x);
         assert_eq!(instance.position_and_size[1], layout.y + offset_y);
         assert_eq!(instance.position_and_size[2], 100.0);
         assert_eq!(instance.position_and_size[3], 150.0);
-        assert_eq!(instance.text_params[2], 0.0);
+        assert_eq!(instance.text_params, [9.0, 6.0, 50.0, 0.0]);
+        assert_eq!(instance.title_chars, pack_title("The Relay").0);
+        assert_eq!(instance.meta_chars, pack_meta("S02E03").0);
+        assert!(instance.atlas_uvs.iter().all(|uv| *uv < 0.0));
     }
 
     #[derive(Debug, Clone, Copy)]
@@ -1177,6 +1193,8 @@ mod tests {
             Color::WHITE,
             PosterFace::Back,
             Some(MenuButton::Watched),
+            None,
+            None,
         );
         assert!(missing_art.atlas_uvs.iter().all(|uv| *uv < 0.0));
         assert_eq!(

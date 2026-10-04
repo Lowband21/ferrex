@@ -251,6 +251,12 @@ pub fn handle_event(
             if let Some(cache) = state.disk_media_repo_cache.as_ref() {
                 cache.revoke();
             }
+            crate::domains::ui::collections::reset_collection_session(state);
+            // Revoke pending save/undo completions even if the same user signs
+            // back in before the old transport request finishes.
+            state.domains.ui.state.collection_save = Default::default();
+            state.domains.ui.state.playback_origin = None;
+            state.domains.media.state.pending_resume_position = None;
             state.domains.ui.state.channels =
                 crate::domains::ui::channels::ChannelsState {
                     epoch: uuid::Uuid::new_v4(),

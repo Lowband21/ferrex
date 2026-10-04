@@ -424,6 +424,7 @@ class AuthManager(
             serverUrl = normalizedServerUrl,
             user = user,
             requiresPinSetup = storage.requiresPinSetup,
+            sessionKey = authenticatedSessionKey(user.id),
             connectionHealth = AuthConnectionHealth.Offline,
             offlineReason = reason,
         )
@@ -444,6 +445,7 @@ class AuthManager(
             serverUrl = normalizedServerUrl,
             user = user,
             requiresPinSetup = storage.requiresPinSetup,
+            sessionKey = authenticatedSessionKey(user.id),
             connectionHealth = AuthConnectionHealth.Probing,
             offlineReason = reason,
         )
@@ -460,6 +462,7 @@ class AuthManager(
             serverUrl = serverUrl,
             user = user,
             requiresPinSetup = storage.requiresPinSetup,
+            sessionKey = authenticatedSessionKey(user.id),
             connectionHealth = AuthConnectionHealth.Online,
         )
         reconnectCoordinator.markOnline()
@@ -481,6 +484,11 @@ class AuthManager(
         }
     }
 
+    private fun authenticatedSessionKey(userId: String): String =
+        (_sessionState.value as? SessionState.Authenticated)
+            ?.takeIf { it.user.id == userId && it.serverUrl == serverConfig.requireUrl() }
+            ?.sessionKey ?: UUID.randomUUID().toString()
+
     private fun persistValidatedUser(user: CurrentUser, tokens: AuthTokens) {
         storage.username = user.username
         storage.userId = user.id
@@ -496,6 +504,7 @@ class AuthManager(
             serverUrl = serverConfig.requireUrl(),
             user = user,
             requiresPinSetup = storage.requiresPinSetup,
+            sessionKey = authenticatedSessionKey(user.id),
             connectionHealth = AuthConnectionHealth.Online,
         )
         reconnectCoordinator.markOnline()

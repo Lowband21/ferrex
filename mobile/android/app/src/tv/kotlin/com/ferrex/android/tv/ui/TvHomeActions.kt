@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
+
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.horizontalScroll
@@ -57,8 +59,9 @@ internal fun TvButtonRow(
     val restoredKey = enabledKeys.firstOrNull()?.let { fallback ->
         focusRestorer?.restoreItem(surfaceKey, enabledKeys, fallback) ?: fallback
     }
-    LaunchedEffect(autoFocus, restoredKey, keys) {
-        if (autoFocus && restoredKey != null) {
+    val focusAllowed = LocalTvFocusAllowed.current
+    LaunchedEffect(focusAllowed, autoFocus, restoredKey, keys) {
+        if (focusAllowed && autoFocus && restoredKey != null) {
             runCatching { requesters[restoredKey]?.requestFocus() }
         }
     }

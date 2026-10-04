@@ -1,6 +1,10 @@
 //! Ordinary desktop channel authoring. Opening, previewing and saving stay silent.
+pub mod authoring;
 pub(crate) mod ordinary_transition;
 pub(crate) mod playback_bridge;
+mod presentation;
+mod text_probe;
+pub mod upcoming;
 use super::{
     messages::UiMessage, tabs::CollectionPickerItem, types::ViewState,
 };
@@ -10,11 +14,12 @@ use crate::{
 };
 use ferrex_core::api::types::{channels::*, collections::*};
 use ferrex_model::{LibraryId, MediaID};
-use ferrex_player_api::channels::ChannelCommandPort;
+use ferrex_player_api::channels::{ChannelCommandPort, ChannelWriteError};
 use iced::{
     Element, Length, Task,
     widget::{button, column, container, row, scrollable, text, text_input},
 };
+use upcoming::{UpcomingApply, UpcomingDraft};
 use uuid::Uuid;
 
 #[derive(Debug, Default)]
@@ -28,19 +33,32 @@ pub struct ChannelsState {
     pub definitions: Vec<ChannelDefinition>,
     pub mode: ChannelModeResponse,
     pub commands: ChannelCommandPort,
+    pub(crate) terminal_binding: Option<playback_bridge::TerminalBinding>,
     pub queued_commands: std::collections::VecDeque<ChannelCommand>,
     pub device_id: Uuid,
     pub selected: Option<Uuid>,
     pub draft: Option<ChannelDraft>,
     pub preview: Option<ChannelPreview>,
     pub save_command_id: Option<Uuid>,
+    pub save_attempt: Option<authoring::SaveAttempt>,
+    pub authoring_scope: Option<authoring::Scope>,
+    pub preview_request: Option<Uuid>,
+    pub refresh_request: Option<Uuid>,
+    pub archive_request: Option<Uuid>,
+    pub draft_generation: Uuid,
+    pub unresolved_saves: Vec<authoring::SaveAttempt>,
+    pub last_saved_definition: Option<ChannelDefinition>,
     pub picker_query: String,
     pub picker_results: Vec<CollectionPickerItem>,
-    pub tail: Option<Vec<Uuid>>,
-    pub tail_revision: Option<u64>,
+    pub upcoming: Option<UpcomingDraft>,
+    pub upcoming_apply: Option<UpcomingApply>,
     pub busy: bool,
     pub error: Option<String>,
     pub runtime_notice: Option<String>,
+    pub preview_notice: Option<String>,
+    /// Explicit synthetic-preset gate; the probe also requires its environment flag.
+    pub text_probe_fixture: bool,
+    pub upcoming_applied: bool,
     pub available: bool,
 }
 #[derive(Debug, Clone)]
@@ -125,11 +143,15 @@ pub enum ChannelsMessage {
     Scoped(Uuid, Box<ChannelsMessage>),
     Open,
     Refresh,
-    Loaded(Result<(Vec<ChannelDefinition>, ChannelModeResponse, Uuid), String>),
+    Loaded(
+        Uuid,
+        Result<(Vec<ChannelDefinition>, ChannelModeResponse, Uuid), String>,
+    ),
     ModeLoaded(Result<ChannelModeResponse, String>),
     Select(Uuid),
     New(LibraryId),
     Edit,
+    EditDraft,
     Cancel,
     Title(String),
     Genre(String),
@@ -145,9 +167,20 @@ pub enum ChannelsMessage {
     Remove(usize),
     Move(usize, bool),
     Preview,
-    Previewed(Result<ChannelPreview, String>),
+    Previewed(Uuid, Result<ChannelPreview, String>),
     Save,
-    Saved(Result<ChannelDefinition, String>),
+    Saved(Uuid, Result<ChannelDefinition, ChannelWriteError>),
+    RetryRetainedSave(Uuid),
+    ReviewSaved,
+    SaveReviewed(
+        Uuid,
+        Result<(Vec<ChannelDefinition>, ChannelModeResponse), String>,
+    ),
+    SaveVerified(
+        Uuid,
+        Result<(Vec<ChannelDefinition>, ChannelModeResponse), String>,
+    ),
+    Archived(Uuid, Result<ChannelDefinition, String>),
     Archive,
     Start,
     Resume,
@@ -159,7 +192,12 @@ pub enum ChannelsMessage {
     Recover,
     CommandCompleted(Uuid, Result<ChannelCommandResponse, String>),
     TailRemove(usize),
+    BeginTailEdit,
     TailMove(usize, bool),
+    UndoTail,
+    DiscardTail,
+    ReviewTail,
+    EditTail,
     ApplyTail,
 }
 impl From<ChannelsMessage> for UiMessage {
@@ -170,7 +208,7 @@ impl From<ChannelsMessage> for UiMessage {
 fn task<F>(
     epoch: Uuid,
     future: F,
-    map: fn(F::Output) -> ChannelsMessage,
+    map: impl FnOnce(F::Output) -> ChannelsMessage + Send + 'static,
 ) -> Task<DomainMessage>
 where
     F: std::future::Future + Send + 'static,
@@ -194,6 +232,18 @@ fn selected_session(s: &ChannelsState) -> Option<&ChannelSession> {
         .find(|session| Some(session.channel_id) == s.selected)
 }
 fn refresh(state: &mut State) -> Task<DomainMessage> {
+    let current = &state.domains.ui.state.channels;
+    if current.preview_request.is_some()
+        || current.archive_request.is_some()
+        || current.save_attempt.as_ref().is_some_and(|a| {
+            matches!(
+                a.phase,
+                authoring::Phase::Pending | authoring::Phase::Verifying
+            )
+        })
+    {
+        return Task::none();
+    }
     if state.domains.ui.state.channels.server_url.as_ref()
         != Some(&state.server_url)
     {
@@ -209,6 +259,10 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
     }
     let api = state.api_service.clone();
     let auth = state.domains.auth.state.auth_service.clone();
+    let request_id = Uuid::new_v4();
+    state.domains.ui.state.channels.authoring_scope =
+        Some(authoring::Scope::capture(state));
+    state.domains.ui.state.channels.refresh_request = Some(request_id);
     task(
         state.domains.ui.state.channels.epoch,
         async move {
@@ -228,14 +282,46 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
                 auth.current_device_id().await.map_err(|e| e.to_string())?;
             Ok((definitions, mode, device_id))
         },
-        ChannelsMessage::Loaded,
+        move |result| ChannelsMessage::Loaded(request_id, result),
     )
 }
 fn send_command(
     state: &mut State,
     command: ChannelCommand,
 ) -> Task<DomainMessage> {
+    if !playback_bridge::accepts_observed_command(state, &command) {
+        return Task::none();
+    }
+    let mut terminal_binding =
+        playback_bridge::terminal_binding(state, &command);
     let s = &mut state.domains.ui.state.channels;
+    if let ChannelCommand::ApplyUpcoming {
+        channel_id,
+        occurrence_ids,
+    } = &command
+    {
+        let validation = if s.busy || s.commands.pending.is_some() {
+            Err(
+                "Wait for the pending channel operation before applying changes.",
+            )
+        } else if s.selected != Some(*channel_id) {
+            Err("Select the channel whose upcoming changes you reviewed.")
+        } else if let Some(draft) = &s.upcoming {
+            if draft.base.channel_id != *channel_id
+                || draft.order != *occurrence_ids
+            {
+                Err("Review this exact upcoming order before applying it.")
+            } else {
+                draft.validate_apply(selected_session(s))
+            }
+        } else {
+            Err("Review upcoming changes before applying them.")
+        };
+        if let Err(error) = validation {
+            s.error = Some(error.into());
+            return Task::none();
+        }
+    }
     if matches!(
         &command,
         ChannelCommand::Start { .. }
@@ -288,7 +374,8 @@ fn send_command(
         .find(|session| Some(session.channel_id) == channel_id)
         .map(|session| session.revision);
     if matches!(&command, ChannelCommand::ApplyUpcoming { .. }) {
-        expected_session_revision = s.tail_revision;
+        expected_session_revision =
+            s.upcoming.as_ref().map(|draft| draft.base.revision);
     }
     let request = ChannelCommandRequest {
         command_id: Uuid::new_v4(),
@@ -305,10 +392,28 @@ fn send_command(
         device_id: s.device_id,
         command,
     };
+    let upcoming_apply =
+        if matches!(request.command, ChannelCommand::ApplyUpcoming { .. }) {
+            s.upcoming.as_ref().map(|draft| UpcomingApply {
+                command_id: request.command_id,
+                draft_id: draft.id,
+                channel_id: draft.base.channel_id,
+                session_id: draft.base.id,
+                revision: draft.base.revision,
+                order: draft.order.clone(),
+            })
+        } else {
+            None
+        };
+    if let Some(binding) = terminal_binding.as_mut() {
+        binding.command_id = request.command_id;
+    }
     if let Err(error) = s.commands.begin(request) {
         s.error = Some(error.into());
         return Task::none();
     }
+    s.terminal_binding = terminal_binding;
+    s.upcoming_apply = upcoming_apply;
     retry_command(state)
 }
 fn retry_command(state: &mut State) -> Task<DomainMessage> {
@@ -341,10 +446,54 @@ fn retry_command(state: &mut State) -> Task<DomainMessage> {
         },
     )
 }
+fn verify_save_task(
+    epoch: Uuid,
+    id: Uuid,
+    api: std::sync::Arc<dyn ferrex_player_api::services::api::ApiService>,
+    review_current: bool,
+) -> Task<DomainMessage> {
+    Task::perform(
+        async move {
+            let definitions =
+                api.list_channels().await.map_err(|e| e.to_string())?;
+            let mode = api.channel_mode().await.map_err(|e| e.to_string())?;
+            Ok((definitions, mode))
+        },
+        move |result| {
+            DomainMessage::Ui(
+                ChannelsMessage::Scoped(
+                    epoch,
+                    Box::new(if review_current {
+                        ChannelsMessage::SaveReviewed(id, result)
+                    } else {
+                        ChannelsMessage::SaveVerified(id, result)
+                    }),
+                )
+                .into(),
+            )
+        },
+    )
+}
 pub fn update(
     state: &mut State,
     message: ChannelsMessage,
 ) -> DomainUpdateResult {
+    let scope = authoring::Scope::capture(state);
+    if state
+        .domains
+        .ui
+        .state
+        .channels
+        .authoring_scope
+        .as_ref()
+        .is_some_and(|previous| previous != &scope)
+    {
+        state.domains.ui.state.channels = ChannelsState {
+            epoch: Uuid::new_v4(),
+            server_url: Some(state.server_url.clone()),
+            ..Default::default()
+        };
+    }
     if let ChannelsMessage::Scoped(epoch, message) = message {
         if epoch != state.domains.ui.state.channels.epoch
             || state.domains.ui.state.channels.server_url.as_ref()
@@ -354,7 +503,9 @@ pub fn update(
         }
         return update(state, *message);
     }
-    let runtime_failure = matches!(&message, ChannelsMessage::CommandCompleted(id, Err(_)) if state.domains.ui.state.channels.commands.pending.as_ref().map(|request| request.command_id) == Some(*id));
+    let runtime_failure = matches!(&message, ChannelsMessage::CommandCompleted(id, Err(_))
+        if state.domains.ui.state.channels.commands.pending.as_ref().is_some_and(|request|
+            request.command_id == *id && !matches!(request.command, ChannelCommand::ApplyUpcoming { .. })));
     match &message {
         ChannelsMessage::Engine(command) => {
             return DomainUpdateResult::task(playback_bridge::command(
@@ -390,7 +541,20 @@ pub fn update(
         _ => {}
     }
     let mut work = Task::none();
+    let mut completed_terminal = None;
     let s = &mut state.domains.ui.state.channels;
+    if (s.busy
+        || s.commands.pending.is_some()
+        || s.save_attempt.is_some()
+        || s.archive_request.is_some()
+        || s.preview_request.is_some())
+        && authoring::changes_authoring(&message)
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    if authoring::changes_authoring(&message) {
+        s.draft_generation = Uuid::new_v4();
+    }
     match message {
         ChannelsMessage::Scoped(..)
         | ChannelsMessage::Engine(_)
@@ -401,8 +565,20 @@ pub fn update(
             work = refresh(state);
         }
         ChannelsMessage::Refresh => work = refresh(state),
-        ChannelsMessage::Loaded(result) => {
-            s.busy = false;
+        ChannelsMessage::Loaded(id, result) => {
+            if s.refresh_request != Some(id) {
+                return DomainUpdateResult::task(Task::none());
+            }
+            s.refresh_request = None;
+            s.busy = s.preview_request.is_some()
+                || s.archive_request.is_some()
+                || s.save_attempt.as_ref().is_some_and(|a| {
+                    matches!(
+                        a.phase,
+                        authoring::Phase::Pending | authoring::Phase::Verifying
+                    )
+                });
+            s.upcoming_applied = false;
             match result {
                 Ok((definitions, mode, device_id)) => {
                     s.device_id = device_id;
@@ -420,7 +596,8 @@ pub fn update(
         }
         ChannelsMessage::ModeLoaded(result) => match result {
             Ok(mode) if mode.mode.revision >= s.mode.mode.revision => {
-                s.mode = mode
+                s.mode = mode;
+                s.upcoming_applied = false;
             }
             Ok(_) => {}
             Err(error) => s.error = Some(error),
@@ -429,10 +606,11 @@ pub fn update(
             s.selected = Some(id);
             s.draft = None;
             s.preview = None;
-            s.tail = None;
-            s.tail_revision = None;
+            s.upcoming = None;
+            s.upcoming_applied = false;
         }
         ChannelsMessage::New(library_id) => {
+            s.upcoming_applied = false;
             s.draft = Some(ChannelDraft {
                 editing: None,
                 title: String::new(),
@@ -449,6 +627,7 @@ pub fn update(
             reset_preview(s);
         }
         ChannelsMessage::Edit => {
+            s.upcoming_applied = false;
             if let Some(d) =
                 s.definitions.iter().find(|d| Some(d.id) == s.selected)
             {
@@ -487,6 +666,7 @@ pub fn update(
                 reset_preview(s);
             }
         }
+        ChannelsMessage::EditDraft => reset_preview(s),
         ChannelsMessage::Cancel => {
             s.draft = None;
             reset_preview(s);
@@ -590,21 +770,40 @@ pub fn update(
             {
                 Ok(request) => {
                     s.busy = true;
+                    s.authoring_scope = Some(scope.clone());
+                    let request_id = Uuid::new_v4();
+                    s.preview_request = Some(request_id);
                     let api = state.api_service.clone();
-                    work = task(
-                        s.epoch,
+                    work = Task::perform(
                         async move {
                             api.preview_channel(request)
                                 .await
                                 .map_err(|e| e.to_string())
                         },
-                        ChannelsMessage::Previewed,
+                        {
+                            let epoch = s.epoch;
+                            move |result| {
+                                DomainMessage::Ui(
+                                    ChannelsMessage::Scoped(
+                                        epoch,
+                                        Box::new(ChannelsMessage::Previewed(
+                                            request_id, result,
+                                        )),
+                                    )
+                                    .into(),
+                                )
+                            }
+                        },
                     );
                 }
                 Err(e) => s.error = Some(e),
             }
         }
-        ChannelsMessage::Previewed(result) => {
+        ChannelsMessage::Previewed(id, result) => {
+            if s.preview_request != Some(id) {
+                return DomainUpdateResult::task(Task::none());
+            }
+            s.preview_request = None;
             s.busy = false;
             match result {
                 Ok(preview) => {
@@ -619,70 +818,322 @@ pub fn update(
             }
         }
         ChannelsMessage::Save => {
-            if let (Some(preview), Some(draft)) = (&s.preview, &s.draft) {
-                let preview_id = preview.preview_id;
-                let editing = draft.editing;
-                let command_id =
-                    *s.save_command_id.get_or_insert_with(Uuid::new_v4);
-                let api = state.api_service.clone();
+            if s.busy
+                || s.commands.pending.is_some()
+                || s.archive_request.is_some()
+                || s.preview_request.is_some()
+                || s.refresh_request.is_some()
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let creating = s.save_attempt.is_none();
+            if creating {
+                if let (Some(preview), Some(draft)) = (&s.preview, &s.draft) {
+                    let command =
+                        *s.save_command_id.get_or_insert_with(Uuid::new_v4);
+                    s.authoring_scope = Some(scope.clone());
+                    s.save_attempt = Some(authoring::SaveAttempt::new(
+                        scope.clone(),
+                        preview.clone(),
+                        draft.editing,
+                        command,
+                        s.draft_generation,
+                    ));
+                }
+            }
+            if let Some(attempt) = &mut s.save_attempt {
+                if attempt.scope != scope
+                    || (!creating
+                        && matches!(
+                            attempt.phase,
+                            authoring::Phase::Pending
+                                | authoring::Phase::Verifying
+                        ))
+                {
+                    return DomainUpdateResult::task(Task::none());
+                }
                 s.busy = true;
-                work = task(
-                    s.epoch,
-                    async move {
-                        if let Some((id, expected_revision)) = editing {
-                            api.update_channel(
-                                id,
-                                UpdateChannelRequest {
-                                    preview_id,
-                                    command_id,
-                                    expected_revision,
-                                },
+                s.error = None;
+                if attempt.returned.is_some() {
+                    attempt.phase = authoring::Phase::Verifying;
+                    work = verify_save_task(
+                        s.epoch,
+                        attempt.id,
+                        state.api_service.clone(),
+                        false,
+                    );
+                } else {
+                    attempt.phase = authoring::Phase::Pending;
+                    let attempt = attempt.clone();
+                    let api = state.api_service.clone();
+                    let epoch = s.epoch;
+                    work = Task::perform(
+                        async move {
+                            match attempt.payload {
+                                authoring::Payload::Create(request) => {
+                                    api.save_channel(request).await
+                                }
+                                authoring::Payload::Update(id, request) => {
+                                    api.update_channel(id, request).await
+                                }
+                            }
+                        },
+                        move |result| {
+                            DomainMessage::Ui(
+                                ChannelsMessage::Scoped(
+                                    epoch,
+                                    Box::new(ChannelsMessage::Saved(
+                                        attempt.id, result,
+                                    )),
+                                )
+                                .into(),
                             )
-                            .await
-                        } else {
-                            api.save_channel(SaveChannelRequest {
-                                preview_id,
-                                command_id,
+                        },
+                    );
+                }
+            }
+        }
+        ChannelsMessage::Saved(id, result) => {
+            let Some(attempt) = s.save_attempt.as_mut().filter(|a| {
+                a.id == id
+                    && a.phase == authoring::Phase::Pending
+                    && a.scope == scope
+            }) else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            match result {
+                Ok(definition) => {
+                    if let Err(error) = attempt.validate_returned(&definition) {
+                        attempt.phase = authoring::Phase::Unknown;
+                        attempt.was_unknown = true;
+                        s.busy = false;
+                        s.error =
+                            Some(format!("Save is not confirmed. {error}"));
+                    } else {
+                        attempt.returned = Some(definition);
+                        attempt.phase = authoring::Phase::Verifying;
+                        s.refresh_request = None;
+                        work = verify_save_task(
+                            s.epoch,
+                            id,
+                            state.api_service.clone(),
+                            false,
+                        );
+                    }
+                }
+                Err(error) => {
+                    s.busy = false;
+                    if matches!(
+                        error,
+                        ChannelWriteError::Rejected { .. }
+                            | ChannelWriteError::Unavailable
+                    ) {
+                        let mut attempt = s.save_attempt.take().unwrap();
+                        if s.draft_generation == attempt.draft_generation
+                            && s.preview.as_ref().is_some_and(|preview| {
+                                preview.preview_id == attempt.preview.preview_id
                             })
-                            .await
+                        {
+                            s.preview = None;
                         }
-                        .map_err(|e| e.to_string())
-                    },
-                    ChannelsMessage::Saved,
+                        if attempt.was_unknown {
+                            attempt.phase = authoring::Phase::Unknown;
+                            s.unresolved_saves.push(attempt);
+                            s.error = Some(format!(
+                                "Retry was rejected. The earlier save remains unresolved and its original request is retained. {error}"
+                            ));
+                        } else {
+                            s.error = Some(format!(
+                                "Save was rejected. Your draft is retained; review or refresh the preview. {error}"
+                            ));
+                        }
+                        s.save_command_id = None;
+                    } else {
+                        attempt.phase = authoring::Phase::Unknown;
+                        attempt.was_unknown = true;
+                        s.error = Some(format!(
+                            "Save is not confirmed; it may have completed. Retry save uses the same request. {error}"
+                        ));
+                    }
+                }
+            }
+        }
+        ChannelsMessage::SaveVerified(id, result) => {
+            let Some(attempt) = s.save_attempt.as_ref().filter(|a| {
+                a.id == id
+                    && a.phase == authoring::Phase::Verifying
+                    && a.scope == scope
+            }) else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            let result = result.and_then(|(definitions, mode)| {
+                attempt.verify(&definitions, &mode)?;
+                Ok((definitions, mode))
+            });
+            s.busy = false;
+            match result {
+                Ok((definitions, mode)) => {
+                    let definition = attempt.returned.as_ref().unwrap();
+                    if s.draft_generation == attempt.draft_generation {
+                        s.upcoming_applied = false;
+                        if s.selected != Some(definition.id) {
+                            s.upcoming = None;
+                        }
+                        s.selected = Some(definition.id);
+                        s.draft = None;
+                        s.preview = None;
+                    }
+                    s.last_saved_definition = Some(definition.clone());
+                    s.refresh_request = None;
+                    s.definitions = definitions;
+                    if mode.mode.revision >= s.mode.mode.revision {
+                        s.mode = mode;
+                    }
+                    s.save_attempt = None;
+                    s.save_command_id = None;
+                    s.error = None;
+                }
+                Err(error) => {
+                    s.save_attempt.as_mut().unwrap().phase =
+                        authoring::Phase::ReadbackRequired;
+                    s.error = Some(format!(
+                        "Save returned, but readback is not verified. {error}"
+                    ));
+                }
+            }
+        }
+        ChannelsMessage::RetryRetainedSave(id) => {
+            if s.busy
+                || s.save_attempt.is_some()
+                || s.commands.pending.is_some()
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            if let Some(index) = s
+                .unresolved_saves
+                .iter()
+                .position(|a| a.id == id && a.scope == scope)
+            {
+                s.save_attempt = Some(s.unresolved_saves.remove(index));
+                return update(state, ChannelsMessage::Save);
+            }
+        }
+        ChannelsMessage::ReviewSaved => {
+            if s.busy {
+                return DomainUpdateResult::task(Task::none());
+            }
+            if let Some(attempt) = s.save_attempt.as_mut().filter(|a| {
+                a.returned.is_some()
+                    && a.phase == authoring::Phase::ReadbackRequired
+                    && a.scope == scope
+            }) {
+                attempt.phase = authoring::Phase::Verifying;
+                s.busy = true;
+                work = verify_save_task(
+                    s.epoch,
+                    attempt.id,
+                    state.api_service.clone(),
+                    true,
                 );
             }
         }
-        ChannelsMessage::Saved(result) => {
+        ChannelsMessage::SaveReviewed(id, result) => {
+            let Some(attempt) = s.save_attempt.as_ref().filter(|a| {
+                a.id == id
+                    && a.returned.is_some()
+                    && a.phase == authoring::Phase::Verifying
+                    && a.scope == scope
+            }) else {
+                return DomainUpdateResult::task(Task::none());
+            };
             s.busy = false;
             match result {
-                Ok(definition) => {
-                    s.selected = Some(definition.id);
-                    s.draft = None;
-                    s.preview = None;
+                Ok((definitions, mode))
+                    if definitions.iter().any(|d| {
+                        d.id == attempt.returned.as_ref().unwrap().id
+                    }) && mode.sessions.iter().any(|session| {
+                        session.channel_id
+                            == attempt.returned.as_ref().unwrap().id
+                    }) =>
+                {
+                    let returned = attempt.returned.as_ref().unwrap();
+                    s.last_saved_definition = Some(returned.clone());
+                    s.refresh_request = None;
+                    if s.draft_generation == attempt.draft_generation {
+                        s.selected = Some(returned.id);
+                        s.draft = None;
+                        s.preview = None;
+                    }
+                    s.runtime_notice = Some(format!(
+                        "Save returned revision {}. Current channel read back; it may differ from that accepted preview.",
+                        returned.revision
+                    ));
+                    s.definitions = definitions;
+                    if mode.mode.revision >= s.mode.mode.revision {
+                        s.mode = mode;
+                    }
+                    s.save_attempt = None;
+                    s.save_command_id = None;
+                    s.error = None;
+                }
+                result => {
+                    s.save_attempt.as_mut().unwrap().phase =
+                        authoring::Phase::ReadbackRequired;
+                    s.error = Some(match result { Err(e) => e, _ => "Current channel or session was not found. The returned Save identity is retained.".into() });
+                }
+            }
+        }
+        ChannelsMessage::Archived(id, result) => {
+            if s.archive_request != Some(id) {
+                return DomainUpdateResult::task(Task::none());
+            }
+            s.archive_request = None;
+            s.busy = false;
+            match result {
+                Ok(definition) if definition.id == id => {
                     work = refresh(state);
                 }
-                Err(e) => s.error = Some(e),
+                Ok(_) => {
+                    s.error = Some(
+                        "Archive returned a different channel identity".into(),
+                    )
+                }
+                Err(error) => s.error = Some(error),
             }
         }
         ChannelsMessage::Archive => {
+            if s.busy || s.save_attempt.is_some() || s.archive_request.is_some()
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            s.authoring_scope = Some(scope.clone());
             if let Some(d) =
                 s.definitions.iter().find(|d| Some(d.id) == s.selected)
             {
                 let id = d.id;
+                s.archive_request = Some(id);
                 let request = ArchiveChannelRequest {
                     expected_revision: d.revision,
                     archived: !d.archived,
                 };
                 let api = state.api_service.clone();
                 s.busy = true;
-                work = task(
-                    s.epoch,
+                let epoch = s.epoch;
+                work = Task::perform(
                     async move {
                         api.archive_channel(id, request)
                             .await
                             .map_err(|e| e.to_string())
                     },
-                    ChannelsMessage::Saved,
+                    move |result| {
+                        DomainMessage::Ui(
+                            ChannelsMessage::Scoped(
+                                epoch,
+                                Box::new(ChannelsMessage::Archived(id, result)),
+                            )
+                            .into(),
+                        )
+                    },
                 );
             }
         }
@@ -690,6 +1141,19 @@ pub fn update(
         | ChannelsMessage::Resume
         | ChannelsMessage::Switch => {
             if let Some(channel_id) = s.selected {
+                if matches!(message, ChannelsMessage::Start)
+                    && s.definitions
+                        .iter()
+                        .find(|d| d.id == channel_id)
+                        .is_some_and(|d| {
+                            selected_session(s).is_some_and(|session| {
+                                session.lineup.definition_revision != d.revision
+                            }) && !authoring::can_install_definition(s, d)
+                        })
+                {
+                    s.error = Some("The current lineup remains pinned. Exit playback and resolve any unavailable item before starting the saved revision.".into());
+                    return DomainUpdateResult::task(Task::none());
+                }
                 let command = match message {
                     ChannelsMessage::Start => {
                         ChannelCommand::Start { channel_id }
@@ -728,10 +1192,14 @@ pub fn update(
         }
         ChannelsMessage::RetryCommand => work = retry_command(state),
         ChannelsMessage::Recover => {
+            if s.busy {
+                return DomainUpdateResult::task(Task::none());
+            }
             s.commands.pending = None;
+            s.terminal_binding = None;
             s.queued_commands.clear();
-            s.tail = None;
-            s.tail_revision = None;
+            s.upcoming = None;
+            s.upcoming_apply = None;
             work = refresh(state);
         }
         ChannelsMessage::CommandCompleted(id, result) => {
@@ -743,7 +1211,10 @@ pub fn update(
                 Ok(mut response) => {
                     if response.mode.revision < s.mode.mode.revision {
                         response.directive = None;
-                        s.commands.acknowledge(id, &response);
+                        if s.commands.acknowledge(id, &response) {
+                            s.terminal_binding = None;
+                            complete_upcoming_apply(s, id);
+                        }
                     } else {
                         let switched =
                             s.commands.pending.as_ref().is_some_and(|r| {
@@ -752,14 +1223,11 @@ pub fn update(
                                     ChannelCommand::Switch { .. }
                                 )
                             });
-                        let applied_tail =
-                            s.commands.pending.as_ref().is_some_and(|r| {
-                                matches!(
-                                    &r.command,
-                                    ChannelCommand::ApplyUpcoming { .. }
-                                )
-                            });
                         if s.commands.acknowledge(id, &response) {
+                            completed_terminal = s
+                                .terminal_binding
+                                .take()
+                                .filter(|binding| binding.command_id == id);
                             s.mode.mode = response.mode;
                             if let Some(session) = response.session {
                                 s.mode.sessions.retain(|v| {
@@ -767,10 +1235,7 @@ pub fn update(
                                 });
                                 s.mode.sessions.push(session);
                             }
-                            if applied_tail {
-                                s.tail = None;
-                                s.tail_revision = None;
-                            }
+                            complete_upcoming_apply(s, id);
                             s.error = None;
                             if switched {
                                 let api = state.api_service.clone();
@@ -788,37 +1253,81 @@ pub fn update(
                     }
                 }
                 Err(e) => {
-                    s.error =
-                        Some(format!("{e}. You can retry or reload channels."))
+                    s.error = Some(
+                        if s.commands.pending.as_ref().is_some_and(|request| {
+                            matches!(
+                                request.command,
+                                ChannelCommand::ApplyUpcoming { .. }
+                            )
+                        }) {
+                            format!(
+                                "{e}. Changes are not confirmed; your draft is retained. Retry checks the same request. Reload keeps the accepted session and discards this draft."
+                            )
+                        } else {
+                            format!("{e}. You can retry or reload channels.")
+                        },
+                    )
                 }
+            }
+        }
+        ChannelsMessage::BeginTailEdit => {
+            if upcoming_editable(s)
+                && s.upcoming.is_none()
+                && s.draft.is_none()
+                && s.save_attempt.is_none()
+            {
+                s.upcoming = selected_session(s).map(UpcomingDraft::new);
             }
         }
         ChannelsMessage::TailRemove(index) => {
-            init_tail(s);
-            if let Some(tail) = &mut s.tail {
-                if index < tail.len() {
-                    tail.remove(index);
+            edit_upcoming(s, |draft| draft.remove_entry(index));
+        }
+        ChannelsMessage::TailMove(index, up) => {
+            edit_upcoming(s, |draft| draft.move_entry(index, up));
+        }
+        ChannelsMessage::UndoTail => {
+            if upcoming_editable(s) {
+                if let Some(draft) = &mut s.upcoming {
+                    draft.undo();
                 }
             }
         }
-        ChannelsMessage::TailMove(index, up) => {
-            init_tail(s);
-            if let Some(tail) = &mut s.tail {
-                move_row(tail, index, up);
+        ChannelsMessage::DiscardTail => {
+            if !s.busy && s.commands.pending.is_none() {
+                s.upcoming = None;
+            }
+        }
+        ChannelsMessage::ReviewTail => {
+            if upcoming_editable(s) {
+                let session = selected_session(s).cloned();
+                if let Some(draft) = &mut s.upcoming {
+                    if let Err(error) = draft.review(session.as_ref()) {
+                        s.error = Some(error.into());
+                    }
+                }
+            }
+        }
+        ChannelsMessage::EditTail => {
+            if upcoming_editable(s) {
+                if let Some(draft) = &mut s.upcoming {
+                    draft.invalidate_review();
+                }
             }
         }
         ChannelsMessage::ApplyTail => {
-            if let (Some(channel_id), Some(occurrence_ids)) =
-                (s.selected, s.tail.clone())
-            {
-                work = send_command(
-                    state,
-                    ChannelCommand::ApplyUpcoming {
-                        channel_id,
-                        occurrence_ids,
-                    },
-                );
+            if let Some(draft) = &s.upcoming {
+                let command = ChannelCommand::ApplyUpcoming {
+                    channel_id: draft.base.channel_id,
+                    occurrence_ids: draft.order.clone(),
+                };
+                work = send_command(state, command);
             }
+        }
+    }
+    let session = selected_session(&state.domains.ui.state.channels).cloned();
+    if let Some(draft) = &mut state.domains.ui.state.channels.upcoming {
+        if draft.is_stale(session.as_ref()) {
+            draft.invalidate_review();
         }
     }
     if runtime_failure
@@ -829,17 +1338,23 @@ pub fn update(
     {
         playback_bridge::pause_engine(state);
     }
-    work = Task::batch([work, playback_bridge::after_ack(state)]);
-    let s = &mut state.domains.ui.state.channels;
-    if s.commands.pending.is_none() {
-        while let Some(command) = s.queued_commands.pop_front() {
-            if command_matches_active(s, &command) {
+    let retired = playback_bridge::retire_completed(state, completed_terminal);
+    work = Task::batch([work, retired.task, playback_bridge::after_ack(state)]);
+    if state.domains.ui.state.channels.commands.pending.is_none() {
+        while let Some(command) =
+            state.domains.ui.state.channels.queued_commands.pop_front()
+        {
+            if command_matches_active(
+                &state.domains.ui.state.channels,
+                &command,
+            ) && playback_bridge::accepts_observed_command(state, &command)
+            {
                 work = Task::batch([work, send_command(state, command)]);
                 break;
             }
         }
     }
-    DomainUpdateResult::task(work)
+    DomainUpdateResult::with_events(work, retired.events)
 }
 fn move_row<T>(rows: &mut [T], index: usize, up: bool) {
     let other = if up {
@@ -853,25 +1368,63 @@ fn move_row<T>(rows: &mut [T], index: usize, up: bool) {
         }
     }
 }
-fn init_tail(s: &mut ChannelsState) {
-    if s.tail.is_none() {
-        s.tail_revision = selected_session(s).map(|session| session.revision);
-        s.tail = selected_session(s).map(|session| {
-            session
-                .lineup
-                .entries
-                .iter()
-                .skip(upcoming_start(session))
-                .map(|e| e.occurrence_id)
-                .collect()
-        });
+fn upcoming_editable(s: &ChannelsState) -> bool {
+    !s.busy
+        && s.commands.pending.is_none()
+        && selected_session(s).is_some()
+        && s.upcoming
+            .as_ref()
+            .is_none_or(|draft| !draft.is_stale(selected_session(s)))
+}
+
+fn edit_upcoming(
+    s: &mut ChannelsState,
+    edit: impl FnOnce(&mut UpcomingDraft) -> bool,
+) {
+    if !upcoming_editable(s) {
+        return;
+    }
+    if let Some(draft) = &mut s.upcoming {
+        if edit(draft) {
+            s.upcoming_applied = false;
+        }
+    } else if let Some(session) = selected_session(s) {
+        let mut draft = UpcomingDraft::new(session);
+        if edit(&mut draft) {
+            s.upcoming = Some(draft);
+            s.upcoming_applied = false;
+        }
+    }
+}
+
+fn complete_upcoming_apply(s: &mut ChannelsState, command_id: Uuid) {
+    if s.upcoming_apply
+        .as_ref()
+        .is_some_and(|receipt| receipt.command_id == command_id)
+    {
+        let receipt = s.upcoming_apply.take().expect("matching receipt");
+        if s.upcoming
+            .as_ref()
+            .is_some_and(|draft| receipt.matches(draft))
+        {
+            s.upcoming = None;
+            s.upcoming_applied = true;
+        }
     }
 }
 
 pub fn view(state: &State) -> Element<'_, UiMessage> {
+    if let Some(view) = presentation::view(state) {
+        return view;
+    }
     use super::theme;
 
     let s = &state.domains.ui.state.channels;
+    let probe_sidebar_text = text_probe::enabled(s.text_probe_fixture);
+    let authoring_editable = !s.busy
+        && s.commands.pending.is_none()
+        && s.save_attempt.is_none()
+        && s.archive_request.is_none();
     let action = |label: &'static str, message: ChannelsMessage| {
         let style = match &message {
             ChannelsMessage::Save
@@ -891,14 +1444,31 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             }
             _ => theme::Button::Secondary,
         };
+        let enabled = !s.busy
+            && (!authoring::changes_authoring(&message) || authoring_editable)
+            && (!matches!(&message, ChannelsMessage::Archive)
+                || s.save_attempt.is_none())
+            && (s.commands.pending.is_none()
+                || !matches!(
+                    &message,
+                    ChannelsMessage::New(_)
+                        | ChannelsMessage::Edit
+                        | ChannelsMessage::ApplyTail
+                        | ChannelsMessage::UndoTail
+                        | ChannelsMessage::DiscardTail
+                        | ChannelsMessage::ReviewTail
+                        | ChannelsMessage::EditTail
+                        | ChannelsMessage::TailMove(..)
+                        | ChannelsMessage::TailRemove(_)
+                ));
         button(text(label))
             .padding([8, 12])
-            .style(if s.busy {
+            .style(if !enabled {
                 theme::Button::Disabled.style()
             } else {
                 style.style()
             })
-            .on_press_maybe((!s.busy).then(|| message.into()))
+            .on_press_maybe(enabled.then(|| message.into()))
     };
     let heading = row![
         text("Your channels").size(30).width(Length::Fill),
@@ -908,8 +1478,37 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     .spacing(20);
     let mut body = column![].spacing(14).width(Length::Fill);
     let mut sidebar = column![text("Choose a channel").size(18)].spacing(10);
+    for attempt in &s.unresolved_saves {
+        body = body.push(
+            row![
+                text(format!(
+                    "Unresolved save · {}",
+                    attempt.preview.request.title
+                ))
+                .width(Length::Fill),
+                action(
+                    "Retry save",
+                    ChannelsMessage::RetryRetainedSave(attempt.id)
+                )
+                .on_press_maybe(
+                    (!s.busy
+                        && s.save_attempt.is_none()
+                        && s.commands.pending.is_none())
+                    .then(|| ChannelsMessage::RetryRetainedSave(attempt.id)
+                        .into())
+                )
+            ]
+            .spacing(10),
+        );
+    }
+    if let Some(notice) = &s.preview_notice {
+        body = body.push(text(notice).size(14));
+    }
     if let Some(notice) = &s.runtime_notice {
         body = body.push(text(notice));
+    }
+    if s.upcoming_applied && s.draft.is_none() {
+        body = body.push(text("Upcoming changes applied to this session. The saved channel program is unchanged.").size(14));
     }
     if let Some(error) = &s.error {
         body = body.push(text(error));
@@ -918,7 +1517,14 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         body = body.push(
             row![
                 action("Retry", ChannelsMessage::RetryCommand),
-                action("Reload channels", ChannelsMessage::Recover)
+                action(
+                    if s.upcoming.is_some() {
+                        "Discard changes and reload"
+                    } else {
+                        "Reload channels"
+                    },
+                    ChannelsMessage::Recover
+                )
             ]
             .spacing(10)
             .align_y(iced::Alignment::Center),
@@ -968,8 +1574,21 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         let selected = s.draft.is_none() && s.selected == Some(d.id);
         sidebar = sidebar.push(
             button(
-                column![text(&d.preview.request.title), text(status).size(14)]
-                    .spacing(4),
+                column![
+                    text_probe::label(
+                        probe_sidebar_text,
+                        d.id,
+                        "title",
+                        text(&d.preview.request.title),
+                    ),
+                    text_probe::label(
+                        probe_sidebar_text,
+                        d.id,
+                        "status",
+                        text(status).size(14),
+                    ),
+                ]
+                .spacing(4),
             )
             .width(Length::Fill)
             .padding(12)
@@ -978,7 +1597,10 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             } else {
                 theme::Button::Secondary.style()
             })
-            .on_press(ChannelsMessage::Select(d.id).into()),
+            .on_press_maybe(
+                authoring_editable
+                    .then(|| ChannelsMessage::Select(d.id).into()),
+            ),
         );
     }
     if let Some(d) = &s.draft {
@@ -992,8 +1614,10 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                 .size(24),
             )
             .push(
-                text_input("Channel name", &d.title)
-                    .on_input(|v| ChannelsMessage::Title(v).into()),
+                text_input("Channel name", &d.title).on_input_maybe(
+                    authoring_editable
+                        .then_some(|v| ChannelsMessage::Title(v).into()),
+                ),
             )
             .push(
                 row![
@@ -1045,7 +1669,10 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                         theme::Button::Secondary.style()
                     },
                 )
-                .on_press(ChannelsMessage::Library(library.id).into()),
+                .on_press_maybe(
+                    authoring_editable
+                        .then(|| ChannelsMessage::Library(library.id).into()),
+                ),
             );
         }
         libraries = libraries.push(
@@ -1074,8 +1701,13 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             body = body.push(
                 row![
                     text_input("Search for movies or shows", &s.picker_query)
-                        .on_input(|v| ChannelsMessage::SearchText(v).into())
-                        .on_submit(ChannelsMessage::Search.into()),
+                        .on_input_maybe(authoring_editable.then_some(|v| {
+                            ChannelsMessage::SearchText(v).into()
+                        }))
+                        .on_submit_maybe(
+                            authoring_editable
+                                .then(|| ChannelsMessage::Search.into())
+                        ),
                     action("Search", ChannelsMessage::Search)
                 ]
                 .spacing(8)
@@ -1112,9 +1744,11 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                             } else {
                                 theme::Button::Secondary.style()
                             })
-                            .on_press_maybe((!s.busy && index > 0).then(
-                                || ChannelsMessage::Move(index, true).into()
-                            )),
+                            .on_press_maybe(
+                                (authoring_editable && index > 0).then(|| {
+                                    ChannelsMessage::Move(index, true).into()
+                                })
+                            ),
                         action("Down", ChannelsMessage::Move(index, false))
                             .style(if index + 1 == d.items.len() {
                                 theme::Button::Disabled.style()
@@ -1122,10 +1756,10 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
                                 theme::Button::Secondary.style()
                             })
                             .on_press_maybe(
-                                (!s.busy && index + 1 < d.items.len()).then(
-                                    || ChannelsMessage::Move(index, false)
-                                        .into()
-                                )
+                                (authoring_editable
+                                    && index + 1 < d.items.len())
+                                .then(|| ChannelsMessage::Move(index, false)
+                                    .into())
                             ),
                         action("Remove", ChannelsMessage::Remove(index))
                     ]
@@ -1135,9 +1769,9 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             }
         } else {
             body = body.push(text("Filter results use server collection ordering. Episodes expand in available unwatched order; specials are excluded."))
-                .push(text_input("Title contains", &d.filter_title).on_input(|v| ChannelsMessage::FilterTitle(v).into()))
-                .push(text_input("Genre", &d.genre).on_input(|v| ChannelsMessage::Genre(v).into()))
-                .push(text_input("Maximum runtime in minutes", &d.max_runtime).on_input(|v| ChannelsMessage::Runtime(v).into()));
+                .push(text_input("Title contains", &d.filter_title).on_input_maybe(authoring_editable.then_some(|v| ChannelsMessage::FilterTitle(v).into())))
+                .push(text_input("Genre", &d.genre).on_input_maybe(authoring_editable.then_some(|v| ChannelsMessage::Genre(v).into())))
+                .push(text_input("Maximum runtime in minutes", &d.max_runtime).on_input_maybe(authoring_editable.then_some(|v| ChannelsMessage::Runtime(v).into())));
             if d.original_source.is_some() {
                 body = body.push(text("Saved filters are preserved until a filter field is changed."));
             }
@@ -1197,101 +1831,247 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             }
             if selected_session(s).is_some_and(|session| {
                 session.lineup.definition_revision != d.revision
-                    || session.status == ChannelSessionStatus::Exhausted
-            }) {
+            }) && authoring::can_install_definition(s, d)
+            {
                 controls = controls.push(action(
                     "Start updated lineup",
                     ChannelsMessage::Start,
                 ));
             }
             body = body.push(controls);
+            if let Some(session) = selected_session(s) {
+                body = body.push(
+                    text(format!(
+                        "Saved revision {} · Viewing lineup revision {}",
+                        d.revision, session.lineup.definition_revision
+                    ))
+                    .size(14),
+                );
+                if session.lineup.definition_revision != d.revision
+                    && !authoring::can_install_definition(s, d)
+                {
+                    body = body.push(text("Resume keeps the current lineup. Exit playback and resolve any unavailable item before starting the saved revision.").size(14));
+                }
+            }
         }
-        if let Some(session) = selected_session(s) {
+        if let Some(session) = selected_session(s).or_else(|| {
+            s.upcoming
+                .as_ref()
+                .filter(|draft| Some(draft.base.channel_id) == s.selected)
+                .map(|draft| &draft.base)
+        }) {
             if let Some(current) = session.lineup.entries.get(session.cursor) {
                 body = body.push(text(format!(
-                    "Resume at {}:{:02} · {}",
+                    "Saved position {}:{:02} · {}",
                     session.position_ms / 60_000,
                     (session.position_ms / 1000) % 60,
                     current.title
                 )));
             }
-            body = body.push(text("Up next"));
-            let ids: Vec<_> = s.tail.clone().unwrap_or_else(|| {
-                session
-                    .lineup
-                    .entries
-                    .iter()
-                    .skip(upcoming_start(session))
-                    .map(|e| e.occurrence_id)
-                    .collect()
-            });
-            for (index, id) in ids.iter().enumerate() {
-                if let Some(entry) = session
-                    .lineup
-                    .entries
-                    .iter()
-                    .find(|e| e.occurrence_id == *id)
-                {
-                    body = body.push(
-                        row![
-                            text(format!(
-                                "{}. {} · {}",
-                                index + 1,
-                                entry.title,
-                                duration(entry.duration_ms)
-                            ))
-                            .width(Length::Fill),
-                            action(
-                                "Up",
-                                ChannelsMessage::TailMove(index, true)
-                            )
-                            .style(if index == 0 {
-                                theme::Button::Disabled.style()
-                            } else {
-                                theme::Button::Secondary.style()
-                            })
-                            .on_press_maybe(
-                                (!s.busy && index > 0).then(|| {
-                                    ChannelsMessage::TailMove(index, true)
-                                        .into()
-                                })
-                            ),
-                            action(
-                                "Down",
-                                ChannelsMessage::TailMove(index, false)
-                            )
-                            .style(if index + 1 == ids.len() {
-                                theme::Button::Disabled.style()
-                            } else {
-                                theme::Button::Secondary.style()
-                            })
-                            .on_press_maybe(
-                                (!s.busy && index + 1 < ids.len()).then(|| {
-                                    ChannelsMessage::TailMove(index, false)
-                                        .into()
-                                })
-                            ),
-                            if entry.locked {
-                                button(text("Locked"))
-                                    .padding([8, 12])
-                                    .style(theme::Button::Disabled.style())
-                            } else {
+            let draft = s
+                .upcoming
+                .as_ref()
+                .filter(|draft| Some(draft.base.channel_id) == s.selected);
+            let stale =
+                draft.is_some_and(|draft| draft.is_stale(selected_session(s)));
+            let editable = upcoming_editable(s);
+            body = body.push(text(if draft.is_some() {
+                "Upcoming draft · not applied"
+            } else {
+                "Up next"
+            }));
+            if stale {
+                body = body.push(text("This session changed. Your draft is still shown. Discard it and reload to review the latest session.").size(14))
+                    .push(action("Discard changes and reload", ChannelsMessage::Recover));
+            }
+            let source = draft.map(|draft| &draft.base).unwrap_or(session);
+            let ids: Vec<_> =
+                draft.map(|draft| draft.order.clone()).unwrap_or_else(|| {
+                    source
+                        .lineup
+                        .entries
+                        .iter()
+                        .skip(upcoming_start(source))
+                        .map(|entry| entry.occurrence_id)
+                        .collect()
+                });
+            if !draft.is_some_and(|draft| draft.is_reviewed()) || stale {
+                for (index, id) in ids.iter().enumerate() {
+                    if let Some(entry) = source
+                        .lineup
+                        .entries
+                        .iter()
+                        .find(|entry| entry.occurrence_id == *id)
+                    {
+                        body = body.push(
+                            row![
+                                text(format!(
+                                    "{}. {} · {}",
+                                    index + 1,
+                                    entry.title,
+                                    duration(entry.duration_ms)
+                                ))
+                                .width(Length::Fill),
                                 action(
-                                    "Remove",
-                                    ChannelsMessage::TailRemove(index),
+                                    "Up",
+                                    ChannelsMessage::TailMove(index, true)
                                 )
-                            }
-                        ]
-                        .spacing(8)
-                        .align_y(iced::Alignment::Center),
-                    );
+                                .style(if editable && index > 0 {
+                                    theme::Button::Secondary.style()
+                                } else {
+                                    theme::Button::Disabled.style()
+                                })
+                                .on_press_maybe((editable && index > 0).then(
+                                    || {
+                                        ChannelsMessage::TailMove(index, true)
+                                            .into()
+                                    }
+                                )),
+                                action(
+                                    "Down",
+                                    ChannelsMessage::TailMove(index, false)
+                                )
+                                .style(if editable && index + 1 < ids.len() {
+                                    theme::Button::Secondary.style()
+                                } else {
+                                    theme::Button::Disabled.style()
+                                })
+                                .on_press_maybe(
+                                    (editable && index + 1 < ids.len()).then(
+                                        || ChannelsMessage::TailMove(
+                                            index, false
+                                        )
+                                        .into()
+                                    )
+                                ),
+                                action(
+                                    if entry.locked {
+                                        "Locked"
+                                    } else {
+                                        "Remove"
+                                    },
+                                    ChannelsMessage::TailRemove(index)
+                                )
+                                .style(if editable && !entry.locked {
+                                    theme::Button::Destructive.style()
+                                } else {
+                                    theme::Button::Disabled.style()
+                                })
+                                .on_press_maybe(
+                                    (editable && !entry.locked).then(|| {
+                                        ChannelsMessage::TailRemove(index)
+                                            .into()
+                                    })
+                                ),
+                            ]
+                            .spacing(8)
+                            .align_y(iced::Alignment::Center),
+                        );
+                    }
                 }
             }
-            if s.tail.is_some() {
-                body = body.push(action(
-                    "Apply upcoming changes",
-                    ChannelsMessage::ApplyTail,
-                ));
+            if let Some(draft) = draft {
+                body = body.push(text(if draft.base.has_started {
+                    "Only this session’s future changes. Current item and saved position stay unchanged; the saved channel program stays the same."
+                } else {
+                    "Only this session’s lineup changes. Its starting position follows the first title; the saved channel program stays the same."
+                }).size(14));
+                let mut controls = row![
+                    action("Undo last change", ChannelsMessage::UndoTail)
+                        .on_press_maybe(
+                            (editable && draft.can_undo())
+                                .then(|| ChannelsMessage::UndoTail.into())
+                        ),
+                    action("Discard changes", ChannelsMessage::DiscardTail)
+                        .on_press_maybe(
+                            (!s.busy && s.commands.pending.is_none())
+                                .then(|| ChannelsMessage::DiscardTail.into())
+                        ),
+                ]
+                .spacing(10);
+                if draft.is_reviewed() {
+                    controls = controls.push(
+                        action("Back to editing", ChannelsMessage::EditTail)
+                            .on_press_maybe(
+                                editable
+                                    .then(|| ChannelsMessage::EditTail.into()),
+                            ),
+                    );
+                } else {
+                    controls = controls.push(
+                        action("Review changes", ChannelsMessage::ReviewTail)
+                            .on_press_maybe(
+                                (editable && draft.is_dirty()).then(|| {
+                                    ChannelsMessage::ReviewTail.into()
+                                }),
+                            ),
+                    );
+                }
+                body = body.push(controls);
+                if draft.is_reviewed() && !stale {
+                    let mut review = column![
+                        text("Review changes").size(18),
+                        row![
+                            text("Before").width(Length::Fill),
+                            text("After").width(Length::Fill)
+                        ]
+                        .spacing(16),
+                    ]
+                    .spacing(5);
+                    let before = draft.before();
+                    for index in 0..before.len().max(draft.order.len()) {
+                        let before = before
+                            .get(index)
+                            .map(|entry| {
+                                format!("{}. {}", index + 1, entry.title)
+                            })
+                            .unwrap_or_else(|| "—".into());
+                        let after = draft
+                            .order
+                            .get(index)
+                            .and_then(|id| draft.entry(*id))
+                            .map(|entry| {
+                                format!("{}. {}", index + 1, entry.title)
+                            })
+                            .unwrap_or_else(|| "—".into());
+                        review = review.push(
+                            row![
+                                text(before).size(14).width(Length::Fill),
+                                text(after).size(14).width(Length::Fill)
+                            ]
+                            .spacing(16),
+                        );
+                    }
+                    let removed = draft.removed();
+                    review = review.push(
+                        text(if removed.is_empty() {
+                            "Removed: none".into()
+                        } else {
+                            format!(
+                                "Removed: {}",
+                                removed
+                                    .iter()
+                                    .map(|entry| entry.title.as_str())
+                                    .collect::<Vec<_>>()
+                                    .join(", ")
+                            )
+                        })
+                        .size(14),
+                    );
+                    body = body.push(review).push(
+                        action(
+                            "Apply upcoming changes",
+                            ChannelsMessage::ApplyTail,
+                        )
+                        .on_press_maybe(
+                            (editable
+                                && draft
+                                    .validate_apply(selected_session(s))
+                                    .is_ok())
+                            .then(|| ChannelsMessage::ApplyTail.into()),
+                        ),
+                    );
+                }
             }
         } else {
             for (index, entry) in d.preview.entries.iter().enumerate() {
@@ -1318,9 +2098,36 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     .height(Length::Fill);
     if let Some(draft) = &s.draft {
         let mut actions = row![].spacing(10).align_y(iced::Alignment::Center);
-        if s.preview.is_some() {
-            actions =
-                actions.push(action("Save channel", ChannelsMessage::Save));
+        if s.preview.is_some() || s.save_attempt.is_some() {
+            let label = match s.save_attempt.as_ref().map(|a| a.phase) {
+                Some(authoring::Phase::Unknown) => "Retry save",
+                Some(authoring::Phase::ReadbackRequired) => {
+                    "Verify saved channel"
+                }
+                _ => "Save channel",
+            };
+            actions = actions.push(
+                action(label, ChannelsMessage::Save).on_press_maybe(
+                    (!s.busy
+                        && s.save_attempt.as_ref().is_none_or(|a| {
+                            matches!(
+                                a.phase,
+                                authoring::Phase::Unknown
+                                    | authoring::Phase::ReadbackRequired
+                            )
+                        }))
+                    .then(|| ChannelsMessage::Save.into()),
+                ),
+            );
+            if s.save_attempt
+                .as_ref()
+                .is_some_and(|a| a.phase == authoring::Phase::ReadbackRequired)
+            {
+                actions = actions.push(action(
+                    "Review current channel",
+                    ChannelsMessage::ReviewSaved,
+                ));
+            }
         }
         actions = actions
             .push(action(
@@ -1335,8 +2142,24 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
         let mut footer =
             column![text("Up to 50 titles · Stops at end"), actions]
                 .spacing(10);
+        if let Some(attempt) = &s.save_attempt {
+            footer = footer.push(
+                text(format!(
+                    "Save request · {} · {} entries",
+                    attempt.preview.request.title,
+                    attempt.preview.entries.len()
+                ))
+                .size(14),
+            );
+            footer = footer.push(text(match attempt.phase {
+                authoring::Phase::Pending => "Saving the accepted preview…",
+                authoring::Phase::Unknown => "Save is not confirmed. Retry save uses the same request; your draft is retained.",
+                authoring::Phase::Verifying => "Save returned. Verifying the saved channel…",
+                authoring::Phase::ReadbackRequired => "Save returned, but readback needs attention. Verification does not save again.",
+            }).size(14));
+        }
         if draft.editing.is_some() {
-            footer = footer.push(text("Your current lineup stays the same until you start the updated channel.").size(14));
+            footer = footer.push(text("Your current lineup stays pinned. Resume keeps it; starting the saved revision requires exiting playback first.").size(14));
         }
         details = details.push(
             container(footer)
@@ -1409,6 +2232,327 @@ fn command_matches_active(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn upcoming_session(channel_id: Uuid) -> ChannelSession {
+        ChannelSession {
+            id: Uuid::new_v4(),
+            channel_id,
+            revision: 4,
+            lineup: ChannelLineup {
+                id: Uuid::new_v4(),
+                definition_revision: 2,
+                content_hash: "accepted".into(),
+                entries: (0..5)
+                    .map(|index| ChannelEntry {
+                        occurrence_id: Uuid::new_v4(),
+                        media_id: MediaID::default(),
+                        source_media_id: MediaID::default(),
+                        title: format!("Title {index}"),
+                        duration_ms: None,
+                        resume_position_ms: 0,
+                        locked: index == 3,
+                    })
+                    .collect(),
+            },
+            cursor: 0,
+            has_started: true,
+            position_ms: 420_000,
+            duration_ms: None,
+            status: ChannelSessionStatus::Paused,
+            ticket: None,
+            last_engine_generation: None,
+            last_event_sequence: None,
+        }
+    }
+
+    #[test]
+    fn upcoming_no_op_and_busy_edits_do_not_create_or_change_draft() {
+        let id = Uuid::new_v4();
+        let mut state = ChannelsState {
+            selected: Some(id),
+            ..Default::default()
+        };
+        state.mode.sessions.push(upcoming_session(id));
+        edit_upcoming(&mut state, |draft| draft.move_entry(0, true));
+        assert!(state.upcoming.is_none());
+        edit_upcoming(&mut state, |draft| draft.remove_entry(2));
+        assert!(
+            state.upcoming.is_none(),
+            "locked removal never starts a draft"
+        );
+        state.busy = true;
+        edit_upcoming(&mut state, |draft| draft.remove_entry(0));
+        assert!(state.upcoming.is_none());
+        state.busy = false;
+        edit_upcoming(&mut state, |draft| draft.move_entry(1, false));
+        let order = state.upcoming.as_ref().unwrap().order.clone();
+        state
+            .commands
+            .begin(ChannelCommandRequest {
+                command_id: Uuid::new_v4(),
+                expected_mode_revision: 0,
+                expected_session_revision: Some(4),
+                expected_definition_revision: None,
+                device_id: Uuid::new_v4(),
+                command: ChannelCommand::Resume { channel_id: id },
+            })
+            .unwrap();
+        edit_upcoming(&mut state, |draft| draft.remove_entry(0));
+        assert_eq!(state.upcoming.as_ref().unwrap().order, order);
+        state.commands.pending = None;
+        state.mode.sessions[0].revision += 1;
+        edit_upcoming(&mut state, |draft| draft.remove_entry(0));
+        assert_eq!(
+            state.upcoming.as_ref().unwrap().order,
+            order,
+            "stale draft remains visible and unchanged"
+        );
+    }
+
+    #[tokio::test]
+    async fn upcoming_apply_requires_exact_review_and_cannot_be_queued() {
+        let id = Uuid::new_v4();
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.domains.ui.state.channels = ChannelsState {
+            selected: Some(id),
+            device_id: Uuid::new_v4(),
+            ..Default::default()
+        };
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .mode
+            .sessions
+            .push(upcoming_session(id));
+        let _ = update(&mut state, ChannelsMessage::TailMove(1, false));
+        let _ = update(&mut state, ChannelsMessage::ApplyTail);
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
+        let _ = update(&mut state, ChannelsMessage::ReviewTail);
+        let order = state
+            .domains
+            .ui
+            .state
+            .channels
+            .upcoming
+            .as_ref()
+            .unwrap()
+            .order
+            .clone();
+        let _ = update(
+            &mut state,
+            ChannelsMessage::Command(ChannelCommand::ApplyUpcoming {
+                channel_id: id,
+                occurrence_ids: vec![],
+            }),
+        );
+        assert!(
+            state.domains.ui.state.channels.commands.pending.is_none(),
+            "direct command cannot bypass reviewed order"
+        );
+        let _ = update(&mut state, ChannelsMessage::ApplyTail);
+        let pending = state
+            .domains
+            .ui
+            .state
+            .channels
+            .commands
+            .pending
+            .clone()
+            .unwrap();
+        assert_eq!(pending.expected_session_revision, Some(4));
+        assert_eq!(
+            pending.command,
+            ChannelCommand::ApplyUpcoming {
+                channel_id: id,
+                occurrence_ids: order.clone()
+            }
+        );
+        for message in [
+            ChannelsMessage::TailRemove(0),
+            ChannelsMessage::TailMove(1, false),
+            ChannelsMessage::UndoTail,
+            ChannelsMessage::DiscardTail,
+            ChannelsMessage::EditTail,
+            ChannelsMessage::ApplyTail,
+        ] {
+            let _ = update(&mut state, message);
+            let channels = &state.domains.ui.state.channels;
+            assert_eq!(channels.upcoming.as_ref().unwrap().order, order);
+            assert!(channels.upcoming.as_ref().unwrap().is_reviewed());
+            assert_eq!(channels.commands.pending.as_ref(), Some(&pending));
+            assert!(channels.queued_commands.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn upcoming_selection_is_blocked_while_pending_and_late_ack_preserves_other_draft()
+     {
+        let first = Uuid::new_v4();
+        let second = Uuid::new_v4();
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.domains.ui.state.channels = ChannelsState {
+            selected: Some(first),
+            device_id: Uuid::new_v4(),
+            ..Default::default()
+        };
+        state.domains.ui.state.channels.mode.sessions =
+            vec![upcoming_session(first), upcoming_session(second)];
+        let _ = update(&mut state, ChannelsMessage::TailMove(1, false));
+        let _ = update(&mut state, ChannelsMessage::ReviewTail);
+        let _ = update(&mut state, ChannelsMessage::Select(second));
+        assert!(
+            state.domains.ui.state.channels.upcoming.is_none(),
+            "ordinary selection discards the old local draft"
+        );
+        let _ = update(&mut state, ChannelsMessage::Select(first));
+        let _ = update(&mut state, ChannelsMessage::TailMove(1, false));
+        let _ = update(&mut state, ChannelsMessage::ReviewTail);
+        let _ = update(&mut state, ChannelsMessage::ApplyTail);
+        let pending = state
+            .domains
+            .ui
+            .state
+            .channels
+            .commands
+            .pending
+            .clone()
+            .unwrap();
+        let draft_id = state
+            .domains
+            .ui
+            .state
+            .channels
+            .upcoming
+            .as_ref()
+            .unwrap()
+            .id;
+        for message in [
+            ChannelsMessage::Select(second),
+            ChannelsMessage::New(LibraryId(Uuid::new_v4())),
+            ChannelsMessage::Edit,
+        ] {
+            let _ = update(&mut state, message);
+            assert_eq!(state.domains.ui.state.channels.selected, Some(first));
+            assert_eq!(
+                state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .upcoming
+                    .as_ref()
+                    .unwrap()
+                    .id,
+                draft_id
+            );
+        }
+        let _ = update(
+            &mut state,
+            ChannelsMessage::CommandCompleted(
+                pending.command_id,
+                Err("revision conflict".into()),
+            ),
+        );
+        let _ = update(&mut state, ChannelsMessage::Select(second));
+        assert_eq!(state.domains.ui.state.channels.selected, Some(first));
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .upcoming
+                .as_ref()
+                .unwrap()
+                .id,
+            draft_id
+        );
+        // The receipt fence must hold even if another draft was restored while
+        // the original transport acknowledgment was still in flight.
+        let mut replacement = UpcomingDraft::new(
+            &state.domains.ui.state.channels.mode.sessions[1],
+        );
+        replacement.move_entry(1, false);
+        let replacement_id = replacement.id;
+        let replacement_order = replacement.order.clone();
+        state.domains.ui.state.channels.selected = Some(second);
+        state.domains.ui.state.channels.upcoming = Some(replacement);
+        let mut accepted =
+            state.domains.ui.state.channels.mode.sessions[0].clone();
+        accepted.revision += 1;
+        let _ = update(
+            &mut state,
+            ChannelsMessage::CommandCompleted(
+                pending.command_id,
+                Ok(ChannelCommandResponse {
+                    mode: ChannelMode {
+                        revision: 1,
+                        ..Default::default()
+                    },
+                    session: Some(accepted),
+                    directive: None,
+                }),
+            ),
+        );
+        let channels = &state.domains.ui.state.channels;
+        assert_eq!(channels.selected, Some(second));
+        assert_eq!(channels.upcoming.as_ref().unwrap().id, replacement_id);
+        assert_eq!(
+            channels.upcoming.as_ref().unwrap().order,
+            replacement_order
+        );
+        assert!(channels.commands.pending.is_none());
+    }
+
+    #[tokio::test]
+    async fn upcoming_discard_is_local_and_mode_refresh_preserves_stale_draft()
+    {
+        let id = Uuid::new_v4();
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.domains.ui.state.channels.selected = Some(id);
+        state
+            .domains
+            .ui
+            .state
+            .channels
+            .mode
+            .sessions
+            .push(upcoming_session(id));
+        let _ = update(&mut state, ChannelsMessage::TailRemove(0));
+        let _ = update(&mut state, ChannelsMessage::ReviewTail);
+        let order = state
+            .domains
+            .ui
+            .state
+            .channels
+            .upcoming
+            .as_ref()
+            .unwrap()
+            .order
+            .clone();
+        let mut latest = state.domains.ui.state.channels.mode.clone();
+        latest.mode.revision += 1;
+        latest.sessions[0].revision += 1;
+        latest.sessions[0].lineup.entries.remove(1);
+        let _ =
+            update(&mut state, ChannelsMessage::ModeLoaded(Ok(latest.clone())));
+        let draft = state.domains.ui.state.channels.upcoming.as_ref().unwrap();
+        assert_eq!(draft.order, order);
+        assert!(!draft.is_reviewed());
+        assert_eq!(
+            draft.before().len(),
+            4,
+            "stale title provenance is retained"
+        );
+        let _ = update(&mut state, ChannelsMessage::ApplyTail);
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
+        let _ = update(&mut state, ChannelsMessage::DiscardTail);
+        assert!(state.domains.ui.state.channels.upcoming.is_none());
+        assert_eq!(state.domains.ui.state.channels.mode, latest);
+        assert!(state.domains.ui.state.channels.commands.pending.is_none());
+    }
 
     #[test]
     fn queued_old_channel_events_and_accepted_checkpoints_are_discarded() {

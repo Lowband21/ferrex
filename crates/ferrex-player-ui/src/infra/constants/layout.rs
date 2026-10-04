@@ -352,21 +352,40 @@ pub mod calculations {
     impl ScaledLayout {
         /// Create a new ScaledLayout for the given scale factor
         pub fn new(scale: f32, poster_gap: f32) -> Self {
-            let poster_width = poster::BASE_WIDTH * scale;
-            let poster_height = poster::BASE_HEIGHT * scale;
+            Self::with_design(scale, poster_gap, None)
+        }
+
+        /// Resolve geometry before virtualization and shader widget layout.
+        pub fn with_design(
+            scale: f32,
+            poster_gap: f32,
+            design: Option<&ferrex_design::ResolvedDesignBundle>,
+        ) -> Self {
+            let dimension = |name, fallback| {
+                design.and_then(|d| d.dimension(name)).unwrap_or(fallback)
+            };
+            let poster_width =
+                dimension("poster.width", poster::BASE_WIDTH) * scale;
+            let poster_height =
+                dimension("poster.height", poster::BASE_HEIGHT) * scale;
             let text_area_height = poster::TEXT_AREA_HEIGHT * scale;
-            let corner_radius = poster::CORNER_RADIUS * scale;
-            let poster_gap = poster_gap * scale;
+            let corner_radius =
+                dimension("poster.corner_radius", poster::CORNER_RADIUS)
+                    * scale;
+            let poster_gap = dimension("poster.gap", poster_gap) * scale;
 
             // Match the TOTAL_CARD_HEIGHT calculation: BASE_HEIGHT + TEXT_AREA_HEIGHT + 5.0
             let poster_total_height =
                 poster_height + text_area_height + 5.0 * scale;
 
             // Calculate animation padding for hover effects
-            let h_padding =
-                animation::calculate_horizontal_padding(poster_width);
-            let v_padding =
-                animation::calculate_vertical_padding(poster_height);
+            let hover_scale = design
+                .and_then(|d| d.number("motion.poster.hover_scale"))
+                .unwrap_or(animation::HOVER_SCALE);
+            let h_padding = poster_width * (hover_scale - 1.0) / 2.0
+                + animation::EFFECT_PADDING;
+            let v_padding = poster_height * (hover_scale - 1.0) / 2.0
+                + animation::EFFECT_PADDING;
 
             // Container dimensions include animation padding on both sides
             let container_width = poster_width + h_padding * 2.0;
@@ -408,7 +427,10 @@ pub mod calculations {
 
         /// Calculate columns for a given viewport width using this layout's scale
         pub fn calculate_columns(&self, viewport_width: f32) -> usize {
-            calculate_columns(viewport_width, self.scale, self.poster_gap)
+            let stride =
+                (self.container_width + self.poster_gap.max(0.0)).max(1.0);
+            ((viewport_width.max(0.0) / stride).floor() as usize)
+                .clamp(grid::MIN_COLUMNS, grid::MAX_COLUMNS)
         }
 
         /// Calculate horizontal layout for a grid row.
@@ -421,12 +443,16 @@ pub mod calculations {
             viewport_width: f32,
             columns: usize,
         ) -> GridHorizontalLayout {
-            calculate_grid_horizontal_layout(
-                viewport_width,
-                columns,
-                self.scale,
-                self.poster_gap,
-            )
+            let columns = columns.max(1) as f32;
+            let gap = self.poster_gap.max(0.0);
+            GridHorizontalLayout {
+                poster_gap: gap,
+                side_margin: ((viewport_width
+                    - columns * self.container_width
+                    - (columns - 1.0) * gap)
+                    / 2.0)
+                    .max(0.0),
+            }
         }
 
         /// Calculate side padding (left/right) for the grid in a viewport.

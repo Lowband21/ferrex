@@ -6,6 +6,7 @@ enum class PhoneShellDestination(val label: String) {
     Home("Home"),
     Libraries("Libraries"),
     Search("Search"),
+    Collections("Collections"),
     AccountServer("Account"),
 }
 

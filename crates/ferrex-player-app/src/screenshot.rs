@@ -7,6 +7,33 @@
 
 pub mod visual_qa;
 
+#[cfg(test)]
+mod channel_acceptance_tests;
+#[cfg(test)]
+mod channel_presentation_tests;
+#[cfg(test)]
+mod channel_decoder_tests;
+#[cfg(test)]
+mod channel_upcoming_tests;
+#[cfg(test)]
+mod collection_create_tests;
+#[cfg(test)]
+mod collection_landing_tests;
+#[cfg(test)]
+mod collection_save_tests;
+#[cfg(test)]
+mod episode_inspection_tests;
+#[cfg(test)]
+mod pair_tests;
+#[cfg(test)]
+mod atmosphere_tests;
+#[cfg(test)]
+mod collection_continuation_tests;
+#[cfg(test)]
+mod poster_save_tests;
+#[cfg(test)]
+mod search_save_tests;
+
 use std::{
     ffi::OsString,
     fmt, fs,
@@ -81,6 +108,8 @@ OPTIONS:
     -o, --output <PATH>         PNG output path. Required.
         --ice <PATH>            Optional .ice script to replay before capture. If the script has
                                 preset/viewport/mode metadata, explicit CLI values must match it.
+        --design-bundle <PATH>  Apply a validated design source, resolved bundle, or published
+                                directory to the real preset. Writes design provenance in JSON.
         matrix                  List or capture the detail typography visual QA matrix. Matrix
                                 captures write PNGs plus a JSON manifest to --output-dir. Use
                                 --only with a case id (for example movie-detail-720-top) or coverage tag
@@ -178,6 +207,8 @@ impl fmt::Display for Viewport {
 /// Resolved, typed screenshot request.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ScreenshotSpec {
+    /// Optional opt-in design data for the real production preset.
+    pub design_bundle: Option<PathBuf>,
     /// Preset to boot.
     pub preset: ScreenshotPreset,
     /// Logical viewport used by the emulator and resize update path.
@@ -257,6 +288,7 @@ impl ScreenshotSpec {
         };
 
         Ok(Self {
+            design_bundle: raw.design_bundle,
             preset,
             viewport,
             scale_factor: raw.scale_factor.unwrap_or(DEFAULT_SCALE_FACTOR),
@@ -271,6 +303,7 @@ impl ScreenshotSpec {
 
 #[derive(Debug, Clone, Default)]
 struct RawScreenshotArgs {
+    design_bundle: Option<PathBuf>,
     preset: Option<ScreenshotPreset>,
     viewport: Option<Viewport>,
     scale_factor: Option<f32>,
@@ -320,6 +353,10 @@ impl RawScreenshotArgs {
                 "--ice" => {
                     let value = next_value(&mut args, &arg)?;
                     raw.ice = Some(PathBuf::from(value));
+                }
+                "--design-bundle" => {
+                    raw.design_bundle =
+                        Some(PathBuf::from(next_value(&mut args, &arg)?));
                 }
                 value if value.starts_with("--preset=") => {
                     let value = value.trim_start_matches("--preset=");
@@ -536,6 +573,9 @@ pub struct CaptureOutput {
 /// Serializable metadata sidecar for a PNG capture.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CaptureMetadata {
+    /// Applied revision, semantic data, source, fixture and coverage evidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub design_preview: Option<serde_json::Value>,
     /// Metadata schema version.
     pub version: u32,
     /// Preset captured.
@@ -561,6 +601,7 @@ pub struct CaptureMetadata {
 impl CaptureMetadata {
     fn new(spec: &ScreenshotSpec, screenshot: &window::Screenshot) -> Self {
         Self {
+            design_preview: None,
             version: 1,
             preset: spec.preset.to_string(),
             viewport: spec.viewport,
@@ -604,6 +645,26 @@ pub fn capture(
     spec: &ScreenshotSpec,
 ) -> Result<CaptureOutput, ScreenshotError> {
     let config = AppConfig::from_environment().with_test_stubs(true);
+    if let Some(path) = spec.design_bundle.as_ref() {
+        let preview = crate::design_preview::DesignPreviewConfig {
+            auto_capture: false,
+            session_checkpoint: None,
+            bundle: path.clone(),
+            scenario: spec.preset,
+            viewport: spec.viewport.as_size(),
+            capture_dir: spec
+                .output
+                .parent()
+                .unwrap_or(Path::new("."))
+                .to_path_buf(),
+        };
+        let boot_config = config.clone();
+        let preset = iced::Preset::new(spec.preset.as_str(), move || {
+            crate::design_preview::boot(&boot_config, &preview)
+        });
+        let program = app::application_with_presets(config, vec![preset]);
+        return capture_with_program(spec, &program);
+    }
     let program = app::application(config);
 
     capture_with_program(spec, &program)
@@ -660,8 +721,23 @@ where
     let theme = emulator.theme(program).unwrap_or(Theme::Dark);
     let screenshot = emulator.screenshot(program, &theme, spec.scale_factor);
 
+    let (state, _) = emulator.into_state();
+    let design = if let Some(preview) = state.design_preview.as_ref() {
+        if let Some(error) = preview.error.as_ref() {
+            return Err(ScreenshotError::DesignPreview(error.clone()));
+        }
+        Some(
+            serde_json::from_str(&crate::design_preview::capture_metadata(
+                &state,
+            ))
+            .expect("serialized design metadata"),
+        )
+    } else {
+        None
+    };
+
     trace_step("write capture");
-    write_capture(spec, &screenshot)
+    write_capture(spec, &screenshot, design)
 }
 
 fn find_preset<P>(
@@ -853,11 +929,13 @@ where
 fn write_capture(
     spec: &ScreenshotSpec,
     screenshot: &window::Screenshot,
+    design: Option<serde_json::Value>,
 ) -> Result<CaptureOutput, ScreenshotError> {
     write_png(&spec.output, screenshot)?;
 
     let metadata_path = metadata_path_for_output(&spec.output);
-    let metadata = CaptureMetadata::new(spec, screenshot);
+    let mut metadata = CaptureMetadata::new(spec, screenshot);
+    metadata.design_preview = design;
     write_metadata(&metadata_path, &metadata)?;
 
     Ok(CaptureOutput {
@@ -1043,6 +1121,9 @@ fn trace_step(step: &str) {
 /// Errors produced by screenshot parsing, replay, rendering, or writing.
 #[derive(Debug, Error)]
 pub enum ScreenshotError {
+    /// Requested design could not be validated; no default-design capture is substituted.
+    #[error("design preview: {0}")]
+    DesignPreview(String),
     /// Help was requested while resolving a spec.
     #[error("screenshot help requested")]
     HelpRequested,
@@ -1190,6 +1271,159 @@ mod tests {
     use super::*;
     use crate::domains::ui::windows::{WindowKind, WindowManager};
 
+    /// Explicit native-renderer gate; absence of a GPU/CPU WGPU adapter fails
+    /// this requested gate instead of silently passing a skipped capture.
+    #[test]
+    #[ignore = "requires WGPU renderer and isolated XDG directories"]
+    fn design_preview_reload_changes_production_pixels_without_reboot() {
+        use crate::infra::design_preview::DesignPreviewMessage;
+        let temp = tempfile::tempdir().unwrap();
+        let evidence = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| temp.path().join("evidence"));
+        fs::create_dir_all(&evidence).unwrap();
+        let source_path = temp.path().join("tokens.json");
+        let mut source: ferrex_design::DesignBundle =
+            serde_json::from_str(include_str!("../../../design/tokens.json"))
+                .unwrap();
+        source.revision = "native-reload-before".into();
+        fs::write(&source_path, serde_json::to_vec(&source).unwrap()).unwrap();
+        let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+        let preview = crate::design_preview::DesignPreviewConfig {
+            bundle: source_path.clone(),
+            scenario: PlayerScenario::DesktopMovieDetail,
+            viewport: Size::new(1280.0, 900.0),
+            capture_dir: evidence.clone(),
+            auto_capture: false,
+            session_checkpoint: None,
+        };
+        let boot_config = config.clone();
+        let preset = iced::Preset::new("DesignReload", move || {
+            crate::design_preview::boot(&boot_config, &preview)
+        });
+        let program = app::application_with_presets(config, vec![preset]);
+        {
+            let mut fonts =
+                iced_wgpu::graphics::text::font_system().write().unwrap();
+            for font in Program::settings(&program).fonts {
+                fonts.load_font(font);
+            }
+        }
+        let (sender, mut receiver) = mpsc::channel(100);
+        let mut emulator = create_emulator(
+            sender,
+            &program,
+            Mode::Immediate,
+            Size::new(1280.0, 900.0),
+            Program::presets(&program).first(),
+        )
+        .expect("native renderer required");
+        wait_until_ready(&mut emulator, &program, &mut receiver, None).unwrap();
+        ensure_main_window(&mut emulator, &program, &mut receiver).unwrap();
+        inject_viewport(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            Viewport {
+                width: 1280,
+                height: 900,
+            },
+        )
+        .unwrap();
+        settle(&mut emulator, &program, &mut receiver, 1000).unwrap();
+        let theme = emulator.theme(&program).unwrap();
+        let before = emulator.screenshot(&program, &theme, 1.0);
+        write_png(&evidence.join("desktop-before.png"), &before).unwrap();
+
+        // Pinned iced_test consumes its UI cache in screenshot() without
+        // restoring it. Preserve the exact application state and replace only
+        // the test renderer; no fixture rebuild or native app reset occurs.
+        let (state, _) = emulator.into_state();
+        let retained = std::cell::RefCell::new(Some(state));
+        let preset = iced::Preset::new("RetainedDesignState", move || {
+            (retained.borrow_mut().take().unwrap(), iced::Task::none())
+        });
+        let program = app::application_with_presets(
+            AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+            vec![preset],
+        );
+        let (sender, mut receiver) = mpsc::channel(100);
+        let mut emulator = create_emulator(
+            sender,
+            &program,
+            Mode::Immediate,
+            Size::new(1280.0, 900.0),
+            Program::presets(&program).first(),
+        )
+        .unwrap();
+        wait_until_ready(&mut emulator, &program, &mut receiver, None).unwrap();
+
+        source.revision = "native-reload-after".into();
+        source.tokens.get_mut("color.accent").unwrap().value =
+            serde_json::json!("#FFCC33");
+        source.tokens.get_mut("font.size.display").unwrap().value =
+            serde_json::json!({"value": 48, "unit": "logical"});
+        source
+            .tokens
+            .get_mut("detail.page_padding_x")
+            .unwrap()
+            .value = serde_json::json!({"value": 88, "unit": "logical"});
+        fs::write(&source_path, serde_json::to_vec(&source).unwrap()).unwrap();
+        emulator.update(
+            &program,
+            DomainMessage::DesignPreview(DesignPreviewMessage::Reload),
+        );
+        drain_available(&mut emulator, &program, &mut receiver, None).unwrap();
+        settle(&mut emulator, &program, &mut receiver, 1000).unwrap();
+        let theme = emulator.theme(&program).unwrap();
+        let after = emulator.screenshot(&program, &theme, 1.0);
+        write_png(&evidence.join("desktop-after.png"), &after).unwrap();
+        // Exclude the development toolbar: the proof must change product pixels.
+        let content_bytes = 1280 * 700 * 4;
+        let changed = before.rgba[..content_bytes]
+            .chunks_exact(4)
+            .zip(after.rgba[..content_bytes].chunks_exact(4))
+            .filter(|(a, b)| a != b)
+            .count();
+        assert!(changed > 1000, "only {changed} production pixels changed");
+
+        fs::write(&source_path, "{incomplete").unwrap();
+        emulator.update(
+            &program,
+            DomainMessage::DesignPreview(DesignPreviewMessage::Reload),
+        );
+        drain_available(&mut emulator, &program, &mut receiver, None).unwrap();
+        let (state, _) = emulator.into_state();
+        let active = state.design_preview.as_ref().unwrap();
+        assert_eq!(
+            active.bundle.as_ref().unwrap().revision,
+            "native-reload-after"
+        );
+        assert!(active.error.is_some());
+        let mut metadata: serde_json::Value = serde_json::from_str(
+            &crate::design_preview::capture_metadata(&state),
+        )
+        .unwrap();
+        metadata["changed_production_pixels"] = changed.into();
+        metadata["preserved_production_state"] = true.into();
+        metadata["renderer_recreated_for_iced_test_cache_bug"] = true.into();
+        metadata["invalid_reload_retained_last_valid"] = true.into();
+        fs::write(
+            evidence.join("desktop-reload-proof.json"),
+            serde_json::to_vec_pretty(&metadata).unwrap(),
+        )
+        .unwrap();
+        crate::infra::design_preview::set_active(false);
+        crate::infra::theme::reset_accent();
+        crate::infra::shader_widgets::poster::set_text_scale(1.0);
+        crate::infra::shader_widgets::poster::set_hover_scale(
+            crate::infra::constants::layout::animation::HOVER_SCALE,
+        );
+        crate::infra::shader_widgets::poster::set_hover_transition_ms(
+            crate::infra::constants::layout::animation::HOVER_TRANSITION_MS,
+        );
+    }
+
     #[test]
     fn parses_screenshot_spec_from_cli_args() {
         let spec = ScreenshotSpec::parse_cli_args([
@@ -1259,6 +1493,7 @@ mod tests {
     #[test]
     fn metadata_sidecar_generation_records_capture_fields() {
         let spec = ScreenshotSpec {
+            design_bundle: None,
             preset: ScreenshotPreset::FirstRunAuth,
             viewport: Viewport {
                 width: 800,
@@ -1358,6 +1593,7 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("temp dir");
         let output = temp_dir.path().join("first-run.png");
         let spec = ScreenshotSpec {
+            design_bundle: None,
             preset: ScreenshotPreset::FirstRunAuth,
             viewport: Viewport {
                 width: 1,
@@ -1376,7 +1612,8 @@ mod tests {
             1.0,
         );
 
-        let written = write_capture(&spec, &screenshot).expect("write capture");
+        let written =
+            write_capture(&spec, &screenshot, None).expect("write capture");
 
         assert_eq!(written.png_path, output);
         assert!(written.png_path.exists());

@@ -1,0 +1,5473 @@
+{
+  "schema_version": 1,
+  "revision": "channel-acceptance-001",
+  "status": "experimental-review-required",
+  "entry": "review",
+  "context": {
+    "source_collection": {
+      "title": "Strange company",
+      "members": [
+        "The Lego Movie",
+        "Arcane",
+        "Blood of Zeus",
+        "Community",
+        "Ben 10",
+        "Casual",
+        "A.P. Bio",
+        "The Contractor"
+      ],
+      "changed": false
+    },
+    "working_order": [
+      "lego-movie",
+      "arcane-s01e01",
+      "arcane-s01e02",
+      "blood-zeus-s01e01",
+      "apbio-s01e01"
+    ],
+    "retained": [
+      "lego-movie",
+      "arcane-s01e01",
+      "arcane-s01e02"
+    ],
+    "order_constraints": [
+      [
+        "arcane-s01e01",
+        "arcane-s01e02"
+      ]
+    ],
+    "direction": "Playful rules, unlikely outsiders",
+    "feedback_terms": [
+      {
+        "label": "Less animation",
+        "source": "ben10-s01e01",
+        "attribute": "Animation",
+        "direction": "less",
+        "strength": "soft",
+        "scope": [
+          "ben10-s01e01"
+        ]
+      },
+      {
+        "label": "Less dating",
+        "source": "casual-s01e01",
+        "attribute": "Dating",
+        "direction": "less",
+        "strength": "soft",
+        "scope": [
+          "ben10-s01e01"
+        ]
+      }
+    ],
+    "reference": "community-s01e01",
+    "history_context": false,
+    "definition_operation": "create",
+    "repeat": "stop",
+    "time_mode": "resumable",
+    "starting_progress": {
+      "lego-movie": 0
+    },
+    "episode_identity": "synthetic authored occurrences; runtime unavailable",
+    "source_state": "channel-revision-001.adopted-apbio"
+  },
+  "media": {
+    "lego-movie": {
+      "id": "lego-movie",
+      "title": "The Lego Movie",
+      "part": "Movie",
+      "year": 2014,
+      "genres": [
+        "Adventure",
+        "Fantasy",
+        "Animation",
+        "Comedy",
+        "Family"
+      ],
+      "overview": "A cheerful builder who always follows the instructions is taken for the hero of a prophecy, and has to learn to make something of his own before the world is glued in place.",
+      "runtime_minutes": 100,
+      "study_ref": "movie-09",
+      "episode_identity": null,
+      "retained": true
+    },
+    "arcane-s01e01": {
+      "id": "arcane-s01e01",
+      "title": "Arcane",
+      "part": "S01E01",
+      "year": 2021,
+      "genres": [
+        "Animation",
+        "Action & Adventure",
+        "Sci-Fi & Fantasy"
+      ],
+      "overview": "Two sisters are parted by a disaster and grow up on opposite sides of a divided city, where a new union of science and magic pushes rich and poor toward open conflict.",
+      "runtime_minutes": null,
+      "study_ref": "series-04",
+      "episode_identity": "authored fixture only",
+      "retained": true
+    },
+    "arcane-s01e02": {
+      "id": "arcane-s01e02",
+      "title": "Arcane",
+      "part": "S01E02",
+      "year": 2021,
+      "genres": [
+        "Animation",
+        "Action & Adventure",
+        "Sci-Fi & Fantasy"
+      ],
+      "overview": "Two sisters are parted by a disaster and grow up on opposite sides of a divided city, where a new union of science and magic pushes rich and poor toward open conflict.",
+      "runtime_minutes": null,
+      "study_ref": "series-04",
+      "episode_identity": "authored fixture only",
+      "retained": true
+    },
+    "blood-zeus-s01e01": {
+      "id": "blood-zeus-s01e01",
+      "title": "Blood of Zeus",
+      "part": "S01E01",
+      "year": 2020,
+      "genres": [
+        "Animation",
+        "Action & Adventure",
+        "Sci-Fi & Fantasy"
+      ],
+      "overview": "A young man raised as an outcast learns who his father is just as a buried evil returns, and is drawn into an old quarrel among the gods.",
+      "runtime_minutes": null,
+      "study_ref": "series-08",
+      "episode_identity": "authored fixture only",
+      "retained": false
+    },
+    "ben10-s01e01": {
+      "id": "ben10-s01e01",
+      "title": "Ben 10",
+      "part": "S01E01",
+      "year": 2005,
+      "genres": [
+        "Animation",
+        "Comedy",
+        "Action & Adventure",
+        "Kids",
+        "Sci-Fi & Fantasy"
+      ],
+      "overview": "On a summer road trip a boy finds a strange watch that turns him into aliens, a different one each time, and learns that being a hero is harder than showing off.",
+      "runtime_minutes": null,
+      "study_ref": "series-07",
+      "episode_identity": "authored fixture only",
+      "retained": false
+    },
+    "casual-s01e01": {
+      "id": "casual-s01e01",
+      "title": "Casual",
+      "part": "S01E01",
+      "year": 2015,
+      "genres": [
+        "Comedy"
+      ],
+      "overview": "Newly divorced, a therapist moves with her teenage daughter into her brother's house, and the three of them try dating, honesty and each other's patience.",
+      "runtime_minutes": null,
+      "study_ref": "series-11",
+      "episode_identity": "authored fixture only",
+      "retained": false
+    },
+    "apbio-s01e01": {
+      "id": "apbio-s01e01",
+      "title": "A.P. Bio",
+      "part": "S01E01",
+      "year": 2018,
+      "genres": [
+        "Comedy"
+      ],
+      "overview": "A philosopher who has wrecked his university career ends up teaching biology in his home town, and enlists his brightest pupils in his petty schemes instead of the lessons.",
+      "runtime_minutes": null,
+      "study_ref": "series-03",
+      "episode_identity": "authored fixture only",
+      "retained": false
+    },
+    "community-s01e01": {
+      "id": "community-s01e01",
+      "title": "Community",
+      "part": "S01E01",
+      "year": 2009,
+      "genres": [
+        "Comedy"
+      ],
+      "overview": "A lawyer whose degree turns out to be worthless enrols at a community college, starts a false study group to meet a classmate, and finds that he has started a real one.",
+      "runtime_minutes": null,
+      "study_ref": "series-12",
+      "episode_identity": "authored fixture only",
+      "retained": false
+    }
+  },
+  "states": {
+    "review": {
+      "key": "review",
+      "view": "program",
+      "title": "Strange company",
+      "body": "A.P. Bio replaces Ben 10. The other four entries stay.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": null,
+      "session": null,
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "source-draft": {
+      "key": "source-draft",
+      "view": "collection",
+      "title": "Strange company",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": null,
+      "session": null,
+      "return_state": "review",
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "save-pending": {
+      "key": "save-pending",
+      "view": "program",
+      "title": "Saving\u2026",
+      "body": "Waiting for confirmation.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": {
+        "owner": "fixture-owner",
+        "api_origin": "isolated-fixture",
+        "preview_id": "apbio-preview-1",
+        "command_id": "apbio-create-1",
+        "operation": "create",
+        "payload": {
+          "preview_id": "apbio-preview-1",
+          "command_id": "apbio-create-1"
+        },
+        "draft_revision": 1
+      },
+      "session": null,
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "save-unknown": {
+      "key": "save-unknown",
+      "view": "program",
+      "title": "Save not confirmed",
+      "body": "The connection ended before confirmation. Retry to finish saving this same program.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": {
+        "owner": "fixture-owner",
+        "api_origin": "isolated-fixture",
+        "preview_id": "apbio-preview-1",
+        "command_id": "apbio-create-1",
+        "operation": "create",
+        "payload": {
+          "preview_id": "apbio-preview-1",
+          "command_id": "apbio-create-1"
+        },
+        "draft_revision": 1
+      },
+      "session": null,
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "channels-unknown": {
+      "key": "channels-unknown",
+      "view": "channels",
+      "title": "Channels",
+      "body": "Strange company \u00b7 Save not confirmed",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": {
+        "owner": "fixture-owner",
+        "api_origin": "isolated-fixture",
+        "preview_id": "apbio-preview-1",
+        "command_id": "apbio-create-1",
+        "operation": "create",
+        "payload": {
+          "preview_id": "apbio-preview-1",
+          "command_id": "apbio-create-1"
+        },
+        "draft_revision": 1
+      },
+      "session": null,
+      "return_state": "save-unknown",
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "retry-save": {
+      "key": "retry-save",
+      "view": "program",
+      "title": "Retrying save\u2026",
+      "body": "This is the same program and the same save.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": {
+        "owner": "fixture-owner",
+        "api_origin": "isolated-fixture",
+        "preview_id": "apbio-preview-1",
+        "command_id": "apbio-create-1",
+        "operation": "create",
+        "payload": {
+          "preview_id": "apbio-preview-1",
+          "command_id": "apbio-create-1"
+        },
+        "draft_revision": 1
+      },
+      "session": null,
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "expired": {
+      "key": "expired",
+      "view": "program",
+      "title": "Preview expired",
+      "body": "This save was rejected. Refresh the preview and review it before saving again.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": {
+        "owner": "fixture-owner",
+        "api_origin": "isolated-fixture",
+        "preview_id": "apbio-preview-1",
+        "command_id": "apbio-create-1",
+        "operation": "create",
+        "payload": {
+          "preview_id": "apbio-preview-1",
+          "command_id": "apbio-create-1"
+        },
+        "draft_revision": 1
+      },
+      "session": null,
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call.",
+      "definitive_rejection": "preview_expired"
+    },
+    "unavailable": {
+      "key": "unavailable",
+      "view": "program",
+      "title": "A.P. Bio is unavailable",
+      "body": "This save was rejected. Keep the draft while you check availability.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": {
+        "owner": "fixture-owner",
+        "api_origin": "isolated-fixture",
+        "preview_id": "apbio-preview-1",
+        "command_id": "apbio-create-1",
+        "operation": "create",
+        "payload": {
+          "preview_id": "apbio-preview-1",
+          "command_id": "apbio-create-1"
+        },
+        "draft_revision": 1
+      },
+      "session": null,
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call.",
+      "definitive_rejection": "media_unavailable",
+      "unavailable": [
+        "apbio-s01e01"
+      ]
+    },
+    "refresh-preview": {
+      "key": "refresh-preview",
+      "view": "program",
+      "title": "Refreshing preview\u2026",
+      "body": "Your selections and order stay in the draft.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": {
+        "owner": "fixture-owner",
+        "api_origin": "isolated-fixture",
+        "preview_id": "apbio-preview-1",
+        "command_id": "apbio-create-1",
+        "operation": "create",
+        "payload": {
+          "preview_id": "apbio-preview-1",
+          "command_id": "apbio-create-1"
+        },
+        "draft_revision": 1
+      },
+      "session": null,
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "review-refreshed": {
+      "key": "review-refreshed",
+      "view": "program",
+      "title": "Review refreshed program",
+      "body": "All five entries are available again. The order is unchanged. Save when ready.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": null,
+      "session": null,
+      "return_state": null,
+      "review_note": "Fixture: availability recovered; fresh preview 2. No earlier save committed. New command only after explicit review."
+    },
+    "save-fresh": {
+      "key": "save-fresh",
+      "view": "program",
+      "title": "Saving\u2026",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": {
+        "owner": "fixture-owner",
+        "api_origin": "isolated-fixture",
+        "preview_id": "apbio-preview-2",
+        "command_id": "apbio-create-2",
+        "operation": "create",
+        "payload": {
+          "preview_id": "apbio-preview-2",
+          "command_id": "apbio-create-2"
+        },
+        "draft_revision": 2
+      },
+      "session": null,
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "saved": {
+      "key": "saved",
+      "view": "program",
+      "title": "Program saved",
+      "body": "Five entries \u00b7 Resumable \u00b7 Stops at the end",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 0,
+        "device_owner": null,
+        "active_channel": null,
+        "engine": "idle",
+        "has_started": false,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "source-saved": {
+      "key": "source-saved",
+      "view": "collection",
+      "title": "Strange company",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 0,
+        "device_owner": null,
+        "active_channel": null,
+        "engine": "idle",
+        "has_started": false,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": "saved",
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "start-pending": {
+      "key": "start-pending",
+      "view": "program",
+      "title": "Starting\u2026",
+      "body": "Waiting for the channel to be selected.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 0,
+        "device_owner": null,
+        "active_channel": null,
+        "engine": "idle",
+        "has_started": false,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "start-rejected": {
+      "key": "start-rejected",
+      "view": "program",
+      "title": "Couldn\u2019t start",
+      "body": "The start was rejected. Your program is saved; nothing started.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 0,
+        "device_owner": null,
+        "active_channel": null,
+        "engine": "idle",
+        "has_started": false,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "start-unknown": {
+      "key": "start-unknown",
+      "view": "program",
+      "title": "Start not confirmed",
+      "body": "Refresh channel status before trying again.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 0,
+        "device_owner": null,
+        "active_channel": null,
+        "engine": "idle",
+        "has_started": false,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Start command outcome unknown; displayed snapshot is last known. Never replay an old playback directive.",
+      "session_certainty": "last-confirmed-only"
+    },
+    "refresh-status": {
+      "key": "refresh-status",
+      "view": "program",
+      "title": "Refreshing channel status\u2026",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 0,
+        "device_owner": null,
+        "active_channel": null,
+        "engine": "idle",
+        "has_started": false,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call.",
+      "session_certainty": "last-confirmed-only"
+    },
+    "reconciled": {
+      "key": "reconciled",
+      "view": "program",
+      "title": "Channel selected",
+      "body": "Playback has not started here. Resume to load The Lego Movie.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "playing",
+        "position_seconds": 0,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "idle",
+        "has_started": true,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "resume-start": {
+      "key": "resume-start",
+      "view": "program",
+      "title": "Resuming\u2026",
+      "body": "Waiting for a new playback selection.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "playing",
+        "position_seconds": 0,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "idle",
+        "has_started": true,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "loading": {
+      "key": "loading",
+      "view": "player",
+      "title": "Loading The Lego Movie\u2026",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "playing",
+        "position_seconds": 0,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "loading",
+        "has_started": true,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Fixture: Start or Resume acknowledged with a current ticket. Engine is loading, not yet playing."
+    },
+    "load-failed": {
+      "key": "load-failed",
+      "view": "player",
+      "title": "Couldn\u2019t load The Lego Movie",
+      "body": "Your place is unchanged.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "needs_attention",
+        "position_seconds": 0,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "idle",
+        "has_started": true,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "retry-load": {
+      "key": "retry-load",
+      "view": "player",
+      "title": "Retrying\u2026",
+      "body": "Waiting for a new playback selection.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "needs_attention",
+        "position_seconds": 0,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "idle",
+        "has_started": true,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "playing-zero": {
+      "key": "playing-zero",
+      "view": "player",
+      "title": "The Lego Movie",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "playing",
+        "position_seconds": 0,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "playing",
+        "has_started": true,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Fixture engine-ready event. Seeded initial position 00:00. No elapsed watch time is inferred."
+    },
+    "playing-observed": {
+      "key": "playing-observed",
+      "view": "player",
+      "title": "The Lego Movie",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "playing",
+        "position_seconds": 756,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "playing",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Reviewer injects a confirmed 12:36 playback observation. This is not a timer or evidence of real playback."
+    },
+    "guide-a": {
+      "key": "guide-a",
+      "view": "guide",
+      "title": "Channels",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "playing",
+        "position_seconds": 756,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "playing",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": "playing-observed",
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "switch-pending": {
+      "key": "switch-pending",
+      "view": "guide",
+      "title": "Switching\u2026",
+      "body": "Playback is paused while the channel switches.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "playing",
+        "position_seconds": 756,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "paused-for-switch",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Native bridge pauses locally before submitting Switch; server mode remains last known until acknowledgement."
+    },
+    "loading-b": {
+      "key": "loading-b",
+      "view": "player",
+      "title": "Loading The Contractor\u2026",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 756,
+        "device_owner": "this-device",
+        "active_channel": "everyday-detours",
+        "engine": "loading",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "everyday-detours",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "playing",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "playing-b": {
+      "key": "playing-b",
+      "view": "player",
+      "title": "The Contractor",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 756,
+        "device_owner": "this-device",
+        "active_channel": "everyday-detours",
+        "engine": "playing",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "everyday-detours",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "playing",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Fixture engine-ready event. Existing second channel resumes its seeded 03:10; no new elapsed observation."
+    },
+    "guide-b": {
+      "key": "guide-b",
+      "view": "guide",
+      "title": "Channels",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 756,
+        "device_owner": "this-device",
+        "active_channel": "everyday-detours",
+        "engine": "playing",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "everyday-detours",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "playing",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": "playing-b",
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "return-pending": {
+      "key": "return-pending",
+      "view": "guide",
+      "title": "Switching\u2026",
+      "body": "Playback is paused while the channel switches.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 756,
+        "device_owner": "this-device",
+        "active_channel": "everyday-detours",
+        "engine": "paused-for-switch",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "everyday-detours",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "playing",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Native bridge pauses locally before submitting Switch; server mode remains last known until acknowledgement."
+    },
+    "loading-return": {
+      "key": "loading-return",
+      "view": "player",
+      "title": "Loading The Lego Movie\u2026",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "playing",
+        "position_seconds": 756,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "loading",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "playing-return": {
+      "key": "playing-return",
+      "view": "player",
+      "title": "The Lego Movie",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "playing",
+        "position_seconds": 756,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "playing",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "pause-pending": {
+      "key": "pause-pending",
+      "view": "player",
+      "title": "Pausing\u2026",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "playing",
+        "position_seconds": 756,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "paused-for-pause",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Local playback is suspended before Pause acknowledgement; canonical ownership and status remain last confirmed."
+    },
+    "paused": {
+      "key": "paused",
+      "view": "player",
+      "title": "Paused",
+      "body": "Your place is saved. This device still controls the channel.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 756,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "paused",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "resume-pending": {
+      "key": "resume-pending",
+      "view": "player",
+      "title": "Resuming\u2026",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 756,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "paused",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "exit-pending": {
+      "key": "exit-pending",
+      "view": "player",
+      "title": "Stopping\u2026",
+      "body": "Waiting for confirmation.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 756,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "paused",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "stopped": {
+      "key": "stopped",
+      "view": "program",
+      "title": "Stopped",
+      "body": "Resume The Lego Movie at 12:36. The channel is no longer held by this device.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 756,
+        "device_owner": null,
+        "active_channel": null,
+        "engine": "idle",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "channels-stopped": {
+      "key": "channels-stopped",
+      "view": "channels",
+      "title": "Channels",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 756,
+        "device_owner": null,
+        "active_channel": null,
+        "engine": "idle",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": "revisited",
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "revisited": {
+      "key": "revisited",
+      "view": "program",
+      "title": "Strange company",
+      "body": "The Lego Movie \u00b7 12:36 / 1:40:00",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 756,
+        "device_owner": null,
+        "active_channel": null,
+        "engine": "idle",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "resume-revisited": {
+      "key": "resume-revisited",
+      "view": "program",
+      "title": "Resuming\u2026",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 756,
+        "device_owner": null,
+        "active_channel": null,
+        "engine": "idle",
+        "has_started": true,
+        "watch_observed_seconds": 756,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "save-fresh-unknown": {
+      "key": "save-fresh-unknown",
+      "view": "program",
+      "title": "Save not confirmed",
+      "body": "The connection ended before confirmation. Retry to finish saving this refreshed program.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": {
+        "owner": "fixture-owner",
+        "api_origin": "isolated-fixture",
+        "preview_id": "apbio-preview-2",
+        "command_id": "apbio-create-2",
+        "operation": "create",
+        "payload": {
+          "preview_id": "apbio-preview-2",
+          "command_id": "apbio-create-2"
+        },
+        "draft_revision": 2
+      },
+      "session": null,
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "retry-fresh": {
+      "key": "retry-fresh",
+      "view": "program",
+      "title": "Retrying save\u2026",
+      "body": "",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": {
+        "owner": "fixture-owner",
+        "api_origin": "isolated-fixture",
+        "preview_id": "apbio-preview-2",
+        "command_id": "apbio-create-2",
+        "operation": "create",
+        "payload": {
+          "preview_id": "apbio-preview-2",
+          "command_id": "apbio-create-2"
+        },
+        "draft_revision": 2
+      },
+      "session": null,
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "channels-fresh-unknown": {
+      "key": "channels-fresh-unknown",
+      "view": "channels",
+      "title": "Channels",
+      "body": "Strange company \u00b7 Save not confirmed",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": false,
+      "save_attempt": {
+        "owner": "fixture-owner",
+        "api_origin": "isolated-fixture",
+        "preview_id": "apbio-preview-2",
+        "command_id": "apbio-create-2",
+        "operation": "create",
+        "payload": {
+          "preview_id": "apbio-preview-2",
+          "command_id": "apbio-create-2"
+        },
+        "draft_revision": 2
+      },
+      "session": null,
+      "return_state": "save-fresh-unknown",
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "channels-start-unknown": {
+      "key": "channels-start-unknown",
+      "view": "channels",
+      "title": "Channels",
+      "body": "Strange company \u00b7 Start not confirmed",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "paused",
+        "position_seconds": 0,
+        "device_owner": null,
+        "active_channel": null,
+        "engine": "idle",
+        "has_started": false,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": "start-unknown",
+      "review_note": "Deterministic study. No model, API or playback-engine call.",
+      "session_certainty": "last-confirmed-only"
+    },
+    "stop-failed": {
+      "key": "stop-failed",
+      "view": "player",
+      "title": "Stopping\u2026",
+      "body": "Waiting for confirmation.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "needs_attention",
+        "position_seconds": 0,
+        "device_owner": "this-device",
+        "active_channel": "strange-company",
+        "engine": "idle",
+        "has_started": true,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "stopped-zero": {
+      "key": "stopped-zero",
+      "view": "program",
+      "title": "Stopped",
+      "body": "Resume The Lego Movie from the beginning. The channel is no longer held by this device.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "needs_attention",
+        "position_seconds": 0,
+        "device_owner": null,
+        "active_channel": null,
+        "engine": "idle",
+        "has_started": true,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    },
+    "resume-zero": {
+      "key": "resume-zero",
+      "view": "program",
+      "title": "Resuming\u2026",
+      "body": "Waiting for a new playback selection.",
+      "context": {
+        "source_collection": {
+          "title": "Strange company",
+          "members": [
+            "The Lego Movie",
+            "Arcane",
+            "Blood of Zeus",
+            "Community",
+            "Ben 10",
+            "Casual",
+            "A.P. Bio",
+            "The Contractor"
+          ],
+          "changed": false
+        },
+        "working_order": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02",
+          "blood-zeus-s01e01",
+          "apbio-s01e01"
+        ],
+        "retained": [
+          "lego-movie",
+          "arcane-s01e01",
+          "arcane-s01e02"
+        ],
+        "order_constraints": [
+          [
+            "arcane-s01e01",
+            "arcane-s01e02"
+          ]
+        ],
+        "direction": "Playful rules, unlikely outsiders",
+        "feedback_terms": [
+          {
+            "label": "Less animation",
+            "source": "ben10-s01e01",
+            "attribute": "Animation",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          },
+          {
+            "label": "Less dating",
+            "source": "casual-s01e01",
+            "attribute": "Dating",
+            "direction": "less",
+            "strength": "soft",
+            "scope": [
+              "ben10-s01e01"
+            ]
+          }
+        ],
+        "reference": "community-s01e01",
+        "history_context": false,
+        "definition_operation": "create",
+        "repeat": "stop",
+        "time_mode": "resumable",
+        "starting_progress": {
+          "lego-movie": 0
+        },
+        "episode_identity": "synthetic authored occurrences; runtime unavailable",
+        "source_state": "channel-revision-001.adopted-apbio"
+      },
+      "saved": true,
+      "save_attempt": null,
+      "session": {
+        "channel": "strange-company",
+        "definition_revision": 1,
+        "lineup_definition_revision": 1,
+        "status": "needs_attention",
+        "position_seconds": 0,
+        "device_owner": null,
+        "active_channel": null,
+        "engine": "idle",
+        "has_started": true,
+        "watch_observed_seconds": 0,
+        "guide_focus": "strange-company",
+        "other_channel": {
+          "title": "Everyday detours",
+          "work": "The Contractor",
+          "position_seconds": 190,
+          "status": "paused",
+          "seeded_existing": true,
+          "lineup": [
+            "The Contractor"
+          ],
+          "repeat": "stop",
+          "runtime_minutes": 103
+        },
+        "observations": "fixture values only, no watch history writes"
+      },
+      "return_state": null,
+      "review_note": "Deterministic study. No model, API or playback-engine call."
+    }
+  },
+  "actions": [
+    {
+      "source": "review",
+      "event": "Save",
+      "label": "Save",
+      "target": "save-pending",
+      "reviewer_only": false,
+      "mutation": "submit-save"
+    },
+    {
+      "source": "review",
+      "event": "Collection",
+      "label": "Collection",
+      "target": "source-draft",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "source-draft",
+      "event": "Back",
+      "label": "Back",
+      "target": "review",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "save-unknown",
+      "event": "Channels",
+      "label": "Channels",
+      "target": "channels-unknown",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "channels-unknown",
+      "event": "Review",
+      "label": "Review",
+      "target": "save-unknown",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "save-unknown",
+      "event": "Retry save",
+      "label": "Retry save",
+      "target": "retry-save",
+      "reviewer_only": false,
+      "mutation": "replay-exact-save"
+    },
+    {
+      "source": "expired",
+      "event": "Refresh preview",
+      "label": "Refresh preview",
+      "target": "refresh-preview",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "unavailable",
+      "event": "Check availability",
+      "label": "Check availability",
+      "target": "refresh-preview",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "review-refreshed",
+      "event": "Save",
+      "label": "Save",
+      "target": "save-fresh",
+      "reviewer_only": false,
+      "mutation": "submit-save"
+    },
+    {
+      "source": "saved",
+      "event": "Collection",
+      "label": "Collection",
+      "target": "source-saved",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "source-saved",
+      "event": "Back",
+      "label": "Back",
+      "target": "saved",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "saved",
+      "event": "Start",
+      "label": "Start",
+      "target": "start-pending",
+      "reviewer_only": false,
+      "mutation": "submit-command"
+    },
+    {
+      "source": "start-rejected",
+      "event": "Retry",
+      "label": "Retry",
+      "target": "start-pending",
+      "reviewer_only": false,
+      "mutation": "submit-command"
+    },
+    {
+      "source": "start-unknown",
+      "event": "Refresh status",
+      "label": "Refresh status",
+      "target": "refresh-status",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "reconciled",
+      "event": "Resume",
+      "label": "Resume",
+      "target": "resume-start",
+      "reviewer_only": false,
+      "mutation": "submit-command"
+    },
+    {
+      "source": "load-failed",
+      "event": "Retry",
+      "label": "Retry",
+      "target": "retry-load",
+      "reviewer_only": false,
+      "mutation": "submit-command"
+    },
+    {
+      "source": "playing-observed",
+      "event": "Channels",
+      "label": "Channels",
+      "target": "guide-a",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "guide-a",
+      "event": "Back",
+      "label": "Back",
+      "target": "playing-observed",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "guide-a",
+      "event": "Switch",
+      "label": "Switch",
+      "target": "switch-pending",
+      "reviewer_only": false,
+      "mutation": "submit-command"
+    },
+    {
+      "source": "playing-b",
+      "event": "Channels",
+      "label": "Channels",
+      "target": "guide-b",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "guide-b",
+      "event": "Back",
+      "label": "Back",
+      "target": "playing-b",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "guide-b",
+      "event": "Switch",
+      "label": "Switch",
+      "target": "return-pending",
+      "reviewer_only": false,
+      "mutation": "submit-command"
+    },
+    {
+      "source": "playing-return",
+      "event": "Pause",
+      "label": "Pause",
+      "target": "pause-pending",
+      "reviewer_only": false,
+      "mutation": "submit-command"
+    },
+    {
+      "source": "paused",
+      "event": "Resume",
+      "label": "Resume",
+      "target": "resume-pending",
+      "reviewer_only": false,
+      "mutation": "submit-command"
+    },
+    {
+      "source": "paused",
+      "event": "Stop",
+      "label": "Stop",
+      "target": "exit-pending",
+      "reviewer_only": false,
+      "mutation": "submit-command"
+    },
+    {
+      "source": "stopped",
+      "event": "Channels",
+      "label": "Channels",
+      "target": "channels-stopped",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "channels-stopped",
+      "event": "Open",
+      "label": "Open",
+      "target": "revisited",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "revisited",
+      "event": "Resume",
+      "label": "Resume",
+      "target": "resume-revisited",
+      "reviewer_only": false,
+      "mutation": "submit-command"
+    },
+    {
+      "source": "save-pending",
+      "event": "Reply lost",
+      "label": "Reply lost",
+      "target": "save-unknown",
+      "reviewer_only": true,
+      "mutation": "unknown-save"
+    },
+    {
+      "source": "save-pending",
+      "event": "Save confirmed",
+      "label": "Save confirmed",
+      "target": "saved",
+      "reviewer_only": true,
+      "mutation": "ack-save"
+    },
+    {
+      "source": "save-pending",
+      "event": "Expired",
+      "label": "Expired",
+      "target": "expired",
+      "reviewer_only": true,
+      "mutation": "reject-save"
+    },
+    {
+      "source": "save-pending",
+      "event": "Unavailable",
+      "label": "Unavailable",
+      "target": "unavailable",
+      "reviewer_only": true,
+      "mutation": "reject-save"
+    },
+    {
+      "source": "retry-save",
+      "event": "Save confirmed",
+      "label": "Save confirmed",
+      "target": "saved",
+      "reviewer_only": true,
+      "mutation": "ack-save"
+    },
+    {
+      "source": "retry-save",
+      "event": "Reply lost",
+      "label": "Reply lost",
+      "target": "save-unknown",
+      "reviewer_only": true,
+      "mutation": "unknown-save"
+    },
+    {
+      "source": "retry-save",
+      "event": "Rejected: expired",
+      "label": "Rejected: expired",
+      "target": "expired",
+      "reviewer_only": true,
+      "mutation": "reject-save"
+    },
+    {
+      "source": "refresh-preview",
+      "event": "Availability restored",
+      "label": "Availability restored",
+      "target": "review-refreshed",
+      "reviewer_only": true,
+      "mutation": "preview-refreshed"
+    },
+    {
+      "source": "save-fresh",
+      "event": "Save confirmed",
+      "label": "Save confirmed",
+      "target": "saved",
+      "reviewer_only": true,
+      "mutation": "ack-save"
+    },
+    {
+      "source": "save-fresh",
+      "event": "Reply lost",
+      "label": "Reply lost",
+      "target": "save-fresh-unknown",
+      "reviewer_only": true,
+      "mutation": "unknown-save"
+    },
+    {
+      "source": "start-pending",
+      "event": "Accepted",
+      "label": "Accepted",
+      "target": "loading",
+      "reviewer_only": true,
+      "mutation": "ack-command"
+    },
+    {
+      "source": "start-pending",
+      "event": "Rejected",
+      "label": "Rejected",
+      "target": "start-rejected",
+      "reviewer_only": true,
+      "mutation": "reject-command"
+    },
+    {
+      "source": "start-pending",
+      "event": "Reply lost",
+      "label": "Reply lost",
+      "target": "start-unknown",
+      "reviewer_only": true,
+      "mutation": "unknown-command"
+    },
+    {
+      "source": "refresh-status",
+      "event": "Current status",
+      "label": "Current status",
+      "target": "reconciled",
+      "reviewer_only": true,
+      "mutation": "canonical-read"
+    },
+    {
+      "source": "resume-start",
+      "event": "Accepted",
+      "label": "Accepted",
+      "target": "loading",
+      "reviewer_only": true,
+      "mutation": "ack-command"
+    },
+    {
+      "source": "loading",
+      "event": "Load failed",
+      "label": "Load failed",
+      "target": "load-failed",
+      "reviewer_only": true,
+      "mutation": "engine-failure"
+    },
+    {
+      "source": "loading",
+      "event": "Engine ready",
+      "label": "Engine ready",
+      "target": "playing-zero",
+      "reviewer_only": true,
+      "mutation": "engine-ready"
+    },
+    {
+      "source": "retry-load",
+      "event": "Accepted",
+      "label": "Accepted",
+      "target": "loading",
+      "reviewer_only": true,
+      "mutation": "ack-command"
+    },
+    {
+      "source": "playing-zero",
+      "event": "Observe 12:36",
+      "label": "Observe 12:36",
+      "target": "playing-observed",
+      "reviewer_only": true,
+      "mutation": "playback-observation"
+    },
+    {
+      "source": "switch-pending",
+      "event": "Accepted",
+      "label": "Accepted",
+      "target": "loading-b",
+      "reviewer_only": true,
+      "mutation": "ack-command"
+    },
+    {
+      "source": "loading-b",
+      "event": "Engine ready",
+      "label": "Engine ready",
+      "target": "playing-b",
+      "reviewer_only": true,
+      "mutation": "engine-ready"
+    },
+    {
+      "source": "return-pending",
+      "event": "Accepted",
+      "label": "Accepted",
+      "target": "loading-return",
+      "reviewer_only": true,
+      "mutation": "ack-command"
+    },
+    {
+      "source": "loading-return",
+      "event": "Engine ready",
+      "label": "Engine ready",
+      "target": "playing-return",
+      "reviewer_only": true,
+      "mutation": "engine-ready"
+    },
+    {
+      "source": "pause-pending",
+      "event": "Accepted",
+      "label": "Accepted",
+      "target": "paused",
+      "reviewer_only": true,
+      "mutation": "ack-command"
+    },
+    {
+      "source": "resume-pending",
+      "event": "Accepted",
+      "label": "Accepted",
+      "target": "loading-return",
+      "reviewer_only": true,
+      "mutation": "ack-command"
+    },
+    {
+      "source": "exit-pending",
+      "event": "Accepted",
+      "label": "Accepted",
+      "target": "stopped",
+      "reviewer_only": true,
+      "mutation": "ack-command"
+    },
+    {
+      "source": "resume-revisited",
+      "event": "Accepted",
+      "label": "Accepted",
+      "target": "loading-return",
+      "reviewer_only": true,
+      "mutation": "ack-command"
+    },
+    {
+      "source": "save-fresh-unknown",
+      "event": "Retry save",
+      "label": "Retry save",
+      "target": "retry-fresh",
+      "reviewer_only": false,
+      "mutation": "replay-exact-save"
+    },
+    {
+      "source": "retry-fresh",
+      "event": "Save confirmed",
+      "label": "Save confirmed",
+      "target": "saved",
+      "reviewer_only": true,
+      "mutation": "ack-save"
+    },
+    {
+      "source": "retry-fresh",
+      "event": "Reply lost",
+      "label": "Reply lost",
+      "target": "save-fresh-unknown",
+      "reviewer_only": true,
+      "mutation": "unknown-save"
+    },
+    {
+      "source": "save-fresh-unknown",
+      "event": "Channels",
+      "label": "Channels",
+      "target": "channels-fresh-unknown",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "channels-fresh-unknown",
+      "event": "Review",
+      "label": "Review",
+      "target": "save-fresh-unknown",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "start-unknown",
+      "event": "Channels",
+      "label": "Channels",
+      "target": "channels-start-unknown",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "channels-start-unknown",
+      "event": "Review",
+      "label": "Review",
+      "target": "start-unknown",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "start-rejected",
+      "event": "Back",
+      "label": "Back",
+      "target": "saved",
+      "reviewer_only": false,
+      "mutation": "none"
+    },
+    {
+      "source": "load-failed",
+      "event": "Stop",
+      "label": "Stop",
+      "target": "stop-failed",
+      "reviewer_only": false,
+      "mutation": "submit-command"
+    },
+    {
+      "source": "stop-failed",
+      "event": "Accepted",
+      "label": "Accepted",
+      "target": "stopped-zero",
+      "reviewer_only": true,
+      "mutation": "ack-command"
+    },
+    {
+      "source": "stopped-zero",
+      "event": "Resume",
+      "label": "Resume",
+      "target": "resume-zero",
+      "reviewer_only": false,
+      "mutation": "submit-command"
+    },
+    {
+      "source": "resume-zero",
+      "event": "Accepted",
+      "label": "Accepted",
+      "target": "loading",
+      "reviewer_only": true,
+      "mutation": "ack-command"
+    }
+  ],
+  "paths": [
+    {
+      "label": "Save, start and recover",
+      "path": [
+        "review",
+        "save-pending",
+        "save-unknown",
+        "channels-unknown",
+        "save-unknown",
+        "retry-save",
+        "saved",
+        "start-pending",
+        "loading",
+        "load-failed",
+        "retry-load",
+        "loading",
+        "playing-zero",
+        "playing-observed"
+      ]
+    },
+    {
+      "label": "Browse, switch and return",
+      "path": [
+        "playing-observed",
+        "guide-a",
+        "switch-pending",
+        "loading-b",
+        "playing-b",
+        "guide-b",
+        "return-pending",
+        "loading-return",
+        "playing-return"
+      ]
+    },
+    {
+      "label": "Pause, stop and revisit",
+      "path": [
+        "playing-return",
+        "pause-pending",
+        "paused",
+        "exit-pending",
+        "stopped",
+        "channels-stopped",
+        "revisited",
+        "resume-revisited",
+        "loading-return",
+        "playing-return"
+      ]
+    },
+    {
+      "label": "Rejected save and re-review",
+      "path": [
+        "review",
+        "save-pending",
+        "unavailable",
+        "refresh-preview",
+        "review-refreshed",
+        "save-fresh",
+        "saved"
+      ]
+    },
+    {
+      "label": "Uncertain Start",
+      "path": [
+        "saved",
+        "start-pending",
+        "start-unknown",
+        "refresh-status",
+        "reconciled",
+        "resume-start",
+        "loading",
+        "playing-zero"
+      ]
+    }
+  ],
+  "boundaries": [
+    "Episode identities, availability, initial positions and command outcomes are explicit authored fixtures.",
+    "No provider, live server, engine, durable restart or platform proof.",
+    "Save creates a new private finite stop-only definition; it does not edit the source collection or start playback.",
+    "Unknown Save retains immutable payload and command; retry may commit or replay a prior receipt. No read-only command-status check exists.",
+    "The expired retry branch means the server definitively reports no prior successful receipt; committed receipts replay before expiry checks.",
+    "Existing-definition updates are outside this interactive slice: Save leaves the session pinned; Resume keeps it; only Start of an inactive Paused/Exhausted session with the current expected definition revision installs the newer definition.",
+    "Repeat, replenishment, broadcast time, contextual native LLM authoring and wider revision remain open.",
+    "Fixture paths show selected outcomes; native cancellation, stale responses, arbitrary media and all command failure permutations require separate evidence."
+  ],
+  "authority_contract": {
+    "save": [
+      "Owner, API origin, account epoch, draft revision, preview ID and command payload are captured once.",
+      "Unknown keeps this immutable attempt separate from any later draft. Matching late receipt may settle only that attempt; it never clears a newer draft.",
+      "Retry save repeats identical payload/command. Known expiry or availability rejection may re-preview only after the original attempt is terminal.",
+      "No Cancel or Undo claims an unknown Save did not commit. Leave/reopen is an in-session prototype; process-restart durability remains open."
+    ],
+    "commands": [
+      "Each product Start, Resume, Switch, Pause or Stop allocates a new command ID from current account/API and current mode/session revisions.",
+      "Stop maps to Exit. Switch includes a last confirmed source observation if available and targets the selected destination.",
+      "Only the matching acknowledged response can change active mode and introduce its new ticket. A late response after a later command, account change, stop or logout cannot launch.",
+      "Every fresh Resume/retry creates a new accepted ticket; shared loading boards are visual states, never authority to replay an older ticket.",
+      "Unknown playback commands require refreshing current mode and session. Refresh does not play. Explicit Resume requests a new directive after refresh.",
+      "Rejected Start retry uses a refreshed current snapshot; the fixture rejection makes no mutation.",
+      "Engine readiness is scoped to the accepted ticket and engine generation. Old ready/failure events are ignored."
+    ],
+    "observations": [
+      "Only accepted ticket, engine generation and increasing event sequence authorize observed position and watch progress.",
+      "Save, guide browsing, switching, pause, unattended time and this reviewer click do not write real watch progress.",
+      "12:36 and secondary-channel 03:10 are injected fixture positions. Start at zero depends on the explicit unused progress seed."
+    ],
+    "return": [
+      "Guide entry retains the active-channel focus and scroll offset. A Switch control is attached directly to the other channel row; inspecting the guide alone issues no command.",
+      "Back returns to the exact player caller without a command. After accepted switch, the new guide starts focused on the active channel.",
+      "Source collection is unchanged and returns to the actual caller."
+    ]
+  }
+}

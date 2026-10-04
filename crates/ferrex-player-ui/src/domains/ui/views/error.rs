@@ -15,7 +15,7 @@ pub fn view_video_error(error_message: &str) -> Element<'_, UiMessage> {
     content = content.push(
         container(
             button(
-                row![icon_text(Icon::ArrowLeft), text(" Back to Library")]
+                row![icon_text(Icon::ArrowLeft), text(" Back")]
                     .spacing(5)
                     .align_y(iced::Alignment::Center),
             )
@@ -42,7 +42,7 @@ pub fn view_video_error(error_message: &str) -> Element<'_, UiMessage> {
             .width(Length::Fixed(600.0))
             .align_x(iced::alignment::Horizontal::Center),
             Space::new().height(40),
-            button("Back to Library")
+            button("Back")
                 .on_press(UiShellMessage::NavigateBack.into())
                 .style(theme::Button::Primary.style()),
         ]

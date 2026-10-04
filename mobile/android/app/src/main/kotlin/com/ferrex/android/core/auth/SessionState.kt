@@ -28,6 +28,7 @@ sealed interface SessionState {
         val requiresPinSetup: Boolean,
         val connectionHealth: AuthConnectionHealth = AuthConnectionHealth.Online,
         val offlineReason: RecoverableFailureReason? = null,
+        val sessionKey: String = java.util.UUID.randomUUID().toString(),
     ) : SessionState
 }
 

@@ -36,6 +36,15 @@ use iced::{
     widget::{column, container, mouse_area},
 };
 
+/// Layout-only caller adaptation. Poster rendering, hover/menu identity and
+/// actions stay on the same production path. Adjacent title layouts may omit
+/// duplicate shader captions without changing the font atlas or flip behavior.
+#[derive(Debug, Clone, Copy)]
+pub struct PosterCardLayout {
+    pub geometry: crate::infra::constants::layout::calculations::ScaledLayout,
+    pub caption: bool,
+}
+
 use rkyv::option::ArchivedOption;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -136,10 +145,33 @@ pub fn movie_reference_card_with_state<'a>(
     watch_progress: Option<WatchProgress>,
     carousel_key: Option<&CarouselKey>,
 ) -> Element<'a, UiMessage> {
+    movie_reference_card_with_layout(
+        state,
+        movie_id,
+        is_hovered,
+        is_visible,
+        watch_progress,
+        carousel_key,
+        PosterCardLayout {
+            geometry: state.domains.ui.state.scaled_layout,
+            caption: true,
+        },
+    )
+}
+
+pub fn movie_reference_card_with_layout<'a>(
+    state: &'a State,
+    movie_id: MovieID,
+    is_hovered: bool,
+    is_visible: bool,
+    watch_progress: Option<WatchProgress>,
+    carousel_key: Option<&CarouselKey>,
+    layout: PosterCardLayout,
+) -> Element<'a, UiMessage> {
     let fonts = &state.domains.ui.state.size_provider.font;
 
     // Get scaled layout for dynamic poster dimensions
-    let scaled_layout = &state.domains.ui.state.scaled_layout;
+    let scaled_layout = &layout.geometry;
     let poster_quality = state.domains.settings.display.library_poster_quality;
     let poster_request_size = ImageSize::Poster(poster_quality);
 
@@ -184,13 +216,14 @@ pub fn movie_reference_card_with_state<'a>(
                         .get_series_yoke(&MediaID::Series(SeriesID(uuid)))
                         .is_ok()
                     {
-                        return series_reference_card_with_state(
+                        return series_reference_card_with_layout(
                             state,
                             SeriesID(uuid),
                             is_hovered,
                             is_visible,
                             watch_progress,
                             carousel_key,
+                            layout,
                         );
                     }
 
@@ -245,6 +278,9 @@ pub fn movie_reference_card_with_state<'a>(
                             .color(theme::MediaServerTheme::TEXT_SECONDARY),
                     ]
                     .spacing(2);
+                    if !layout.caption {
+                        return poster_element.into();
+                    }
                     return column![
                         poster_element,
                         container(text_content)
@@ -351,13 +387,14 @@ pub fn movie_reference_card_with_state<'a>(
         img = img.rotation_y(rot);
     }
 
-    // Add title and meta text to be rendered by the shader
-    let title = truncate(&mut movie.title().to_string());
-    img = img.title(title);
-    if let Some(year) = movie.release_year() {
-        img = img.meta(year.to_string());
+    if layout.caption {
+        // Add title and meta text to be rendered by the shader
+        let title = truncate(&mut movie.title().to_string());
+        img = img.title(title);
+        if let Some(year) = movie.release_year() {
+            img = img.meta(year.to_string());
+        }
     }
-
     // Create the full card manually to match media_card! structure
     let image_element: Element<'_, UiMessage> = img.into();
 
@@ -386,10 +423,33 @@ pub fn series_reference_card_with_state<'a>(
     _watch_status: Option<WatchProgress>, // Number of remaining episodes equal to integer from watch_status, individual episode watch progress can be passed with the decimal part
     carousel_key: Option<&CarouselKey>,
 ) -> Element<'a, UiMessage> {
+    series_reference_card_with_layout(
+        state,
+        series_id,
+        is_hovered,
+        is_visible,
+        _watch_status,
+        carousel_key,
+        PosterCardLayout {
+            geometry: state.domains.ui.state.scaled_layout,
+            caption: true,
+        },
+    )
+}
+
+pub fn series_reference_card_with_layout<'a>(
+    state: &'a State,
+    series_id: SeriesID,
+    is_hovered: bool,
+    is_visible: bool,
+    _watch_status: Option<WatchProgress>, // Number of remaining episodes equal to integer from watch_status, individual episode watch progress can be passed with the decimal part
+    carousel_key: Option<&CarouselKey>,
+    layout: PosterCardLayout,
+) -> Element<'a, UiMessage> {
     let fonts = &state.domains.ui.state.size_provider.font;
 
     // Get scaled layout for dynamic poster dimensions
-    let scaled_layout = &state.domains.ui.state.scaled_layout;
+    let scaled_layout = &layout.geometry;
     let poster_quality = state.domains.settings.display.library_poster_quality;
     let poster_request_size = ImageSize::Poster(poster_quality);
 
@@ -433,13 +493,14 @@ pub fn series_reference_card_with_state<'a>(
                         .get_movie_yoke(&MediaID::Movie(MovieID(uuid)))
                         .is_ok()
                     {
-                        return movie_reference_card_with_state(
+                        return movie_reference_card_with_layout(
                             state,
                             MovieID(uuid),
                             is_hovered,
                             is_visible,
                             _watch_status,
                             carousel_key,
+                            layout,
                         );
                     }
 
@@ -493,6 +554,9 @@ pub fn series_reference_card_with_state<'a>(
                             .color(theme::MediaServerTheme::TEXT_SECONDARY),
                     ]
                     .spacing(2);
+                    if !layout.caption {
+                        return poster_element.into();
+                    }
                     return column![
                         poster_element,
                         container(text_content)
@@ -589,34 +653,35 @@ pub fn series_reference_card_with_state<'a>(
         img = img.rotation_y(rot);
     }
 
-    // Add title and meta text to be rendered by the shader
-    let title = truncate(&mut series.title().to_string());
-    img = img.title(title);
+    if layout.caption {
+        // Add title and meta text to be rendered by the shader
+        let title = truncate(&mut series.title().to_string());
+        img = img.title(title);
 
-    // 18+5 = 23
-    let mut buf = String::with_capacity(25);
-    if let ArchivedOption::Some(available_seasons) =
-        series.details.available_seasons
-        && let ArchivedOption::Some(num_seasons) =
-            series.details.number_of_seasons
-    {
-        buf.push_str(&available_seasons.to_string());
-        buf.push_str(" of ");
-        buf.push_str(&num_seasons.to_string());
-        buf.push_str(" seasons");
-        img = img.meta(buf);
-    } else {
-        buf.push_str(
-            &series
-                .details
-                .number_of_seasons
-                .unwrap_or(0.into())
-                .to_string(),
-        );
-        buf.push_str(" seasons");
-        img = img.meta(buf);
+        // 18+5 = 23
+        let mut buf = String::with_capacity(25);
+        if let ArchivedOption::Some(available_seasons) =
+            series.details.available_seasons
+            && let ArchivedOption::Some(num_seasons) =
+                series.details.number_of_seasons
+        {
+            buf.push_str(&available_seasons.to_string());
+            buf.push_str(" of ");
+            buf.push_str(&num_seasons.to_string());
+            buf.push_str(" seasons");
+            img = img.meta(buf);
+        } else {
+            buf.push_str(
+                &series
+                    .details
+                    .number_of_seasons
+                    .unwrap_or(0.into())
+                    .to_string(),
+            );
+            buf.push_str(" seasons");
+            img = img.meta(buf);
+        }
     }
-
     let image_element: Element<'_, UiMessage> = img.into();
 
     let image_with_hover = mouse_area(image_element)

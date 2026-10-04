@@ -183,6 +183,40 @@ pub fn update_player(
     state: &mut State,
     message: PlayerMessage,
 ) -> DomainUpdateResult {
+    if matches!(
+        &message,
+        PlayerMessage::ContinueMediaIfCurrent { .. }
+            | PlayerMessage::ContinueMediaExternallyIfCurrent { .. }
+    ) && !state.is_authenticated
+    {
+        return DomainUpdateResult::task(iced::Task::none());
+    }
+    if matches!(
+        &message,
+        PlayerMessage::Stop
+            | PlayerMessage::NavigateBack
+            | PlayerMessage::NavigateHome
+            | PlayerMessage::StopForNavigation
+            | PlayerMessage::ResetAfterStop
+    ) {
+        state.domains.media.state.pending_resume_position = None;
+    }
+    let starts = match &message {
+        PlayerMessage::PlayMediaWithId(_, _) | PlayerMessage::PlayMedia(_) => {
+            true
+        }
+        PlayerMessage::ContinueMediaIfCurrent { attempt, .. }
+        | PlayerMessage::ContinueMediaExternallyIfCurrent { attempt, .. } => {
+            *attempt == state.domains.player.state.playback_attempt
+        }
+        _ => false,
+    };
+    if starts {
+        if state.domains.player.state.pending_channel_ticket.is_none() {
+            crate::domains::ui::playback_ui::origin::capture(state);
+        }
+        state.domains.ui.state.set_loading_video_view(String::new());
+    }
     let navigator = PlayerEpisodeNavigator {
         accessor: state.domains.ui.state.repo_accessor.clone(),
     };

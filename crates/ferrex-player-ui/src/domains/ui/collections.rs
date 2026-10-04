@@ -1,4 +1,8 @@
-use std::sync::Arc;
+use std::{
+    collections::{HashMap, HashSet},
+    sync::Arc,
+};
+use uuid::Uuid;
 
 use crate::{
     common::messages::{DomainMessage, DomainUpdateResult},
@@ -22,21 +26,24 @@ use ferrex_core::{
         CollectionManualAddStatus, CollectionManualOrder,
         CollectionMaterializationStatus, CollectionMediaKind,
         CollectionMediaScope, CollectionMember, CollectionMemberKey,
-        CollectionPageInfo, CollectionPagination, CollectionSource,
-        CollectionSummary, CollectionVersion, CreateCollectionRequest,
-        DEFAULT_COLLECTION_PAGE_LIMIT, GetCollectionDetailRequest,
-        ListCollectionItemsRequest, ListCollectionsRequest,
-        MAX_COLLECTION_PAGE_LIMIT, ManualAddCollectionItemsRequest,
-        ManualAddCollectionItemsResponse, ManualRemoveCollectionItemsRequest,
+        CollectionOwnerType, CollectionPageInfo, CollectionPagination,
+        CollectionSource, CollectionSummary, CollectionVersion,
+        CreateCollectionRequest, DEFAULT_COLLECTION_PAGE_LIMIT,
+        GetCollectionDetailRequest, ListCollectionItemsRequest,
+        ListCollectionsRequest, MAX_COLLECTION_PAGE_LIMIT,
+        ManualAddCollectionItemsRequest, ManualAddCollectionItemsResponse,
+        ManualRemoveCollectionItemsRequest,
         ManualRemoveCollectionItemsResponse,
         ManualReorderCollectionItemsRequest,
         ManualReorderCollectionItemsResponse, RefreshCollectionRuleRequest,
         UpdateCollectionRequest, UpdateCollectionResponse,
     },
+    domain::users::rbac::{permissions, roles},
     query::types::SearchField,
 };
 use ferrex_model::{Media, MediaID};
 use ferrex_player_api::services::api::ApiService;
+use ferrex_player_auth::AuthenticationFlow;
 use ferrex_player_search::{SearchResponse, SearchService, SearchStrategy};
 use iced::{Task, widget::scrollable::AbsoluteOffset};
 
@@ -65,8 +72,138 @@ pub enum CollectionItemMoveDirection {
     Down,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) enum CollectionOperation {
+    List,
+    Create,
+    Detail(CollectionId),
+    Items(CollectionId),
+    Refresh(CollectionId),
+    Picker(CollectionId),
+    Mutation(CollectionId),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CollectionAccount {
+    user: Option<Uuid>,
+    authenticated: bool,
+    server: String,
+    api_identity: usize,
+}
+
+#[derive(Debug, Default)]
+pub(crate) struct CollectionAsyncState {
+    account: Option<CollectionAccount>,
+    requests: HashMap<CollectionOperation, Uuid>,
+    metadata_reload: HashSet<CollectionId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CollectionRequest {
+    operation: CollectionOperation,
+    generation: Uuid,
+    account: CollectionAccount,
+}
+
+fn collection_account(state: &State) -> CollectionAccount {
+    let user = match &state.domains.auth.state.auth_flow {
+        AuthenticationFlow::Authenticated { user, .. } => Some(user.id),
+        _ => None,
+    };
+    CollectionAccount {
+        user,
+        authenticated: state.is_authenticated
+            && state.domains.auth.state.is_authenticated,
+        server: state.server_url.clone(),
+        api_identity: Arc::as_ptr(&state.api_service) as *const () as usize,
+    }
+}
+
+/// Revoke callbacks before logout cleanup is queued, including same-user relogin.
+pub(crate) fn reset_collection_session(state: &mut State) {
+    if let Some(TabState::Collections(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Collections)
+    {
+        **tab = CollectionsTabState::new();
+    }
+}
+
+fn sync_collection_account(state: &mut State) {
+    let current = collection_account(state);
+    let tab = collections_tab_mut(state);
+    if tab
+        .async_state
+        .account
+        .as_ref()
+        .is_some_and(|old| old != &current)
+    {
+        // Do not retain one account's drafts, cache or busy flags in another session.
+        *tab = CollectionsTabState::new();
+    }
+    tab.async_state.account = Some(current);
+}
+
+fn begin_collection_request(
+    state: &mut State,
+    operation: CollectionOperation,
+) -> CollectionRequest {
+    sync_collection_account(state);
+    let account = collection_account(state);
+    let generation = Uuid::new_v4();
+    collections_tab_mut(state)
+        .async_state
+        .requests
+        .insert(operation, generation);
+    CollectionRequest {
+        operation,
+        generation,
+        account,
+    }
+}
+
+fn guarded_collection_task(
+    state: &mut State,
+    operation: CollectionOperation,
+    task: Task<DomainMessage>,
+) -> Task<DomainMessage> {
+    let request = begin_collection_request(state, operation);
+    task.map(move |message| match message {
+        DomainMessage::Ui(UiMessage::Collections(completion)) => {
+            DomainMessage::Ui(
+                CollectionsMessage::RequestCompleted {
+                    request: request.clone(),
+                    completion: Box::new(completion),
+                }
+                .into(),
+            )
+        }
+        other => other,
+    })
+}
+
+fn collection_mutation_pending(state: &State, id: CollectionId) -> bool {
+    collections_tab(state).is_some_and(|tab| {
+        tab.edit_forms
+            .get(&id)
+            .is_some_and(|form| form.saving || form.archiving)
+            || tab
+                .picker_states
+                .get(&id)
+                .is_some_and(|picker| picker.adding.is_some())
+            || tab
+                .item_action_states
+                .get(&id)
+                .is_some_and(|action| action.in_flight.is_some())
+    })
+}
+
 #[derive(Debug, Clone)]
 pub enum CollectionsMessage {
+    DetailScrolled(CollectionId, f32),
+    RequestCompleted {
+        request: CollectionRequest,
+        completion: Box<CollectionsMessage>,
+    },
     Refresh,
     Retry,
     Loaded(Result<CollectionListPayload, String>),
@@ -87,6 +224,8 @@ pub enum CollectionsMessage {
         result: Result<CollectionRefreshPayload, String>,
     },
     ToggleCreateForm,
+    ToggleEditor(CollectionId),
+    ToggleDetails(CollectionId),
     CreateTitleChanged(String),
     CreateDescriptionChanged(String),
     CreateScopeChanged(CollectionMediaScopeChoice),
@@ -148,6 +287,8 @@ impl From<CollectionsMessage> for UiMessage {
 impl CollectionsMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::RequestCompleted { completion, .. } => completion.name(),
+            Self::DetailScrolled(..) => "UI::CollectionDetailScrolled",
             Self::Refresh => "UI::CollectionsRefresh",
             Self::Retry => "UI::CollectionsRetry",
             Self::Loaded(_) => "UI::CollectionsLoaded",
@@ -162,6 +303,8 @@ impl CollectionsMessage {
                 "UI::CollectionMaterializationRefreshed"
             }
             Self::ToggleCreateForm => "UI::CollectionToggleCreateForm",
+            Self::ToggleEditor(_) => "UI::CollectionToggleEditor",
+            Self::ToggleDetails(_) => "UI::CollectionToggleDetails",
             Self::CreateTitleChanged(_) => "UI::CollectionCreateTitleChanged",
             Self::CreateDescriptionChanged(_) => {
                 "UI::CollectionCreateDescriptionChanged"
@@ -397,7 +540,52 @@ pub fn update_collections_ui(
     state: &mut State,
     message: CollectionsMessage,
 ) -> DomainUpdateResult {
+    sync_collection_account(state);
     match message {
+        CollectionsMessage::DetailScrolled(id, y) => {
+            collections_tab_mut(state)
+                .detail_scroll
+                .insert(id, y.max(0.0));
+            DomainUpdateResult::task(Task::none())
+        }
+        CollectionsMessage::RequestCompleted {
+            request,
+            completion,
+        } => {
+            let current = collection_account(state);
+            let requests = &mut collections_tab_mut(state).async_state.requests;
+            if request.account != current
+                || requests.get(&request.operation) != Some(&request.generation)
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            requests.remove(&request.operation);
+            // Earlier cache reads must not roll back a newly acknowledged write.
+            let successful_mutation = matches!(
+                completion.as_ref(),
+                CollectionsMessage::MetadataSaved { result: Ok(_), .. }
+                    | CollectionsMessage::ArchiveCompleted {
+                        result: Ok(_),
+                        ..
+                    }
+                    | CollectionsMessage::PickerItemAdded { result: Ok(_), .. }
+                    | CollectionsMessage::ItemRemoved { result: Ok(_), .. }
+                    | CollectionsMessage::ItemReordered { result: Ok(_), .. }
+            );
+            if let CollectionOperation::Mutation(id) = request.operation
+                && successful_mutation
+            {
+                let invalidated_list =
+                    requests.remove(&CollectionOperation::List).is_some();
+                requests.remove(&CollectionOperation::Detail(id));
+                requests.remove(&CollectionOperation::Items(id));
+                if invalidated_list {
+                    collections_tab_mut(state).load_state =
+                        CollectionsLoadState::NotLoaded;
+                }
+            }
+            update_collections_ui(state, *completion)
+        }
         CollectionsMessage::Refresh | CollectionsMessage::Retry => {
             DomainUpdateResult::task(start_collections_refresh(state))
         }
@@ -416,17 +604,23 @@ pub fn update_collections_ui(
             let tab = collections_tab_mut(state);
             match result {
                 Ok(detail) => {
-                    tab.mark_detail_loaded(detail);
-                    if let Some(form) = tab.edit_forms.get_mut(&collection_id)
+                    let replace_rejected_draft =
+                        tab.async_state.metadata_reload.remove(&collection_id);
+                    if replace_rejected_draft
+                        && let Some(form) =
+                            tab.edit_forms.get_mut(&collection_id)
                         && form.conflict
+                        && !form.saving
+                        && !form.archiving
                     {
-                        form.saving = false;
-                        form.archiving = false;
-                        form.error = None;
-                        form.conflict = false;
+                        form.is_dirty = false;
                     }
+                    tab.mark_detail_loaded(detail);
                 }
-                Err(message) => tab.mark_detail_error(collection_id, message),
+                Err(message) => {
+                    tab.async_state.metadata_reload.remove(&collection_id);
+                    tab.mark_detail_error(collection_id, message);
+                }
             }
             DomainUpdateResult::task(Task::none())
         }
@@ -463,6 +657,7 @@ pub fn update_collections_ui(
                         if let Some(picker) =
                             tab.picker_states.get_mut(&collection_id)
                             && picker.conflict
+                            && picker.adding.is_none()
                         {
                             picker.adding = None;
                             picker.error = None;
@@ -471,6 +666,7 @@ pub fn update_collections_ui(
                         if let Some(action) =
                             tab.item_action_states.get_mut(&collection_id)
                             && action.conflict
+                            && action.in_flight.is_none()
                         {
                             action.in_flight = None;
                             action.error = None;
@@ -517,6 +713,21 @@ pub fn update_collections_ui(
             form.error = None;
             DomainUpdateResult::task(Task::none())
         }
+        CollectionsMessage::ToggleEditor(collection_id) => {
+            let allowed = collections_tab(state)
+                .and_then(|tab| collection_summary_for(tab, collection_id))
+                .is_some_and(|summary| can_edit_collection(state, summary));
+            let tab = collections_tab_mut(state);
+            let open = tab.editor_is_open(collection_id);
+            if open || allowed {
+                tab.set_editor_open(collection_id, !open);
+            }
+            DomainUpdateResult::task(Task::none())
+        }
+        CollectionsMessage::ToggleDetails(collection_id) => {
+            collections_tab_mut(state).toggle_details(collection_id);
+            DomainUpdateResult::task(Task::none())
+        }
         CollectionsMessage::CreateTitleChanged(value) => {
             let form = &mut collections_tab_mut(state).create_form;
             form.title = value;
@@ -542,6 +753,9 @@ pub fn update_collections_ui(
         CollectionsMessage::EditTitleChanged(collection_id, value) => {
             let form =
                 collections_tab_mut(state).ensure_edit_form(collection_id);
+            if form.saving || form.archiving {
+                return DomainUpdateResult::task(Task::none());
+            }
             form.title = value;
             form.is_dirty = true;
             form.error = None;
@@ -551,6 +765,9 @@ pub fn update_collections_ui(
         CollectionsMessage::EditDescriptionChanged(collection_id, value) => {
             let form =
                 collections_tab_mut(state).ensure_edit_form(collection_id);
+            if form.saving || form.archiving {
+                return DomainUpdateResult::task(Task::none());
+            }
             form.description = value;
             form.is_dirty = true;
             form.error = None;
@@ -560,6 +777,9 @@ pub fn update_collections_ui(
         CollectionsMessage::EditScopeChanged(collection_id, scope) => {
             let form =
                 collections_tab_mut(state).ensure_edit_form(collection_id);
+            if form.saving || form.archiving {
+                return DomainUpdateResult::task(Task::none());
+            }
             form.media_scope = scope;
             form.is_dirty = true;
             form.error = None;
@@ -581,6 +801,9 @@ pub fn update_collections_ui(
             result,
         } => handle_archive_completed(state, collection_id, result),
         CollectionsMessage::ReloadAfterConflict(collection_id) => {
+            if collection_mutation_pending(state, collection_id) {
+                return DomainUpdateResult::task(Task::none());
+            }
             mark_conflict_reloading(state, collection_id);
             DomainUpdateResult::task(Task::batch(vec![
                 start_collection_detail_load(state, collection_id),
@@ -588,9 +811,14 @@ pub fn update_collections_ui(
             ]))
         }
         CollectionsMessage::PickerQueryChanged(collection_id, value) => {
+            collections_tab_mut(state)
+                .async_state
+                .requests
+                .remove(&CollectionOperation::Picker(collection_id));
             let picker =
                 collections_tab_mut(state).picker_state_mut(collection_id);
             picker.query = value;
+            picker.searching = false;
             picker.error = None;
             picker.conflict = false;
             DomainUpdateResult::task(Task::none())
@@ -643,9 +871,13 @@ pub fn update_collections_ui(
 }
 
 fn submit_create(state: &mut State) -> DomainUpdateResult {
+    sync_collection_account(state);
     let request = {
         let tab = collections_tab_mut(state);
         let form = &mut tab.create_form;
+        if form.submitting {
+            return DomainUpdateResult::task(Task::none());
+        }
         let title = form.title.trim().to_string();
         if title.is_empty() {
             form.error = Some("A title is required.".to_string());
@@ -666,13 +898,17 @@ fn submit_create(state: &mut State) -> DomainUpdateResult {
     };
     let api_service = state.api_service.clone();
 
-    DomainUpdateResult::task(Task::perform(
-        create_manual_collection(api_service, request),
-        |result| {
-            DomainMessage::Ui(
-                CollectionsMessage::CreateCompleted(result).into(),
-            )
-        },
+    DomainUpdateResult::task(guarded_collection_task(
+        state,
+        CollectionOperation::Create,
+        Task::perform(
+            create_manual_collection(api_service, request),
+            |result| {
+                DomainMessage::Ui(
+                    CollectionsMessage::CreateCompleted(result).into(),
+                )
+            },
+        ),
     ))
 }
 
@@ -713,6 +949,11 @@ fn submit_metadata_save(
     state: &mut State,
     collection_id: CollectionId,
 ) -> DomainUpdateResult {
+    sync_collection_account(state);
+    if collection_mutation_pending(state, collection_id) {
+        return DomainUpdateResult::task(Task::none());
+    }
+
     if !is_manual_collection_in_state(state, collection_id) {
         collections_tab_mut(state)
             .ensure_edit_form(collection_id)
@@ -737,6 +978,9 @@ fn submit_metadata_save(
     let request = {
         let tab = collections_tab_mut(state);
         let form = tab.ensure_edit_form(collection_id);
+        if form.saving || form.archiving || !form.is_dirty {
+            return DomainUpdateResult::task(Task::none());
+        }
         let title = form.title.trim().to_string();
         if title.is_empty() {
             form.error = Some("A title is required.".to_string());
@@ -762,17 +1006,21 @@ fn submit_metadata_save(
     };
     let api_service = state.api_service.clone();
 
-    DomainUpdateResult::task(Task::perform(
-        update_collection_metadata(api_service, collection_id, request),
-        move |result| {
-            DomainMessage::Ui(
-                CollectionsMessage::MetadataSaved {
-                    collection_id,
-                    result,
-                }
-                .into(),
-            )
-        },
+    DomainUpdateResult::task(guarded_collection_task(
+        state,
+        CollectionOperation::Mutation(collection_id),
+        Task::perform(
+            update_collection_metadata(api_service, collection_id, request),
+            move |result| {
+                DomainMessage::Ui(
+                    CollectionsMessage::MetadataSaved {
+                        collection_id,
+                        result,
+                    }
+                    .into(),
+                )
+            },
+        ),
     ))
 }
 
@@ -781,6 +1029,7 @@ fn handle_metadata_saved(
     collection_id: CollectionId,
     result: Result<UpdateCollectionResponse, String>,
 ) -> DomainUpdateResult {
+    let succeeded = result.is_ok();
     let tab = collections_tab_mut(state);
     match result {
         Ok(response) => {
@@ -799,13 +1048,27 @@ fn handle_metadata_saved(
             form.conflict = conflict;
         }
     }
-    DomainUpdateResult::task(Task::none())
+    if succeeded {
+        DomainUpdateResult::task(start_collection_items_load(
+            state,
+            collection_id,
+            None,
+            false,
+        ))
+    } else {
+        DomainUpdateResult::task(Task::none())
+    }
 }
 
 fn submit_archive(
     state: &mut State,
     collection_id: CollectionId,
 ) -> DomainUpdateResult {
+    sync_collection_account(state);
+    if collection_mutation_pending(state, collection_id) {
+        return DomainUpdateResult::task(Task::none());
+    }
+
     if !is_manual_collection_in_state(state, collection_id) {
         collections_tab_mut(state)
             .ensure_edit_form(collection_id)
@@ -826,17 +1089,21 @@ fn submit_archive(
         expected_revision,
     };
 
-    DomainUpdateResult::task(Task::perform(
-        archive_collection(api_service, collection_id, request),
-        move |result| {
-            DomainMessage::Ui(
-                CollectionsMessage::ArchiveCompleted {
-                    collection_id,
-                    result,
-                }
-                .into(),
-            )
-        },
+    DomainUpdateResult::task(guarded_collection_task(
+        state,
+        CollectionOperation::Mutation(collection_id),
+        Task::perform(
+            archive_collection(api_service, collection_id, request),
+            move |result| {
+                DomainMessage::Ui(
+                    CollectionsMessage::ArchiveCompleted {
+                        collection_id,
+                        result,
+                    }
+                    .into(),
+                )
+            },
+        ),
     ))
 }
 
@@ -848,7 +1115,11 @@ fn handle_archive_completed(
     match result {
         Ok(_response) => {
             collections_tab_mut(state).remove_collection(collection_id);
-            state.domains.ui.state.view = ViewState::Library;
+            if matches!(state.domains.ui.state.view,
+                ViewState::CollectionDetail { collection_id: current } if current == collection_id)
+            {
+                state.domains.ui.state.view = ViewState::Library;
+            }
             DomainUpdateResult::task(start_collections_refresh(state))
         }
         Err(message) => {
@@ -865,10 +1136,11 @@ fn handle_archive_completed(
 
 fn mark_conflict_reloading(state: &mut State, collection_id: CollectionId) {
     let tab = collections_tab_mut(state);
-    if let Some(form) = tab.edit_forms.get_mut(&collection_id) {
-        form.error = None;
-        form.conflict = true;
-        form.is_dirty = false;
+    if let Some(form) = tab.edit_forms.get_mut(&collection_id)
+        && form.conflict
+    {
+        // Only a successful explicit metadata reload replaces the rejected draft.
+        tab.async_state.metadata_reload.insert(collection_id);
     }
     if let Some(picker) = tab.picker_states.get_mut(&collection_id) {
         picker.error = None;
@@ -884,6 +1156,7 @@ fn submit_picker_search(
     state: &mut State,
     collection_id: CollectionId,
 ) -> DomainUpdateResult {
+    sync_collection_account(state);
     let query = {
         let picker = collections_tab_mut(state).picker_state_mut(collection_id);
         let query = picker.query.trim().to_string();
@@ -898,17 +1171,21 @@ fn submit_picker_search(
     };
     let search_service = state.domains.search.service.clone();
 
-    DomainUpdateResult::task(Task::perform(
-        search_collection_picker(search_service, query),
-        move |result| {
-            DomainMessage::Ui(
-                CollectionsMessage::PickerSearchLoaded {
-                    collection_id,
-                    result,
-                }
-                .into(),
-            )
-        },
+    DomainUpdateResult::task(guarded_collection_task(
+        state,
+        CollectionOperation::Picker(collection_id),
+        Task::perform(
+            search_collection_picker(search_service, query),
+            move |result| {
+                DomainMessage::Ui(
+                    CollectionsMessage::PickerSearchLoaded {
+                        collection_id,
+                        result,
+                    }
+                    .into(),
+                )
+            },
+        ),
     ))
 }
 
@@ -917,6 +1194,11 @@ fn submit_add_picker_item(
     collection_id: CollectionId,
     item: CollectionPickerItem,
 ) -> DomainUpdateResult {
+    sync_collection_account(state);
+    if collection_mutation_pending(state, collection_id) {
+        return DomainUpdateResult::task(Task::none());
+    }
+
     let expected_revision =
         match validate_picker_item(state, collection_id, &item) {
             Ok(expected_revision) => expected_revision,
@@ -942,17 +1224,21 @@ fn submit_add_picker_item(
         expected_revision,
     };
 
-    DomainUpdateResult::task(Task::perform(
-        add_manual_collection_item(api_service, collection_id, request),
-        move |result| {
-            DomainMessage::Ui(
-                CollectionsMessage::PickerItemAdded {
-                    collection_id,
-                    result,
-                }
-                .into(),
-            )
-        },
+    DomainUpdateResult::task(guarded_collection_task(
+        state,
+        CollectionOperation::Mutation(collection_id),
+        Task::perform(
+            add_manual_collection_item(api_service, collection_id, request),
+            move |result| {
+                DomainMessage::Ui(
+                    CollectionsMessage::PickerItemAdded {
+                        collection_id,
+                        result,
+                    }
+                    .into(),
+                )
+            },
+        ),
     ))
 }
 
@@ -992,6 +1278,11 @@ fn submit_remove_item(
     collection_id: CollectionId,
     item_key: CollectionMemberKey,
 ) -> DomainUpdateResult {
+    sync_collection_account(state);
+    if collection_mutation_pending(state, collection_id) {
+        return DomainUpdateResult::task(Task::none());
+    }
+
     let expected_revision =
         match validate_manual_item_mutation(state, collection_id) {
             Ok(expected_revision) => expected_revision,
@@ -1013,17 +1304,21 @@ fn submit_remove_item(
         expected_revision,
     };
 
-    DomainUpdateResult::task(Task::perform(
-        remove_manual_collection_item(api_service, collection_id, request),
-        move |result| {
-            DomainMessage::Ui(
-                CollectionsMessage::ItemRemoved {
-                    collection_id,
-                    result,
-                }
-                .into(),
-            )
-        },
+    DomainUpdateResult::task(guarded_collection_task(
+        state,
+        CollectionOperation::Mutation(collection_id),
+        Task::perform(
+            remove_manual_collection_item(api_service, collection_id, request),
+            move |result| {
+                DomainMessage::Ui(
+                    CollectionsMessage::ItemRemoved {
+                        collection_id,
+                        result,
+                    }
+                    .into(),
+                )
+            },
+        ),
     ))
 }
 
@@ -1072,6 +1367,11 @@ fn submit_move_item(
     item_key: CollectionMemberKey,
     direction: CollectionItemMoveDirection,
 ) -> DomainUpdateResult {
+    sync_collection_account(state);
+    if collection_mutation_pending(state, collection_id) {
+        return DomainUpdateResult::task(Task::none());
+    }
+
     let expected_revision =
         match validate_manual_item_mutation(state, collection_id) {
             Ok(expected_revision) => expected_revision,
@@ -1103,17 +1403,25 @@ fn submit_move_item(
         expected_revision,
     };
 
-    DomainUpdateResult::task(Task::perform(
-        reorder_manual_collection_items(api_service, collection_id, request),
-        move |result| {
-            DomainMessage::Ui(
-                CollectionsMessage::ItemReordered {
-                    collection_id,
-                    result,
-                }
-                .into(),
-            )
-        },
+    DomainUpdateResult::task(guarded_collection_task(
+        state,
+        CollectionOperation::Mutation(collection_id),
+        Task::perform(
+            reorder_manual_collection_items(
+                api_service,
+                collection_id,
+                request,
+            ),
+            move |result| {
+                DomainMessage::Ui(
+                    CollectionsMessage::ItemReordered {
+                        collection_id,
+                        result,
+                    }
+                    .into(),
+                )
+            },
+        ),
     ))
 }
 
@@ -1148,6 +1456,7 @@ fn handle_item_reordered(
 }
 
 pub fn ensure_collections_loaded(state: &mut State) -> Task<DomainMessage> {
+    sync_collection_account(state);
     let should_load = collections_tab_mut(state).should_load_initial();
     if should_load {
         start_collections_refresh(state)
@@ -1157,12 +1466,17 @@ pub fn ensure_collections_loaded(state: &mut State) -> Task<DomainMessage> {
 }
 
 pub fn start_collections_refresh(state: &mut State) -> Task<DomainMessage> {
+    sync_collection_account(state);
     collections_tab_mut(state).mark_loading();
     let api_service = state.api_service.clone();
 
-    Task::perform(load_collection_summaries(api_service), |result| {
-        DomainMessage::Ui(CollectionsMessage::Loaded(result).into())
-    })
+    guarded_collection_task(
+        state,
+        CollectionOperation::List,
+        Task::perform(load_collection_summaries(api_service), |result| {
+            DomainMessage::Ui(CollectionsMessage::Loaded(result).into())
+        }),
+    )
 }
 
 pub fn open_collection_detail(
@@ -1212,6 +1526,7 @@ pub fn ensure_collection_detail_loaded(
     state: &mut State,
     collection_id: CollectionId,
 ) -> Task<DomainMessage> {
+    sync_collection_account(state);
     let (should_load_detail, should_load_items) = {
         let tab = collections_tab_mut(state);
         let detail_state = tab.detail_state(collection_id);
@@ -1250,20 +1565,25 @@ pub fn start_collection_detail_load(
     state: &mut State,
     collection_id: CollectionId,
 ) -> Task<DomainMessage> {
+    sync_collection_account(state);
     collections_tab_mut(state).mark_detail_loading(collection_id);
     let api_service = state.api_service.clone();
 
-    Task::perform(
-        load_collection_detail(api_service, collection_id),
-        move |result| {
-            DomainMessage::Ui(
-                CollectionsMessage::DetailLoaded {
-                    collection_id,
-                    result,
-                }
-                .into(),
-            )
-        },
+    guarded_collection_task(
+        state,
+        CollectionOperation::Detail(collection_id),
+        Task::perform(
+            load_collection_detail(api_service, collection_id),
+            move |result| {
+                DomainMessage::Ui(
+                    CollectionsMessage::DetailLoaded {
+                        collection_id,
+                        result,
+                    }
+                    .into(),
+                )
+            },
+        ),
     )
 }
 
@@ -1273,21 +1593,26 @@ pub fn start_collection_items_load(
     cursor: Option<String>,
     append: bool,
 ) -> Task<DomainMessage> {
+    sync_collection_account(state);
     collections_tab_mut(state).mark_items_loading(collection_id, append);
     let api_service = state.api_service.clone();
 
-    Task::perform(
-        load_collection_items(api_service, collection_id, cursor),
-        move |result| {
-            DomainMessage::Ui(
-                CollectionsMessage::ItemsLoaded {
-                    collection_id,
-                    append,
-                    result,
-                }
-                .into(),
-            )
-        },
+    guarded_collection_task(
+        state,
+        CollectionOperation::Items(collection_id),
+        Task::perform(
+            load_collection_items(api_service, collection_id, cursor),
+            move |result| {
+                DomainMessage::Ui(
+                    CollectionsMessage::ItemsLoaded {
+                        collection_id,
+                        append,
+                        result,
+                    }
+                    .into(),
+                )
+            },
+        ),
     )
 }
 
@@ -1319,6 +1644,7 @@ pub fn start_collection_materialization_refresh(
     state: &mut State,
     collection_id: CollectionId,
 ) -> Task<DomainMessage> {
+    sync_collection_account(state);
     let expected_rule_hash = collections_tab(state)
         .and_then(|tab| tab.summary(collection_id))
         .and_then(|summary| {
@@ -1332,21 +1658,25 @@ pub fn start_collection_materialization_refresh(
     collections_tab_mut(state).mark_refreshing(collection_id);
     let api_service = state.api_service.clone();
 
-    Task::perform(
-        refresh_collection_materialization(
-            api_service,
-            collection_id,
-            expected_rule_hash,
+    guarded_collection_task(
+        state,
+        CollectionOperation::Refresh(collection_id),
+        Task::perform(
+            refresh_collection_materialization(
+                api_service,
+                collection_id,
+                expected_rule_hash,
+            ),
+            move |result| {
+                DomainMessage::Ui(
+                    CollectionsMessage::MaterializationRefreshed {
+                        collection_id,
+                        result,
+                    }
+                    .into(),
+                )
+            },
         ),
-        move |result| {
-            DomainMessage::Ui(
-                CollectionsMessage::MaterializationRefreshed {
-                    collection_id,
-                    result,
-                }
-                .into(),
-            )
-        },
     )
 }
 
@@ -1403,6 +1733,38 @@ pub fn is_manual_collection(summary: &CollectionSummary) -> bool {
     matches!(summary.kind, CollectionKind::Manual)
         && matches!(summary.source, CollectionSource::Manual)
         && summary.timestamps.archived_at.is_none()
+}
+
+/// UI affordance gate matching the collection Save destination's owner/admin
+/// policy. Server authorization remains authoritative for every mutation.
+pub fn can_edit_collection(state: &State, summary: &CollectionSummary) -> bool {
+    if !is_manual_collection(summary)
+        || !state.is_authenticated
+        || !state.domains.auth.state.is_authenticated
+    {
+        return false;
+    }
+    let AuthenticationFlow::Authenticated { user, .. } =
+        &state.domains.auth.state.auth_flow
+    else {
+        return false;
+    };
+    let Some(p) = &state.domains.auth.state.user_permissions else {
+        return false;
+    };
+    if p.user_id != user.id {
+        return false;
+    }
+    p.has_role(roles::ADMIN)
+        || p.has_all_permissions(&[
+            permissions::USERS_READ,
+            permissions::USERS_CREATE,
+            permissions::USERS_UPDATE,
+            permissions::USERS_DELETE,
+            permissions::USERS_MANAGE_ROLES,
+        ])
+        || (summary.owner.owner_type == CollectionOwnerType::User
+            && summary.owner.user_id == Some(user.id))
 }
 
 fn is_manual_collection_in_state(
@@ -1658,6 +2020,7 @@ fn manual_add_feedback(
 fn is_version_conflict(message: &str) -> bool {
     let lower = message.to_ascii_lowercase();
     lower.contains("version conflict")
+        || lower.contains("revision conflict")
         || lower.contains("expected revision")
         || lower.contains("stale")
 }
@@ -1696,6 +2059,555 @@ fn collections_tab_mut(state: &mut State) -> &mut CollectionsTabState {
         TabState::Collections(tab) => tab,
         _ => {
             unreachable!("collections tab id must resolve to collections state")
+        }
+    }
+}
+
+#[cfg(test)]
+mod landing_tests {
+    use super::*;
+    use ferrex_player_api::testing::TestApiService;
+
+    async fn editor_fixture() -> (State, CollectionDetail) {
+        let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        let summary = api
+            .list_collections(ListCollectionsRequest::default())
+            .await
+            .unwrap()
+            .collections
+            .remove(0);
+        let detail = api
+            .get_collection_detail(
+                summary.identity.id,
+                GetCollectionDetailRequest::default(),
+            )
+            .await
+            .unwrap()
+            .collection;
+        let mut state = State::new("http://127.0.0.1:9".into());
+        let user_id = api.fetch_current_user().await.unwrap().id;
+        state.api_service = api;
+        state.is_authenticated = true;
+        state.domains.auth.state.is_authenticated = true;
+        state.domains.auth.state.auth_flow =
+            AuthenticationFlow::Authenticated {
+                user: ferrex_core::domain::users::user::User {
+                    id: user_id,
+                    username: "collection_editor_test".into(),
+                    display_name: "Test".into(),
+                    avatar_url: None,
+                    created_at: chrono::Utc::now(),
+                    updated_at: chrono::Utc::now(),
+                    last_login: None,
+                    is_active: true,
+                    email: None,
+                    preferences: Default::default(),
+                },
+                mode: ferrex_player_auth::types::AuthenticationMode::Online,
+            };
+        sync_collection_account(&mut state);
+        let tab = collections_tab_mut(&mut state);
+        tab.summaries.push(summary);
+        tab.mark_detail_loaded(detail.clone());
+        (state, detail)
+    }
+
+    fn completed(
+        request: CollectionRequest,
+        completion: CollectionsMessage,
+    ) -> CollectionsMessage {
+        CollectionsMessage::RequestCompleted {
+            request,
+            completion: Box::new(completion),
+        }
+    }
+
+    #[tokio::test]
+    async fn superseded_reads_and_duplicate_mutation_replies_cannot_roll_back_editor()
+     {
+        let (mut state, mut detail) = editor_fixture().await;
+        let id = detail.summary.identity.id;
+        let old_read = begin_collection_request(
+            &mut state,
+            CollectionOperation::Detail(id),
+        );
+        let current_read = begin_collection_request(
+            &mut state,
+            CollectionOperation::Detail(id),
+        );
+        detail.summary.title = "Latest read".into();
+        let _ = update_collections_ui(
+            &mut state,
+            completed(
+                current_read,
+                CollectionsMessage::DetailLoaded {
+                    collection_id: id,
+                    result: Ok(detail.clone()),
+                },
+            ),
+        );
+        let _ = update_collections_ui(
+            &mut state,
+            completed(
+                old_read,
+                CollectionsMessage::DetailLoaded {
+                    collection_id: id,
+                    result: Err("stale read".into()),
+                },
+            ),
+        );
+        assert_eq!(
+            collections_tab(&state).unwrap().summary(id).unwrap().title,
+            "Latest read"
+        );
+        assert!(matches!(
+            collections_tab(&state).unwrap().detail_state(id),
+            CollectionDetailLoadState::Loaded(_)
+        ));
+
+        let mutation = begin_collection_request(
+            &mut state,
+            CollectionOperation::Mutation(id),
+        );
+        collections_tab_mut(&mut state).ensure_edit_form(id).saving = true;
+        let _ = update_collections_ui(
+            &mut state,
+            completed(
+                mutation.clone(),
+                CollectionsMessage::MetadataSaved {
+                    collection_id: id,
+                    result: Err("revision conflict".into()),
+                },
+            ),
+        );
+        let form = collections_tab_mut(&mut state).ensure_edit_form(id);
+        form.title = "A newer local draft".into();
+        form.is_dirty = true;
+        let before = form.clone();
+        let _ = update_collections_ui(
+            &mut state,
+            completed(
+                mutation,
+                CollectionsMessage::MetadataSaved {
+                    collection_id: id,
+                    result: Ok(UpdateCollectionResponse { collection: detail }),
+                },
+            ),
+        );
+        assert_eq!(collections_tab(&state).unwrap().edit_forms[&id], before);
+    }
+
+    #[tokio::test]
+    async fn acknowledged_metadata_fences_reads_started_before_the_write() {
+        let (mut state, mut detail) = editor_fixture().await;
+        let id = detail.summary.identity.id;
+        let old_detail = begin_collection_request(
+            &mut state,
+            CollectionOperation::Detail(id),
+        );
+        let old_list =
+            begin_collection_request(&mut state, CollectionOperation::List);
+        collections_tab_mut(&mut state).load_state =
+            CollectionsLoadState::Loading;
+        let mutation = begin_collection_request(
+            &mut state,
+            CollectionOperation::Mutation(id),
+        );
+        collections_tab_mut(&mut state).ensure_edit_form(id).saving = true;
+        detail.summary.title = "Acknowledged rename".into();
+        let _ = update_collections_ui(
+            &mut state,
+            completed(
+                mutation,
+                CollectionsMessage::MetadataSaved {
+                    collection_id: id,
+                    result: Ok(UpdateCollectionResponse { collection: detail }),
+                },
+            ),
+        );
+        let _ = update_collections_ui(
+            &mut state,
+            completed(
+                old_detail,
+                CollectionsMessage::DetailLoaded {
+                    collection_id: id,
+                    result: Err("old detail failed".into()),
+                },
+            ),
+        );
+        let _ = update_collections_ui(
+            &mut state,
+            completed(
+                old_list,
+                CollectionsMessage::Loaded(Err("old list failed".into())),
+            ),
+        );
+        let tab = collections_tab(&state).unwrap();
+        assert_eq!(tab.edit_forms[&id].title, "Acknowledged rename");
+        assert!(matches!(
+            tab.detail_state(id),
+            CollectionDetailLoadState::Loaded(_)
+        ));
+        assert!(
+            matches!(tab.load_state, CollectionsLoadState::NotLoaded),
+            "invalidated list can be loaded on revisit"
+        );
+        assert!(
+            tab.async_state
+                .requests
+                .contains_key(&CollectionOperation::Items(id)),
+            "scope changes refresh members with fresh authority"
+        );
+    }
+
+    #[tokio::test]
+    async fn logout_server_and_api_changes_reject_old_editor_callbacks() {
+        for change in 0..4 {
+            let (mut state, detail) = editor_fixture().await;
+            let id = detail.summary.identity.id;
+            let request = begin_collection_request(
+                &mut state,
+                CollectionOperation::Detail(id),
+            );
+            match change {
+                // Exercise the production synchronous logout reset, then relogin
+                // before the old callback arrives, with exactly the same identity.
+                0 => {
+                    let _ = crate::common::messages::cross_domain::handle_event(
+                        &mut state, crate::common::messages::CrossDomainEvent::UserLoggedOut);
+                    state.is_authenticated = true;
+                    state.domains.auth.state.is_authenticated = true;
+                }
+                1 => state.server_url = "http://other-server.invalid".into(),
+                2 => {
+                    state.api_service =
+                        Arc::new(TestApiService::new("http://127.0.0.1:9"))
+                }
+                _ => {
+                    if let AuthenticationFlow::Authenticated { user, .. } =
+                        &mut state.domains.auth.state.auth_flow
+                    {
+                        user.id = Uuid::new_v4();
+                    }
+                }
+            }
+            let _ = update_collections_ui(
+                &mut state,
+                completed(
+                    request,
+                    CollectionsMessage::DetailLoaded {
+                        collection_id: id,
+                        result: Ok(detail),
+                    },
+                ),
+            );
+            let tab = collections_tab(&state).unwrap();
+            assert!(tab.detail_states.is_empty());
+            assert!(tab.edit_forms.is_empty());
+            assert!(tab.summaries.is_empty());
+        }
+    }
+
+    #[tokio::test]
+    async fn reload_during_each_pending_mutation_preserves_busy_state_and_draft()
+     {
+        for pending in 0..4 {
+            let (mut state, detail) = editor_fixture().await;
+            let id = detail.summary.identity.id;
+            let tab = collections_tab_mut(&mut state);
+            let form = tab.ensure_edit_form(id);
+            form.title = "Unrelated draft".into();
+            form.is_dirty = true;
+            form.conflict = true;
+            form.saving = pending == 0;
+            form.archiving = pending == 1;
+            let before = form.clone();
+            if pending == 2 {
+                tab.picker_state_mut(id).adding =
+                    Some(MediaID::Movie(uuid::Uuid::new_v4().into()));
+            }
+            if pending == 3 {
+                tab.item_action_state_mut(id).in_flight =
+                    Some(CollectionItemMutationKind::Removing(
+                        CollectionMemberKey::new("pending"),
+                    ));
+            }
+            for message in [
+                CollectionsMessage::ReloadAfterConflict(id),
+                CollectionsMessage::SaveMetadata(id),
+                CollectionsMessage::Archive(id),
+            ] {
+                let _ = update_collections_ui(&mut state, message);
+            }
+            let tab = collections_tab(&state).unwrap();
+            assert_eq!(tab.edit_forms[&id], before);
+            assert!(
+                tab.async_state.requests.is_empty(),
+                "blocked Reload must not start reads"
+            );
+            assert!(collection_mutation_pending(&state, id));
+            // Even an older ordinary read cannot replace a dirty or pending form.
+            let _ = update_collections_ui(
+                &mut state,
+                CollectionsMessage::DetailLoaded {
+                    collection_id: id,
+                    result: Ok(detail),
+                },
+            );
+            assert_eq!(
+                collections_tab(&state).unwrap().edit_forms[&id],
+                before
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn membership_reload_keeps_metadata_draft_and_failed_metadata_reload_keeps_rejection()
+     {
+        let (mut state, mut detail) = editor_fixture().await;
+        let id = detail.summary.identity.id;
+        let form = collections_tab_mut(&mut state).ensure_edit_form(id);
+        form.title = "Unrelated metadata draft".into();
+        form.is_dirty = true;
+        let before = form.clone();
+        collections_tab_mut(&mut state)
+            .picker_state_mut(id)
+            .conflict = true;
+        let _ = update_collections_ui(
+            &mut state,
+            CollectionsMessage::ReloadAfterConflict(id),
+        );
+        detail.summary.title = "Fresh server metadata".into();
+        let _ = update_collections_ui(
+            &mut state,
+            CollectionsMessage::DetailLoaded {
+                collection_id: id,
+                result: Ok(detail.clone()),
+            },
+        );
+        assert_eq!(collections_tab(&state).unwrap().edit_forms[&id], before);
+
+        let form = collections_tab_mut(&mut state).ensure_edit_form(id);
+        form.conflict = true;
+        form.error = Some("revision conflict".into());
+        let rejected = form.clone();
+        let _ = update_collections_ui(
+            &mut state,
+            CollectionsMessage::ReloadAfterConflict(id),
+        );
+        let _ = update_collections_ui(
+            &mut state,
+            CollectionsMessage::DetailLoaded {
+                collection_id: id,
+                result: Err("offline".into()),
+            },
+        );
+        assert_eq!(collections_tab(&state).unwrap().edit_forms[&id], rejected);
+        let _ = update_collections_ui(
+            &mut state,
+            CollectionsMessage::ReloadAfterConflict(id),
+        );
+        let _ = update_collections_ui(
+            &mut state,
+            CollectionsMessage::DetailLoaded {
+                collection_id: id,
+                result: Ok(detail),
+            },
+        );
+        let form = &collections_tab(&state).unwrap().edit_forms[&id];
+        assert_eq!(form.title, "Fresh server metadata");
+        assert!(!form.is_dirty && !form.conflict);
+    }
+
+    #[tokio::test]
+    async fn changed_picker_query_rejects_late_results_without_clearing_new_search()
+     {
+        let (mut state, detail) = editor_fixture().await;
+        let id = detail.summary.identity.id;
+        let old = begin_collection_request(
+            &mut state,
+            CollectionOperation::Picker(id),
+        );
+        let _ = update_collections_ui(
+            &mut state,
+            CollectionsMessage::PickerQueryChanged(id, "New query".into()),
+        );
+        let fresh = begin_collection_request(
+            &mut state,
+            CollectionOperation::Picker(id),
+        );
+        collections_tab_mut(&mut state)
+            .picker_state_mut(id)
+            .searching = true;
+        let _ = update_collections_ui(
+            &mut state,
+            completed(
+                old,
+                CollectionsMessage::PickerSearchLoaded {
+                    collection_id: id,
+                    result: Err("old search failed".into()),
+                },
+            ),
+        );
+        assert!(collections_tab(&state).unwrap().picker_states[&id].searching);
+        assert!(
+            collections_tab(&state).unwrap().picker_states[&id]
+                .error
+                .is_none()
+        );
+        let _ = update_collections_ui(
+            &mut state,
+            completed(
+                fresh,
+                CollectionsMessage::PickerSearchLoaded {
+                    collection_id: id,
+                    result: Ok(vec![]),
+                },
+            ),
+        );
+        assert!(!collections_tab(&state).unwrap().picker_states[&id].searching);
+    }
+
+    #[test]
+    fn production_revision_conflict_is_recoverable() {
+        assert!(is_version_conflict(
+            "Server error: collection 00000000-0000-0000-0000-000000000123 revision conflict: expected 2, current 3"
+        ));
+        assert!(!is_version_conflict("collection title cannot be empty"));
+    }
+
+    #[tokio::test]
+    async fn pending_metadata_rejects_edits_and_duplicate_submit() {
+        let api = TestApiService::new("http://127.0.0.1:9");
+        let summary = api
+            .list_collections(ListCollectionsRequest::default())
+            .await
+            .unwrap()
+            .collections
+            .remove(0);
+        let id = summary.identity.id;
+        let mut state = State::new("http://127.0.0.1:9".into());
+        collections_tab_mut(&mut state).summaries.push(summary);
+        for archiving in [false, true] {
+            let form = collections_tab_mut(&mut state).ensure_edit_form(id);
+            form.title = "Submitted title".into();
+            form.description = "Submitted description".into();
+            form.is_dirty = true;
+            form.saving = !archiving;
+            form.archiving = archiving;
+            form.error = Some("Retained status".into());
+            let before = form.clone();
+            for message in [
+                CollectionsMessage::EditTitleChanged(id, "Late title".into()),
+                CollectionsMessage::EditDescriptionChanged(
+                    id,
+                    "Late description".into(),
+                ),
+                CollectionsMessage::EditScopeChanged(
+                    id,
+                    CollectionMediaScopeChoice::Episodes,
+                ),
+                CollectionsMessage::SaveMetadata(id),
+            ] {
+                let _ = update_collections_ui(&mut state, message);
+                assert_eq!(
+                    collections_tab(&state).unwrap().edit_forms[&id],
+                    before
+                );
+            }
+        }
+        let form = collections_tab_mut(&mut state).ensure_edit_form(id);
+        form.saving = false;
+        form.archiving = false;
+        form.is_dirty = false;
+        form.title.clear();
+        form.error = None;
+        let before = form.clone();
+        let _ = update_collections_ui(
+            &mut state,
+            CollectionsMessage::SaveMetadata(id),
+        );
+        assert_eq!(collections_tab(&state).unwrap().edit_forms[&id], before);
+    }
+}
+
+/// Stable per-collection widget identity; restoration does not replace member caches.
+pub fn collection_detail_scroll_id(id: CollectionId) -> iced::widget::Id {
+    iced::widget::Id::from(format!("collection-detail-{id}"))
+}
+pub fn restore_collection_detail_scroll(
+    state: &State,
+    id: CollectionId,
+) -> Task<DomainMessage> {
+    let y = collections_tab(state)
+        .and_then(|t| t.detail_scroll.get(&id))
+        .copied()
+        .unwrap_or(0.0);
+    iced::widget::operation::scroll_to(
+        collection_detail_scroll_id(id),
+        AbsoluteOffset { x: 0.0, y },
+    )
+}
+
+pub fn collection_member_focus_id(
+    id: CollectionId,
+    media: ferrex_model::MediaID,
+) -> iced::widget::Id {
+    iced::widget::Id::from(format!("collection-member-{id}-{media:?}"))
+}
+pub fn remember_collection_member_focus(
+    state: &mut State,
+    id: CollectionId,
+    media: ferrex_model::MediaID,
+) {
+    collections_tab_mut(state).detail_focus.insert(id, media);
+}
+pub fn restore_collection_member_focus(
+    state: &State,
+    id: CollectionId,
+) -> Task<DomainMessage> {
+    collections_tab(state)
+        .and_then(|t| t.detail_focus.get(&id))
+        .map(|media| {
+            iced::advanced::widget::operate(FocusCollectionMember {
+                target: collection_member_focus_id(id, *media),
+                entering: false,
+                inside: false,
+            })
+            .map(|_| DomainMessage::NoOp)
+        })
+        .unwrap_or_else(Task::none)
+}
+
+/// Iced buttons have no ID; name their enclosing container and focus its real button.
+struct FocusCollectionMember {
+    target: iced::widget::Id,
+    entering: bool,
+    inside: bool,
+}
+impl iced::advanced::widget::Operation for FocusCollectionMember {
+    fn container(&mut self, id: Option<&iced::widget::Id>, _: iced::Rectangle) {
+        self.entering = id == Some(&self.target);
+    }
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+    ) {
+        let previous = self.inside;
+        self.inside |= std::mem::take(&mut self.entering);
+        operate(self);
+        self.inside = previous;
+    }
+    fn focusable(
+        &mut self,
+        _: Option<&iced::widget::Id>,
+        _: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if self.inside {
+            state.focus()
+        } else {
+            state.unfocus()
         }
     }
 }

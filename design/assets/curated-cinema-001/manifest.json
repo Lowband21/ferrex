@@ -1,0 +1,362 @@
+{
+  "schema_version": 1,
+  "pack_id": "curated-cinema-001",
+  "purpose": "Local fixture for native design review, with artwork drawn for it",
+  "artwork": {
+    "attribution": "Original abstract artwork made for Ferrex",
+    "license": "MIT OR Apache-2.0",
+    "source": "make_art.py"
+  },
+  "items": [
+    {
+      "id": "lighthouse",
+      "title": "The Lighthouse",
+      "year": 2019,
+      "director": "Robert Eggers",
+      "runtime_minutes": 109,
+      "genres": [
+        "Thriller",
+        "Horror",
+        "Drama"
+      ],
+      "synopsis": "Two keepers arrive on a remote island, where isolation, ritual and resentment begin to distort their world.",
+      "metadata_sources": [
+        "https://a24films.com/films/the-lighthouse",
+        "https://mubi.com/en/us/films/the-lighthouse-2018"
+      ],
+      "attribution": "Original abstract artwork made for Ferrex",
+      "format": "movie",
+      "poster": {
+        "path": "lighthouse/poster.jpg",
+        "width": 1013,
+        "height": 1500,
+        "sha256": "e9d9998d6a91abf40f519ad30efec1ec98b675a64a6d07708c86b5c958e3c67f",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "backdrop": {
+        "path": "lighthouse/backdrop.jpg",
+        "width": 2000,
+        "height": 1125,
+        "sha256": "2c04dc959dffa0b522dcc8b11e7194bc479cf54cd706d33f229ae55a24bfd1d6",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      }
+    },
+    {
+      "id": "arrival",
+      "title": "Arrival",
+      "year": 2016,
+      "director": "Denis Villeneuve",
+      "runtime_minutes": 116,
+      "genres": [
+        "Science Fiction",
+        "Thriller",
+        "Drama"
+      ],
+      "synopsis": "A linguist seeks a shared language with visitors from beyond Earth as fear spreads around their silent spacecraft.",
+      "metadata_sources": [
+        "https://www.paramountpictures.com/movies/arrival",
+        "https://www.dfi.dk/en/viden-om-film/filmdatabasen/film/arrival"
+      ],
+      "attribution": "Original abstract artwork made for Ferrex",
+      "format": "movie",
+      "poster": {
+        "path": "arrival/poster.jpg",
+        "width": 800,
+        "height": 1200,
+        "sha256": "86e027e8851756b37f9410b86f3bc057ec704f7ae441cf14914f398f252e6e30",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "backdrop": {
+        "path": "arrival/backdrop.jpg",
+        "width": 1280,
+        "height": 720,
+        "sha256": "751e69bd8fa3b7d82eb53fc7891b5dd7b6d43b5ce87a0cad419cf1e744a34db1",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "runtime_source": "https://www.paramountpictures.com/movies/arrival",
+      "source_notes": "Runtime follows Paramount and Danish Film Institute (116 min); other curated listings report 111 min."
+    },
+    {
+      "id": "annihilation",
+      "title": "Annihilation",
+      "year": 2018,
+      "director": "Alex Garland",
+      "runtime_minutes": 115,
+      "genres": [
+        "Science Fiction",
+        "Thriller"
+      ],
+      "synopsis": "A biologist enters an expanding zone where familiar life mutates into beautiful and unsettling new forms.",
+      "metadata_sources": [
+        "https://www.paramountpictures.com/movies/annihilation"
+      ],
+      "attribution": "Original abstract artwork made for Ferrex",
+      "format": "movie",
+      "poster": {
+        "path": "annihilation/poster.jpg",
+        "width": 800,
+        "height": 1200,
+        "sha256": "02b3729cda2c647ff20fc323b7d9f80ad7820d4d5a56cd5fde66a37a91b6872c",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "backdrop": {
+        "path": "annihilation/backdrop.jpg",
+        "width": 1920,
+        "height": 750,
+        "sha256": "797f7e9f590527e86b5594110543ff86ffce5ef27da86d520733baa442e23a34",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      }
+    },
+    {
+      "id": "spirited-away",
+      "title": "Spirited Away",
+      "year": 2001,
+      "director": "Hayao Miyazaki",
+      "runtime_minutes": 125,
+      "genres": [
+        "Animation",
+        "Fantasy",
+        "Adventure"
+      ],
+      "synopsis": "A girl finds work in a bathhouse for spirits while searching for a way to rescue her transformed parents.",
+      "metadata_sources": [
+        "https://gkids.com/films/spirited-away/",
+        "https://www.ghibli.jp/works/chihiro/",
+        "https://mubi.com/en/us/films/spirited-away"
+      ],
+      "attribution": "Original abstract artwork made for Ferrex",
+      "format": "movie",
+      "poster": {
+        "path": "spirited-away/poster.jpg",
+        "width": 900,
+        "height": 1332,
+        "sha256": "f688b4ef83c887a08e0bd550caef8e299db866aea73fc18fe0a925c746b911d6",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "backdrop": {
+        "path": "spirited-away/backdrop.jpg",
+        "width": 1920,
+        "height": 1038,
+        "sha256": "37a346b4cf58f59256edc3147c4d00368e1ec7cba1e6a370f317e95015447b9b",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      }
+    },
+    {
+      "id": "the-fall",
+      "title": "The Fall",
+      "year": 2006,
+      "director": "Tarsem Singh",
+      "runtime_minutes": 119,
+      "genres": [
+        "Drama",
+        "Fantasy"
+      ],
+      "synopsis": "An injured stuntman tells a young patient an extravagant adventure that begins to entwine with both their lives.",
+      "metadata_sources": [
+        "https://mubi.com/en/us/films/the-fall"
+      ],
+      "attribution": "Original abstract artwork made for Ferrex",
+      "format": "movie",
+      "poster": {
+        "path": "the-fall/poster.png",
+        "width": 800,
+        "height": 1185,
+        "sha256": "d99493d7d703aee8e61e2dd72e0016d89d430c75c6b577c972b4bc4804502701",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/png"
+      },
+      "backdrop": {
+        "path": "the-fall/backdrop.jpg",
+        "width": 1280,
+        "height": 720,
+        "sha256": "4df31a0cb30135c8a7d48cc93656bb4325db131b206540cc56f7bda2aa79702c",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      }
+    },
+    {
+      "id": "stalker",
+      "title": "Stalker",
+      "year": 1979,
+      "director": "Andrei Tarkovsky",
+      "runtime_minutes": 161,
+      "genres": [
+        "Drama",
+        "Avant-Garde",
+        "Science Fiction"
+      ],
+      "synopsis": "A guide leads a writer and a scientist through the forbidden Zone toward a room said to grant their deepest desires.",
+      "metadata_sources": [
+        "https://www.janusfilms.com/films/1844",
+        "https://mubi.com/en/us/films/stalker"
+      ],
+      "attribution": "Original abstract artwork made for Ferrex",
+      "format": "movie",
+      "poster": {
+        "path": "stalker/poster.jpg",
+        "width": 1944,
+        "height": 2844,
+        "sha256": "ec9a8085ca78c460f4e67636a61520a09b7ec429baf9faa36797aa591fd9aaed",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "backdrop": {
+        "path": "stalker/backdrop.jpg",
+        "width": 1600,
+        "height": 900,
+        "sha256": "7af65642d82eed1a84bc64abcc171136a814339df9044809ae89f073c091e7fd",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "runtime_source": "https://www.janusfilms.com/films/1844",
+      "source_notes": "Janus restoration runtime is 161 min; MUBI lists 162 min."
+    },
+    {
+      "id": "grand-budapest-hotel",
+      "title": "The Grand Budapest Hotel",
+      "year": 2014,
+      "director": "Wes Anderson",
+      "genres": [
+        "Comedy",
+        "Drama"
+      ],
+      "synopsis": "A devoted concierge and his young prot\u00e9g\u00e9 navigate a disputed inheritance as their vanished Europe comes under threat.",
+      "metadata_sources": [
+        "https://www.searchlightpictures.com/thegrandbudapesthotel/",
+        "https://mubi.com/en/us/films/the-grand-budapest-hotel"
+      ],
+      "attribution": "Original abstract artwork made for Ferrex",
+      "format": "movie",
+      "poster": {
+        "path": "grand-budapest-hotel/poster.jpg",
+        "width": 509,
+        "height": 755,
+        "sha256": "eda38f9d2161f6a402d78832c2b1bf51dea731f7345de63e9d0103ecbe4b99a6",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "backdrop": {
+        "path": "grand-budapest-hotel/backdrop.jpg",
+        "width": 1280,
+        "height": 720,
+        "sha256": "5ead18498022e82fd699a955c48fbab165b90abe17c8cf3b81c078d2a9d2282c",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "runtime_minutes": 99
+    },
+    {
+      "id": "fantastic-mr-fox",
+      "title": "Fantastic Mr. Fox",
+      "year": 2009,
+      "director": "Wes Anderson",
+      "genres": [
+        "Animation",
+        "Comedy",
+        "Adventure"
+      ],
+      "synopsis": "An irrepressible fox returns to stealing from three farmers, putting his family and the underground community in danger.",
+      "metadata_sources": [
+        "https://www.searchlightpictures.com/fantasticmrfox/",
+        "https://mubi.com/en/us/films/fantastic-mr-fox"
+      ],
+      "attribution": "Original abstract artwork made for Ferrex",
+      "format": "movie",
+      "poster": {
+        "path": "fantastic-mr-fox/poster.jpg",
+        "width": 800,
+        "height": 1200,
+        "sha256": "56a143795af2bd3790be0226789fa6879c9125ea5e740136c0dafdebe6efdaba",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "backdrop": {
+        "path": "fantastic-mr-fox/backdrop.jpg",
+        "width": 1280,
+        "height": 720,
+        "sha256": "4c70ecc2874f6bfbbf120179088c2a56c43ae3b9b90f26756ba3aa5000b82ef5",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "runtime_minutes": 87
+    },
+    {
+      "id": "blade-runner-2049",
+      "title": "Blade Runner 2049",
+      "year": 2017,
+      "director": "Denis Villeneuve",
+      "runtime_minutes": 164,
+      "genres": [
+        "Horror",
+        "Fantasy",
+        "Science Fiction"
+      ],
+      "synopsis": "An investigator uncovers a secret about manufactured life and follows it toward a missing blade runner.",
+      "metadata_sources": [
+        "https://www.sonypictures.co.uk/movies/blade-runner-2049",
+        "https://filmsandfestivals.britishcouncil.org/projects/blade-runner-2049"
+      ],
+      "attribution": "Original abstract artwork made for Ferrex",
+      "format": "movie",
+      "poster": {
+        "path": "blade-runner-2049/poster.jpg",
+        "width": 1400,
+        "height": 1866,
+        "sha256": "994f1c1df214a801953ebca14d20cef51e8072df2071b5b14ad37fa1c22a2624",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "backdrop": {
+        "path": "blade-runner-2049/backdrop.jpg",
+        "width": 1280,
+        "height": 720,
+        "sha256": "e648aa24746672f454afc3d3f0d797c82441803fa8dc6432fc848b6ec1b91d60",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      }
+    },
+    {
+      "id": "truman-show",
+      "title": "The Truman Show",
+      "year": 1998,
+      "director": "Peter Weir",
+      "runtime_minutes": 104,
+      "genres": [
+        "Comedy",
+        "Drama"
+      ],
+      "synopsis": "Small cracks in an idyllic town lead an ordinary man to question the elaborate reality built around his life.",
+      "metadata_sources": [
+        "https://www.paramountpictures.com/movies/the-truman-show"
+      ],
+      "attribution": "Original abstract artwork made for Ferrex",
+      "format": "movie",
+      "poster": {
+        "path": "truman-show/poster.jpg",
+        "width": 800,
+        "height": 1200,
+        "sha256": "ef2c15d02c519b40b811f77313c8c08c5e259b88a29e89e7598160e6c7432cfa",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "backdrop": {
+        "path": "truman-show/backdrop.jpg",
+        "width": 1280,
+        "height": 720,
+        "sha256": "2b48f3a8397bc9dac5d5a957f776b94100276bd34e9fc084ca4ed454c509c324",
+        "attribution": "Original abstract artwork made for Ferrex",
+        "mime_type": "image/jpeg"
+      },
+      "runtime_source": "https://www.paramountpictures.com/movies/the-truman-show",
+      "source_notes": "Runtime follows Paramount (104 min); curated listings may report 103 min."
+    }
+  ]
+}

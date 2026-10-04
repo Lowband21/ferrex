@@ -14,11 +14,13 @@ use crate::domains::search::{
 };
 use crate::domains::ui::messages::UiMessage;
 use crate::domains::ui::shell_ui::UiShellMessage;
+use crate::domains::ui::theme;
 use crate::domains::ui::theme::{Button as ButtonStyle, MediaServerTheme};
 use crate::domains::ui::widgets::image_for;
 use crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID;
 use crate::infra::api_types::{ImageSize, Media, Priority};
 use crate::infra::constants::layout;
+use crate::infra::design_tokens::SurfaceTokens;
 use crate::infra::theme::{accent, accent_glow};
 use crate::state::State;
 use ferrex_core::query::types::SearchField;
@@ -46,6 +48,8 @@ pub fn view_search_overlay(state: &State) -> Option<Element<'_, Message>> {
         return Some(view_tenfoot_search_overlay(state));
     }
 
+    let surfaces =
+        SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
     let panel = view_search_panel(state, SearchSurface::Overlay);
 
     let backdrop = button(
@@ -54,19 +58,21 @@ pub fn view_search_overlay(state: &State) -> Option<Element<'_, Message>> {
             .height(Length::Fill),
     )
     .on_press(DomainMessage::Ui(UiShellMessage::CloseSearch.into()))
-    .style(|_theme: &Theme, _status: button::Status| button::Style {
-        background: Some(iced::Background::Color(Color::from_rgba(
-            0.0, 0.0, 0.0, 0.55,
-        ))),
-        border: iced::Border {
-            color: Color::TRANSPARENT,
-            width: 0.0,
-            radius: 0.0.into(),
+    .style(
+        move |_theme: &Theme, _status: button::Status| button::Style {
+            background: Some(iced::Background::Color(
+                surfaces.backdrop(Color::from_rgba(0.0, 0.0, 0.0, 0.55), 0.55),
+            )),
+            border: iced::Border {
+                color: Color::TRANSPARENT,
+                width: 0.0,
+                radius: 0.0.into(),
+            },
+            shadow: iced::Shadow::default(),
+            text_color: Color::TRANSPARENT,
+            snap: false,
         },
-        shadow: iced::Shadow::default(),
-        text_color: Color::TRANSPARENT,
-        snap: false,
-    })
+    )
     .width(Length::Fill)
     .height(Length::Fill);
 
@@ -86,14 +92,18 @@ pub fn view_search_overlay(state: &State) -> Option<Element<'_, Message>> {
     .width(Length::Fill)
     .height(Length::Fill);
 
-    Some(
+    Some(super::search_input_scope::scope(
         Stack::new()
             .push(backdrop)
             .push(positioned_panel)
             .width(Length::Fill)
             .height(Length::Fill)
             .into(),
-    )
+        state.domains.search.state.escape_pending,
+        !state.domains.search.state.results.is_empty(),
+        state.domains.search.state.window_scroll_offset,
+        state.domains.search.state.selected_index,
+    ))
 }
 
 pub fn view_search_window(state: &State) -> Element<'_, Message> {
@@ -856,6 +866,8 @@ fn view_search_panel(
     surface: SearchSurface,
 ) -> Element<'_, Message> {
     let search_state = &state.domains.search.state;
+    let surfaces =
+        SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
 
     let title = if search_state.query.is_empty() {
         "Search your library".to_owned()
@@ -888,7 +900,7 @@ fn view_search_panel(
             text(title).size(22),
             text(subtitle)
                 .size(14)
-                .color(Color::from_rgb(0.7, 0.7, 0.75)),
+                .color(surfaces.secondary(Color::from_rgb(0.7, 0.7, 0.75))),
         ]
         .spacing(4)
         .width(Length::Fill),
@@ -902,33 +914,38 @@ fn view_search_panel(
                 .on_press(DomainMessage::Ui(
                     UiShellMessage::PopOutSearch.into(),
                 ))
-                .style(ButtonStyle::Secondary.style()),
+                .style(theme::resolved_button_style(
+                    surfaces,
+                    ButtonStyle::Secondary,
+                )),
         );
     }
 
     let header = container(header_row)
         .padding(Padding::from([12.0, 16.0]))
         .width(Length::Fill)
-        .style(|_theme: &Theme| container::Style {
+        .style(move |_theme: &Theme| container::Style {
             background: Some(iced::Background::Color(
-                MediaServerTheme::SOFT_GREY_DARK,
+                surfaces.surface(MediaServerTheme::SOFT_GREY_DARK),
             )),
             border: iced::Border {
-                color: Color::from_rgb(0.2, 0.2, 0.25),
+                color: surfaces.border(Color::from_rgb(0.2, 0.2, 0.25)),
                 width: 1.0,
-                radius: 8.0.into(),
+                radius: surfaces.control_radius(8.0).into(),
             },
             shadow: iced::Shadow {
                 color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
                 offset: iced::Vector::new(0.0, 4.0),
                 blur_radius: 12.0,
             },
+            text_color: surfaces.primary_override(),
             ..Default::default()
         });
 
     let input_row = row![
         text_input("Search...", &search_state.query)
             .id(TextInputId::new(SEARCH_WINDOW_INPUT_ID))
+            .style(theme::resolved_input_style(surfaces, text_input::default))
             .on_input(|value| DomainMessage::Ui(
                 UiShellMessage::UpdateSearchQuery(value).into(),
             ))
@@ -938,7 +955,7 @@ fn view_search_panel(
             .width(Length::FillPortion(4)),
         button(text("Search").size(15))
             .on_press(DomainMessage::Ui(UiShellMessage::ExecuteSearch.into(),))
-            .style(ButtonStyle::Primary.style())
+            .style(theme::resolved_button_style(surfaces, ButtonStyle::Primary))
             .width(Length::FillPortion(1))
             .height(Length::Fixed(46.0)),
         discovery_action(state, 15.0),
@@ -946,26 +963,26 @@ fn view_search_panel(
     .spacing(12)
     .align_y(Alignment::Center);
 
-    let input_panel =
-        container(column![input_row, discovery_status(state)].spacing(6))
-            .padding(Padding::from([12.0, 16.0]))
-            .width(Length::Fill)
-            .style(|_theme: &Theme| container::Style {
-                background: Some(iced::Background::Color(
-                    MediaServerTheme::SOFT_GREY_MEDIUM,
-                )),
-                border: iced::Border {
-                    color: accent(),
-                    width: 1.0,
-                    radius: 10.0.into(),
-                },
-                shadow: iced::Shadow {
-                    color: accent_glow(),
-                    offset: iced::Vector::default(),
-                    blur_radius: 8.0,
-                },
-                ..Default::default()
-            });
+    let input_panel = container(column![input_row, discovery_status(state)].spacing(6))
+        .padding(Padding::from([12.0, 16.0]))
+        .width(Length::Fill)
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(
+                surfaces.surface(MediaServerTheme::SOFT_GREY_MEDIUM),
+            )),
+            border: iced::Border {
+                color: surfaces.focus(accent()),
+                width: 1.0,
+                radius: surfaces.card_radius(10.0).into(),
+            },
+            shadow: iced::Shadow {
+                color: accent_glow(),
+                offset: iced::Vector::default(),
+                blur_radius: 8.0,
+            },
+            text_color: surfaces.primary_override(),
+            ..Default::default()
+        });
 
     let results = build_results_content(state).unwrap_or_else(|| {
         container(
@@ -973,7 +990,7 @@ fn view_search_panel(
                 text("Start typing to search your library").size(18),
                 text("We'll surface your best matches in real-time.")
                     .size(14)
-                    .color(Color::from_rgb(0.7, 0.7, 0.75)),
+                    .color(surfaces.secondary(Color::from_rgb(0.7, 0.7, 0.75))),
             ]
             .spacing(8)
             .width(Length::Fill)
@@ -983,16 +1000,17 @@ fn view_search_panel(
         .height(Length::Fill)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
-        .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(Color::from_rgba(
-                0.1, 0.1, 0.13, 0.65,
-            ))),
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(
+                surfaces.surface(Color::from_rgba(0.1, 0.1, 0.13, 0.65)),
+            )),
             border: iced::Border {
-                color: Color::from_rgba(0.2, 0.2, 0.3, 0.4),
+                color: surfaces.border(Color::from_rgba(0.2, 0.2, 0.3, 0.4)),
                 width: 1.0,
-                radius: 12.0.into(),
+                radius: surfaces.card_radius(12.0).into(),
             },
             shadow: iced::Shadow::default(),
+            text_color: surfaces.primary_override(),
             ..Default::default()
         })
         .into()
@@ -1004,23 +1022,25 @@ fn view_search_panel(
             .width(Length::Fill)
             .height(Length::Fill),
     )
+    .id("search-desktop-panel")
     .padding(Padding::from([16.0, 18.0]))
     .width(Length::Fill)
     .height(Length::Fill)
-    .style(|_theme: &Theme| container::Style {
+    .style(move |_theme: &Theme| container::Style {
         background: Some(iced::Background::Color(
-            MediaServerTheme::SURFACE_DIM,
+            surfaces.background(MediaServerTheme::SURFACE_DIM),
         )),
         border: iced::Border {
-            color: Color::from_rgb(0.08, 0.08, 0.1),
+            color: surfaces.border(Color::from_rgb(0.08, 0.08, 0.1)),
             width: 1.0,
-            radius: 14.0.into(),
+            radius: surfaces.card_radius(14.0).into(),
         },
         shadow: iced::Shadow {
             color: Color::from_rgba(0.0, 0.0, 0.0, 0.55),
             offset: iced::Vector::new(0.0, 18.0),
             blur_radius: 28.0,
         },
+        text_color: surfaces.primary_override(),
         ..Default::default()
     })
     .into()
@@ -1028,6 +1048,8 @@ fn view_search_panel(
 
 fn build_results_content(state: &State) -> Option<Element<'_, Message>> {
     let search_state = &state.domains.search.state;
+    let surfaces =
+        SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
 
     if search_state.query.is_empty()
         && search_state.results.is_empty()
@@ -1036,7 +1058,10 @@ fn build_results_content(state: &State) -> Option<Element<'_, Message>> {
         return None;
     }
 
-    let mut results_column = column![].spacing(6);
+    let mut results_column = column![].spacing(6).padding(Padding {
+        right: 16.0,
+        ..Padding::ZERO
+    });
 
     if search_state.is_searching {
         results_column = results_column.push(
@@ -1081,12 +1106,16 @@ fn build_results_content(state: &State) -> Option<Element<'_, Message>> {
             .enumerate()
         {
             let is_selected = search_state.selected_index == Some(index);
-            results_column = results_column.push(view_search_result(
-                result,
-                is_selected,
-                state.is_authenticated,
-                is_selected && search_state.save_focused,
-            ));
+            results_column = results_column.push(
+                container(view_search_result(
+                    surfaces,
+                    result,
+                    is_selected,
+                    state.is_authenticated,
+                    is_selected && search_state.save_focused,
+                ))
+                .id(super::search_input_scope::result_id(index)),
+            );
         }
 
         if search_state.total_results > 0 {
@@ -1111,6 +1140,11 @@ fn build_results_content(state: &State) -> Option<Element<'_, Message>> {
                 let scrollable_view = scrollable(results_column);
                 scrollable_view
                     .id(crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID)
+                    .on_scroll(|viewport| {
+                        DomainMessage::Search(SearchMessage::ResultsScrolled(
+                            viewport.absolute_offset().y,
+                        ))
+                    })
                     .direction(scrollable::Direction::Vertical(
                         scrollable::Scrollbar::default(),
                     ))
@@ -1121,19 +1155,20 @@ fn build_results_content(state: &State) -> Option<Element<'_, Message>> {
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(Color::from_rgba(
-                0.08, 0.08, 0.1, 0.88,
-            ))),
+            background: Some(iced::Background::Color(
+                surfaces.surface(Color::from_rgba(0.08, 0.08, 0.1, 0.88)),
+            )),
             border: iced::Border {
-                color: Color::from_rgba(0.2, 0.25, 0.35, 0.6),
+                color: surfaces.border(Color::from_rgba(0.2, 0.25, 0.35, 0.6)),
                 width: 1.0,
-                radius: 12.0.into(),
+                radius: surfaces.card_radius(12.0).into(),
             },
             shadow: iced::Shadow {
                 color: Color::from_rgba(0.0, 0.0, 0.0, 0.35),
                 offset: iced::Vector::new(0.0, 10.0),
                 blur_radius: 20.0,
             },
+            text_color: surfaces.primary_override(),
             ..Default::default()
         })
         .max_height(f32::MAX)
@@ -1143,33 +1178,22 @@ fn build_results_content(state: &State) -> Option<Element<'_, Message>> {
 
 /// Render an individual search result item
 fn view_search_result(
+    surfaces: SurfaceTokens,
     result: &SearchResponse,
     is_selected: bool,
     allow_save: bool,
     save_focused: bool,
 ) -> Element<'_, Message> {
-    search_save_row(
-        result,
-        render_search_result(result, is_selected),
-        allow_save,
-        save_focused,
-    )
-}
-
-fn render_search_result(
-    result: &SearchResponse,
-    is_selected: bool,
-) -> Element<'_, Message> {
     let background = if is_selected {
-        MediaServerTheme::CARD_HOVER
+        surfaces.surface_hover(MediaServerTheme::CARD_HOVER)
     } else {
-        MediaServerTheme::CARD_BG
+        surfaces.surface(MediaServerTheme::CARD_BG)
     };
 
     let border_color = if is_selected {
-        accent()
+        surfaces.focus(accent())
     } else {
-        MediaServerTheme::BORDER_COLOR
+        surfaces.border(MediaServerTheme::BORDER_COLOR)
     };
 
     let mut text_column = column![
@@ -1186,21 +1210,23 @@ fn render_search_result(
         text_column = text_column.push(
             text(subtitle)
                 .size(14)
-                .color(MediaServerTheme::TEXT_SECONDARY),
+                .color(surfaces.secondary(MediaServerTheme::TEXT_SECONDARY)),
         );
     }
 
     let mut metadata_row = row![].spacing(8);
 
     if let Some(year) = result.year {
-        metadata_row = metadata_row.push(metadata_badge(year.to_string()));
+        metadata_row =
+            metadata_row.push(metadata_badge(surfaces, year.to_string()));
     }
 
     metadata_row = metadata_row.push(metadata_badge(
+        surfaces,
         match_field_label(result.match_field).to_owned(),
     ));
     metadata_row =
-        metadata_row.push(metadata_badge(result.match_label.clone()));
+        metadata_row.push(metadata_badge(surfaces, result.match_label.clone()));
 
     text_column = text_column.push(metadata_row);
     if result.discovery_interpretation.is_some() {
@@ -1213,15 +1239,17 @@ fn render_search_result(
             .height(Length::Fixed(48.0))
             .center_x(Length::Fixed(48.0))
             .center_y(Length::Fixed(48.0))
-            .style(|_theme: &Theme| container::Style {
-                background: Some(iced::Background::Color(Color::from_rgba(
-                    0.2, 0.2, 0.24, 0.65,
-                ))),
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(iced::Background::Color(
+                    surfaces.surface(Color::from_rgba(0.2, 0.2, 0.24, 0.65))
+                )),
                 border: iced::Border {
-                    color: Color::from_rgba(0.35, 0.35, 0.45, 0.4),
+                    color: surfaces
+                        .border(Color::from_rgba(0.35, 0.35, 0.45, 0.4)),
                     width: 1.0,
-                    radius: 8.0.into(),
+                    radius: surfaces.control_radius(8.0).into(),
                 },
+                text_color: surfaces.primary_override(),
                 ..Default::default()
             }),
         text_column,
@@ -1229,7 +1257,7 @@ fn render_search_result(
     .spacing(14)
     .align_y(Alignment::Center);
 
-    button(
+    let details = button(
         container(content_row)
             .padding(Padding::from([14.0, 18.0]))
             .width(Length::Fill)
@@ -1243,7 +1271,7 @@ fn render_search_result(
                 border: iced::Border {
                     color: border_color,
                     width: if is_selected { 1.5 } else { 1.0 },
-                    radius: 12.0.into(),
+                    radius: surfaces.card_radius(12.0).into(),
                 },
                 shadow: if is_selected {
                     iced::Shadow {
@@ -1254,6 +1282,7 @@ fn render_search_result(
                 } else {
                     iced::Shadow::default()
                 },
+                text_color: surfaces.primary_override(),
                 ..Default::default()
             }),
     )
@@ -1262,12 +1291,14 @@ fn render_search_result(
             result.media_ref.clone(),
         ),
     ))
-    .style(ButtonStyle::Text.style())
+    .style(theme::resolved_button_style(surfaces, ButtonStyle::Text))
     .width(Length::Fill)
-    .into()
+    .into();
+    search_save_row(surfaces, result, details, allow_save, save_focused)
 }
 
 fn search_save_row<'a>(
+    surfaces: SurfaceTokens,
     result: &'a SearchResponse,
     details: Element<'a, Message>,
     allow_save: bool,
@@ -1281,7 +1312,7 @@ fn search_save_row<'a>(
     };
     let save = button(text("Save").size(14))
         .on_press(DomainMessage::Ui(crate::domains::ui::collection_save::CollectionSaveMessage::OpenFromSearch(media).into()))
-        .style(if focused { ButtonStyle::Primary } else { ButtonStyle::Secondary }.style());
+        .style(theme::resolved_button_style(surfaces, if focused { ButtonStyle::Primary } else { ButtonStyle::Secondary }));
     row![
         details,
         iced::widget::tooltip(
@@ -1299,6 +1330,7 @@ fn search_save_row<'a>(
     .into()
 }
 
+
 /// Get an icon for the media type
 fn get_media_icon(media_ref: &Media) -> &'static str {
     match media_ref {
@@ -1309,19 +1341,24 @@ fn get_media_icon(media_ref: &Media) -> &'static str {
     }
 }
 
-fn metadata_badge(label: String) -> Element<'static, Message> {
+fn metadata_badge(
+    surfaces: SurfaceTokens,
+    label: String,
+) -> Element<'static, Message> {
     container(text(label).size(12))
         .padding(Padding::from([4.0, 8.0]))
-        .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(Color::from_rgba(
-                0.2, 0.2, 0.28, 0.7,
-            ))),
+        .style(move |_theme: &Theme| container::Style {
+            background: Some(iced::Background::Color(
+                surfaces.surface(Color::from_rgba(0.2, 0.2, 0.28, 0.7)),
+            )),
             border: iced::Border {
-                color: Color::from_rgba(0.35, 0.45, 0.55, 0.6),
+                color: surfaces.border(Color::from_rgba(0.35, 0.45, 0.55, 0.6)),
                 width: 1.0,
                 radius: 999.0.into(),
             },
-            text_color: Some(MediaServerTheme::TEXT_SECONDARY),
+            text_color: Some(
+                surfaces.secondary(MediaServerTheme::TEXT_SECONDARY),
+            ),
             ..Default::default()
         })
         .into()
@@ -1468,17 +1505,6 @@ fn view_search_result_fullscreen(
     result: &SearchResponse,
     allow_save: bool,
 ) -> Element<'_, Message> {
-    search_save_row(
-        result,
-        render_search_result_fullscreen(result),
-        allow_save,
-        false,
-    )
-}
-
-fn render_search_result_fullscreen(
-    result: &SearchResponse,
-) -> Element<'_, Message> {
     let mut content_row = row![].spacing(16).align_y(Alignment::Center);
 
     // Larger icon/poster area
@@ -1519,7 +1545,7 @@ fn render_search_result_fullscreen(
     }
     content_row = content_row.push(text_column);
 
-    button(
+    let details = button(
         container(content_row)
             .padding(Padding::from([12.0, 20.0]))
             .width(Length::Fill)
@@ -1549,7 +1575,14 @@ fn render_search_result_fullscreen(
     ))
     .style(ButtonStyle::Text.style())
     .width(Length::Fill)
-    .into()
+    .into();
+    search_save_row(
+        SurfaceTokens::default(),
+        result,
+        details,
+        allow_save,
+        false,
+    )
 }
 
 fn discovery_action(state: &State, size: f32) -> Element<'_, Message> {

@@ -1,0 +1,1680 @@
+{
+  "schema_version": 1,
+  "id": "pair-agency-001",
+  "page_name": "Study / Pair agency / 001",
+  "entry": "origin",
+  "status": "offline authored continuation; unreviewed",
+  "checkpoint": {
+    "name": "Continue after Ides save became unconfirmed",
+    "base_state": "save-unknown-revised-1",
+    "base_scene_hash": "193b00a868aad3a2eaa1a5eebb4abd6176a529d519e7ba95e659e66b87af31d7",
+    "base_scene_path": "target/design-study/pair-001.scene.json",
+    "base_confirmed_members": [
+      "ap-bio",
+      "contractor"
+    ],
+    "base_receipt": {
+      "id": "save-revised-1",
+      "title_ref": "ides-of-march",
+      "destination": "Strange company",
+      "requested_from_comparison": 2,
+      "status": "unknown"
+    },
+    "new_exploration": "Start a new comparison from the same All titles context while the independent membership ledger remains. This is not the fresh-entry seed of unexpected-pair-001.",
+    "membership_context": "Strange company: A.P. Bio and The Contractor confirmed; The Ides of March save unconfirmed."
+  },
+  "packet": {
+    "path": "target/design-study/pair-evaluation-corpus/corpus.json",
+    "sha256": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+    "source_path": "target/design-study/library.json",
+    "source_sha256": "87e7aed9b9be43416488de5be576b86c72828a14d7c24a1cdd57b8c4b298e35a"
+  },
+  "media": {
+    "movie-02": {
+      "study_ref": "movie-02",
+      "kind": "movie",
+      "title": "The Contractor",
+      "year": 2022,
+      "overview": "A soldier who has lost his place in the army takes private work to keep his family afloat. When a secret job abroad goes wrong, the people who hired him become the ones he must outrun to get home.",
+      "genres": [
+        "Action",
+        "Thriller"
+      ],
+      "runtime_minutes": 103,
+      "source_row": "/movies/1",
+      "packet_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "source_hash": "87e7aed9b9be43416488de5be576b86c72828a14d7c24a1cdd57b8c4b298e35a"
+    },
+    "series-03": {
+      "study_ref": "series-03",
+      "kind": "series",
+      "title": "A.P. Bio",
+      "year": 2018,
+      "overview": "A philosopher who has wrecked his university career ends up teaching biology in his home town, and enlists his brightest pupils in his petty schemes instead of the lessons.",
+      "genres": [
+        "Comedy"
+      ],
+      "runtime_minutes": null,
+      "source_row": "/series/2",
+      "packet_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "source_hash": "87e7aed9b9be43416488de5be576b86c72828a14d7c24a1cdd57b8c4b298e35a"
+    },
+    "movie-05": {
+      "study_ref": "movie-05",
+      "kind": "movie",
+      "title": "The Ides of March",
+      "year": 2011,
+      "overview": "A gifted young campaign aide believes in his candidate, until a close primary shows him what loyalty costs and what everyone around him is ready to trade.",
+      "genres": [
+        "Drama"
+      ],
+      "runtime_minutes": 101,
+      "source_row": "/movies/4",
+      "packet_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "source_hash": "87e7aed9b9be43416488de5be576b86c72828a14d7c24a1cdd57b8c4b298e35a"
+    },
+    "series-11": {
+      "study_ref": "series-11",
+      "kind": "series",
+      "title": "Casual",
+      "year": 2015,
+      "overview": "Newly divorced, a therapist moves with her teenage daughter into her brother's house, and the three of them try dating, honesty and each other's patience.",
+      "genres": [
+        "Comedy"
+      ],
+      "runtime_minutes": null,
+      "source_row": "/series/10",
+      "packet_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "source_hash": "87e7aed9b9be43416488de5be576b86c72828a14d7c24a1cdd57b8c4b298e35a"
+    },
+    "movie-09": {
+      "study_ref": "movie-09",
+      "kind": "movie",
+      "title": "The Lego Movie",
+      "year": 2014,
+      "overview": "A cheerful builder who always follows the instructions is taken for the hero of a prophecy, and has to learn to make something of his own before the world is glued in place.",
+      "genres": [
+        "Adventure",
+        "Fantasy",
+        "Animation",
+        "Comedy",
+        "Family"
+      ],
+      "runtime_minutes": 100,
+      "source_row": "/movies/8",
+      "packet_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "source_hash": "87e7aed9b9be43416488de5be576b86c72828a14d7c24a1cdd57b8c4b298e35a"
+    },
+    "series-10": {
+      "study_ref": "series-10",
+      "kind": "series",
+      "title": "Castle",
+      "year": 2009,
+      "overview": "A crime writer in need of ideas begins to follow a New York detective at work. She did not ask for the company, but his guesses are right too often to ignore.",
+      "genres": [
+        "Drama",
+        "Crime"
+      ],
+      "runtime_minutes": null,
+      "source_row": "/series/9",
+      "packet_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "source_hash": "87e7aed9b9be43416488de5be576b86c72828a14d7c24a1cdd57b8c4b298e35a"
+    }
+  },
+  "relationships": {
+    "initial": {
+      "id": "new-jobs-after-setback",
+      "pair": [
+        "movie-02",
+        "series-03"
+      ],
+      "heading": "New jobs after a setback",
+      "premise": "A discharged soldier takes contract work; a scholar who loses his dream job becomes a teacher.",
+      "interpretation": "A tentative connection between professional setbacks and different work.",
+      "evidence": [
+        "movie-02",
+        "series-03"
+      ]
+    },
+    "left": {
+      "id": "campaign-classroom-ambition",
+      "pair": [
+        "movie-05",
+        "series-03"
+      ],
+      "heading": "Campaign / classroom ambition",
+      "premise": "A spokesman’s ambition meets dirty campaign tricks; a scholar misses his dream job and takes a classroom job.",
+      "interpretation": "A tentative contrast of ambition and work settings, without claiming shared motives.",
+      "evidence": [
+        "movie-05",
+        "series-03"
+      ]
+    },
+    "right": {
+      "id": "family-support-worlds-apart",
+      "pair": [
+        "movie-02",
+        "series-11"
+      ],
+      "heading": "Supporting a family, worlds apart",
+      "premise": "A soldier takes dangerous contract work to support his family; siblings share a home and raise a teenage daughter.",
+      "interpretation": "A tentative contrast of family obligations across an action film and a comedy series.",
+      "evidence": [
+        "movie-02",
+        "series-11"
+      ]
+    },
+    "different": {
+      "id": "outsider-enters-story",
+      "pair": [
+        "movie-09",
+        "series-10"
+      ],
+      "heading": "An outsider enters the story",
+      "premise": "An ordinary minifigure is recruited into a quest; a mystery novelist joins a homicide investigation for research.",
+      "interpretation": "A tentative connection between outsiders entering a bigger undertaking; not a claim of identical motives or arcs.",
+      "evidence": [
+        "movie-09",
+        "series-10"
+      ]
+    }
+  },
+  "states": {
+    "origin": {
+      "id": "origin",
+      "view": "browse",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": null,
+      "request": null,
+      "status": null,
+      "held_reference": null,
+      "focus_target": "unexpected-connection",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "initial-pending": {
+      "id": "initial-pending",
+      "view": "browse",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": null,
+      "request": {
+        "exploration_id": "pair-agency-continuation-001",
+        "request_id": "initial-pending",
+        "generation": 1,
+        "operation": "initial",
+        "origin_comparison_id": null,
+        "origin_comparison_revision": 0,
+        "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+        "held_reference": null,
+        "attempt": 1
+      },
+      "status": "pending",
+      "held_reference": null,
+      "focus_target": "unexpected-connection",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "pair-original": {
+      "id": "pair-original",
+      "view": "pair",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-initial",
+        "revision": 1,
+        "pair": [
+          "movie-02",
+          "series-03"
+        ],
+        "relationship_id": "new-jobs-after-setback",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback"
+        ],
+        "held_reference": null
+      },
+      "request": null,
+      "status": null,
+      "held_reference": null,
+      "focus_target": "pair-heading",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "replace-left-pending": {
+      "id": "replace-left-pending",
+      "view": "pair",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-initial",
+        "revision": 1,
+        "pair": [
+          "movie-02",
+          "series-03"
+        ],
+        "relationship_id": "new-jobs-after-setback",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback"
+        ],
+        "held_reference": null
+      },
+      "request": {
+        "exploration_id": "pair-agency-continuation-001",
+        "request_id": "replace-left-pending",
+        "generation": 2,
+        "operation": "replace-left",
+        "origin_comparison_id": "comparison-initial",
+        "origin_comparison_revision": 1,
+        "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+        "held_reference": "series-03",
+        "attempt": 1
+      },
+      "status": "pending",
+      "held_reference": "series-03",
+      "focus_target": "cancel-request",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "replace-left-failed": {
+      "id": "replace-left-failed",
+      "view": "pair",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-initial",
+        "revision": 1,
+        "pair": [
+          "movie-02",
+          "series-03"
+        ],
+        "relationship_id": "new-jobs-after-setback",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback"
+        ],
+        "held_reference": null
+      },
+      "request": null,
+      "status": "failed",
+      "held_reference": "series-03",
+      "focus_target": "retry-request",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "replace-left-retry": {
+      "id": "replace-left-retry",
+      "view": "pair",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-initial",
+        "revision": 1,
+        "pair": [
+          "movie-02",
+          "series-03"
+        ],
+        "relationship_id": "new-jobs-after-setback",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback"
+        ],
+        "held_reference": null
+      },
+      "request": {
+        "exploration_id": "pair-agency-continuation-001",
+        "request_id": "replace-left-retry",
+        "generation": 3,
+        "operation": "replace-left",
+        "origin_comparison_id": "comparison-initial",
+        "origin_comparison_revision": 1,
+        "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+        "held_reference": "series-03",
+        "attempt": 2
+      },
+      "status": "pending",
+      "held_reference": "series-03",
+      "focus_target": "cancel-request",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "pair-left": {
+      "id": "pair-left",
+      "view": "pair",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-left",
+        "revision": 2,
+        "pair": [
+          "movie-05",
+          "series-03"
+        ],
+        "relationship_id": "campaign-classroom-ambition",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback",
+          "campaign-classroom-ambition"
+        ],
+        "held_reference": null
+      },
+      "request": null,
+      "status": null,
+      "held_reference": null,
+      "focus_target": "pair-heading",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "replace-right-pending": {
+      "id": "replace-right-pending",
+      "view": "pair",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-initial",
+        "revision": 1,
+        "pair": [
+          "movie-02",
+          "series-03"
+        ],
+        "relationship_id": "new-jobs-after-setback",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback"
+        ],
+        "held_reference": null
+      },
+      "request": {
+        "exploration_id": "pair-agency-continuation-001",
+        "request_id": "replace-right-pending",
+        "generation": 4,
+        "operation": "replace-right",
+        "origin_comparison_id": "comparison-initial",
+        "origin_comparison_revision": 1,
+        "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+        "held_reference": "movie-02",
+        "attempt": 1
+      },
+      "status": "pending",
+      "held_reference": "movie-02",
+      "focus_target": "cancel-request",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "pair-right": {
+      "id": "pair-right",
+      "view": "pair",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-right",
+        "revision": 2,
+        "pair": [
+          "movie-02",
+          "series-11"
+        ],
+        "relationship_id": "family-support-worlds-apart",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback",
+          "family-support-worlds-apart"
+        ],
+        "held_reference": null
+      },
+      "request": null,
+      "status": null,
+      "held_reference": null,
+      "focus_target": "pair-heading",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "different-pending": {
+      "id": "different-pending",
+      "view": "pair",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-initial",
+        "revision": 1,
+        "pair": [
+          "movie-02",
+          "series-03"
+        ],
+        "relationship_id": "new-jobs-after-setback",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback"
+        ],
+        "held_reference": null
+      },
+      "request": {
+        "exploration_id": "pair-agency-continuation-001",
+        "request_id": "different-pending",
+        "generation": 5,
+        "operation": "different",
+        "origin_comparison_id": "comparison-initial",
+        "origin_comparison_revision": 1,
+        "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+        "held_reference": null,
+        "attempt": 1
+      },
+      "status": "pending",
+      "held_reference": null,
+      "focus_target": "cancel-request",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "different-failed": {
+      "id": "different-failed",
+      "view": "pair",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-initial",
+        "revision": 1,
+        "pair": [
+          "movie-02",
+          "series-03"
+        ],
+        "relationship_id": "new-jobs-after-setback",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback"
+        ],
+        "held_reference": null
+      },
+      "request": null,
+      "status": "failed",
+      "held_reference": null,
+      "focus_target": "retry-request",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "different-retry": {
+      "id": "different-retry",
+      "view": "pair",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-initial",
+        "revision": 1,
+        "pair": [
+          "movie-02",
+          "series-03"
+        ],
+        "relationship_id": "new-jobs-after-setback",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback"
+        ],
+        "held_reference": null
+      },
+      "request": {
+        "exploration_id": "pair-agency-continuation-001",
+        "request_id": "different-retry",
+        "generation": 6,
+        "operation": "different",
+        "origin_comparison_id": "comparison-initial",
+        "origin_comparison_revision": 1,
+        "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+        "held_reference": null,
+        "attempt": 2
+      },
+      "status": "pending",
+      "held_reference": null,
+      "focus_target": "cancel-request",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "different-exhausted": {
+      "id": "different-exhausted",
+      "view": "pair",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-initial",
+        "revision": 1,
+        "pair": [
+          "movie-02",
+          "series-03"
+        ],
+        "relationship_id": "new-jobs-after-setback",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback"
+        ],
+        "held_reference": null
+      },
+      "request": null,
+      "status": "exhausted",
+      "held_reference": null,
+      "focus_target": "keep-pair",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "pair-different": {
+      "id": "pair-different",
+      "view": "pair",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-different",
+        "revision": 2,
+        "pair": [
+          "movie-09",
+          "series-10"
+        ],
+        "relationship_id": "outsider-enters-story",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback",
+          "outsider-enters-story"
+        ],
+        "held_reference": null
+      },
+      "request": null,
+      "status": null,
+      "held_reference": null,
+      "focus_target": "pair-heading",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "browse-original": {
+      "id": "browse-original",
+      "view": "browse",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-initial",
+        "revision": 1,
+        "pair": [
+          "movie-02",
+          "series-03"
+        ],
+        "relationship_id": "new-jobs-after-setback",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback"
+        ],
+        "held_reference": null
+      },
+      "request": null,
+      "status": null,
+      "held_reference": null,
+      "focus_target": "resume-pair",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "browse-left": {
+      "id": "browse-left",
+      "view": "browse",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-left",
+        "revision": 2,
+        "pair": [
+          "movie-05",
+          "series-03"
+        ],
+        "relationship_id": "campaign-classroom-ambition",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback",
+          "campaign-classroom-ambition"
+        ],
+        "held_reference": null
+      },
+      "request": null,
+      "status": null,
+      "held_reference": null,
+      "focus_target": "resume-pair",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "browse-right": {
+      "id": "browse-right",
+      "view": "browse",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-right",
+        "revision": 2,
+        "pair": [
+          "movie-02",
+          "series-11"
+        ],
+        "relationship_id": "family-support-worlds-apart",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback",
+          "family-support-worlds-apart"
+        ],
+        "held_reference": null
+      },
+      "request": null,
+      "status": null,
+      "held_reference": null,
+      "focus_target": "resume-pair",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    },
+    "browse-different": {
+      "id": "browse-different",
+      "view": "browse",
+      "exploration_id": "pair-agency-continuation-001",
+      "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+      "origin": {
+        "scope": "All titles",
+        "filters": [],
+        "sort": "Title",
+        "anchor_ref": "series-03",
+        "scroll_y": 312,
+        "focus": "unexpected-connection"
+      },
+      "membership_ledger": {
+        "destination_label": "Strange company",
+        "identity_boundary": "named fixture collection only; no canonical collection ID/revision",
+        "seeded": [
+          "series-03"
+        ],
+        "confirmed": [
+          "series-03",
+          "movie-02"
+        ],
+        "addition_attribution": "Contractor membership confirmed in the prior authored branch; no attributable-add receipt is invented, so Undo is unavailable",
+        "receipts": [
+          {
+            "id": "save-revised-1",
+            "media_ref": "movie-05",
+            "destination_label": "Strange company",
+            "status": "unknown",
+            "requested_from_comparison": 2,
+            "origin": "exact save-unknown-revised-1 authored receipt",
+            "attributable_add": false
+          }
+        ]
+      },
+      "comparison": {
+        "id": "comparison-different",
+        "revision": 2,
+        "pair": [
+          "movie-09",
+          "series-10"
+        ],
+        "relationship_id": "outsider-enters-story",
+        "relationship_status": "proposed",
+        "decisions": [],
+        "seen_relationships": [
+          "new-jobs-after-setback",
+          "outsider-enters-story"
+        ],
+        "held_reference": null
+      },
+      "request": null,
+      "status": null,
+      "held_reference": null,
+      "focus_target": "resume-pair",
+      "model_calls": 0,
+      "history_reads": 0,
+      "profile_writes": 0,
+      "collection_writes": 0
+    }
+  },
+  "actions": [
+    {
+      "id": "origin/request/initial-pending",
+      "source": "origin",
+      "target": "initial-pending",
+      "kind": "request",
+      "label": "Show an unexpected connection",
+      "operation": "initial"
+    },
+    {
+      "id": "initial-pending/cancel/origin",
+      "source": "initial-pending",
+      "target": "origin",
+      "kind": "cancel",
+      "label": "Cancel connection request",
+      "invalidates_request": true
+    },
+    {
+      "id": "initial-pending/depart/origin",
+      "source": "initial-pending",
+      "target": "origin",
+      "kind": "depart",
+      "label": "Continue browsing",
+      "invalidates_request": true
+    },
+    {
+      "id": "initial-pending/result/pair-original",
+      "source": "initial-pending",
+      "target": "pair-original",
+      "kind": "result",
+      "label": "Authored initial pair",
+      "reviewer_only": true,
+      "result_stamp": {
+        "exploration_id": "pair-agency-continuation-001",
+        "request_id": "initial-pending",
+        "generation": 1,
+        "operation": "initial",
+        "origin_comparison_id": null,
+        "origin_comparison_revision": 0,
+        "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+        "held_reference": null,
+        "attempt": 1
+      }
+    },
+    {
+      "id": "pair-original/request/replace-left-pending",
+      "source": "pair-original",
+      "target": "replace-left-pending",
+      "kind": "request",
+      "label": "Replace The Contractor",
+      "operation": "replace-left"
+    },
+    {
+      "id": "pair-original/request/replace-right-pending",
+      "source": "pair-original",
+      "target": "replace-right-pending",
+      "kind": "request",
+      "label": "Replace A.P. Bio",
+      "operation": "replace-right"
+    },
+    {
+      "id": "replace-left-pending/failure/replace-left-failed",
+      "source": "replace-left-pending",
+      "target": "replace-left-failed",
+      "kind": "failure",
+      "label": "Authored replacement failure",
+      "reviewer_only": true
+    },
+    {
+      "id": "replace-left-pending/cancel/pair-original",
+      "source": "replace-left-pending",
+      "target": "pair-original",
+      "kind": "cancel",
+      "label": "Cancel replacement",
+      "invalidates_request": true
+    },
+    {
+      "id": "replace-left-failed/retry/replace-left-retry",
+      "source": "replace-left-failed",
+      "target": "replace-left-retry",
+      "kind": "retry",
+      "label": "Try again · keep A.P. Bio",
+      "operation": "replace-left"
+    },
+    {
+      "id": "replace-left-failed/release/pair-original",
+      "source": "replace-left-failed",
+      "target": "pair-original",
+      "kind": "release",
+      "label": "Keep this pair"
+    },
+    {
+      "id": "replace-left-retry/result/pair-left",
+      "source": "replace-left-retry",
+      "target": "pair-left",
+      "kind": "result",
+      "label": "Authored new left partner",
+      "reviewer_only": true,
+      "result_stamp": {
+        "exploration_id": "pair-agency-continuation-001",
+        "request_id": "replace-left-retry",
+        "generation": 3,
+        "operation": "replace-left",
+        "origin_comparison_id": "comparison-initial",
+        "origin_comparison_revision": 1,
+        "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+        "held_reference": "series-03",
+        "attempt": 2
+      }
+    },
+    {
+      "id": "replace-left-retry/cancel/pair-original",
+      "source": "replace-left-retry",
+      "target": "pair-original",
+      "kind": "cancel",
+      "label": "Cancel replacement",
+      "invalidates_request": true
+    },
+    {
+      "id": "replace-right-pending/result/pair-right",
+      "source": "replace-right-pending",
+      "target": "pair-right",
+      "kind": "result",
+      "label": "Authored new right partner",
+      "reviewer_only": true,
+      "result_stamp": {
+        "exploration_id": "pair-agency-continuation-001",
+        "request_id": "replace-right-pending",
+        "generation": 4,
+        "operation": "replace-right",
+        "origin_comparison_id": "comparison-initial",
+        "origin_comparison_revision": 1,
+        "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+        "held_reference": "movie-02",
+        "attempt": 1
+      }
+    },
+    {
+      "id": "replace-right-pending/cancel/pair-original",
+      "source": "replace-right-pending",
+      "target": "pair-original",
+      "kind": "cancel",
+      "label": "Cancel replacement",
+      "invalidates_request": true
+    },
+    {
+      "id": "pair-original/request/different-pending",
+      "source": "pair-original",
+      "target": "different-pending",
+      "kind": "request",
+      "label": "Different pair",
+      "operation": "different"
+    },
+    {
+      "id": "different-pending/failure/different-failed",
+      "source": "different-pending",
+      "target": "different-failed",
+      "kind": "failure",
+      "label": "Authored request failure",
+      "reviewer_only": true
+    },
+    {
+      "id": "different-pending/cancel/pair-original",
+      "source": "different-pending",
+      "target": "pair-original",
+      "kind": "cancel",
+      "label": "Cancel pair request",
+      "invalidates_request": true
+    },
+    {
+      "id": "different-failed/retry/different-retry",
+      "source": "different-failed",
+      "target": "different-retry",
+      "kind": "retry",
+      "label": "Try a different pair again",
+      "operation": "different"
+    },
+    {
+      "id": "different-failed/release/pair-original",
+      "source": "different-failed",
+      "target": "pair-original",
+      "kind": "release",
+      "label": "Keep this pair"
+    },
+    {
+      "id": "different-retry/exhaustion/different-exhausted",
+      "source": "different-retry",
+      "target": "different-exhausted",
+      "kind": "exhaustion",
+      "label": "Authored no supported alternative",
+      "reviewer_only": true
+    },
+    {
+      "id": "different-retry/result/pair-different",
+      "source": "different-retry",
+      "target": "pair-different",
+      "kind": "result",
+      "label": "Authored different pair",
+      "reviewer_only": true,
+      "result_stamp": {
+        "exploration_id": "pair-agency-continuation-001",
+        "request_id": "different-retry",
+        "generation": 6,
+        "operation": "different",
+        "origin_comparison_id": "comparison-initial",
+        "origin_comparison_revision": 1,
+        "input_hash": "6bb8c7cb51673ad1fe6aa72502e2d91ff21e04594944a51fcd084d0f8eb9d86b",
+        "held_reference": null,
+        "attempt": 2
+      }
+    },
+    {
+      "id": "different-retry/cancel/pair-original",
+      "source": "different-retry",
+      "target": "pair-original",
+      "kind": "cancel",
+      "label": "Cancel pair request",
+      "invalidates_request": true
+    },
+    {
+      "id": "different-exhausted/release/pair-original",
+      "source": "different-exhausted",
+      "target": "pair-original",
+      "kind": "release",
+      "label": "Keep this pair"
+    },
+    {
+      "id": "pair-original/browse/browse-original",
+      "source": "pair-original",
+      "target": "browse-original",
+      "kind": "browse",
+      "label": "Back to browsing"
+    },
+    {
+      "id": "browse-original/resume/pair-original",
+      "source": "browse-original",
+      "target": "pair-original",
+      "kind": "resume",
+      "label": "Resume this pair"
+    },
+    {
+      "id": "pair-left/browse/browse-left",
+      "source": "pair-left",
+      "target": "browse-left",
+      "kind": "browse",
+      "label": "Back to browsing"
+    },
+    {
+      "id": "browse-left/resume/pair-left",
+      "source": "browse-left",
+      "target": "pair-left",
+      "kind": "resume",
+      "label": "Resume this pair"
+    },
+    {
+      "id": "pair-right/browse/browse-right",
+      "source": "pair-right",
+      "target": "browse-right",
+      "kind": "browse",
+      "label": "Back to browsing"
+    },
+    {
+      "id": "browse-right/resume/pair-right",
+      "source": "browse-right",
+      "target": "pair-right",
+      "kind": "resume",
+      "label": "Resume this pair"
+    },
+    {
+      "id": "pair-different/browse/browse-different",
+      "source": "pair-different",
+      "target": "browse-different",
+      "kind": "browse",
+      "label": "Back to browsing"
+    },
+    {
+      "id": "browse-different/resume/pair-different",
+      "source": "browse-different",
+      "target": "pair-different",
+      "kind": "resume",
+      "label": "Resume this pair"
+    },
+    {
+      "id": "replace-left-pending/depart/browse-original",
+      "source": "replace-left-pending",
+      "target": "browse-original",
+      "kind": "depart",
+      "label": "Back to browsing",
+      "invalidates_request": true
+    },
+    {
+      "id": "replace-left-retry/depart/browse-original",
+      "source": "replace-left-retry",
+      "target": "browse-original",
+      "kind": "depart",
+      "label": "Back to browsing",
+      "invalidates_request": true
+    },
+    {
+      "id": "replace-right-pending/depart/browse-original",
+      "source": "replace-right-pending",
+      "target": "browse-original",
+      "kind": "depart",
+      "label": "Back to browsing",
+      "invalidates_request": true
+    },
+    {
+      "id": "different-pending/depart/browse-original",
+      "source": "different-pending",
+      "target": "browse-original",
+      "kind": "depart",
+      "label": "Back to browsing",
+      "invalidates_request": true
+    },
+    {
+      "id": "different-retry/depart/browse-original",
+      "source": "different-retry",
+      "target": "browse-original",
+      "kind": "depart",
+      "label": "Back to browsing",
+      "invalidates_request": true
+    },
+    {
+      "id": "replace-left-failed/browse/browse-original",
+      "source": "replace-left-failed",
+      "target": "browse-original",
+      "kind": "browse",
+      "label": "Back to browsing"
+    },
+    {
+      "id": "different-failed/browse/browse-original",
+      "source": "different-failed",
+      "target": "browse-original",
+      "kind": "browse",
+      "label": "Back to browsing"
+    },
+    {
+      "id": "different-exhausted/browse/browse-original",
+      "source": "different-exhausted",
+      "target": "browse-original",
+      "kind": "browse",
+      "label": "Back to browsing"
+    }
+  ],
+  "principal_states": [
+    "origin",
+    "pair-original",
+    "pair-left",
+    "pair-right",
+    "pair-different"
+  ],
+  "board_cap": 18,
+  "finite_scope": {
+    "wired": [
+      "initial pending and departure",
+      "direct left replacement before rejection, failure, fresh retry and cancel",
+      "direct right replacement before rejection and cancel",
+      "Different pair directly from original proposed comparison, failure, fresh retry, exhaustion, cancel and success",
+      "exact parked browse and Resume for each successful comparison"
+    ],
+    "not_wired": [
+      "Initial failure/no-result recovery",
+      "Arbitrary replacements after every success",
+      "Relation rejection and evidence/detail overlays",
+      "Membership readback, Save, Undo, Play, canonical collection selection",
+      "Unbounded repetition with dynamically allocated request identities"
+    ],
+    "replay": "Penpot links replay authored checkpoints; their fixed request stamps are examples. They are not live request allocation or race evidence. Offline authority model always allocates fresh identities and probes stale results."
+  },
+  "boundaries": {
+    "provider_calls": 0,
+    "live_writes": 0,
+    "real_collection_writes": 0,
+    "base_published_generator_modified": false,
+    "identity": "All media references are synthetic hash-bound study refs. Poster IDs and titles are artwork lookup labels only. No canonical ID or live eligibility exists in this packet.",
+    "quality": "Connections below are authored editorial proposals, not model results or proof of discovery usefulness.",
+    "exhaustion": "No supported alternative in this authored branch; never claim all24 titles or the real library are exhausted."
+  }
+}

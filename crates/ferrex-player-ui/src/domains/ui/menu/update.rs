@@ -1,6 +1,13 @@
 use crate::{
     common::messages::DomainUpdateResult,
-    domains::ui::menu::{MenuButton, PosterMenuMessage, PosterMenuState},
+    domains::ui::{
+        collection_save::CollectionSaveMessage,
+        feedback_ui::{FeedbackMessage, ToastNotification},
+        menu::{MenuButton, PosterMenuMessage, PosterMenuState},
+        messages::UiMessage,
+        playback_ui::PlaybackMessage,
+        shell_ui::UiShellMessage,
+    },
     infra::{
         constants::menu::MENU_KEEPALIVE_MS,
         shader_widgets::poster::{PosterFace, PosterInstanceKey},
@@ -8,8 +15,59 @@ use crate::{
     state::State,
 };
 
+use ferrex_core::player_prelude::{Media, MediaID, MovieID, SeriesID};
 use iced::Task;
 use std::time::Instant;
+use uuid::Uuid;
+
+/// A poster key is untyped. The repository's owned lookup returns the actual
+/// variant, including for runtime overlays, so never infer kind from a probe.
+fn resolve_poster_target(
+    uuid: Uuid,
+    mut lookup: impl FnMut(MediaID) -> Option<MediaID>,
+) -> Option<MediaID> {
+    let mut resolved = None;
+    for probe in [
+        MediaID::Movie(MovieID(uuid)),
+        MediaID::Series(SeriesID(uuid)),
+    ] {
+        if let Some(actual) = lookup(probe) {
+            if !matches!(actual, MediaID::Movie(_) | MediaID::Series(_))
+                || actual.as_uuid() != &uuid
+                || resolved.is_some_and(|prior| prior != actual)
+            {
+                return None;
+            }
+            resolved = Some(actual);
+        }
+    }
+    resolved
+}
+
+fn poster_action_message(
+    media: MediaID,
+    instance_key: PosterInstanceKey,
+    button: MenuButton,
+) -> Option<UiMessage> {
+    match (button, media) {
+        (MenuButton::Play, MediaID::Movie(_)) => {
+            Some(PlaybackMessage::PlayMediaWithId(media).into())
+        }
+        (MenuButton::Play, MediaID::Series(id)) => {
+            Some(PlaybackMessage::PlaySeriesNextEpisode(id).into())
+        }
+        (MenuButton::Details, MediaID::Movie(id)) => {
+            Some(UiShellMessage::ViewMovieDetails(id).into())
+        }
+        (MenuButton::Details, MediaID::Series(id)) => {
+            Some(UiShellMessage::ViewTvShow(id).into())
+        }
+        (MenuButton::Save, MediaID::Movie(_) | MediaID::Series(_)) => Some(
+            CollectionSaveMessage::OpenFromPoster(media, instance_key).into(),
+        ),
+        _ => None,
+    }
+}
 
 /// Handle a menu button click - close menu and dispatch action
 fn handle_button_click(
@@ -18,6 +76,9 @@ fn handle_button_click(
     button: MenuButton,
     now: Instant,
 ) -> DomainUpdateResult {
+    if button.is_disabled() {
+        return DomainUpdateResult::task(Task::none());
+    }
     let ui_state = &mut state.domains.ui.state;
 
     // Close the menu (flip back to front)
@@ -31,32 +92,30 @@ fn handle_button_click(
         .or_insert_with(|| PosterMenuState::new(now));
     entry.force_to(now, PosterFace::Front);
 
-    // Extract media_id for actual operations
-    let media_id = instance_key.media_id;
-
-    // Log the action for now - actual dispatch will be wired to domain messages
-    match button {
-        MenuButton::Play => {
-            log::info!("[Menu] Play clicked for media {:?}", media_id);
-            // TODO: Dispatch play message - needs media reference lookup
-        }
-        MenuButton::Details => {
-            log::info!("[Menu] Details clicked for media {:?}", media_id);
-            // TODO: Navigate to details view
-        }
-        MenuButton::Watched => {
-            log::info!("[Menu] Toggle watched for media {:?}", media_id);
-            // TODO: Toggle watch status
-        }
-        MenuButton::Watchlist | MenuButton::Edit => {
-            // These are disabled, shouldn't reach here
-            log::warn!("[Menu] Disabled button {:?} clicked", button);
-        }
-    }
-
     ui_state.poster_anim_active_until =
         Some(now + std::time::Duration::from_millis(MENU_KEEPALIVE_MS));
-    DomainUpdateResult::task(Task::none())
+
+    let media = resolve_poster_target(instance_key.media_id, |probe| {
+        ui_state
+            .repo_accessor
+            .get(&probe)
+            .ok()
+            .map(|media| match media {
+                Media::Movie(movie) => MediaID::Movie(movie.id),
+                Media::Series(series) => MediaID::Series(series.id),
+                Media::Season(season) => MediaID::Season(season.id),
+                Media::Episode(episode) => MediaID::Episode(episode.id),
+            })
+    });
+    let message = media
+        .and_then(|media| poster_action_message(media, instance_key, button))
+        .unwrap_or_else(|| {
+            FeedbackMessage::ShowToast(ToastNotification::warning(
+                "This poster no longer identifies an available movie or series. Refresh the library and try again.",
+            ))
+            .into()
+        });
+    crate::domains::ui::update::update_ui(state, message)
 }
 
 pub fn poster_menu_update(
@@ -141,4 +200,82 @@ pub fn poster_menu_update(
     ui_state.poster_anim_active_until =
         Some(now + std::time::Duration::from_millis(MENU_KEEPALIVE_MS));
     DomainUpdateResult::task(Task::none())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrex_core::player_prelude::EpisodeID;
+
+    #[test]
+    fn poster_resolution_uses_actual_overlay_kind_and_rejects_ambiguity() {
+        let uuid = Uuid::from_u128(1);
+        let series = MediaID::Series(SeriesID(uuid));
+        // Runtime overlays can return the same actual series for either probe.
+        assert_eq!(resolve_poster_target(uuid, |_| Some(series)), Some(series));
+        // Two distinct typed entities cannot safely share an untyped poster key.
+        assert_eq!(resolve_poster_target(uuid, Some), None);
+        assert_eq!(resolve_poster_target(uuid, |_| None), None);
+        assert_eq!(
+            resolve_poster_target(uuid, |_| Some(MediaID::Episode(EpisodeID(
+                uuid
+            )))),
+            None
+        );
+        assert_eq!(
+            resolve_poster_target(uuid, |_| Some(MediaID::Movie(MovieID(
+                Uuid::from_u128(2)
+            )))),
+            None
+        );
+    }
+
+    #[test]
+    fn poster_actions_preserve_typed_routes_and_save_instance() {
+        let uuid = Uuid::from_u128(3);
+        let movie = MovieID(uuid);
+        let series = SeriesID(uuid);
+        let key = PosterInstanceKey::standalone(uuid)
+            .with_item_identity(Some("second occurrence".into()));
+        assert!(matches!(
+            poster_action_message(MediaID::Movie(movie), key.clone(), MenuButton::Play),
+            Some(UiMessage::Playback(PlaybackMessage::PlayMediaWithId(MediaID::Movie(id)))) if id == movie
+        ));
+        assert!(matches!(
+            poster_action_message(MediaID::Series(series), key.clone(), MenuButton::Play),
+            Some(UiMessage::Playback(PlaybackMessage::PlaySeriesNextEpisode(id))) if id == series
+        ));
+        assert!(matches!(
+            poster_action_message(MediaID::Movie(movie), key.clone(), MenuButton::Details),
+            Some(UiMessage::Shell(UiShellMessage::ViewMovieDetails(id))) if id == movie
+        ));
+        assert!(matches!(
+            poster_action_message(MediaID::Series(series), key.clone(), MenuButton::Details),
+            Some(UiMessage::Shell(UiShellMessage::ViewTvShow(id))) if id == series
+        ));
+        assert!(matches!(
+            poster_action_message(MediaID::Movie(movie), key.clone(), MenuButton::Save),
+            Some(UiMessage::CollectionSave(CollectionSaveMessage::OpenFromPoster(MediaID::Movie(id), origin)))
+                if id == movie && origin == key
+        ));
+        for button in [MenuButton::Watched, MenuButton::Edit] {
+            assert!(button.is_disabled());
+            assert!(
+                poster_action_message(
+                    MediaID::Movie(movie),
+                    key.clone(),
+                    button
+                )
+                .is_none()
+            );
+        }
+        assert!(
+            poster_action_message(
+                MediaID::Episode(EpisodeID(uuid)),
+                key,
+                MenuButton::Save
+            )
+            .is_none()
+        );
+    }
 }

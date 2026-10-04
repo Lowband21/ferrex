@@ -8,23 +8,34 @@ pub use update::poster_menu_update;
 
 use crate::infra::constants;
 
+/// A stalled frame must not strand an unfinished poster transition after its
+/// incidental redraw keepalive expires.
+pub(crate) fn needs_animation_frame<'a>(
+    now: std::time::Instant,
+    keepalive_until: Option<std::time::Instant>,
+    menus: impl IntoIterator<Item = &'a PosterMenuState>,
+) -> bool {
+    keepalive_until.is_some_and(|until| until >= now)
+        || menus.into_iter().any(|menu| !menu.is_settled())
+}
+
 /// Menu button identifiers matching shader constants
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuButton {
     Play = 0,
     Details = 1,
-    Watched = 2,
-    Watchlist = 3, // Grayed out for alpha
-    Edit = 4,      // Grayed out for alpha
+    Watched = 2, // Not implemented
+    Save = 3,
+    Edit = 4, // Not implemented
 }
 
 impl MenuButton {
     pub const TENFOOT_ACTIONS: [Self; 3] =
-        [MenuButton::Play, MenuButton::Details, MenuButton::Watched];
+        [MenuButton::Play, MenuButton::Details, MenuButton::Save];
 
-    /// Returns true if this button is disabled (grayed out) for alpha
+    /// Returns true when the menu has no implemented action for this row.
     pub fn is_disabled(&self) -> bool {
-        matches!(self, MenuButton::Watchlist | MenuButton::Edit)
+        matches!(self, MenuButton::Watched | MenuButton::Edit)
     }
 
     pub fn next_tenfoot_action(self) -> Self {
@@ -57,7 +68,7 @@ impl MenuButton {
             0 => Some(MenuButton::Play),
             1 => Some(MenuButton::Details),
             2 => Some(MenuButton::Watched),
-            3 => Some(MenuButton::Watchlist),
+            3 => Some(MenuButton::Save),
             4 => Some(MenuButton::Edit),
             _ => None,
         })

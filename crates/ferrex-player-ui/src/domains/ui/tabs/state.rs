@@ -139,6 +139,52 @@ mod tests {
     use uuid::Uuid;
 
     #[test]
+    fn collection_editor_fold_preserves_draft_failure_and_pending_actions() {
+        use super::{CollectionItemMutationKind, CollectionsTabState};
+        use ferrex_core::api::types::collections::{
+            CollectionId, CollectionMemberKey,
+        };
+        use ferrex_model::{MediaID, MovieID};
+        let id = CollectionId(Uuid::from_u128(101));
+        let other = CollectionId(Uuid::from_u128(102));
+        let media = MediaID::Movie(MovieID(Uuid::from_u128(103)));
+        let mut tab = CollectionsTabState::new();
+        assert!(!tab.editor_is_open(id));
+        let form = tab.ensure_edit_form(id);
+        form.title = "Unsubmitted title".into();
+        form.is_dirty = true;
+        form.saving = true;
+        form.error = Some("Earlier metadata error".into());
+        let form = form.clone();
+        let picker = tab.picker_state_mut(id);
+        picker.query = "Existing search".into();
+        picker.adding = Some(media);
+        picker.error = Some("Earlier add error".into());
+        let picker = picker.clone();
+        let action = tab.item_action_state_mut(id);
+        action.in_flight = Some(CollectionItemMutationKind::Removing(
+            CollectionMemberKey::for_media(&media),
+        ));
+        action.conflict = true;
+        action.error = Some("Earlier member conflict".into());
+        let action = action.clone();
+        tab.set_editor_open(id, true);
+        tab.set_editor_open(other, true);
+        tab.set_editor_open(id, false);
+        tab.toggle_details(id);
+        assert!(!tab.editor_is_open(id));
+        assert!(tab.editor_is_open(other));
+        assert!(tab.details_are_open(id));
+        assert_eq!(tab.edit_forms[&id], form);
+        assert_eq!(tab.picker_states[&id], picker);
+        assert_eq!(tab.item_action_states[&id], action);
+        tab.set_editor_open(id, true);
+        assert_eq!(tab.edit_forms[&id], form);
+        assert_eq!(tab.picker_states[&id], picker);
+        assert_eq!(tab.item_action_states[&id], action);
+    }
+
+    #[test]
     fn reconcile_positions_skips_missing_entries() {
         let positions = vec![0, 1, 2];
         let uuid_a = Uuid::from_u128(1);
@@ -757,6 +803,9 @@ pub struct CollectionItemActionState {
 /// State for the desktop Collections tab and detail cache.
 #[derive(Debug)]
 pub struct CollectionsTabState {
+    /// Request authority for the legacy editor's asynchronous effects.
+    pub(crate) async_state: super::super::collections::CollectionAsyncState,
+
     /// Summaries currently rendered in the Collections tab.
     pub summaries: Vec<CollectionSummary>,
 
@@ -771,6 +820,8 @@ pub struct CollectionsTabState {
 
     /// Per-collection detail state, loaded on demand when cards are opened.
     pub detail_states: HashMap<CollectionId, CollectionDetailLoadState>,
+    pub detail_scroll: HashMap<CollectionId, f32>,
+    pub detail_focus: HashMap<CollectionId, ferrex_model::MediaID>,
 
     /// Per-collection paginated member state for the detail grid.
     pub item_states: HashMap<CollectionId, CollectionItemsState>,
@@ -784,6 +835,12 @@ pub struct CollectionsTabState {
     /// Per-collection metadata editing forms, seeded from loaded details.
     pub edit_forms: HashMap<CollectionId, CollectionEditFormState>,
 
+    /// Presentation only: closing an editor never resets its draft or requests.
+    open_editors: HashSet<CollectionId>,
+
+    /// Read-only provenance is secondary to the collection's members.
+    open_details: HashSet<CollectionId>,
+
     /// Per-collection media picker/search state for manual additions.
     pub picker_states: HashMap<CollectionId, CollectionMediaPickerState>,
 
@@ -794,17 +851,44 @@ pub struct CollectionsTabState {
 impl CollectionsTabState {
     pub fn new() -> Self {
         Self {
+            async_state: Default::default(),
             summaries: Vec::new(),
             load_state: CollectionsLoadState::NotLoaded,
             page: None,
             scrollable_id: Id::from("collections-tab"),
             detail_states: HashMap::new(),
+            detail_scroll: HashMap::new(),
+            detail_focus: HashMap::new(),
             item_states: HashMap::new(),
             refresh_states: HashMap::new(),
             create_form: CollectionCreateFormState::default(),
             edit_forms: HashMap::new(),
+            open_editors: HashSet::new(),
+            open_details: HashSet::new(),
             picker_states: HashMap::new(),
             item_action_states: HashMap::new(),
+        }
+    }
+
+    pub fn editor_is_open(&self, collection_id: CollectionId) -> bool {
+        self.open_editors.contains(&collection_id)
+    }
+
+    pub fn set_editor_open(&mut self, collection_id: CollectionId, open: bool) {
+        if open {
+            self.open_editors.insert(collection_id);
+        } else {
+            self.open_editors.remove(&collection_id);
+        }
+    }
+
+    pub fn details_are_open(&self, collection_id: CollectionId) -> bool {
+        self.open_details.contains(&collection_id)
+    }
+
+    pub fn toggle_details(&mut self, collection_id: CollectionId) {
+        if !self.open_details.remove(&collection_id) {
+            self.open_details.insert(collection_id);
         }
     }
 
@@ -891,7 +975,7 @@ impl CollectionsTabState {
         let should_replace = self
             .edit_forms
             .get(&collection_id)
-            .map(|form| !form.is_dirty || form.conflict)
+            .map(|form| !form.is_dirty && !form.saving && !form.archiving)
             .unwrap_or(true);
         if should_replace {
             self.edit_forms.insert(

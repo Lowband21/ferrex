@@ -375,23 +375,15 @@ pub trait ApiService: Send + Sync + Debug {
     async fn save_channel(
         &self,
         _request: SaveChannelRequest,
-    ) -> RepositoryResult<ChannelDefinition> {
-        Err(
-            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
-                "Channels are unavailable on this server".into(),
-            ),
-        )
+    ) -> Result<ChannelDefinition, crate::channels::ChannelWriteError> {
+        Err(crate::channels::ChannelWriteError::Unavailable)
     }
     async fn update_channel(
         &self,
         _id: Uuid,
         _request: UpdateChannelRequest,
-    ) -> RepositoryResult<ChannelDefinition> {
-        Err(
-            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
-                "Channels are unavailable on this server".into(),
-            ),
-        )
+    ) -> Result<ChannelDefinition, crate::channels::ChannelWriteError> {
+        Err(crate::channels::ChannelWriteError::Unavailable)
     }
     async fn archive_channel(
         &self,

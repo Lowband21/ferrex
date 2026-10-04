@@ -48,15 +48,21 @@ pub enum ChannelCommand {
     Observation(ChannelObservation),
     Skip {
         ticket: ChannelPlaybackTicket,
+        /// Captured before local suspension; never reconstructed from a requested offset.
+        observation: Option<ChannelObservation>,
     },
     Pause {
         ticket: ChannelPlaybackTicket,
+        /// Captured before local suspension; never reconstructed from a requested offset.
+        observation: Option<ChannelObservation>,
     },
     Resume {
         ticket: ChannelPlaybackTicket,
     },
     Exit {
         ticket: ChannelPlaybackTicket,
+        /// Captured before local suspension; never reconstructed from a requested offset.
+        observation: Option<ChannelObservation>,
     },
     /// Local recoverable failure; does not authorize a server cursor update.
     NeedsAttention {

@@ -8,6 +8,7 @@ use crate::{
         animation::{AnimatedPosterBounds, PosterAnimationType},
         ensure_batch_registration,
         primitive::PosterPrimitive,
+        render_pipeline::poster_position_and_size,
         state::PosterState,
     },
 };
@@ -47,6 +48,30 @@ pub struct PosterProgram {
     pub title: Option<String>,
     /// Meta text (e.g., year) to render below the title
     pub meta: Option<String>,
+}
+
+/// Hit targets belong to the visible card, excluding reserved effects/text.
+/// Use the same base geometry as the GPU instance rather than widget layout.
+fn poster_hit_position(
+    bounds: Rectangle,
+    animated_bounds: Option<&AnimatedPosterBounds>,
+    cursor: Point,
+) -> Option<Point> {
+    let (position, size) = poster_position_and_size(&bounds, animated_bounds);
+    let poster = Rectangle {
+        x: position[0],
+        y: position[1],
+        width: size[0],
+        height: size[1],
+    };
+    (poster.width > 0.0 && poster.height > 0.0 && poster.contains(cursor)).then(
+        || {
+            Point::new(
+                (cursor.x - poster.x) / poster.width,
+                (cursor.y - poster.y) / poster.height,
+            )
+        },
+    )
 }
 
 impl Program<UiMessage> for PosterProgram {
@@ -159,10 +184,16 @@ impl Program<UiMessage> for PosterProgram {
                     }
                 }
                 mouse::Event::ButtonPressed(mouse::Button::Left) => {
-                    // First verify cursor is actually within widget bounds
+                    // Effect padding and title/meta are not action targets.
+                    state.pressed_inside = false;
                     if let Some(cursor_pos) = cursor.position() {
-                        if !bounds.contains(cursor_pos) {
-                            // Press is outside widget bounds, ignore it
+                        if poster_hit_position(
+                            bounds,
+                            self.bounds.as_ref(),
+                            cursor_pos,
+                        )
+                        .is_none()
+                        {
                             return None;
                         }
                     } else {
@@ -208,10 +239,11 @@ impl Program<UiMessage> for PosterProgram {
                     // Verify cursor position is available and still within bounds.
                     let cursor_pos = cursor.position()?;
 
-                    if !bounds.contains(cursor_pos) {
-                        // Released outside widget; treat as cancelled click.
-                        return None;
-                    }
+                    let normalized = poster_hit_position(
+                        bounds,
+                        self.bounds.as_ref(),
+                        cursor_pos,
+                    )?;
 
                     // Update relative mouse position to the release location.
                     let current_relative = Point::new(
@@ -221,10 +253,9 @@ impl Program<UiMessage> for PosterProgram {
                     state.mouse_position = Some(current_relative);
 
                     // Handle click events based on mouse position
-                    if let Some(mouse_pos) = state.mouse_position {
-                        // Normalize mouse position to 0-1 range
-                        let norm_x = mouse_pos.x / bounds.width;
-                        let norm_y = mouse_pos.y / bounds.height;
+                    {
+                        let norm_x = normalized.x;
+                        let norm_y = normalized.y;
 
                         // Check if we're on the backface (menu mode)
                         if self.face == PosterFace::Back {
@@ -312,7 +343,12 @@ impl Program<UiMessage> for PosterProgram {
                 mouse::Event::ButtonPressed(mouse::Button::Right) => {
                     if let Some(ref target) = self.menu_target
                         && let Some(cursor_pos) = cursor.position()
-                        && bounds.contains(cursor_pos)
+                        && poster_hit_position(
+                            bounds,
+                            self.bounds.as_ref(),
+                            cursor_pos,
+                        )
+                        .is_some()
                     {
                         state.right_pressed_inside = true;
                         return Some(iced::widget::Action::publish(
@@ -368,5 +404,133 @@ impl Program<UiMessage> for PosterProgram {
         }
 
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn fixture(scale: f32) -> (PosterProgram, Rectangle, Point) {
+        let mut animated = AnimatedPosterBounds::new(200.0, 300.0)
+            .with_text_zone_height(100.0);
+        animated.horizontal_padding = 20.0;
+        animated.vertical_padding = 30.0;
+        animated.ui_scale_factor = scale;
+        let (width, height) = animated.layout_bounds();
+        let bounds = Rectangle {
+            x: 10.0,
+            y: 50.0,
+            width,
+            height,
+        };
+        let (position, size) =
+            poster_position_and_size(&bounds, Some(&animated));
+        let save = Point::new(
+            position[0] + size[0] * 0.5,
+            position[1] + size[1] * 0.7,
+        );
+        let program = PosterProgram {
+            id: 1,
+            menu_target: Some(PosterInstanceKey::standalone(
+                uuid::Uuid::from_u128(1),
+            )),
+            handle: Handle::from_rgba(1, 1, vec![255; 4]),
+            radius: 8.0,
+            animation: PosterAnimationType::None,
+            load_time: None,
+            opacity: 1.0,
+            theme_color: Color::WHITE,
+            bounds: Some(animated),
+            is_hovered: false,
+            hover_scale_enabled: false,
+            progress: None,
+            progress_color: Color::WHITE,
+            rotation_y: Some(std::f32::consts::PI),
+            on_play: Some(UiMessage::NoOp),
+            on_edit: None,
+            on_options: None,
+            on_click: None,
+            face: PosterFace::Back,
+            selected_menu_button: None,
+            title: Some("Reserved title".into()),
+            meta: None,
+        };
+        (program, bounds, save)
+    }
+
+    fn click(
+        program: &PosterProgram,
+        bounds: Rectangle,
+        press: Point,
+        release: Point,
+    ) -> Option<UiMessage> {
+        let mut state = PosterState::default();
+        program.update(
+            &mut state,
+            &Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)),
+            bounds,
+            mouse::Cursor::Available(press),
+        );
+        program
+            .update(
+                &mut state,
+                &Event::Mouse(mouse::Event::ButtonReleased(
+                    mouse::Button::Left,
+                )),
+                bounds,
+                mouse::Cursor::Available(release),
+            )
+            .and_then(|action| action.into_inner().0)
+    }
+
+    #[test]
+    fn poster_visible_save_row_dispatches_with_effect_and_text_reservations() {
+        for scale in [1.0, 1.5] {
+            let (program, bounds, save) = fixture(scale);
+            // The old full-layout normalization hits disabled Watched here.
+            assert_eq!(
+                MenuButton::from_position((save.y - bounds.y) / bounds.height),
+                Some(MenuButton::Watched)
+            );
+            assert!(matches!(click(&program, bounds, save, save),
+                Some(UiMessage::PosterMenu(PosterMenuMessage::ButtonClicked(key, MenuButton::Save)))
+                    if Some(&key) == program.menu_target.as_ref()));
+        }
+    }
+
+    #[test]
+    fn poster_reserved_padding_and_text_do_not_activate_actions() {
+        let (mut program, bounds, save) = fixture(1.0);
+        let padding = Point::new(bounds.x + 1.0, bounds.y + 1.0);
+        let text = Point::new(save.x, bounds.y + bounds.height - 40.0);
+        for outside in [padding, text] {
+            assert!(click(&program, bounds, outside, save).is_none());
+            assert!(click(&program, bounds, save, outside).is_none());
+            assert!(
+                program
+                    .update(
+                        &mut PosterState::default(),
+                        &Event::Mouse(mouse::Event::ButtonPressed(
+                            mouse::Button::Right
+                        )),
+                        bounds,
+                        mouse::Cursor::Available(outside),
+                    )
+                    .is_none()
+            );
+        }
+        program.face = PosterFace::Front;
+        let (position, size) =
+            poster_position_and_size(&bounds, program.bounds.as_ref());
+        let center = Point::new(
+            position[0] + size[0] * 0.5,
+            position[1] + size[1] * 0.5,
+        );
+        assert!(matches!(
+            click(&program, bounds, center, center),
+            Some(UiMessage::NoOp)
+        ));
+        assert!(click(&program, bounds, text, text).is_none());
     }
 }

@@ -2125,6 +2125,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "ferrex-design"
+version = "0.1.2-alpha"
+dependencies = [
+ "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
 name = "ferrex-flatbuffers"
 version = "0.1.2-alpha"
 dependencies = [
@@ -2197,6 +2206,7 @@ dependencies = [
  "chrono",
  "env_logger",
  "ferrex-core",
+ "ferrex-design",
  "ferrex-model",
  "ferrex-player-mpv",
  "ferrex-player-playback",
@@ -2431,6 +2441,7 @@ dependencies = [
  "eventsource-stream",
  "ferrex-contracts",
  "ferrex-core",
+ "ferrex-design",
  "ferrex-model",
  "ferrex-player-api",
  "ferrex-player-auth",
@@ -7477,7 +7488,6 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 [[package]]
 name = "subwave_appsink"
 version = "0.1.0"
-source = "git+https://github.com/Lowband21/subwave.git?rev=ccccb555752fd38da94160919251f0b8830c5d4b#ccccb555752fd38da94160919251f0b8830c5d4b"
 dependencies = [
  "gstreamer",
  "gstreamer-app",

@@ -15,6 +15,7 @@ import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+import com.ferrex.android.core.collections.CollectionSaveController
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.browse.LibraryIndexTransport
 import com.ferrex.android.core.diagnostics.AndroidDiagnosticsCore
@@ -55,6 +56,7 @@ fun FerrexNavGraph(
     imageRepository: ImageRepository? = null,
     imagePipeline: FerrexImagePipeline? = null,
     searchRepository: MediaSearchRepository? = null,
+    collectionSaveController: CollectionSaveController? = null,
     continueWatchingRepository: ContinueWatchingRepository? = null,
     watchRepository: WatchRepository? = null,
     watchStateInvalidationBus: WatchStateInvalidationBus? = null,
@@ -137,6 +139,7 @@ fun FerrexNavGraph(
                         imageRepository = imageRepository,
                         imagePipeline = imagePipeline,
                         searchRepository = searchRepository,
+                        collectionSaveController = collectionSaveController,
                         continueWatchingRepository = continueWatchingRepository,
                         watchRepository = watchRepository,
                         watchStateInvalidationBus = watchStateInvalidationBus,

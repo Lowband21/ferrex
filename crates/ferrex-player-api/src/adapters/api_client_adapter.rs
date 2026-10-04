@@ -723,21 +723,21 @@ impl ApiService for ApiClientAdapter {
     async fn save_channel(
         &self,
         request: SaveChannelRequest,
-    ) -> RepositoryResult<ChannelDefinition> {
+    ) -> Result<ChannelDefinition, crate::channels::ChannelWriteError> {
         self.client
             .save_channel(&request)
             .await
-            .map_err(map_collection_query_error)
+            .map_err(crate::channels::ChannelWriteError::from_http)
     }
     async fn update_channel(
         &self,
         id: Uuid,
         request: UpdateChannelRequest,
-    ) -> RepositoryResult<ChannelDefinition> {
+    ) -> Result<ChannelDefinition, crate::channels::ChannelWriteError> {
         self.client
             .update_channel(id, &request)
             .await
-            .map_err(map_collection_query_error)
+            .map_err(crate::channels::ChannelWriteError::from_http)
     }
     async fn archive_channel(
         &self,

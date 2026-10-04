@@ -359,7 +359,8 @@ pub fn view_stage_hero(
     sizes: &SizeProvider,
 ) -> Element<'static, UiMessage> {
     let art = view_hero_art(&model.hero_art, plan, sizes);
-    let summary = view_stage_summary(model, plan, sizes);
+    let actions_below = stage_actions_below_hero(model, plan, sizes);
+    let summary = view_stage_summary(model, plan, sizes, !actions_below);
 
     let hero: Element<'static, UiMessage> = match plan.composition {
         DetailComposition::CompactPortrait => column![art, summary]
@@ -369,9 +370,31 @@ pub fn view_stage_hero(
             .into(),
         _ => row![art, summary]
             .spacing(plan.hero_gap)
-            .align_y(Alignment::End)
+            .align_y(if actions_below {
+                Alignment::Start
+            } else {
+                Alignment::End
+            })
             .width(Length::Fill)
             .into(),
+    };
+
+    let hero = if actions_below {
+        column![
+            hero,
+            view_page_actions(
+                model,
+                plan,
+                sizes,
+                stage_inner_width(plan, sizes),
+                true
+            ),
+        ]
+        .spacing(sizes.spacing.md)
+        .width(Length::Fill)
+        .into()
+    } else {
+        hero
     };
 
     container(hero)
@@ -466,7 +489,9 @@ pub fn view_control_shelf(
                     DetailForegroundSurface::ControlShelf,
                 ));
             }
-            row.into()
+            // Each target keeps its own usable width. A plain Row compresses
+            // later buttons when the copy column cannot fit every action.
+            row.wrap().into()
         }
     };
 
@@ -1057,6 +1082,7 @@ fn view_stage_summary(
     model: &DetailPageModel,
     plan: &DetailLayoutPlan,
     sizes: &SizeProvider,
+    include_actions: bool,
 ) -> Element<'static, UiMessage> {
     let summary_width = stage_summary_width(plan, sizes);
     let mut summary =
@@ -1081,8 +1107,11 @@ fn view_stage_summary(
         );
     }
 
-    let title_style =
+    let mut title_style =
         role_style_for_measure(plan, DetailTextRole::HeroTitle, summary_width);
+    // Reserve the lines this title needs, rather than every allowed line.
+    // Detail remains vertically scrollable when a long name needs more room.
+    title_style.overflow = DetailTextOverflow::Wrap;
     summary = push_title_block_role(
         summary,
         styled_text(
@@ -1127,8 +1156,14 @@ fn view_stage_summary(
         );
     }
 
-    if !model.actions.is_empty() {
-        summary = summary.push(view_control_shelf(&model.actions, plan, sizes));
+    if include_actions && !model.actions.is_empty() {
+        summary = summary.push(view_page_actions(
+            model,
+            plan,
+            sizes,
+            summary_width,
+            true,
+        ));
     }
 
     container(summary)
@@ -1137,7 +1172,7 @@ fn view_stage_summary(
         .into()
 }
 
-fn stage_summary_width(plan: &DetailLayoutPlan, sizes: &SizeProvider) -> f32 {
+fn stage_inner_width(plan: &DetailLayoutPlan, sizes: &SizeProvider) -> f32 {
     let shelf_padding = stage_surface_padding(
         sizes.spacing.lg,
         detail_foreground_surface_tokens(
@@ -1146,7 +1181,11 @@ fn stage_summary_width(plan: &DetailLayoutPlan, sizes: &SizeProvider) -> f32 {
             DetailTone::Neutral,
         ),
     );
-    let inner_width = (plan.content_width - shelf_padding * 2.0).max(1.0);
+    (plan.content_width - shelf_padding * 2.0).max(1.0)
+}
+
+fn stage_summary_width(plan: &DetailLayoutPlan, sizes: &SizeProvider) -> f32 {
+    let inner_width = stage_inner_width(plan, sizes);
     let available = match plan.composition {
         DetailComposition::CompactPortrait => inner_width,
         _ => (inner_width - plan.hero_art.width - plan.hero_gap).max(1.0),
@@ -1157,6 +1196,88 @@ fn stage_summary_width(plan: &DetailLayoutPlan, sizes: &SizeProvider) -> f32 {
         .hero_copy_width
         .min(available)
         .max(1.0)
+}
+
+fn stage_actions_below_hero(
+    model: &DetailPageModel,
+    plan: &DetailLayoutPlan,
+    sizes: &SizeProvider,
+) -> bool {
+    let Some(context) = &model.action_context else {
+        return false;
+    };
+    if plan.composition == DetailComposition::CompactPortrait {
+        return false;
+    }
+    let count = context.action_ids.len().min(2);
+    if count == 0 {
+        return false;
+    }
+    let padding = stage_surface_padding(
+        sizes.spacing.sm,
+        detail_foreground_surface_tokens(
+            plan,
+            DetailForegroundSurface::ControlShelf,
+            DetailTone::Neutral,
+        ),
+    );
+    let required = plan.action_cluster.button_width * count as f32
+        + plan.action_cluster.gap * count.saturating_sub(1) as f32
+        + padding * 2.0;
+    required > stage_summary_width(plan, sizes)
+}
+
+fn view_page_actions(
+    model: &DetailPageModel,
+    plan: &DetailLayoutPlan,
+    sizes: &SizeProvider,
+    width: f32,
+    on_surface: bool,
+) -> Element<'static, UiMessage> {
+    let render = |actions: &[DetailAction]| {
+        if on_surface {
+            view_control_shelf(actions, plan, sizes)
+        } else {
+            view_action_cluster(actions, plan, sizes)
+        }
+    };
+    let Some(context) = &model.action_context else {
+        return render(&model.actions);
+    };
+    let (context_actions, other_actions): (Vec<_>, Vec<_>) = model
+        .actions
+        .iter()
+        .cloned()
+        .partition(|action| context.action_ids.contains(&action.id));
+    let mut group = Column::new()
+        .spacing(sizes.spacing.xs)
+        .width(Length::Fixed(width));
+    if !context_actions.is_empty() {
+        for (copy, role) in [
+            (&context.label, DetailTextRole::ActionLabel),
+            (&context.status, DetailTextRole::ActionSubtitle),
+        ] {
+            if let Some(copy) = copy {
+                let mut style = role_style_for_measure(plan, role, width);
+                style.overflow = DetailTextOverflow::Wrap;
+                style.alignment = DetailTextAlignment::Start;
+                group = group.push(styled_text(
+                    copy.clone(),
+                    style,
+                    detail_text_color(style.color_intent),
+                    Length::Fill,
+                    false,
+                ));
+            }
+        }
+        group = group.push(render(&context_actions));
+    }
+    if !other_actions.is_empty() {
+        // Saving a series or navigating away does not operate on the episode
+        // named by the playback context above.
+        group = group.push(render(&other_actions));
+    }
+    group.into()
 }
 
 fn role_style_for_measure(
@@ -1299,7 +1420,7 @@ fn tone_accent_color(tone: DetailTone) -> Color {
         DetailTone::Neutral | DetailTone::Muted => {
             theme::MediaServerTheme::BORDER_COLOR
         }
-        DetailTone::Accent => theme::MediaServerTheme::ACCENT,
+        DetailTone::Accent => theme::design_accent(),
         DetailTone::Success => theme::MediaServerTheme::SUCCESS,
         DetailTone::Warning => theme::MediaServerTheme::WARNING,
         DetailTone::Danger => theme::MediaServerTheme::ERROR,
@@ -1487,7 +1608,7 @@ pub fn view_action_cluster(
             for action in actions {
                 row = row.push(view_action_button(action, plan, sizes));
             }
-            row.into()
+            row.wrap().into()
         }
     }
 }
@@ -2049,7 +2170,8 @@ fn view_title_block(
         );
     }
 
-    let title_style = plan.typography.hero_title;
+    let mut title_style = plan.typography.hero_title;
+    title_style.overflow = DetailTextOverflow::Wrap;
     block = push_title_block_role(
         block,
         styled_text(
@@ -2102,7 +2224,13 @@ fn view_title_block(
     }
 
     if !model.actions.is_empty() {
-        block = block.push(view_action_cluster(&model.actions, plan, sizes));
+        block = block.push(view_page_actions(
+            model,
+            plan,
+            sizes,
+            plan.typography.metrics.hero_copy_width,
+            false,
+        ));
     }
 
     container(block)
@@ -2239,11 +2367,14 @@ fn view_action_button_on_surface(
     }
 
     let disabled = matches!(surface_mode, DetailActionSurfaceMode::Disabled);
-    let label_style = role_style_for_measure(
+    let mut label_style = role_style_for_measure(
         plan,
         DetailTextRole::ActionLabel,
         action_label_text_width(action, plan, sizes),
     );
+    // Action labels must remain complete. A fixed single-line clip can hide
+    // both ends of a centered label such as "Save to collection".
+    label_style.overflow = DetailTextOverflow::Wrap;
     let mut label_row = Row::new()
         .spacing(sizes.spacing.xs)
         .align_y(Alignment::Center);
@@ -2263,11 +2394,14 @@ fn view_action_button_on_surface(
         .align_x(Alignment::Center)
         .push(label_row);
     if let Some(subtitle) = &action.subtitle {
-        let subtitle_style = role_style_for_measure(
+        let mut subtitle_style = role_style_for_measure(
             plan,
             DetailTextRole::ActionSubtitle,
             action_button_inner_width(plan, sizes),
         );
+        // This is the exact episode/position being requested. Clipping it to
+        // one centered line can hide both the episode code and the title.
+        subtitle_style.overflow = DetailTextOverflow::Wrap;
         content = content.push(styled_text(
             subtitle.clone(),
             subtitle_style,
@@ -2277,19 +2411,39 @@ fn view_action_button_on_surface(
         ));
     }
 
-    let mut button = button(content)
-        .padding([sizes.spacing.xs, sizes.spacing.md])
-        .width(Length::Fixed(plan.action_cluster.button_width))
-        .height(Length::Fixed(plan.action_cluster.button_height))
-        .style(detail_action_button_style_on_surface(
-            action.role,
-            disabled,
-            detail_foreground_surface_tokens(
-                plan,
-                surface,
-                action_role_tone(action.role),
-            ),
-        ));
+    // Retain the planned target height for short labels, but let wrapped text
+    // grow the target when scaling or a narrow viewport needs extra lines.
+    let minimum_content_height =
+        (plan.action_cluster.button_height - sizes.spacing.xs * 2.0).max(0.0);
+    // Row::push drops zero-width children in the pinned Iced version. Consume
+    // a small part of the existing left padding instead of adding a label gap.
+    let strut_width = sizes.scale(1.0).min(sizes.spacing.md);
+    let mut button = button(
+        row![
+            Space::new()
+                .width(Length::Fixed(strut_width))
+                .height(Length::Fixed(minimum_content_height)),
+            content,
+        ]
+        .align_y(Alignment::Center),
+    )
+    .padding(iced::Padding {
+        top: sizes.spacing.xs,
+        right: sizes.spacing.md,
+        bottom: sizes.spacing.xs,
+        left: sizes.spacing.md - strut_width,
+    })
+    .width(Length::Fixed(plan.action_cluster.button_width))
+    .height(Length::Shrink)
+    .style(detail_action_button_style_on_surface(
+        action.role,
+        disabled,
+        detail_foreground_surface_tokens(
+            plan,
+            surface,
+            action_role_tone(action.role),
+        ),
+    ));
 
     if let Some(message) = &action.on_press {
         button = button.on_press(message.clone());
@@ -3179,7 +3333,7 @@ fn detail_text_color(intent: DetailColorIntent) -> Color {
         DetailColorIntent::Secondary => theme::MediaServerTheme::TEXT_SECONDARY,
         DetailColorIntent::Subdued => theme::MediaServerTheme::TEXT_SUBDUED,
         DetailColorIntent::Dimmed => theme::MediaServerTheme::TEXT_DIMMED,
-        DetailColorIntent::Accent => theme::MediaServerTheme::ACCENT,
+        DetailColorIntent::Accent => theme::design_accent(),
         DetailColorIntent::Success => theme::MediaServerTheme::SUCCESS,
         DetailColorIntent::Warning => theme::MediaServerTheme::WARNING,
         DetailColorIntent::Error => theme::MediaServerTheme::ERROR,
@@ -3189,7 +3343,7 @@ fn detail_text_color(intent: DetailColorIntent) -> Color {
 fn tone_text_color(tone: DetailTone) -> Color {
     match tone {
         DetailTone::Neutral => theme::MediaServerTheme::TEXT_PRIMARY,
-        DetailTone::Accent => theme::MediaServerTheme::ACCENT,
+        DetailTone::Accent => theme::design_accent(),
         DetailTone::Success => theme::MediaServerTheme::SUCCESS,
         DetailTone::Warning => theme::MediaServerTheme::WARNING,
         DetailTone::Danger => theme::MediaServerTheme::ERROR,
@@ -3202,7 +3356,7 @@ fn detail_panel_style(
 ) -> impl Fn(&Theme) -> container::Style + Clone {
     move |_| {
         let border_color = match tone {
-            DetailTone::Accent => theme::MediaServerTheme::ACCENT,
+            DetailTone::Accent => theme::design_accent(),
             DetailTone::Success => theme::MediaServerTheme::SUCCESS,
             DetailTone::Warning => theme::MediaServerTheme::WARNING,
             DetailTone::Danger => theme::MediaServerTheme::ERROR,
@@ -3278,7 +3432,7 @@ fn detail_action_button_style_on_surface(
             matches!(status, button::Status::Hovered | button::Status::Pressed);
         let accent = match role {
             DetailActionRole::Primary | DetailActionRole::Toggle => {
-                theme::MediaServerTheme::ACCENT
+                theme::design_accent()
             }
             DetailActionRole::Destructive => theme::MediaServerTheme::ERROR,
             DetailActionRole::Back | DetailActionRole::Secondary => tokens.edge,
@@ -3287,12 +3441,12 @@ fn detail_action_button_style_on_surface(
             Color::from_rgba(0.08, 0.08, 0.09, 0.48)
         } else if role == DetailActionRole::Primary {
             if hovered {
-                theme::MediaServerTheme::ACCENT_HOVER
+                theme::design_accent_hover()
             } else {
                 Color::from_rgba(
-                    theme::MediaServerTheme::ACCENT.r,
-                    theme::MediaServerTheme::ACCENT.g,
-                    theme::MediaServerTheme::ACCENT.b,
+                    theme::design_accent().r,
+                    theme::design_accent().g,
+                    theme::design_accent().b,
                     0.82,
                 )
             }
@@ -3320,7 +3474,7 @@ fn detail_action_button_style_on_surface(
             },
             shadow: if role == DetailActionRole::Primary && !disabled {
                 Shadow {
-                    color: theme::MediaServerTheme::ACCENT_GLOW,
+                    color: theme::design_accent_glow(),
                     offset: Vector::new(0.0, 0.0),
                     blur_radius: if hovered { 22.0 } else { 14.0 },
                 }
@@ -3341,7 +3495,7 @@ fn detail_action_button_style(
             matches!(status, button::Status::Hovered | button::Status::Pressed);
         let accent = match role {
             DetailActionRole::Primary | DetailActionRole::Toggle => {
-                theme::MediaServerTheme::ACCENT
+                theme::design_accent()
             }
             DetailActionRole::Destructive => theme::MediaServerTheme::ERROR,
             DetailActionRole::Back | DetailActionRole::Secondary => {
@@ -3352,7 +3506,7 @@ fn detail_action_button_style(
             Color::from_rgba(0.10, 0.10, 0.10, 0.55)
         } else if role == DetailActionRole::Primary {
             if hovered {
-                theme::MediaServerTheme::ACCENT_HOVER
+                theme::design_accent_hover()
             } else {
                 accent
             }
@@ -3380,7 +3534,7 @@ fn detail_action_button_style(
             },
             shadow: if role == DetailActionRole::Primary && !disabled {
                 Shadow {
-                    color: theme::MediaServerTheme::ACCENT_GLOW,
+                    color: theme::design_accent_glow(),
                     offset: Vector::new(0.0, 0.0),
                     blur_radius: if hovered { 18.0 } else { 10.0 },
                 }

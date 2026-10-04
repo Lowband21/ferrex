@@ -26,12 +26,14 @@ pub mod fonts;
 pub mod icons;
 pub mod presets;
 pub mod spacing;
+pub mod surfaces;
 
 pub use animation::AnimationTokens;
 pub use fonts::FontTokens;
 pub use icons::IconTokens;
 pub use presets::ScalePreset;
 pub use spacing::SpacingTokens;
+pub use surfaces::SurfaceTokens;
 
 /// Scaling context for UI elements
 ///
@@ -131,6 +133,8 @@ impl Default for ScalingContext {
 /// Add new token categories as fields (e.g., `pub shadows: ShadowTokens`).
 #[derive(Debug, Clone)]
 pub struct SizeProvider {
+    /// Validated preview overrides, in logical units before user scaling.
+    pub design: Option<std::sync::Arc<ferrex_design::ResolvedDesignBundle>>,
     /// The effective scale factor
     pub scale: f32,
     /// The source context (for debugging/logging)
@@ -150,6 +154,7 @@ impl SizeProvider {
     pub fn new(context: ScalingContext) -> Self {
         let scale = context.effective_scale();
         Self {
+            design: None,
             scale,
             context,
             font: FontTokens::scaled(scale),
@@ -157,6 +162,42 @@ impl SizeProvider {
             icon: IconTokens::scaled(scale),
             animation: AnimationTokens::scaled(scale),
         }
+    }
+
+    /// Resolve supported semantic sizes while keeping user scale independent.
+    pub fn with_design(
+        mut self,
+        design: std::sync::Arc<ferrex_design::ResolvedDesignBundle>,
+    ) -> Self {
+        let font = |name: &str, current: f32| {
+            design
+                .dimension(name)
+                .map(|v| (v * self.scale).round().max(FontTokens::MIN_SIZE))
+                .unwrap_or(current)
+        };
+        self.font.display = font("font.size.display", self.font.display);
+        self.font.title_lg = font("font.size.title_lg", self.font.title_lg);
+        self.font.title = font("font.size.title", self.font.title);
+        self.font.subtitle = font("font.size.subtitle", self.font.subtitle);
+        self.font.body_lg = font("font.size.body_lg", self.font.body_lg);
+        self.font.body = font("font.size.body", self.font.body);
+        self.font.caption = font("font.size.caption", self.font.caption);
+        self.font.small = font("font.size.small", self.font.small);
+        self.font.micro = font("font.size.micro", self.font.micro);
+        let spacing = |name: &str, current: f32| {
+            design
+                .dimension(name)
+                .map(|v| v * self.scale)
+                .unwrap_or(current)
+        };
+        self.spacing.xs = spacing("space.xs", self.spacing.xs);
+        self.spacing.sm = spacing("space.sm", self.spacing.sm);
+        self.spacing.md = spacing("space.md", self.spacing.md);
+        self.spacing.lg = spacing("space.lg", self.spacing.lg);
+        self.spacing.xl = spacing("space.xl", self.spacing.xl);
+        self.spacing.xxl = spacing("space.xxl", self.spacing.xxl);
+        self.design = Some(design);
+        self
     }
 
     /// Create from a named preset

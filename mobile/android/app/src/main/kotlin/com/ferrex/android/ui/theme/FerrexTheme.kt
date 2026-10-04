@@ -10,7 +10,7 @@ import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.sp
 
-private val FerrexAndroidColors = darkColorScheme(
+private fun ferrexAndroidColors() = darkColorScheme(
     primary = FerrexDesignTokens.Palette.SignalCyan,
     onPrimary = FerrexDesignTokens.Palette.SlateBlack,
     primaryContainer = FerrexDesignTokens.Palette.SignalCyanDim,
@@ -140,7 +140,7 @@ private val FerrexTvTypography = FerrexTypography.copy(
     bodyLarge = FerrexTypography.bodyLarge.copy(fontSize = 18.sp, lineHeight = 26.sp),
 )
 
-private val FerrexShapes = Shapes(
+private fun ferrexShapes() = Shapes(
     extraSmall = FerrexDesignTokens.Shapes.Button,
     small = FerrexDesignTokens.Shapes.Button,
     medium = FerrexDesignTokens.Shapes.PosterCard,
@@ -153,10 +153,22 @@ fun FerrexTheme(
     tv: Boolean = false,
     content: @Composable () -> Unit,
 ) {
+    val baseTypography = if (tv) FerrexTvTypography else FerrexTypography
+    val bodySize = FerrexDesignPreviewTokens.dimension("font.size.body", baseTypography.bodyLarge.fontSize.value)
+    val titleSize = FerrexDesignPreviewTokens.dimension("font.size.title", baseTypography.titleLarge.fontSize.value)
     MaterialTheme(
-        colorScheme = FerrexAndroidColors,
-        typography = if (tv) FerrexTvTypography else FerrexTypography,
-        shapes = FerrexShapes,
+        colorScheme = ferrexAndroidColors(),
+        typography = baseTypography.copy(
+            bodyLarge = baseTypography.bodyLarge.copy(
+                fontSize = bodySize.sp,
+                lineHeight = (baseTypography.bodyLarge.lineHeight.value * bodySize / baseTypography.bodyLarge.fontSize.value).sp,
+            ),
+            titleLarge = baseTypography.titleLarge.copy(
+                fontSize = titleSize.sp,
+                lineHeight = (baseTypography.titleLarge.lineHeight.value * titleSize / baseTypography.titleLarge.fontSize.value).sp,
+            ),
+        ),
+        shapes = ferrexShapes(),
         content = content,
     )
 }

@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
+
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
@@ -595,8 +597,9 @@ internal fun TvPosterGrid(
     val restoredKey = keys.firstOrNull()?.let { fallback ->
         focusRestorer.restoreItem(TvGridFocusPolicy.SURFACE_CARDS, keys, fallback)
     }
-    LaunchedEffect(autoFocus, restoredKey, keys) {
-        if (autoFocus && restoredKey != null) {
+    val focusAllowed = LocalTvFocusAllowed.current
+    LaunchedEffect(focusAllowed, autoFocus, restoredKey, keys) {
+        if (focusAllowed && autoFocus && restoredKey != null) {
             runCatching { requesters[restoredKey]?.requestFocus() }
         }
     }

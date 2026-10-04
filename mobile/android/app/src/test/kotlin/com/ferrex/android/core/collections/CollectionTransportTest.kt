@@ -1,0 +1,76 @@
+package com.ferrex.android.core.collections
+
+import com.ferrex.android.core.api.ApiResult
+import kotlinx.coroutines.test.runTest
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.SocketPolicy
+import org.junit.Assert.*
+import org.junit.Test
+
+class CollectionTransportTest {
+    private val movie = CollectionMediaId("movie", "636f6c6c-7361-7000-8000-000000000001")
+    private fun page(items: String, total: Int, revision: Long, next: String? = null) = """{"status":"success","data":{"collection_id":"collection","items":[$items],"page":{"limit":250,"total":$total,"next_cursor":${next?.let { "\"$it\"" } ?: "null"}},"version":{"revision":$revision}}}"""
+    private fun member(id: CollectionMediaId, availability: String = "available") = """{"item_key":"${id.itemKey}","media_id":{"${id.kind.replaceFirstChar { it.uppercase() }}":"${id.id}"},"title":"Work","position":0,"availability":{"status":"$availability"}}"""
+    @Test fun canonicalTypedAddAndRevisionFencedRemoveUseActualDeployedRoutes() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"data":{"collection_id":"collection","results":[{"item_key":"${movie.itemKey}","status":"added"}],"version":{"revision":2}}}"""))
+            server.enqueue(MockResponse().setBody("""{"data":{"collection_id":"collection","removed_item_keys":["${movie.itemKey}"],"missing_item_keys":[],"version":{"revision":3}}}"""))
+            server.start()
+            val authority = CollectionAuthority(server.url("/").toString(), "user", "session")
+            val transport = OkHttpCollectionTransport(OkHttpClient.Builder().retryOnConnectionFailure(false).build(), { CollectionCredentials(authority, "isolated-fixture-token") })
+            assertTrue(transport.add(authority, "collection", CollectionAddRequest(listOf(CollectionAddItem(movie)), expectedRevision = 1)) is ApiResult.Success)
+            val add = server.takeRequest()
+            assertEquals("POST", add.method); assertEquals("/api/v1/collections/collection/items:manual-add", add.path)
+            assertTrue(add.body.readUtf8().contains("\"media_id\":{\"Movie\":\"${movie.id}\"}"))
+            assertEquals("Bearer isolated-fixture-token", add.getHeader("Authorization"))
+            assertTrue(transport.remove(authority, "collection", CollectionRemoveRequest(listOf(movie.itemKey), 2)) is ApiResult.Success)
+            val remove = server.takeRequest(); assertEquals("/api/v1/collections/collection/items:manual-remove", remove.path)
+            assertTrue(remove.body.readUtf8().contains("\"expected_revision\":2"))
+        }
+    }
+    @Test fun editPaginationRetainsUnavailableAndRevisionChangeCannotEstablishAbsence() = runTest {
+        MockWebServer().use { server ->
+            val series = CollectionMediaId("series", "636f6c6c-7361-7000-8000-000000000002")
+            server.enqueue(MockResponse().setBody(page(member(movie, "missing"), 2, 3, "1")))
+            server.enqueue(MockResponse().setBody(page(member(series), 2, 3)))
+            server.enqueue(MockResponse().setBody(page(member(movie), 2, 3, "1")))
+            server.enqueue(MockResponse().setBody(page(member(series), 2, 4)))
+            server.start()
+            val authority = CollectionAuthority(server.url("/").toString(), "user", "session")
+            val transport = OkHttpCollectionTransport(OkHttpClient(), { CollectionCredentials(authority, "fixture") })
+            val result = transport.snapshot(authority, "collection") as ApiResult.Success
+            assertEquals(listOf(movie, series), result.data.members.map { it.mediaId })
+            assertEquals("missing", result.data.members.first().availability.status)
+            assertTrue(server.takeRequest().path!!.contains("mode=edit"))
+            assertTrue(server.takeRequest().path!!.contains("cursor=1"))
+            assertTrue(transport.snapshot(authority, "collection") is ApiResult.ParseError)
+        }
+    }
+    @Test fun partialTerminalPageAndDuplicateMembersNeverBecomeCompleteSnapshot() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody(page(member(movie), 2, 1)))
+            server.enqueue(MockResponse().setBody(page("${member(movie)},${member(movie)}", 2, 1)))
+            server.start()
+            val authority = CollectionAuthority(server.url("/").toString(), "user", "session")
+            val transport = OkHttpCollectionTransport(OkHttpClient(), { CollectionCredentials(authority, "fixture") })
+            assertTrue(transport.snapshot(authority, "collection") is ApiResult.ParseError)
+            assertTrue(transport.snapshot(authority, "collection") is ApiResult.ParseError)
+        }
+    }
+    @Test fun sessionSwapStartsNoRequestAndResponseLossDoesNotAutomaticallyReplayPost() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST)); server.start()
+            val authority = CollectionAuthority(server.url("/").toString(), "user", "session")
+            var current = authority.copy(sessionKey = "new-session")
+            val transport = OkHttpCollectionTransport(OkHttpClient.Builder().retryOnConnectionFailure(false).build(), { CollectionCredentials(current, "fixture") })
+            val request = CollectionAddRequest(listOf(CollectionAddItem(movie)), expectedRevision = 1)
+            assertTrue(transport.add(authority, "collection", request) is ApiResult.HttpError)
+            assertEquals(0, server.requestCount)
+            current = authority
+            assertTrue(transport.add(authority, "collection", request) is ApiResult.NetworkError)
+            assertEquals(1, server.requestCount)
+        }
+    }
+}

@@ -1,7 +1,15 @@
-//! Synthetic state for the real desktop channel view. These presets do not
+//! Synthetic state for the real desktop channel view. Legacy presets do not
 //! exercise server preview/save routes, persist sessions, or start playback.
+//! The Upcoming preset alone enables in-memory ApplyUpcoming via the core
+//! transition function; it rejects playback commands and makes no network calls.
+//! The separate acceptance fixture opts into memory-only authoring/runtime API
+//! authority with real work metadata and explicitly synthetic episode/file IDs.
+mod acceptance;
 use super::*;
 use crate::domains::ui::channels::ChannelDraft;
+pub(crate) use acceptance::acceptance_fixture;
+#[cfg(test)]
+pub(crate) use acceptance::acceptance_media_id;
 use ferrex_core::api::types::channels::{
     CHANNEL_SCHEMA_VERSION, ChannelDefinition, ChannelEntry, ChannelLineup,
     ChannelPolicy, ChannelPreview, ChannelPreviewRequest, ChannelSession,
@@ -17,7 +25,7 @@ pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
     state.domains.ui.state.view = ViewState::Channels;
 
     // Reuse the generated media catalogue: all IDs refer to synthetic records.
-    let entries = vec![
+    let mut entries = vec![
         entry(0, MediaID::Movie(seed_movie_id(0)), "Aurora Transit", 121),
         entry(
             1,
@@ -27,6 +35,22 @@ pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
         ),
         entry(2, MediaID::Movie(seed_movie_id(1)), "Copper Harbor", 104),
     ];
+    if scenario == PlayerScenario::DesktopChannelsUpcoming {
+        entries.push(entry(
+            3,
+            MediaID::Episode(seed_episode_id(1)),
+            "Signal Grove · S01E02 · The Broadcast Cipher, Part 2",
+            48,
+        ));
+        entries.push(entry(
+            4,
+            MediaID::Episode(seed_episode_id(2)),
+            "Signal Grove · S01E03 · The Broadcast Cipher, Part 3",
+            49,
+        ));
+        // Membership is protected; order is still the viewer's decision.
+        entries[3].locked = true;
+    }
     let request = ChannelPreviewRequest {
         title: "A little escape".into(),
         library_id: seed_library_id(0),
@@ -90,11 +114,30 @@ pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
         last_event_sequence: None,
     });
     // No active mode or playback ticket: even Manage only displays saved state.
-    s.selected = Some(if scenario == PlayerScenario::DesktopChannelsManage {
-        id(2)
-    } else {
-        id(1)
-    });
+    s.selected = Some(
+        if matches!(
+            scenario,
+            PlayerScenario::DesktopChannelsManage
+                | PlayerScenario::DesktopChannelsUpcoming
+        ) {
+            id(2)
+        } else {
+            id(1)
+        },
+    );
+    if scenario == PlayerScenario::DesktopChannelsUpcoming {
+        s.text_probe_fixture = true;
+        let api = crate::infra::preset_stubs::TestApiService::new(
+            "http://127.0.0.1:9",
+        );
+        api.set_channel_fixture(s.definitions.clone(), s.mode.clone())
+            .expect("valid isolated channel fixture");
+        state.api_service = Arc::new(api);
+        s.preview_notice = Some(
+            "Local study · Upcoming changes use an isolated session. Playback and channel authoring are unavailable."
+                .into(),
+        );
+    }
     if matches!(
         scenario,
         PlayerScenario::DesktopChannelsCreate

@@ -48,6 +48,13 @@ pub enum PlayerMessage {
         media_id: MediaID,
         attempt: u64,
     },
+    /// Accept media and bind an external handoff to the resulting attempt in
+    /// one reducer turn, rather than predicting a future attempt identity.
+    ContinueMediaExternallyIfCurrent {
+        media: MediaFile,
+        media_id: MediaID,
+        attempt: u64,
+    },
     NavigateBack, // Navigate to previous view
     NavigateHome, // Navigate to home/library view
 
@@ -56,6 +63,9 @@ pub enum PlayerMessage {
     Pause,
     PlayPause,
     Stop,
+    /// Release ordinary playback for a route already chosen by the shell.
+    /// Checkpoint observed progress without scheduling Back or Home.
+    StopForNavigation,
     ResetAfterStop, // Internal message to reset state after progress update
 
     // Seeking
@@ -104,6 +114,8 @@ pub enum PlayerMessage {
 
     // External player control
     PlayExternal,
+    /// Queued handoff/retry owned by the accepted media start attempt.
+    PlayExternalIfCurrent(u64),
     // Internal: set a resolved, redacted source and trigger playback.
     SetStreamSource(PlaybackSource),
     // Internal: surface stream authorization failures before opening a renderer
@@ -177,6 +189,11 @@ impl fmt::Debug for PlayerMessage {
             PlayerMessage::ContinueMediaIfCurrent { attempt, .. } => {
                 write!(f, "ContinueMediaIfCurrent({attempt})")
             }
+            PlayerMessage::ContinueMediaExternallyIfCurrent {
+                attempt, ..
+            } => {
+                write!(f, "ContinueMediaExternallyIfCurrent({attempt})")
+            }
             PlayerMessage::PlayMediaWithId(media, id) => {
                 write!(f, "PlayMediaWithId({:?}, {:?})", media, id)
             }
@@ -188,6 +205,7 @@ impl fmt::Debug for PlayerMessage {
             PlayerMessage::Pause => write!(f, "Pause"),
             PlayerMessage::PlayPause => write!(f, "PlayPause"),
             PlayerMessage::Stop => write!(f, "Stop"),
+            PlayerMessage::StopForNavigation => write!(f, "StopForNavigation"),
             PlayerMessage::ResetAfterStop => write!(f, "ResetAfterStop"),
 
             // Seeking
@@ -246,6 +264,9 @@ impl fmt::Debug for PlayerMessage {
 
             // External player control
             PlayerMessage::PlayExternal => write!(f, "PlayExternal"),
+            PlayerMessage::PlayExternalIfCurrent(attempt) => {
+                write!(f, "PlayExternalIfCurrent({attempt})")
+            }
             PlayerMessage::SetStreamSource(_) => {
                 write!(f, "SetStreamSource(<redacted>)")
             }

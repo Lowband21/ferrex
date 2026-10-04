@@ -87,6 +87,7 @@ internal fun TvHomeContent(
     onRetryContinueWatching: () -> Unit,
     onRetryConnection: () -> Unit,
     onOpenSearch: () -> Unit,
+    onOpenCollections: (() -> Unit)? = null,
     onOpenGrid: (HomeLibraryTab) -> Unit,
     onOpenDetail: (MediaRouteArgs) -> Unit,
     onRetryLibraries: () -> Unit,
@@ -122,6 +123,7 @@ internal fun TvHomeContent(
     val homeActionKeys = buildList {
         if (searchAvailable) add(TvHomeFocusPolicy.ITEM_SEARCH)
         if (connectionStatus.visible) add("retry-connection")
+        if (onOpenCollections != null) add("collections")
         add(TvHomeFocusPolicy.ITEM_DIAGNOSTICS)
     }
     val initialTarget = TvHomeFocusPolicy.initialHomeTarget(
@@ -231,6 +233,7 @@ internal fun TvHomeContent(
                             ),
                         )
                     }
+                    onOpenCollections?.let { add(TvButtonAction("collections", "Collections", TvActionRole.Primary, onSelect = it)) }
                     if (connectionStatus.visible) {
                         add(
                             TvButtonAction(

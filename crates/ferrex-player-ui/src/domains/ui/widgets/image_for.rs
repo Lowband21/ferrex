@@ -116,6 +116,7 @@ pub struct ImageFor {
     theme_color: Option<Color>,
     is_hovered: bool,
     hover_scale_enabled: bool,
+    context_menu: bool,
     on_play: Option<UiMessage>,
     on_click: Option<UiMessage>,
     progress: Option<f32>,
@@ -171,6 +172,7 @@ impl ImageFor {
             theme_color: Some(fallback_theme_color_for(media_id)),
             is_hovered: false,
             hover_scale_enabled: true,
+            context_menu: true,
             on_play: None,
             on_click: None,
             progress: None,
@@ -193,6 +195,13 @@ impl ImageFor {
     /// Set the TMDB image variant id to load.
     pub fn iid(mut self, iid: Option<Uuid>) -> Self {
         self.iid = iid;
+        self
+    }
+
+    /// Disable the poster menu when artwork decorates a separate interaction,
+    /// such as an exact channel occurrence. Ordinary library posters keep it.
+    pub fn context_menu(mut self, enabled: bool) -> Self {
+        self.context_menu = enabled;
         self
     }
 
@@ -630,7 +639,7 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                     image.radius,
                     image.theme_color,
                     instance_hash,
-                    instance_key,
+                    image.context_menu.then_some(instance_key),
                     image.face.unwrap_or(PosterFace::Front),
                     image.rotation_y,
                     image.selected_menu_button,
@@ -678,10 +687,12 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                     )
                     .is_hovered(image.is_hovered)
                     .hover_scale_enabled(image.hover_scale_enabled)
-                    .menu_target(instance_key)
                     .face(image.face.unwrap_or(PosterFace::Front))
                     .selected_menu_button(image.selected_menu_button);
 
+                    if image.context_menu {
+                        shader = shader.menu_target(instance_key);
+                    }
                     if let Some(color) = image.theme_color {
                         shader = shader.theme_color(color);
                     }
@@ -788,7 +799,7 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                         image.radius,
                         image.theme_color,
                         instance_hash,
-                        instance_key,
+                        image.context_menu.then_some(instance_key),
                         image.face.unwrap_or(PosterFace::Front),
                         image.rotation_y,
                         image.selected_menu_button,
@@ -807,7 +818,7 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                 image.radius,
                 image.theme_color,
                 instance_hash,
-                instance_key,
+                image.context_menu.then_some(instance_key),
                 image.face.unwrap_or(PosterFace::Front),
                 image.rotation_y,
                 image.selected_menu_button,
@@ -867,9 +878,12 @@ fn create_shader_from_cached<'a>(
     )
     .is_hovered(image.is_hovered)
     .hover_scale_enabled(image.hover_scale_enabled)
-    .menu_target(instance_key)
     .face(image.face.unwrap_or(PosterFace::Front))
     .selected_menu_button(image.selected_menu_button);
+
+    if image.context_menu {
+        shader = shader.menu_target(instance_key);
+    }
 
     // Set theme color if provided
     if let Some(color) = image.theme_color {
@@ -932,7 +946,7 @@ fn create_loading_placeholder<'a>(
     radius: f32,
     theme_color: Option<Color>,
     instance_hash: u64,
-    instance_key: PosterInstanceKey,
+    instance_key: Option<PosterInstanceKey>,
     face: PosterFace,
     rotation_override: Option<f32>,
     selected_menu_button: Option<MenuButton>,
@@ -964,10 +978,12 @@ fn create_loading_placeholder<'a>(
     .theme_color(color)
     .with_animation(PosterAnimationType::PlaceholderSunken)
     .is_hovered(false) // Placeholders are never hovered
-    .menu_target(instance_key)
     .face(face)
     .selected_menu_button(selected_menu_button);
 
+    if let Some(instance_key) = instance_key {
+        poster = poster.menu_target(instance_key);
+    }
     if let Some(rot) = rotation_override {
         poster = poster.rotation_y(rot);
     }

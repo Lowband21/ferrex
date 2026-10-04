@@ -114,6 +114,11 @@ impl PosterMenuState {
         let dt = (now - self.last_update).as_secs_f32().min(0.05);
         self.last_update = now;
 
+        // A keepalive for another poster must not restart a closed, settled one.
+        if self.is_settled() {
+            return false;
+        }
+
         match self.phase {
             InteractionPhase::Holding => self.step_holding(dt),
             InteractionPhase::Settling {
@@ -253,13 +258,11 @@ impl PosterMenuState {
 
     /// Whether animation has settled at target.
     pub fn is_settled(&self) -> bool {
-        let target = match self.target_face {
-            PosterFace::Back => PI,
-            PosterFace::Front => 0.0,
-        };
         matches!(self.phase, InteractionPhase::Idle)
             && self.velocity.abs() < SETTLE_VELOCITY_THRESHOLD
-            && (self.angle - target).abs() < SETTLE_ANGLE_THRESHOLD
+            && self.face_from_angle() == self.target_face
+            && (self.angle - self.nearest_stable()).abs()
+                < SETTLE_ANGLE_THRESHOLD
             && self.hold_start_time.is_none()
     }
 
@@ -277,5 +280,49 @@ impl PosterMenuState {
     pub fn nearest_stable(&self) -> f32 {
         let n = (self.angle / PI).round();
         n * PI
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domains::ui::menu::needs_animation_frame;
+    use std::time::Duration;
+
+    #[test]
+    fn delayed_poster_frames_resume_after_keepalive_and_stop_when_settled() {
+        let start = Instant::now();
+        let deadline = start + Duration::from_millis(1200);
+        let mut menu = PosterMenuState::new(start);
+        menu.mark_begin(start);
+        menu.mark_end(start + Duration::from_millis(1));
+        let mut now = start + Duration::from_secs(3);
+        assert!(needs_animation_frame(now, Some(deadline), [&menu]));
+        // Every delivered frame is slow; integration keeps its existing 50ms cap.
+        for _ in 0..120 {
+            if !needs_animation_frame(now, Some(deadline), [&menu]) {
+                break;
+            }
+            menu.step(now);
+            now += Duration::from_millis(500);
+        }
+        assert!(menu.is_settled());
+        assert_eq!(menu.face_from_angle(), PosterFace::Back);
+        assert!(!needs_animation_frame(now, Some(deadline), [&menu]));
+        // Closing a held/menu state clears the hold and reaches a front well.
+        menu.mark_begin(now);
+        menu.force_to(now, PosterFace::Front);
+        for _ in 0..120 {
+            now += Duration::from_millis(500);
+            if !menu.step(now) && menu.is_settled() {
+                break;
+            }
+        }
+        assert!(menu.is_settled());
+        assert_eq!(menu.face_from_angle(), PosterFace::Front);
+        assert!(!needs_animation_frame(now, None, [&menu]));
+        let angle = menu.angle;
+        assert!(!menu.step(now + Duration::from_millis(500)));
+        assert_eq!(menu.angle, angle);
     }
 }

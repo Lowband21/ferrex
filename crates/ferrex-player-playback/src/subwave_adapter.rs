@@ -54,6 +54,7 @@ trait SubwaveCommandTarget {
     fn seek(&mut self, position: Duration) -> Result<(), String>;
     fn set_volume(&mut self, volume: f64);
     fn set_muted(&mut self, muted: bool);
+    fn speed(&self) -> f64;
     fn set_speed(&mut self, speed: f64) -> Result<(), String>;
     fn select_audio_track(&mut self, index: i32) -> Result<(), String>;
     fn select_subtitle_track(
@@ -82,6 +83,23 @@ impl SubwaveCommandTarget for SubwaveVideo {
 
     fn set_muted(&mut self, muted: bool) {
         SubwaveVideo::set_muted(self, muted);
+    }
+
+    fn speed(&self) -> f64 {
+        match self {
+            SubwaveVideo::Appsink { inner, .. } => {
+                SubwaveVideoTrait::speed(inner.as_ref())
+            }
+            #[cfg(target_os = "linux")]
+            SubwaveVideo::Wayland { handle, .. } => handle
+                .try_borrow()
+                .ok()
+                .and_then(|video| {
+                    video.as_deref().map(SubwaveVideoTrait::speed)
+                })
+                // No known current speed means the command must still dispatch.
+                .unwrap_or(f64::NAN),
+        }
     }
 
     fn set_speed(&mut self, speed: f64) -> Result<(), String> {
@@ -186,13 +204,17 @@ fn dispatch_subwave_command(
                     "playback speed must be finite and positive",
                 ));
             }
-            target.set_speed(speed).map_err(|error| {
-                backend_error(
-                    PlaybackErrorKind::Command,
-                    "Subwave speed change failed",
-                    error,
-                )
-            })?;
+            // Subwave changes rate by seeking. Reapplying its current rate
+            // would needlessly replace the playback segment during startup.
+            if target.speed() != speed {
+                target.set_speed(speed).map_err(|error| {
+                    backend_error(
+                        PlaybackErrorKind::Command,
+                        "Subwave speed change failed",
+                        error,
+                    )
+                })?;
+            }
             vec![PlaybackEvent::SpeedChanged(speed)]
         }
         SubwaveAdapterCommand::SelectAudio(index) => {
@@ -852,6 +874,7 @@ mod tests {
     #[derive(Debug, Default)]
     struct FakeCommandTarget {
         position: Duration,
+        speed: f64,
         calls: Vec<FakeCall>,
         fail_seek: bool,
     }
@@ -883,8 +906,13 @@ mod tests {
             self.calls.push(FakeCall::SetMuted(muted));
         }
 
+        fn speed(&self) -> f64 {
+            self.speed
+        }
+
         fn set_speed(&mut self, speed: f64) -> Result<(), String> {
             self.calls.push(FakeCall::SetSpeed(speed));
+            self.speed = speed;
             Ok(())
         }
 
@@ -900,6 +928,31 @@ mod tests {
             self.calls.push(FakeCall::SelectSubtitle(index));
             Ok(())
         }
+    }
+
+    #[test]
+    fn unchanged_speed_preserves_segment_but_real_changes_dispatch() {
+        let mut target = FakeCommandTarget {
+            position: Duration::from_secs(19),
+            speed: 1.0,
+            ..Default::default()
+        };
+        for speed in [1.0, 1.25, 1.25, 1.0] {
+            assert_eq!(
+                dispatch_subwave_command(
+                    &mut target,
+                    SubwaveAdapterCommand::SetSpeed(speed)
+                )
+                .unwrap(),
+                vec![PlaybackEvent::SpeedChanged(speed)],
+            );
+        }
+        assert_eq!(
+            target.calls,
+            vec![FakeCall::SetSpeed(1.25), FakeCall::SetSpeed(1.0)]
+        );
+        assert_eq!(target.position, Duration::from_secs(19));
+        assert_eq!(target.speed, 1.0);
     }
 
     #[test]

@@ -360,7 +360,7 @@ async fn channel_skip_uses_controller_and_ordinary_eof_cannot_select_series_next
     let messages = outputs(f.update(PlayerMessage::NextEpisode)).await;
     assert_eq!(messages.len(), 1);
     assert!(
-        matches!(&messages[0], Message::Channel(ChannelCommand::Skip { ticket: actual }) if actual == &ticket)
+        matches!(&messages[0], Message::Channel(ChannelCommand::Skip { ticket: actual, observation: None }) if actual == &ticket)
     );
     assert_eq!(f.episodes.next_calls.get(), 0);
     assert!(f.state.pending_source_attempt.is_none());

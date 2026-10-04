@@ -10,6 +10,12 @@
 
 /// Iced application boot/runtime composition.
 pub mod app;
+mod collection_continuation_preview;
+mod curation_preview;
+/// Opt-in native design preview session and validated reload bridge.
+pub mod design_preview;
+mod pair_preview;
+mod atmosphere_preview;
 /// Screenshot capture helpers used by QA and tooling.
 pub mod screenshot;
 /// App-shell subscription composition.

@@ -23,11 +23,17 @@ fn over(top: vec4<f32>, bottom: vec4<f32>) -> vec4<f32> {
     return vec4<f32>(out_rgb, out_a);
 }
 
-// Signed distance function for rounded rectangle in normalized coordinates (0-1)
-fn rounded_rect_sdf_normalized(p: vec2<f32>, radius_normalized: f32) -> f32 {
-    // p is in range 0-1, with (0.5, 0.5) at center
-    let d = abs(p - vec2<f32>(0.5)) - vec2<f32>(0.5 - radius_normalized);
-    return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0) - radius_normalized;
+// Rounded card distance in units of card height. radius_normalized is relative
+// to the smaller card dimension, matching both vertex pipelines. Converting UVs
+// to one metric keeps front/back corner radii circular on portrait and landscape
+// cards; the vertex transform then scales/projects the same card silhouette.
+fn rounded_rect_sdf_aspect(p: vec2<f32>, radius_normalized: f32, aspect_ratio: f32) -> f32 {
+    let aspect = max(aspect_ratio, 0.0001);
+    let centered = (p - vec2<f32>(0.5)) * vec2<f32>(aspect, 1.0);
+    let half_size = vec2<f32>(0.5 * aspect, 0.5);
+    let radius = clamp(radius_normalized, 0.0, 0.5) * min(aspect, 1.0);
+    let d = abs(centered) - half_size + radius;
+    return length(max(d, vec2<f32>(0.0))) + min(max(d.x, d.y), 0.0) - radius;
 }
 
 // Create shadow effect based on depth and position
@@ -88,13 +94,13 @@ fn apply_border_glow(color: vec4<f32>, dist_normalized: f32, glow_intensity: f32
 }
 
 // Render drop shadow
-fn render_drop_shadow(tex_coord: vec2<f32>, radius_normalized: f32, shadow_intensity: f32, z_depth: f32) -> vec4<f32> {
+fn render_drop_shadow(tex_coord: vec2<f32>, radius_normalized: f32, shadow_intensity: f32, z_depth: f32, aspect_ratio: f32) -> vec4<f32> {
     // Shadow offset based on z-depth
     let shadow_offset = vec2<f32>(0.02, 0.03) * z_depth / 10.0;
     let shadow_coord = tex_coord - shadow_offset;
 
     // Calculate distance from shadow shape
-    let shadow_dist = rounded_rect_sdf_normalized(shadow_coord, radius_normalized);
+    let shadow_dist = rounded_rect_sdf_aspect(shadow_coord, radius_normalized, aspect_ratio);
 
     // Shadow blur based on z-depth
     let blur_radius = 0.05 * (1.0 + z_depth / 10.0);

@@ -145,7 +145,7 @@ fn check_revision(
     }
     Ok(())
 }
-fn check_ticket(
+fn check_ticket_binding(
     mode: &ChannelMode,
     session: &ChannelSession,
     ticket: &ChannelPlaybackTicket,
@@ -154,12 +154,21 @@ fn check_ticket(
         || session.ticket.as_ref() != Some(ticket)
         || ticket.server_generation != mode.generation
         || ticket.lease_epoch.is_some()
-        || !matches!(
-            session.status,
-            ChannelSessionStatus::Playing
-                | ChannelSessionStatus::NeedsAttention
-        )
     {
+        return Err(conflict("stale channel playback ticket"));
+    }
+    Ok(())
+}
+fn check_ticket(
+    mode: &ChannelMode,
+    session: &ChannelSession,
+    ticket: &ChannelPlaybackTicket,
+) -> Result<(), ChannelContractError> {
+    check_ticket_binding(mode, session, ticket)?;
+    if !matches!(
+        session.status,
+        ChannelSessionStatus::Playing | ChannelSessionStatus::NeedsAttention
+    ) {
         return Err(conflict("stale channel playback ticket"));
     }
     Ok(())
@@ -375,7 +384,21 @@ fn transition(
         } => {
             let i = index(sessions, ticket.channel_id)?;
             check_revision(&sessions[i], r)?;
-            check_ticket(mode, &sessions[i], ticket)?;
+            // A deliberate Next after acknowledged Pause starts the next item.
+            // It uses the retained ticket, never a new observation from a
+            // suspended decoder. EOF and load events keep their stricter gate.
+            if sessions[i].status == ChannelSessionStatus::Paused
+                && *reason == ChannelAdvanceReason::UserSkip
+            {
+                check_ticket_binding(mode, &sessions[i], ticket)?;
+                if observation.is_some() {
+                    return Err(invalid(
+                        "paused skip cannot supply a playback observation",
+                    ));
+                }
+            } else {
+                check_ticket(mode, &sessions[i], ticket)?;
+            }
             if let Some(observation) = observation {
                 if &observation.ticket != ticket {
                     return Err(invalid(

@@ -22,7 +22,8 @@ use crate::{
                     DetailRailKind, DetailRailMetrics, DetailTextAlignment,
                     DetailTextOverflow, DetailTextRole, DetailTextStyle,
                     DetailTone, detail_foreground_surface_tokens,
-                    solve_detail_layout, view_detail_media_rail_card,
+                    solve_detail_layout_with_sizes,
+                    view_detail_media_rail_card,
                 },
                 virtual_carousel::types::CarouselKey,
             },
@@ -60,7 +61,7 @@ const POSTER_CARD_ASPECT: f32 = 2.0 / 3.0;
 const TWO_ROW_PANEL_ROWS: usize = 2;
 
 fn tenfoot_detail_layout_plan(state: &State) -> DetailLayoutPlan {
-    solve_detail_layout(
+    solve_detail_layout_with_sizes(
         DetailLayoutInput::from_runtime(
             state.window_size.width,
             state.window_size.height,
@@ -70,6 +71,7 @@ fn tenfoot_detail_layout_plan(state: &State) -> DetailLayoutPlan {
             &state.domains.ui.state.scaled_layout,
         )
         .with_hero_art_aspect(tenfoot_detail_art_aspect(state)),
+        &state.domains.ui.state.size_provider,
     )
 }
 
@@ -2755,14 +2757,16 @@ mod tests {
         let sizes =
             SizeProvider::new(ScalingContext::new().with_user_scale(scale));
         let layout = ScaledLayout::new(sizes.scale, grid::EFFECTIVE_SPACING);
-        solve_detail_layout(DetailLayoutInput::from_runtime(
-            width,
-            height,
-            TENFOOT_HEADER_HEIGHT,
-            DetailInterfaceMode::TenFoot,
-            &sizes,
-            &layout,
-        ))
+        crate::domains::ui::views::detail::solve_detail_layout(
+            DetailLayoutInput::from_runtime(
+                width,
+                height,
+                TENFOOT_HEADER_HEIGHT,
+                DetailInterfaceMode::TenFoot,
+                &sizes,
+                &layout,
+            ),
+        )
     }
 
     fn season_id(value: u128) -> SeasonID {

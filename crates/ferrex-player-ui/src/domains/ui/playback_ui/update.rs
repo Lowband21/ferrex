@@ -14,6 +14,13 @@ use ferrex_player_playback::contract::{
 };
 use iced::Task;
 
+fn unavailable(state: &mut State) -> DomainUpdateResult {
+    state.domains.ui.state.view = super::super::types::ViewState::VideoError {
+        message: "This item is not available to play. Return to its details and choose another episode.".into(),
+    };
+    DomainUpdateResult::task(Task::none())
+}
+
 fn play_media_with_position(
     state: &mut State,
     media_id: MediaID,
@@ -27,7 +34,7 @@ fn play_media_with_position(
                 Media::Episode(episode) => episode.file(),
                 _ => {
                     log::error!("Media not playable type {}", media_id);
-                    return DomainUpdateResult::task(Task::none());
+                    return unavailable(state);
                 }
             };
 
@@ -51,7 +58,7 @@ fn play_media_with_position(
         }
         Err(_) => {
             log::error!("Failed to get media with id {}", media_id);
-            DomainUpdateResult::task(Task::none())
+            unavailable(state)
         }
     }
 }
@@ -74,11 +81,11 @@ fn play_media_with_mpv_mode(
         Ok(Media::Episode(episode)) => episode.file(),
         Ok(_) => {
             log::error!("Media not playable type {media_id}");
-            return DomainUpdateResult::task(Task::none());
+            return unavailable(state);
         }
         Err(_) => {
             log::error!("Failed to get media with id {media_id}");
-            return DomainUpdateResult::task(Task::none());
+            return unavailable(state);
         }
     };
 
@@ -114,12 +121,7 @@ fn play_media_with_mpv_mode(
         ),
     ));
     if external_process {
-        DomainUpdateResult::task(Task::batch(vec![
-            play,
-            Task::done(DomainMessage::Player(
-                crate::domains::player::messages::PlayerMessage::PlayExternal,
-            )),
-        ]))
+        DomainUpdateResult::task(play)
     } else if in_process_mpv_target() == PlaybackTarget::MPV_INTEGRATED {
         // Allocate the transparent controls host before playback attachment.
         // It remains invisible until the presenter reports `Attached`.
@@ -147,6 +149,14 @@ pub fn update_playback_ui(
     state: &mut State,
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
+    if let PlaybackMessage::PlayMediaWithIdAt(_, position) = &message
+        && (!position.is_finite() || *position < 0.0)
+    {
+        state.domains.ui.state.error_message = Some(
+            "Saved position is invalid. Play from beginning instead.".into(),
+        );
+        return DomainUpdateResult::task(Task::none());
+    }
     if let PlaybackMessage::ResolvedOrdinary {
         attempt,
         epoch,
@@ -167,14 +177,23 @@ pub fn update_playback_ui(
         }
         // This completes an existing intent. Never treat a delayed lookup as
         // a fresh click or rotate the reconciliation epoch here.
-        return update_playback_ui_inner(
+        let result = update_playback_ui_inner(
             state,
             PlaybackMessage::PlayMediaWithId(*media_id),
         );
+        return fence_prepared_start(state, result, *attempt, false);
     }
+    let external =
+        matches!(&message, PlaybackMessage::PlayMediaWithIdExternally(_))
+            || (!cfg!(feature = "mpv")
+                && matches!(
+                    &message,
+                    PlaybackMessage::PlayMediaWithIdInMpv(_)
+                ));
     let ordinary = matches!(
         &message,
         PlaybackMessage::PlayMediaWithId(_)
+            | PlaybackMessage::PlayMediaWithIdAt(_, _)
             | PlaybackMessage::PlayMediaWithIdFromStart(_)
             | PlaybackMessage::PlayMediaWithIdInMpv(_)
             | PlaybackMessage::PlayMediaWithIdExternally(_)
@@ -185,8 +204,86 @@ pub fn update_playback_ui(
     } else {
         Task::none()
     };
+    if ordinary {
+        super::origin::capture(state);
+        if matches!(
+            state.domains.player.state.playback_context,
+            ferrex_player_playback::channel_mode::PlaybackContext::Channel(_)
+        ) {
+            // Reconciliation above already captured the outgoing observation.
+            // Cancellation now belongs to this ordinary intent, not that ticket.
+            ferrex_player_playback::video::close_video(
+                &mut state.domains.player.state,
+            );
+            let player = &mut state.domains.player.state;
+            player.playback_context = Default::default();
+            player.pending_channel_ticket = None;
+            player.current_media = None;
+            player.current_media_id = None;
+            player.current_source = None;
+            player.current_url = None;
+            player.channel_suspended = false;
+        }
+        if state
+            .domains
+            .player
+            .state
+            .begin_playback_attempt()
+            .is_none()
+        {
+            return DomainUpdateResult::task(Task::none());
+        }
+    }
+    let attempt = state.domains.player.state.playback_attempt;
     let mut result = update_playback_ui_inner(state, message);
+    if ordinary {
+        result = fence_prepared_start(state, result, attempt, external);
+    }
     result.task = Task::batch([result.task, reconcile]);
+    result
+}
+
+// Fence even the queued kickoff: cancelling before its next event-loop turn
+// must not reopen playback. Materialize ordinary cross-domain starts first.
+fn fence_prepared_start(
+    state: &mut State,
+    mut result: DomainUpdateResult,
+    attempt: u64,
+    external: bool,
+) -> DomainUpdateResult {
+    let mut tasks = vec![result.task];
+    for event in std::mem::take(&mut result.events) {
+        tasks.push(crate::common::messages::cross_domain::handle_event(
+            state, event,
+        ));
+    }
+    result.task = Task::batch(tasks).map(move |message| {
+        use crate::domains::player::messages::PlayerMessage;
+        match message {
+            DomainMessage::Player(PlayerMessage::PlayMediaWithId(
+                media,
+                media_id,
+            )) => DomainMessage::Player(if external {
+                PlayerMessage::ContinueMediaExternallyIfCurrent {
+                    media,
+                    media_id,
+                    attempt,
+                }
+            } else {
+                PlayerMessage::ContinueMediaIfCurrent {
+                    media,
+                    media_id,
+                    attempt,
+                }
+            }),
+            DomainMessage::Ui(UiMessage::Shell(
+                UiShellMessage::OpenPlayerOverlay,
+            )) => DomainMessage::Ui(
+                PlaybackMessage::PreparedOverlay { attempt }.into(),
+            ),
+            other => other,
+        }
+    });
     result
 }
 
@@ -195,6 +292,36 @@ fn update_playback_ui_inner(
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
     match message {
+        PlaybackMessage::PreparedOverlay { attempt } => {
+            if !state.is_authenticated
+                || attempt != state.domains.player.state.playback_attempt
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            crate::domains::ui::shell_ui::update::update_shell_ui(
+                state,
+                UiShellMessage::OpenPlayerOverlay,
+            )
+        }
+        PlaybackMessage::NoPlayableEpisode {
+            attempt,
+            epoch,
+            server_url,
+        } => {
+            if resolved_ordinary_is_current(
+                &state.domains.ui.state.channels,
+                state.is_authenticated,
+                state.domains.player.state.playback_attempt,
+                attempt,
+                &state.server_url,
+                epoch,
+                &server_url,
+            ) {
+                unavailable(state)
+            } else {
+                DomainUpdateResult::task(Task::none())
+            }
+        }
         PlaybackMessage::ResolvedOrdinary { .. } => {
             unreachable!("checked before intent dispatch")
         }
@@ -220,21 +347,11 @@ fn update_playback_ui_inner(
                     PlaybackMessage::PlayMediaWithIdExternally(media_id)
                 }
             };
-            let mut result = update_playback_ui(state, next);
-            let mut tasks = vec![result.task];
-            for event in std::mem::take(&mut result.events) {
-                tasks.push(
-                    crate::common::messages::cross_domain::handle_event(
-                        state, event,
-                    ),
-                );
-            }
-            result.task = Task::batch(tasks).map(move |message| {
-                if let DomainMessage::Player(crate::domains::player::messages::PlayerMessage::PlayMediaWithId(media, media_id)) = message {
-                    DomainMessage::Player(crate::domains::player::messages::PlayerMessage::ContinueMediaIfCurrent {media, media_id, attempt})
-                } else { message }
-            });
-            result
+            let external = mode == PlaybackStartMode::External
+                || (!cfg!(feature = "mpv")
+                    && mode == PlaybackStartMode::MpvNativeWindow);
+            let result = update_playback_ui_inner(state, next);
+            fence_prepared_start(state, result, attempt, external)
         }
         PlaybackMessage::NavigateAfterPlayback { attempt, home } => {
             if state.domains.player.state.last_finished_attempt != Some(attempt)
@@ -242,6 +359,13 @@ fn update_playback_ui_inner(
             {
                 return DomainUpdateResult::task(Task::none());
             }
+            // Consume the terminal receipt: duplicate delivery cannot pop the
+            // restored browse history a second time.
+            state.domains.player.state.last_finished_attempt = None;
+            if !home && state.domains.ui.state.playback_origin.is_some() {
+                return DomainUpdateResult::task(super::origin::restore(state));
+            }
+            state.domains.ui.state.playback_origin = None;
             let destination = if home {
                 UiShellMessage::NavigateHome
             } else {
@@ -273,14 +397,17 @@ fn update_playback_ui_inner(
                     ),
                     _ => {
                         log::error!("Media not playable type {}", media_id);
-                        DomainUpdateResult::task(Task::none())
+                        unavailable(state)
                     }
                 },
                 Err(_) => {
                     log::error!("Failed to get media with id {}", media_id);
-                    DomainUpdateResult::task(Task::none())
+                    unavailable(state)
                 }
             }
+        }
+        PlaybackMessage::PlayMediaWithIdAt(media_id, position) => {
+            play_media_with_position(state, media_id, position)
         }
         PlaybackMessage::PlayMediaWithIdFromStart(media_id) => {
             play_media_with_position(state, media_id, 0.0)
@@ -379,7 +506,14 @@ fn resolve_ordinary_task(
             }
             .into(),
         ),
-        None => DomainMessage::Ui(UiMessage::NoOp),
+        None => DomainMessage::Ui(
+            PlaybackMessage::NoPlayableEpisode {
+                attempt,
+                epoch,
+                server_url: server_url.clone(),
+            }
+            .into(),
+        ),
     })
 }
 

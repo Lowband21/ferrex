@@ -117,6 +117,35 @@ pub fn update_shell_ui(
     state: &mut State,
     message: UiShellMessage,
 ) -> DomainUpdateResult {
+    if state.domains.ui.state.playback_origin.is_some() {
+        use crate::domains::player::{
+            messages::PlayerMessage, update::update_player,
+        };
+        match &message {
+            UiShellMessage::NavigateBack => {
+                return update_player(state, PlayerMessage::NavigateBack);
+            }
+            UiShellMessage::NavigateHome => {
+                return update_player(state, PlayerMessage::NavigateHome);
+            }
+            UiShellMessage::SelectScope(_)
+            | UiShellMessage::SelectLibraryAndMode(_)
+            | UiShellMessage::ViewMovieDetails(_)
+            | UiShellMessage::ViewTvShow(_)
+            | UiShellMessage::ViewSeason(_, _)
+            | UiShellMessage::ViewEpisode(_)
+            | UiShellMessage::ViewCollection(_) => {
+                crate::domains::ui::playback_ui::origin::abandon(state);
+                let mut stopped =
+                    update_player(state, PlayerMessage::StopForNavigation);
+                let mut navigated = update_shell_ui(state, message);
+                navigated.task = Task::batch([navigated.task, stopped.task]);
+                navigated.events.append(&mut stopped.events);
+                return navigated;
+            }
+            _ => {}
+        }
+    }
     match message {
         UiShellMessage::SelectScope(scope) => {
             // 1. State guard - prevent redundant work
@@ -132,7 +161,11 @@ pub fn update_shell_ui(
                 Scope::Library(_) => Scope::Home,
             };
 
-            if scope == current_scope {
+            // Channels and detail views retain their originating library scope.
+            // Selecting that tab must still return to its library view.
+            if scope == current_scope
+                && matches!(state.domains.ui.state.view, ViewState::Library)
+            {
                 log::debug!(
                     "SelectScope: Already in {:?}, short-circuiting",
                     scope
@@ -746,6 +779,39 @@ mod tests {
         let debug_str = format!("{:?}", library);
         assert!(debug_str.starts_with("Library("));
         assert!(debug_str.contains(&lib_id.to_string()));
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn collections_tab_leaves_channels_without_discarding_authoring_identity()
+     {
+        let mut state = State::new("http://127.0.0.1:9".to_string());
+        state.domains.ui.state.scope = Scope::Collections;
+        state.domains.ui.state.view = ViewState::Channels;
+        let selected = Uuid::new_v4();
+        let command = Uuid::new_v4();
+        let generation = Uuid::new_v4();
+        let channels = &mut state.domains.ui.state.channels;
+        channels.selected = Some(selected);
+        channels.save_command_id = Some(command);
+        channels.draft_generation = generation;
+        channels.preview_notice = Some("Save result unknown".into());
+
+        let _ = update_shell_ui(
+            &mut state,
+            UiShellMessage::SelectScope(Scope::Collections),
+        );
+
+        assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+        assert_eq!(state.domains.ui.state.scope, Scope::Collections);
+        assert_eq!(state.domains.ui.state.current_library_id, None);
+        let channels = &state.domains.ui.state.channels;
+        assert_eq!(channels.selected, Some(selected));
+        assert_eq!(channels.save_command_id, Some(command));
+        assert_eq!(channels.draft_generation, generation);
+        assert_eq!(
+            channels.preview_notice.as_deref(),
+            Some("Save result unknown")
+        );
     }
 
     fn test_library(id: LibraryId) -> Library {

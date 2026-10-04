@@ -25,6 +25,7 @@ missing_docs = "allow"
 missing_debug_implementations = "warn"
 
 [dependencies]
+ferrex-design = { workspace = true }
 ferrex-core = { path = "../ferrex-core", default-features = false, features = [
   "rkyv",
 ] }

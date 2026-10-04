@@ -291,6 +291,12 @@ where
             };
             DomainUpdateResult::task(task)
         }
+        SearchMessage::ResultsScrolled(y) => {
+            if y.is_finite() && y >= 0.0 {
+                context.search_state_mut().window_scroll_offset = y;
+            }
+            DomainUpdateResult::task(DomainTask::none())
+        }
         SearchMessage::LoadMore => {
             if context.search_state().is_searching
                 || context.search_state().next_cursor.is_none()

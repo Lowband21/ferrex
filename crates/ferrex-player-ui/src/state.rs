@@ -89,6 +89,9 @@ impl InterfaceMode {
 /// Application state - refactored to use domain-driven architecture
 #[derive(Debug)]
 pub struct State {
+    /// Opt-in development fixture session; absent in ordinary player startup.
+    pub design_preview:
+        Option<crate::infra::design_preview::DesignPreviewState>,
     /// Domain registry containing all domain-specific state
     pub domains: DomainRegistry,
 
@@ -273,6 +276,7 @@ impl State {
             library_maintenance_confirmation: None,
             library_maintenance_in_flight: None,
             navigation_history: Vec::new(),
+            playback_origin: None,
             poster_anim_active_until: None,
             motion_controller: MotionController::new(),
             carousel_registry: CarouselRegistry::new(),
@@ -395,6 +399,7 @@ impl State {
             media_repo,
             runtime_config: RuntimeConfig::new(),
             interface_mode,
+            design_preview: None,
         }
     }
 

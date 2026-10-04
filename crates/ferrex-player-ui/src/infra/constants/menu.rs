@@ -36,7 +36,7 @@ pub mod button_index {
     pub const PLAY: usize = 0;
     pub const DETAILS: usize = 1;
     pub const WATCHED: usize = 2;
-    pub const WATCHLIST: usize = 3;
+    pub const SAVE: usize = 3;
     pub const EDIT: usize = 4;
 }
 

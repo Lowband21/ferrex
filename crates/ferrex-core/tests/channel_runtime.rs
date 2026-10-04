@@ -557,3 +557,87 @@ fn exhaustion_stops_and_only_explicit_start_creates_a_fresh_cycle() {
     assert_eq!(ticket.resume_position_ms, 0);
     assert!(start.watch_observation.is_none());
 }
+
+#[test]
+fn paused_user_skip_advances_without_observation_but_decoder_events_stay_fenced()
+ {
+    let a = definition(&[
+        MediaID::Movie(MovieID(Uuid::now_v7())),
+        MediaID::Episode(EpisodeID(Uuid::now_v7())),
+    ]);
+    let mut sessions = vec![new_channel_session(&a)];
+    let mut mode = ChannelMode::default();
+    let device = Uuid::now_v7();
+    let r = request(
+        &mode,
+        &sessions[0],
+        device,
+        ChannelCommand::Start { channel_id: a.id },
+    );
+    let ticket = apply_channel_command(&mut mode, &mut sessions, &r)
+        .unwrap()
+        .response
+        .directive
+        .unwrap();
+    let r = request(
+        &mode,
+        &sessions[0],
+        device,
+        ChannelCommand::Pause {
+            observation: observation(ticket.clone(), 1, 42_000),
+        },
+    );
+    let paused = apply_channel_command(&mut mode, &mut sessions, &r).unwrap();
+    assert_eq!(paused.watch_observation.unwrap().position_ms, 42_000);
+    let before = (mode.clone(), sessions.clone());
+    for command in [
+        ChannelCommand::Advance {
+            ticket: ticket.clone(),
+            reason: ChannelAdvanceReason::Eof,
+            observation: Some(observation(ticket.clone(), 2, 600_000)),
+        },
+        ChannelCommand::LoadFailed {
+            ticket: ticket.clone(),
+        },
+        ChannelCommand::Advance {
+            ticket: ticket.clone(),
+            reason: ChannelAdvanceReason::UserSkip,
+            observation: Some(observation(ticket.clone(), 2, 45_000)),
+        },
+    ] {
+        let r = request(&mode, &sessions[0], device, command);
+        assert!(apply_channel_command(&mut mode, &mut sessions, &r).is_err());
+        assert_eq!((mode.clone(), sessions.clone()), before);
+    }
+    let command = ChannelCommand::Advance {
+        ticket: ticket.clone(),
+        reason: ChannelAdvanceReason::UserSkip,
+        observation: None,
+    };
+    let mut stale = request(&mode, &sessions[0], device, command.clone());
+    stale.expected_session_revision = Some(sessions[0].revision - 1);
+    assert!(apply_channel_command(&mut mode, &mut sessions, &stale).is_err());
+    let mut stale_ticket = ticket.clone();
+    stale_ticket.directive_id = Uuid::now_v7();
+    let stale = request(
+        &mode,
+        &sessions[0],
+        device,
+        ChannelCommand::Advance {
+            ticket: stale_ticket,
+            reason: ChannelAdvanceReason::UserSkip,
+            observation: None,
+        },
+    );
+    assert!(apply_channel_command(&mut mode, &mut sessions, &stale).is_err());
+    assert_eq!((mode.clone(), sessions.clone()), before);
+    let r = request(&mode, &sessions[0], device, command);
+    let advanced = apply_channel_command(&mut mode, &mut sessions, &r).unwrap();
+    assert!(advanced.watch_observation.is_none());
+    let next = advanced.response.directive.unwrap();
+    assert_eq!(next.media_id, a.preview.entries[1].media_id);
+    assert_ne!(next.occurrence_id, ticket.occurrence_id);
+    assert_eq!(next.resume_position_ms, 0);
+    assert_eq!(sessions[0].cursor, 1);
+    assert_eq!(sessions[0].status, ChannelSessionStatus::Playing);
+}

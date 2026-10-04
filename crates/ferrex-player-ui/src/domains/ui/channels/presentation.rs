@@ -1,0 +1,727 @@
+//! Media-led review and viewing surfaces. The manual/filter editor and the
+//! explicit upcoming-change review keep their existing behavior during migration.
+use super::{
+    ChannelDefinition, ChannelEntry, ChannelSession, ChannelSessionStatus,
+    ChannelsMessage, MediaID, State, UiMessage, authoring, duration,
+    selected_session, text_probe, upcoming_editable,
+};
+use crate::{
+    domains::ui::{theme, widgets::image_for::image_for},
+    infra::design_tokens::surfaces::SurfaceTokens,
+};
+use ferrex_model::{ImageSize, SeriesID};
+use iced::{
+    Alignment, Border, Color, Element, Font, Length, Theme,
+    widget::{button, column, container, row, scrollable, text},
+};
+use rkyv::option::ArchivedOption;
+
+#[derive(Clone, Copy)]
+struct Palette {
+    background: Color,
+    rail: Color,
+    surface: Color,
+    line: Color,
+    text: Color,
+    muted: Color,
+    accent: Color,
+    radius: f32,
+}
+impl Palette {
+    fn new(state: &State) -> Self {
+        let t =
+            SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
+        Self {
+            background: t.background(Color::from_rgb8(17, 28, 37)),
+            rail: t.surface(Color::from_rgb8(24, 40, 49)),
+            surface: t.surface(Color::from_rgb8(32, 53, 64)),
+            line: t.border(Color::from_rgb8(65, 88, 99)),
+            text: t.primary(Color::from_rgb8(243, 246, 246)),
+            muted: t.secondary(Color::from_rgb8(184, 201, 206)),
+            accent: theme::design_accent(),
+            radius: t.control_radius(
+                state.domains.ui.state.size_provider.scale(4.0),
+            ),
+        }
+    }
+    fn panel(self, background: Color) -> container::Style {
+        container::Style {
+            background: Some(background.into()),
+            text_color: Some(self.text),
+            ..Default::default()
+        }
+    }
+}
+
+fn label<'a>(
+    state: &State,
+    value: impl iced::widget::text::IntoFragment<'a>,
+    size: f32,
+) -> iced::widget::Text<'a> {
+    // This scoped proportional face does not change the poster atlas or claim a
+    // font-family token conversion. Dimensions still follow the user's scale.
+    text(value)
+        .font(Font::DEFAULT)
+        .size(state.domains.ui.state.size_provider.scale_font(size))
+}
+
+fn action<'a>(
+    state: &State,
+    p: Palette,
+    title: &'static str,
+    message: ChannelsMessage,
+    enabled: bool,
+    primary: bool,
+) -> iced::widget::Button<'a, UiMessage> {
+    button(label(state, title, 14.0))
+        .padding([7, 11])
+        .on_press_maybe(enabled.then(|| message.into()))
+        .style(move |_: &Theme, status| {
+            let disabled = status == button::Status::Disabled;
+            let mut fill = if primary { p.accent } else { p.surface };
+            if status == button::Status::Hovered
+                || status == button::Status::Pressed
+            {
+                fill = Color {
+                    r: (fill.r + 0.06).min(1.0),
+                    g: (fill.g + 0.06).min(1.0),
+                    b: (fill.b + 0.06).min(1.0),
+                    ..fill
+                };
+            }
+            if disabled {
+                fill = p.rail;
+            }
+            button::Style {
+                background: Some(fill.into()),
+                text_color: if disabled {
+                    Color { a: 0.42, ..p.muted }
+                } else if primary {
+                    Color::BLACK
+                } else {
+                    p.text
+                },
+                border: Border {
+                    color: if disabled { p.rail } else { p.line },
+                    width: 1.0,
+                    radius: p.radius.into(),
+                },
+                ..Default::default()
+            }
+        })
+}
+
+fn status(
+    definition: &ChannelDefinition,
+    session: Option<&ChannelSession>,
+) -> &'static str {
+    if definition.archived {
+        return "Archived";
+    }
+    if definition.preview.entries.is_empty() {
+        return "Empty";
+    }
+    match session.map(|v| v.status) {
+        Some(ChannelSessionStatus::Playing) => "Playing",
+        Some(ChannelSessionStatus::Paused)
+            if session.is_some_and(|v| v.has_started) =>
+        {
+            "Paused"
+        }
+        Some(ChannelSessionStatus::Exhausted) => "Finished",
+        Some(ChannelSessionStatus::NeedsAttention) => "Needs attention",
+        _ => "Ready",
+    }
+}
+
+/// Keep unsupported authoring stages in the existing editor. Review always
+/// prefers the immutable in-flight snapshot over a mutable draft or preview.
+pub(super) fn view(state: &State) -> Option<Element<'_, UiMessage>> {
+    let s = &state.domains.ui.state.channels;
+    if !s.available || s.upcoming.is_some() {
+        return None;
+    }
+    let preview = s
+        .save_attempt
+        .as_ref()
+        .map(|a| &a.preview)
+        .or(s.preview.as_ref());
+    let definition = s.definitions.iter().find(|d| Some(d.id) == s.selected);
+    let reviewing = s.draft.is_some() && preview.is_some();
+    if !reviewing && (s.draft.is_some() || definition.is_none()) {
+        return None;
+    }
+    let p = Palette::new(state);
+    let sizes = &state.domains.ui.state.size_provider;
+    let editable = !s.busy
+        && s.commands.pending.is_none()
+        && s.save_attempt.is_none()
+        && s.preview_request.is_none()
+        && s.archive_request.is_none();
+    let mut rail = column![label(state, "CHANNELS", 12.0).color(p.muted)]
+        .spacing(sizes.scale(6.0));
+    for d in &s.definitions {
+        let session = s.mode.sessions.iter().find(|v| v.channel_id == d.id);
+        let selected = !reviewing && s.selected == Some(d.id);
+        let probe = text_probe::enabled(s.text_probe_fixture);
+        rail = rail.push(
+            button(
+                column![
+                    text_probe::label(
+                        probe,
+                        d.id,
+                        "title",
+                        label(state, &d.preview.request.title, 15.0)
+                    ),
+                    text_probe::label(
+                        probe,
+                        d.id,
+                        "status",
+                        label(state, status(d, session), 12.0).color(p.muted)
+                    ),
+                ]
+                .spacing(4),
+            )
+            .width(Length::Fill)
+            .padding(10)
+            .on_press_maybe(
+                editable.then(|| ChannelsMessage::Select(d.id).into()),
+            )
+            .style(move |_: &Theme, button_status| button::Style {
+                background: Some(
+                    if selected || button_status == button::Status::Hovered {
+                        p.surface
+                    } else {
+                        p.rail
+                    }
+                    .into(),
+                ),
+                text_color: if button_status == button::Status::Disabled {
+                    Color { a: 0.55, ..p.text }
+                } else {
+                    p.text
+                },
+                border: Border {
+                    color: if selected { p.accent } else { p.rail },
+                    width: 1.0,
+                    radius: p.radius.into(),
+                },
+                ..Default::default()
+            }),
+        );
+    }
+    if let Some(library) = state
+        .domains
+        .library
+        .state
+        .libraries
+        .iter()
+        .find(|l| l.enabled)
+    {
+        rail = rail.push(
+            action(
+                state,
+                p,
+                "New channel",
+                ChannelsMessage::New(library.id),
+                editable,
+                false,
+            )
+            .width(Length::Fill),
+        );
+    }
+    let rail = container(scrollable(rail).height(Length::Fill))
+        .padding(sizes.scale(12.0))
+        .width(sizes.scale(200.0))
+        .height(Length::Fill)
+        .style(move |_| p.panel(p.rail));
+    let (title, subtitle) = if reviewing {
+        let preview = preview.unwrap();
+        (
+            &preview.request.title,
+            format!(
+                "Review program · {} entries · Resumable · Stops at end",
+                preview.entries.len()
+            ),
+        )
+    } else {
+        let d = definition.unwrap();
+        (
+            &d.preview.request.title,
+            format!(
+                "{} · Resumable · Stops at end",
+                status(d, selected_session(s))
+            ),
+        )
+    };
+    let header = row![
+        column![
+            label(state, title, 25.0),
+            label(state, subtitle, 13.0).color(p.muted)
+        ]
+        .spacing(5)
+        .width(Length::Fill),
+        action(
+            state,
+            p,
+            "Refresh",
+            ChannelsMessage::Refresh,
+            !s.busy
+                && s.preview_request.is_none()
+                && s.archive_request.is_none()
+                && s.save_attempt.as_ref().is_none_or(|a| matches!(
+                    a.phase,
+                    authoring::Phase::Unknown
+                        | authoring::Phase::ReadbackRequired
+                )),
+            false
+        )
+    ]
+    .spacing(12)
+    .align_y(Alignment::Center);
+    let mut content = column![].spacing(sizes.scale(8.0));
+    for attempt in &s.unresolved_saves {
+        content = content.push(
+            row![
+                label(
+                    state,
+                    format!(
+                        "Save not confirmed · {}",
+                        attempt.preview.request.title
+                    ),
+                    14.0
+                )
+                .width(Length::Fill),
+                action(
+                    state,
+                    p,
+                    "Retry save",
+                    ChannelsMessage::RetryRetainedSave(attempt.id),
+                    editable,
+                    false
+                )
+            ]
+            .spacing(8),
+        );
+    }
+    // An in-flight Save has its own fixed recovery region. Keep diagnostic
+    // transport wording in State instead of repeating it above the program.
+    let unhandled_error = s.error.as_ref().filter(|_| s.save_attempt.is_none());
+    for notice in [
+        s.preview_notice.as_ref(),
+        s.runtime_notice.as_ref(),
+        unhandled_error,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        content = content.push(label(state, notice, 13.0).color(p.muted));
+    }
+    if s.upcoming_applied {
+        content = content.push(
+            label(state, "Upcoming changes applied to this session.", 13.0)
+                .color(p.muted),
+        );
+    }
+    if s.commands.pending.is_some() && !s.busy {
+        content = content.push(
+            row![
+                action(
+                    state,
+                    p,
+                    "Retry",
+                    ChannelsMessage::RetryCommand,
+                    true,
+                    true
+                ),
+                action(
+                    state,
+                    p,
+                    "Reload channels",
+                    ChannelsMessage::Recover,
+                    true,
+                    false
+                )
+            ]
+            .spacing(8),
+        );
+    }
+    let footer: Element<'_, UiMessage>;
+    if reviewing {
+        let preview = preview.unwrap();
+        for warning in &preview.warnings {
+            content = content.push(label(state, warning, 13.0).color(p.muted));
+        }
+        for (index, entry) in preview.entries.iter().enumerate() {
+            content =
+                content.push(entry_row(state, p, entry, index, false, None));
+        }
+        let phase = s.save_attempt.as_ref().map(|a| a.phase);
+        let (heading, explanation, save_label) = match phase {
+            Some(authoring::Phase::Pending) => (
+                "Saving…",
+                "The reviewed program is held while this save completes.",
+                "Save channel",
+            ),
+            Some(authoring::Phase::Unknown) => (
+                "Save not confirmed",
+                "Your program is retained. Retry uses the same save request.",
+                "Retry save",
+            ),
+            Some(authoring::Phase::Verifying) => (
+                "Checking saved channel…",
+                "Waiting for the saved program to be verified.",
+                "Save channel",
+            ),
+            Some(authoring::Phase::ReadbackRequired) => (
+                "Saved channel needs verification",
+                "Verify checks the saved result without saving again.",
+                "Verify saved channel",
+            ),
+            None => (
+                "Ready to save",
+                "Playback starts only when you choose Start channel.",
+                "Save channel",
+            ),
+        };
+        let save_enabled = !s.busy
+            && s.commands.pending.is_none()
+            && phase.is_none_or(|phase| {
+                matches!(
+                    phase,
+                    authoring::Phase::Unknown
+                        | authoring::Phase::ReadbackRequired
+                )
+            });
+        let mut controls = row![action(
+            state,
+            p,
+            save_label,
+            ChannelsMessage::Save,
+            save_enabled,
+            true
+        )]
+        .spacing(8);
+        if phase.is_none() {
+            controls = controls
+                .push(action(
+                    state,
+                    p,
+                    "Edit program",
+                    ChannelsMessage::EditDraft,
+                    editable,
+                    false,
+                ))
+                .push(action(
+                    state,
+                    p,
+                    "Refresh preview",
+                    ChannelsMessage::Preview,
+                    editable,
+                    false,
+                ))
+                .push(action(
+                    state,
+                    p,
+                    "Cancel",
+                    ChannelsMessage::Cancel,
+                    editable,
+                    false,
+                ));
+        } else if phase == Some(authoring::Phase::ReadbackRequired) {
+            controls = controls.push(action(
+                state,
+                p,
+                "Review current channel",
+                ChannelsMessage::ReviewSaved,
+                !s.busy,
+                false,
+            ));
+        }
+        let mut foot = column![
+            label(state, heading, 16.0),
+            label(state, explanation, 13.0).color(p.muted),
+            controls.wrap()
+        ]
+        .spacing(6);
+        if s.draft.as_ref().is_some_and(|d| d.editing.is_some()) {
+            foot = foot.push(label(state, "Resume keeps your current lineup. Exit playback before starting the saved revision.", 13.0).color(p.muted));
+        }
+        footer = foot.into();
+    } else {
+        let d = definition.unwrap();
+        let session = selected_session(s);
+        let entries = session
+            .map(|s| s.lineup.entries.as_slice())
+            .unwrap_or(&d.preview.entries);
+        let cursor = session.filter(|v| v.has_started).map(|v| v.cursor);
+        if let Some(session) =
+            session.filter(|v| v.lineup.definition_revision != d.revision)
+        {
+            content = content.push(
+                label(
+                    state,
+                    format!(
+                        "Viewing revision {} · Saved revision {}",
+                        session.lineup.definition_revision, d.revision
+                    ),
+                    13.0,
+                )
+                .color(p.muted),
+            );
+        }
+        for (index, entry) in entries.iter().enumerate() {
+            let position =
+                session.filter(|s| s.cursor == index).map(|s| s.position_ms);
+            content = content.push(entry_row(
+                state,
+                p,
+                entry,
+                index,
+                cursor == Some(index),
+                position,
+            ));
+        }
+        if entries.is_empty() {
+            content = content.push(label(state, "No playable entries", 16.0));
+        }
+        let idle =
+            !s.busy && s.commands.pending.is_none() && s.save_attempt.is_none();
+        let mut controls = row![].spacing(8);
+        if !d.archived && !d.preview.entries.is_empty() {
+            let (title, message) = if s.mode.mode.active_channel_id.is_some()
+                && s.mode.mode.active_channel_id != s.selected
+            {
+                ("Switch channel", ChannelsMessage::Switch)
+            } else if session.is_some_and(|v| {
+                v.status != ChannelSessionStatus::Exhausted && v.has_started
+            }) {
+                ("Resume channel", ChannelsMessage::Resume)
+            } else {
+                ("Start channel", ChannelsMessage::Start)
+            };
+            controls =
+                controls.push(action(state, p, title, message, idle, true));
+            if s.mode.mode.active_channel_id == s.selected {
+                controls = controls
+                    .push(action(
+                        state,
+                        p,
+                        "Next item",
+                        ChannelsMessage::Next,
+                        idle && session.is_some_and(|v| {
+                            v.ticket.is_some()
+                                && v.status != ChannelSessionStatus::Exhausted
+                        }),
+                        false,
+                    ))
+                    .push(action(
+                        state,
+                        p,
+                        "Exit channels",
+                        ChannelsMessage::Exit,
+                        idle,
+                        false,
+                    ));
+            }
+            if session
+                .is_some_and(|v| v.lineup.definition_revision != d.revision)
+                && authoring::can_install_definition(s, d)
+            {
+                controls = controls.push(action(
+                    state,
+                    p,
+                    "Start updated lineup",
+                    ChannelsMessage::Start,
+                    idle,
+                    false,
+                ));
+            }
+        }
+        let position = session.map(|v| v.position_ms).unwrap_or(0);
+        let mut foot = column![
+            label(
+                state,
+                format!(
+                    "{} · {}:{:02}",
+                    status(d, session),
+                    position / 60_000,
+                    position / 1000 % 60
+                ),
+                16.0
+            ),
+            controls.wrap(),
+            row![
+                action(
+                    state,
+                    p,
+                    "Edit program",
+                    ChannelsMessage::Edit,
+                    editable,
+                    false
+                ),
+                action(
+                    state,
+                    p,
+                    if d.archived { "Unarchive" } else { "Archive" },
+                    ChannelsMessage::Archive,
+                    editable,
+                    false
+                )
+            ]
+            .spacing(8)
+        ]
+        .spacing(6);
+        if session.is_some() && !d.archived {
+            foot = foot.push(action(
+                state,
+                p,
+                "Edit upcoming",
+                ChannelsMessage::BeginTailEdit,
+                idle && upcoming_editable(s),
+                false,
+            ));
+        }
+        footer = foot.into();
+    }
+    let details = column![
+        container(header).padding([12, 16]),
+        scrollable(container(content).padding([0, 16]).width(Length::Fill))
+            .height(Length::Fill),
+        container(footer)
+            .padding([10, 16])
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                border: Border {
+                    color: p.line,
+                    width: 1.0,
+                    ..Default::default()
+                },
+                ..p.panel(p.rail)
+            })
+    ]
+    .width(Length::Fill)
+    .height(Length::Fill);
+    Some(
+        container(row![rail, details].height(Length::Fill))
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(move |_| p.panel(p.background))
+            .into(),
+    )
+}
+
+fn entry_row<'a>(
+    state: &'a State,
+    p: Palette,
+    entry: &'a ChannelEntry,
+    index: usize,
+    current: bool,
+    position: Option<u64>,
+) -> Element<'a, UiMessage> {
+    let sizes = &state.domains.ui.state.size_provider;
+    let accessor = &state.domains.ui.state.repo_accessor;
+    let (art_media, identity) = match entry.media_id {
+        MediaID::Episode(_) => accessor
+            .get_episode_yoke(&entry.media_id)
+            .ok()
+            .map(|yoke| {
+                let episode = yoke.get();
+                (
+                    MediaID::Series(SeriesID(episode.series_id.0)),
+                    format!(
+                        "S{:02} E{:02}",
+                        episode.details.season_number,
+                        episode.details.episode_number
+                    ),
+                )
+            })
+            .unwrap_or((entry.source_media_id, "Episode".into())),
+        MediaID::Movie(_) => (entry.media_id, "Movie".into()),
+        MediaID::Series(_) => (entry.media_id, "Series".into()),
+        _ => (entry.media_id, "Media".into()),
+    };
+    let iid = match art_media {
+        MediaID::Movie(_) => {
+            accessor.get_movie_yoke(&art_media).ok().and_then(|v| {
+                match v.get().details.primary_poster_iid {
+                    ArchivedOption::Some(iid) => Some(iid),
+                    ArchivedOption::None => None,
+                }
+            })
+        }
+        MediaID::Series(_) => accessor
+            .get_series_yoke(&art_media)
+            .ok()
+            .and_then(|v| match v.get().details.primary_poster_iid {
+                ArchivedOption::Some(iid) => Some(iid),
+                ArchivedOption::None => None,
+            }),
+        _ => None,
+    };
+    let poster = image_for(*art_media.as_uuid())
+        .iid(iid)
+        .skip_request(iid.is_none())
+        .request_size(ImageSize::Poster(
+            state.domains.settings.display.library_poster_quality,
+        ))
+        .display_size(sizes.scale(76.0), sizes.scale(114.0))
+        .radius(sizes.scale(3.0))
+        .item_identity(format!("channel-occurrence:{}", entry.occurrence_id))
+        .tight_bounds()
+        .hover_scale_enabled(false)
+        .context_menu(false)
+        .priority(ferrex_core::player_prelude::Priority::Visible);
+    let mut description = column![
+        label(state, &entry.title, 18.0),
+        label(
+            state,
+            format!(
+                "{}{}",
+                identity,
+                if entry.locked { " · Kept" } else { "" }
+            ),
+            12.0
+        )
+        .color(p.muted)
+    ]
+    .spacing(5)
+    .width(Length::Fill);
+    if current {
+        let ms = position.unwrap_or(0);
+        description = description.push(
+            label(
+                state,
+                format!("Saved position {}:{:02}", ms / 60_000, ms / 1000 % 60),
+                12.0,
+            )
+            .color(p.accent),
+        );
+    }
+    container(
+        row![
+            label(state, format!("{:02}", index + 1), 13.0)
+                .color(if current { p.accent } else { p.muted })
+                .width(sizes.scale(24.0)),
+            poster,
+            description,
+            label(state, duration(entry.duration_ms), 13.0)
+                .color(p.muted)
+                .width(sizes.scale(135.0))
+                .align_x(iced::alignment::Horizontal::Right)
+        ]
+        .spacing(sizes.scale(12.0))
+        .align_y(Alignment::Center),
+    )
+    .padding([6, 10])
+    .width(Length::Fill)
+    .style(move |_| container::Style {
+        border: Border {
+            color: if current { p.accent } else { p.line },
+            width: 1.0,
+            ..Default::default()
+        },
+        ..p.panel(if current { p.surface } else { p.background })
+    })
+    .into()
+}

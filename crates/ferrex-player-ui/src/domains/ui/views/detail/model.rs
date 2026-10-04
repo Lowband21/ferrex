@@ -5,7 +5,7 @@ use crate::{
     infra::shader_widgets::poster::{PosterFace, animation::AnimationBehavior},
 };
 
-use ferrex_model::ImageSize;
+use ferrex_model::{ImageSize, MediaID};
 use iced::Color;
 use lucide_icons::Icon;
 use uuid::Uuid;
@@ -24,6 +24,7 @@ pub struct DetailPageModel {
     pub hero_art: DetailArtwork,
     pub metadata: Vec<DetailMetadataPill>,
     pub actions: Vec<DetailAction>,
+    pub action_context: Option<DetailActionContext>,
     pub sections: Vec<DetailSection>,
     pub backdrop_controls: Vec<DetailBackdropControl>,
     pub empty_state: Option<DetailEmptyState>,
@@ -44,6 +45,7 @@ impl DetailPageModel {
             },
             metadata: Vec::new(),
             actions: Vec::new(),
+            action_context: None,
             sections: Vec::new(),
             backdrop_controls: Vec::new(),
             empty_state: None,
@@ -71,6 +73,17 @@ impl DetailPageModel {
                 && self.actions.is_empty()
                 && self.sections.is_empty())
     }
+}
+
+/// Shared target and watch context for the named actions. Other actions, such
+/// as saving the series, remain outside this playback group. A route may omit
+/// the label when its own heading already identifies the exact target.
+#[derive(Debug, Clone)]
+pub struct DetailActionContext {
+    pub media_id: MediaID,
+    pub action_ids: Vec<String>,
+    pub label: Option<String>,
+    pub status: Option<String>,
 }
 
 /// Media type represented by a detail render model.

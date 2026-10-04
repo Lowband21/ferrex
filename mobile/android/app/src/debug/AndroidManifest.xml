@@ -2,12 +2,17 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <application>
+        <activity android:name=".qa.CollectionSaveQaActivity" android:exported="true"
+            android:label="Collection Save isolated preview" android:process=":collection_save_preview" />
         <activity
             android:name=".qa.FerrexVisualQaActivity"
             android:exported="true"
-            android:label="Ferrex Visual QA">
+            android:label="Ferrex Visual QA"
+            android:process=":design_preview"
+            android:launchMode="singleTop">
             <intent-filter>
                 <action android:name="com.ferrex.android.action.VISUAL_QA" />
+                <action android:name="com.ferrex.android.action.DESIGN_PREVIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>

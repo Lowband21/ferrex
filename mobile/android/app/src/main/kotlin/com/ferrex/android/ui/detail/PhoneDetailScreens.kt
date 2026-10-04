@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -78,6 +79,8 @@ fun PhoneDetailScreen(
     onOpenDiagnostics: () -> Unit = {},
     libraryFreshness: LibraryFreshness? = null,
     onOpenDetail: (MediaRouteArgs) -> Unit = {},
+    onSave: (() -> Unit)? = null,
+    callerLabel: String? = null,
 ) {
     val surfacedFreshness = remember(libraryFreshness) {
         libraryFreshness?.takeUnless { it is LibraryFreshness.Fresh }
@@ -158,14 +161,37 @@ fun PhoneDetailScreen(
                 },
             )
 
+            val compactPhone = interactionMode == DetailSurfaceInteractionMode.PhoneTouch &&
+                (page.kind == DetailPageKind.Movie || page.kind == DetailPageKind.Series)
+            val phoneComposition = if (compactPhone) PhoneDetailComposition(
+                callerLabel = callerLabel,
+                genres = when (detailResult) {
+                    is DetailLoadResult.Movie -> detailResult.detail.genres
+                    is DetailLoadResult.Series -> detailResult.detail.series.genres
+                    else -> emptyList()
+                },
+                onBack = onBack, onSave = onSave, saveEnabled = connectionStatus.networkActionsEnabled,
+                recovery = buildList {
+                    if (connectionStatus.visible) add(PhoneDetailRecovery(connectionStatus.title, "Retry", connectionStatus.retryEnabled, onRetryConnection))
+                    if (episodeUnavailable != null) add(PhoneDetailRecovery("Episodes unavailable", "Retry", connectionStatus.networkActionsEnabled, onRetryEpisodes))
+                    if (actionNotice != null) add(PhoneDetailRecovery("Action unavailable"))
+                },
+                technicalDetails = {
+                    PhoneDetailChrome(preparedPlaybackContract, connectionStatus, actionNotice, episodeUnavailable, interactionMode, onRetryConnection, onRetryEpisodes)
+                },
+            ) else null
+
             TheaterPlateStage(
                 analysis = stageAnalysis,
                 adaptation = stagePresentation.adaptation,
                 density = interactionMode.density,
+                showStateLabel = false,
+                contentPadding = if (compactPhone) PaddingValues(0.dp) else null,
+                contentMaxWidth = if (compactPhone) maxWidth else null,
                 modifier = Modifier
                     .fillMaxSize()
                     .testTag(page.phoneDetailRootTag()),
-                contentDescription = stagePresentation.contentDescription,
+                contentDescription = if (compactPhone) "${page.title} details" else stagePresentation.contentDescription,
                 backdrop = effectiveImageLoader?.let { loader ->
                     {
                         PhoneDetailStageBackdrop(
@@ -186,7 +212,13 @@ fun PhoneDetailScreen(
                     callbacks = callbacks,
                     contentPadding = PaddingValues(0.dp),
                     containerColor = Color.Transparent,
+                    phoneComposition = phoneComposition,
                     header = {
+                        onSave?.let { save ->
+                            FerrexActionButton(label = "Save", role = FerrexActionRole.Primary,
+                                enabled = connectionStatus.networkActionsEnabled, onClick = save,
+                                testTag = "detail-save", modifier = Modifier.padding(horizontal = 12.dp))
+                        }
                         PhoneDetailChrome(
                             preparedPlaybackContract = preparedPlaybackContract,
                             connectionStatus = connectionStatus,

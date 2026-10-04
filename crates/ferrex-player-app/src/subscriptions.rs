@@ -6,6 +6,9 @@ use crate::{common::messages::DomainMessage, state::State};
 
 /// Compose all app/domain subscriptions into a single root subscription.
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
+    if state.design_preview.is_some() {
+        return crate::design_preview::subscription(state);
+    }
     #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
     if crate::app::smoke_harness::SmokeHarness::requested() {
         return Subscription::batch([

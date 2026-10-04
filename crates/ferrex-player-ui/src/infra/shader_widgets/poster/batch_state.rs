@@ -549,6 +549,8 @@ impl PosterBatchState {
             pending.progress_color,
             pending.face,
             pending.selected_menu_button,
+            pending.title.as_deref(),
+            pending.meta.as_deref(),
         );
 
         self.push_pending_instance(pending.face, instance);
@@ -1014,6 +1016,8 @@ impl PrimitiveBatchState for PosterBatchState {
                             pending.progress_color,
                             pending.face,
                             pending.selected_menu_button,
+                            pending.title.as_deref(),
+                            pending.meta.as_deref(),
                         );
                         self.push_pending_instance(pending.face, instance);
 
@@ -1062,6 +1066,8 @@ impl PrimitiveBatchState for PosterBatchState {
                         pending.progress_color,
                         pending.face,
                         pending.selected_menu_button,
+                        pending.title.as_deref(),
+                        pending.meta.as_deref(),
                     );
                     self.push_pending_instance(pending.face, instance);
 

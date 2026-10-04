@@ -153,6 +153,7 @@ pub struct UIDomainState {
 
     // Navigation history for back button functionality
     pub navigation_history: Vec<ViewState>,
+    pub(crate) playback_origin: Option<playback_ui::origin::PlaybackOrigin>,
 
     // Keep UI alive while poster flip animations are running
     pub poster_anim_active_until: Option<std::time::Instant>,

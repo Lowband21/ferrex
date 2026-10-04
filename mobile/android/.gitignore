@@ -20,6 +20,7 @@ output.json
 
 # Kotlin
 *.class
+.kotlin/
 
 # Generated FlatBuffers Kotlin types; regenerate via mobile/shared/codegen/generate-kotlin.sh.
 app/src/main/java/ferrex/
