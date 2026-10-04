@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO live_collection_creation_requests(owner_id,request_id,payload_hash,receipt) VALUES($1,$2,$3,$4)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e957eab94a88631a97fddd36423d169e479efdf0a1ec2598d8a80d665cf88166"
+}

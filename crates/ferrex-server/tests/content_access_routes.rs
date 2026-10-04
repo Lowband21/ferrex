@@ -159,3 +159,101 @@ async fn restricted_account_cannot_read_hidden_libraries_art_watch_or_playback(
         .assert_status(StatusCode::NOT_FOUND);
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn discovery_request_recovery_replays_without_provider_and_is_owner_scoped(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::api::types::semantic_discovery::{
+        DiscoveryOperation, DiscoveryRequest,
+    };
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _tempdir) = app.into_parts();
+    let server = TestServer::builder()
+        .http_transport()
+        .build(
+            router
+                .with_state(state.clone())
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .map_err(|error| anyhow::anyhow!(error.to_string()))?;
+    let (owner, token) =
+        common::create_test_account(&server, &state, "recovery_owner").await?;
+    let (_, other_token) =
+        common::create_test_account(&server, &state, "recovery_other").await?;
+    let corpus = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(owner)
+        .await?;
+    let request = DiscoveryRequest {
+        request_id: Uuid::new_v4(),
+        prompt: "Explicit discovery".into(),
+        library_ids: vec![],
+        filters: Default::default(),
+        reference_media_ids: vec![],
+        pinned_media_ids: vec![],
+        target_count: 8,
+        use_watch_history: false,
+        language: None,
+    };
+    let proposal_id = Uuid::new_v4();
+    let run_id = Uuid::new_v4();
+    sqlx::query("INSERT INTO intelligence_runs(id,run_kind,status,user_id,finished_at) VALUES($1,'recommend','failed',$2,now())").bind(run_id).bind(owner).execute(&pool).await?;
+    sqlx::query("INSERT INTO semantic_discovery_runs(id,run_id,owner_id,request_id,policy_revision,corpus_revision,request,status,reserved_tokens,server_id) VALUES($1,$2,$3,$4,$5,$6,$7,'failed',0,$8)")
+        .bind(proposal_id).bind(run_id).bind(owner).bind(request.request_id).bind(corpus.policy_revision()).bind(corpus.corpus_revision()).bind(serde_json::to_value(&request)?).bind(corpus.server_id()).execute(&pool).await?;
+    let bearer = format!("Bearer {token}");
+    let response = server
+        .post(v1::discovery::RUNS)
+        .add_header("authorization", bearer.as_str())
+        .json(&request)
+        .await;
+    response.assert_status_ok();
+    assert_eq!(
+        response.json::<Value>()["data"]["proposal_id"],
+        proposal_id.to_string()
+    );
+    let path = v1::discovery::REQUEST
+        .replace("{request_id}", &request.request_id.to_string());
+    let response = server
+        .get(&path)
+        .add_header("authorization", bearer.as_str())
+        .await;
+    response.assert_status_ok();
+    let operation: DiscoveryOperation =
+        serde_json::from_value(response.json::<Value>()["data"].clone())?;
+    assert_eq!(operation.record.run_id, run_id);
+    assert!(operation.record.proposal.is_none());
+    assert_eq!(operation.rule.prompt, request.prompt);
+    let mut changed = request;
+    changed.prompt.push('!');
+    server
+        .post(v1::discovery::RUNS)
+        .add_header("authorization", bearer.as_str())
+        .json(&changed)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    server
+        .get(&path)
+        .add_header("authorization", format!("Bearer {other_token}"))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false,revision=revision+1 WHERE account_id=$1").bind(owner).execute(&pool).await?;
+    server
+        .get(&path)
+        .add_header("authorization", bearer.as_str())
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM semantic_discovery_runs WHERE owner_id=$1"
+        )
+        .bind(owner)
+        .fetch_one(&pool)
+        .await?,
+        1
+    );
+    Ok(())
+}

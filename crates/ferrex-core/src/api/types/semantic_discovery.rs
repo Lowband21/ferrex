@@ -93,6 +93,92 @@ pub struct DiscoveryStartResponse {
     pub run_id: Uuid,
 }
 
+/// Authority captured by the reviewed operation, not supplied to widen access.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryAuthority {
+    pub owner_id: Uuid,
+    pub server_id: Uuid,
+    pub policy_revision: i64,
+    pub corpus_revision: i64,
+}
+
+/// Semantic steering is distinct from the code-enforced hard filters.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DiscoveryRefinementTarget {
+    Results,
+    Title { media_id: MediaID },
+    Quality { media_id: MediaID, quality: String },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoverySteering {
+    pub target: DiscoveryRefinementTarget,
+    pub instruction: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum DiscoveryRefinementScope {
+    /// Retain every current choice outside this exact selection.
+    Selection { media_ids: Vec<MediaID> },
+    /// Refine everything except the explicit Keeps.
+    Remaining,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryRefinementRequest {
+    pub request_id: Uuid,
+    pub base_proposal_id: Uuid,
+    pub base_revision: String,
+    pub scope: DiscoveryRefinementScope,
+    pub steering: DiscoverySteering,
+    #[serde(default)]
+    pub keep_media_ids: Vec<MediaID>,
+    #[serde(default)]
+    pub exclude_media_ids: Vec<MediaID>,
+}
+
+/// Inspectable accepted intent. Per-run Keeps and collection Pins are not rules.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryRule {
+    pub version: u32,
+    pub prompt: String,
+    pub library_ids: Vec<LibraryId>,
+    pub filters: HardFilters,
+    pub reference_media_ids: Vec<MediaID>,
+    pub target_count: usize,
+    pub use_watch_history: bool,
+    pub language: Option<String>,
+    pub steering: Vec<DiscoverySteering>,
+}
+
+/// Persisted atomically with the run reservation. Scope remains replayable even
+/// after its parent is no longer eligible for a new inference operation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryRefinementContext {
+    pub request: DiscoveryRefinementRequest,
+    pub rule: DiscoveryRule,
+    pub base_order: Vec<MediaID>,
+    pub retained_media_ids: Vec<MediaID>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryOperation {
+    pub request_id: Uuid,
+    pub authority: DiscoveryAuthority,
+    pub record: DiscoveryRunRecord,
+    /// v1 SHA-256 of the immutable proposal and its structured rule.
+    pub proposal_revision: Option<String>,
+    pub rule: DiscoveryRule,
+    pub refinement: Option<DiscoveryRefinementRequest>,
+}
+
 /// An advisory annotation cannot replace explicit account or selection policy.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ClassifierAnnotation {

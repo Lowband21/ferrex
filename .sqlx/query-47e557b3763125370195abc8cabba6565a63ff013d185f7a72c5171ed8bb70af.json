@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id,refinement,background FROM semantic_discovery_runs WHERE owner_id=$1 AND request_id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "refinement",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "background",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "47e557b3763125370195abc8cabba6565a63ff013d185f7a72c5171ed8bb70af"
+}

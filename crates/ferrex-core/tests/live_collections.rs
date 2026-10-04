@@ -174,6 +174,191 @@ fn overlay(
         expected_collection_revision: None,
     }
 }
+
+fn reviewed_creation(
+    p: &DiscoveryProposal,
+    members: Vec<MediaID>,
+) -> CreateLiveCollectionFromProposalRequest {
+    let rule = DiscoveryRule::from_request(&p.request);
+    CreateLiveCollectionFromProposalRequest {
+        request_id: Uuid::new_v4(),
+        authority: DiscoveryAuthority {
+            owner_id: p.owner_id,
+            server_id: p.server_id,
+            policy_revision: p.policy_revision,
+            corpus_revision: p.corpus_revision,
+        },
+        proposal_id: p.id,
+        proposal_revision:
+            ferrex_core::application::discovery_refinement::proposal_revision(
+                p, &rule,
+            )
+            .unwrap(),
+        reviewed_media_ids: members,
+        rule,
+        title: "Reviewed exact collection".into(),
+        refresh_interval_minutes: 60,
+        automatic: false,
+        pinned_media_ids: vec![],
+        excluded_media_ids: vec![],
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reviewed_creation_is_atomic_exact_and_replayable_even_after_deletion(
+    pool: PgPool,
+) {
+    let f = fixture(&pool).await;
+    let version = accept(&f).await;
+    let p = proposal(&pool, &f, version, &f.movies[..3]).await;
+    let mut request = reviewed_creation(&p, vec![f.movies[1], f.movies[0]]);
+    request.pinned_media_ids = vec![f.movies[0]];
+    request.excluded_media_ids = vec![f.movies[2]];
+    let (a, b) = tokio::join!(
+        f.repo.create_from_proposal(&f.corpus, request.clone()),
+        f.repo.create_from_proposal(&f.corpus, request.clone())
+    );
+    let a = a.unwrap();
+    let b = b.unwrap();
+    assert_eq!(a.collection_id, b.collection_id);
+    assert_ne!(a.replayed, b.replayed);
+    assert_ne!(a.collection_id, f.id);
+    assert_eq!(a.members, request.reviewed_media_ids);
+    assert_eq!(a.pinned, vec![f.movies[0]]);
+    let state = f.repo.state(f.owner, a.collection_id).await.unwrap();
+    assert_eq!(state.members, request.reviewed_media_ids);
+    assert_eq!(state.pinned, request.pinned_media_ids);
+    assert!(state.policy.discovery.pinned_media_ids.is_empty());
+    let generated: serde_json::Value = sqlx::query_scalar("SELECT generated_members FROM live_collection_heads WHERE collection_id=$1").bind(a.collection_id.0).fetch_one(&pool).await.unwrap();
+    assert_eq!(generated, serde_json::to_value(vec![f.movies[1]]).unwrap());
+    let projection: Vec<Uuid> = sqlx::query_scalar("SELECT media_id FROM collection_manual_memberships WHERE collection_id=$1 ORDER BY position_key").bind(a.collection_id.0).fetch_all(&pool).await.unwrap();
+    assert_eq!(
+        projection,
+        vec![*f.movies[1].as_uuid(), *f.movies[0].as_uuid()]
+    );
+    assert_eq!(
+        f.repo
+            .read_creation(&f.corpus, request.request_id)
+            .await
+            .unwrap()
+            .members,
+        request.reviewed_media_ids
+    );
+    let mut mismatch = request.clone();
+    mismatch.reviewed_media_ids.reverse();
+    assert!(matches!(
+        f.repo.create_from_proposal(&f.corpus, mismatch).await,
+        Err(MediaError::Conflict(_))
+    ));
+    // Soft deletion is the public deletion contract; retained receipt cannot resurrect it.
+    sqlx::query(
+        "UPDATE collection_definitions SET deleted_at=now() WHERE id=$1",
+    )
+    .bind(a.collection_id.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let deleted = f
+        .repo
+        .create_from_proposal(&f.corpus, request.clone())
+        .await
+        .unwrap();
+    assert!(deleted.replayed && !deleted.collection_available);
+    assert_eq!(deleted.collection_id, a.collection_id);
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM live_collection_creation_requests WHERE owner_id=$1").bind(f.owner).fetch_one(&pool).await.unwrap(), 1);
+    assert!(
+        f.repo
+            .state(f.owner, f.id)
+            .await
+            .unwrap()
+            .members
+            .is_empty()
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reviewed_creation_rolls_back_and_rejects_forged_or_stale_review(
+    pool: PgPool,
+) {
+    let f = fixture(&pool).await;
+    let version = accept(&f).await;
+    let p = proposal(&pool, &f, version, &f.movies[..2]).await;
+    let request = reviewed_creation(&p, vec![f.movies[0]]);
+    let mut forged = request.clone();
+    forged.rule.prompt = "Different accepted intent".into();
+    assert!(matches!(
+        f.repo.create_from_proposal(&f.corpus, forged).await,
+        Err(MediaError::Conflict(_))
+    ));
+    let mut unreviewed = request.clone();
+    unreviewed.reviewed_media_ids = vec![f.movies[2]];
+    assert!(matches!(
+        f.repo.create_from_proposal(&f.corpus, unreviewed).await,
+        Err(MediaError::Conflict(_))
+    ));
+    sqlx::raw_sql("CREATE FUNCTION fail_reviewed_projection() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture projection failure'; END $$; CREATE TRIGGER fail_reviewed_projection BEFORE INSERT ON collection_manual_memberships FOR EACH ROW EXECUTE FUNCTION fail_reviewed_projection();").execute(&pool).await.unwrap();
+    assert!(
+        f.repo
+            .create_from_proposal(&f.corpus, request.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM collection_definitions WHERE owner_user_id=$1"
+        )
+        .bind(f.owner)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+    assert!(matches!(
+        f.repo.read_creation(&f.corpus, request.request_id).await,
+        Err(MediaError::NotFound(_))
+    ));
+    sqlx::query("DROP TRIGGER fail_reviewed_projection ON collection_manual_memberships").execute(&pool).await.unwrap();
+    // An in-flight metadata writer must finish before acceptance validates evidence.
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("UPDATE movie_metadata SET overview='Changed after review' WHERE movie_id=$1").bind(f.movies[0].as_uuid()).execute(&mut *writer).await.unwrap();
+    let repo = f.repo.clone();
+    let corpus = f.corpus.clone();
+    let r = request.clone();
+    let creating =
+        tokio::spawn(
+            async move { repo.create_from_proposal(&corpus, r).await },
+        );
+    tokio::time::sleep(std::time::Duration::from_millis(80)).await;
+    assert!(!creating.is_finished());
+    writer.commit().await.unwrap();
+    assert!(matches!(
+        creating.await.unwrap(),
+        Err(MediaError::Conflict(_))
+    ));
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM live_collection_creation_requests WHERE owner_id=$1").bind(f.owner).fetch_one(&pool).await.unwrap(), 0);
+    sqlx::query("UPDATE movie_metadata SET overview='A catalog drama' WHERE movie_id=$1").bind(f.movies[0].as_uuid()).execute(&pool).await.unwrap();
+    let created = f
+        .repo
+        .create_from_proposal(&f.corpus, request.clone())
+        .await
+        .unwrap();
+    assert!(!created.replayed);
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false,revision=revision+1 WHERE account_id=$1").bind(f.owner).execute(&pool).await.unwrap();
+    assert!(matches!(
+        f.repo
+            .create_from_proposal(&f.corpus, request.clone())
+            .await,
+        Err(MediaError::Conflict(_))
+    ));
+    let fresh = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(f.owner)
+        .await
+        .unwrap();
+    assert!(matches!(
+        f.repo.read_creation(&fresh, request.request_id).await,
+        Err(MediaError::Conflict(_))
+    ));
+}
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn pins_exclusions_undo_replay_and_projection_are_atomic(pool: PgPool) {
     let f = fixture(&pool).await;

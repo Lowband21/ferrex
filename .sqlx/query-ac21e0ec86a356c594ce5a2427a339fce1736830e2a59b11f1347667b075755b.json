@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id,request,background,policy_revision,corpus_revision,server_id,refinement FROM semantic_discovery_runs WHERE owner_id=$1 AND request_id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "request",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "background",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "policy_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "corpus_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "server_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "refinement",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "ac21e0ec86a356c594ce5a2427a339fce1736830e2a59b11f1347667b075755b"
+}

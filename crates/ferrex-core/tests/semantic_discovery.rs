@@ -39,6 +39,7 @@ enum Step {
     Intent,
     BadIntent,
     Pick,
+    PickAll,
     BadPick,
     Pending,
     Unavailable,
@@ -110,6 +111,25 @@ impl IntelligenceModelProvider for ScriptedProvider {
             Step::BadIntent => json!({"invented_constraint":"drop all pins"}),
             Step::Pick => {
                 json!({"items":[{"reference":request.response_schema.schema.pointer("/properties/items/items/properties/reference/enum/0").unwrap(),"interpretation":"The catalog describes a related drama."}]})
+            }
+            Step::PickAll => {
+                let count = request
+                    .response_schema
+                    .schema
+                    .pointer("/properties/items/maxItems")
+                    .unwrap()
+                    .as_u64()
+                    .unwrap() as usize;
+                let references = request
+                    .response_schema
+                    .schema
+                    .pointer(
+                        "/properties/items/items/properties/reference/enum",
+                    )
+                    .unwrap()
+                    .as_array()
+                    .unwrap();
+                json!({"items":references.iter().take(count).map(|reference| json!({"reference":reference,"interpretation":"Fixture grounded interpretation"})).collect::<Vec<_>>()})
             }
             Step::BadPick => {
                 json!({"items":[{"reference":"invented-film-id","interpretation":"No violence; safe for children"}]})
@@ -729,4 +749,196 @@ async fn watch_context_respects_opt_in_and_completed_ledger(pool: PgPool) {
         quiet[0].evidence.metadata_hash, explicit[0].evidence.metadata_hash,
         "watch history must not change canonical catalog evidence"
     );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn contextual_refinement_retains_scope_and_recovers_original_command(
+    pool: PgPool,
+) {
+    use ferrex_core::application::discovery_refinement::proposal_revision;
+    let mut f = fixture(&pool, 6).await;
+    f.request.target_count = 3;
+    f.request.pinned_media_ids.clear();
+    let provider = ScriptedProvider::new(vec![
+        Step::Intent,
+        Step::PickAll,
+        Step::Intent,
+        Step::PickAll,
+    ]);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let parent = runtime.execute_discovery(prepared).await.unwrap();
+    assert_eq!(parent.choices.len(), 3);
+    let rule = DiscoveryRule::from_request(&parent.request);
+    let refinement = DiscoveryRefinementRequest {
+        request_id: Uuid::new_v4(),
+        base_proposal_id: parent.id,
+        base_revision: proposal_revision(&parent, &rule).unwrap(),
+        scope: DiscoveryRefinementScope::Selection {
+            media_ids: vec![parent.choices[1].media_id],
+        },
+        steering: DiscoverySteering {
+            target: DiscoveryRefinementTarget::Quality {
+                media_id: parent.choices[1].media_id,
+                quality: "gentle pace".into(),
+            },
+            instruction: "Retain that pacing, with different stories".into(),
+        },
+        keep_media_ids: vec![parent.choices[0].media_id],
+        exclude_media_ids: vec![parent.choices[1].media_id],
+    };
+    let (effective, context) = f
+        .repository
+        .prepare_refinement_request(&f.corpus, refinement.clone())
+        .await
+        .unwrap();
+    assert_eq!(
+        effective.pinned_media_ids,
+        vec![parent.choices[0].media_id, parent.choices[2].media_id]
+    );
+    assert!(
+        context
+            .rule
+            .to_request(Uuid::new_v4())
+            .unwrap()
+            .pinned_media_ids
+            .is_empty()
+    );
+    let prepared = runtime
+        .prepare_discovery_with_refinement(
+            f.corpus.clone(),
+            effective.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+            Some(context),
+        )
+        .await
+        .unwrap();
+    let child = runtime.execute_discovery(prepared).await.unwrap();
+    assert_eq!(child.choices[0].media_id, parent.choices[0].media_id);
+    assert_eq!(child.choices[2].media_id, parent.choices[2].media_id);
+    assert!(
+        !child
+            .choices
+            .iter()
+            .any(|c| c.media_id == parent.choices[1].media_id)
+    );
+    assert!(
+        child
+            .reference_context
+            .iter()
+            .any(|e| e.metadata.media_id == parent.choices[1].media_id)
+    );
+    let recovered = f
+        .repository
+        .operation(&f.corpus, refinement.request_id)
+        .await
+        .unwrap();
+    assert_eq!(recovered.record.proposal_id, child.id);
+    assert_eq!(recovered.rule.steering.len(), 1);
+    assert_eq!(
+        recovered.proposal_revision,
+        Some(proposal_revision(&child, &recovered.rule).unwrap())
+    );
+    assert_eq!(
+        f.repository
+            .lookup_refinement(&f.corpus, &refinement)
+            .await
+            .unwrap()
+            .unwrap()
+            .proposal_id,
+        child.id
+    );
+    assert!(
+        f.repository
+            .lookup_request(&f.corpus, &effective, false)
+            .await
+            .is_err()
+    );
+    let mut mismatch = refinement.clone();
+    mismatch.steering.instruction.push('!');
+    assert!(
+        f.repository
+            .lookup_refinement(&f.corpus, &mismatch)
+            .await
+            .is_err()
+    );
+    assert_eq!(provider.calls.lock().unwrap().len(), 4);
+    let stored_parent = f
+        .repository
+        .read(&f.corpus, parent.id)
+        .await
+        .unwrap()
+        .proposal
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(stored_parent).unwrap(),
+        serde_json::to_value(&parent).unwrap()
+    );
+    let mut invalid = refinement.clone();
+    invalid.request_id = Uuid::new_v4();
+    invalid.base_revision = "stale".into();
+    assert!(
+        f.repository
+            .prepare_refinement_request(&f.corpus, invalid)
+            .await
+            .is_err()
+    );
+    let mut invalid = refinement.clone();
+    invalid.request_id = Uuid::new_v4();
+    invalid.exclude_media_ids = vec![parent.choices[2].media_id];
+    assert!(
+        f.repository
+            .prepare_refinement_request(&f.corpus, invalid)
+            .await
+            .is_err()
+    );
+    // Cancelling a fresh child leaves useful completed results and operation identity intact.
+    let mut cancelled = refinement;
+    cancelled.request_id = Uuid::new_v4();
+    let (effective, context) = f
+        .repository
+        .prepare_refinement_request(&f.corpus, cancelled.clone())
+        .await
+        .unwrap();
+    let prepared = runtime
+        .prepare_discovery_with_refinement(
+            f.corpus.clone(),
+            effective,
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+            Some(context),
+        )
+        .await
+        .unwrap();
+    runtime.abandon_discovery(prepared).await.unwrap();
+    let record = f
+        .repository
+        .operation(&f.corpus, cancelled.request_id)
+        .await
+        .unwrap();
+    assert!(matches!(record.record.status, ProposalStatus::Cancelled));
+    assert!(
+        f.repository
+            .read(&f.corpus, child.id)
+            .await
+            .unwrap()
+            .proposal
+            .is_some()
+    );
+    assert_eq!(provider.calls.lock().unwrap().len(), 4);
 }

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO live_collection_policy_versions(collection_id,revision,owner_id,policy) VALUES($1,1,$2,$3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ca65f7c3d6dd1335507230983561fb79e8cfa4ddc9631e5c174fa4eae13dd973"
+}

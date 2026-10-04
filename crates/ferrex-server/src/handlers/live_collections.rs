@@ -1,5 +1,8 @@
 //! Owner-scoped accepted live policies and recoverable refresh operations.
-use crate::infra::{app_state::AppState, errors::AppError};
+use crate::infra::{
+    app_state::AppState,
+    errors::{AppError, AppResult},
+};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
@@ -26,6 +29,30 @@ use uuid::Uuid;
 
 fn repository(state: &AppState) -> LiveCollectionRepository {
     LiveCollectionRepository::new(state.postgres().pool().clone())
+}
+
+pub async fn create_from_proposal(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Json(request): Json<CreateLiveCollectionFromProposalRequest>,
+) -> AppResult<Json<ApiResponse<CreatedLiveCollectionReceipt>>> {
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .create_from_proposal(&corpus, request)
+            .await?,
+    )))
+}
+
+pub async fn creation_operation(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Path(request_id): Path<Uuid>,
+) -> AppResult<Json<ApiResponse<CreatedLiveCollectionReceipt>>> {
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .read_creation(&corpus, request_id)
+            .await?,
+    )))
 }
 async fn visible_ids(
     state: &AppState,

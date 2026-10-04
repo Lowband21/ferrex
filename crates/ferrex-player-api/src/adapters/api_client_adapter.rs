@@ -647,6 +647,54 @@ impl ApiService for ApiClientAdapter {
             .map_err(|e| RepositoryError::UpdateFailed(e.to_string()))
     }
 
+    async fn refine_discovery(
+        &self,
+        request: ferrex_core::api::types::semantic_discovery::DiscoveryRefinementRequest,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+    > {
+        self.client
+            .refine_discovery(request)
+            .await
+            .map_err(map_collection_query_error)
+    }
+
+    async fn read_discovery_operation(
+        &self,
+        request_id: Uuid,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryOperation,
+    > {
+        self.client
+            .read_discovery_operation(request_id)
+            .await
+            .map_err(map_collection_query_error)
+    }
+
+    async fn create_live_collection_from_proposal(
+        &self,
+        request: ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::live_collections::CreatedLiveCollectionReceipt,
+    > {
+        self.client
+            .create_live_collection_from_proposal(request)
+            .await
+            .map_err(map_collection_query_error)
+    }
+
+    async fn read_live_collection_creation(
+        &self,
+        request_id: Uuid,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::live_collections::CreatedLiveCollectionReceipt,
+    > {
+        self.client
+            .read_live_collection_creation(request_id)
+            .await
+            .map_err(map_collection_query_error)
+    }
+
     async fn start_discovery(
         &self,
         request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,
@@ -656,7 +704,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .start_discovery(request)
             .await
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
+            .map_err(map_collection_query_error)
     }
     async fn read_discovery(
         &self,
@@ -667,7 +715,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .read_discovery(id)
             .await
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
+            .map_err(map_collection_query_error)
     }
     async fn cancel_discovery(&self, id: Uuid) -> RepositoryResult<()> {
         self.client

@@ -34,6 +34,12 @@ pub async fn start(
     Extension(corpus): Extension<AuthorizedCorpus>,
     Json(request): Json<DiscoveryRequest>,
 ) -> AppResult<Json<ApiResponse<DiscoveryStartResponse>>> {
+    let repository = repository(&state);
+    if let Some(record) =
+        repository.lookup_request(&corpus, &request, false).await?
+    {
+        return Ok(Json(ApiResponse::success(start_response(record))));
+    }
     let runtime = state.discovery_runtime().ok_or_else(|| {
         AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
@@ -42,14 +48,26 @@ pub async fn start(
     })?;
     let prepared = runtime
         .prepare_discovery(
-            corpus,
-            request,
-            repository(&state),
+            corpus.clone(),
+            request.clone(),
+            repository.clone(),
             state.unit_of_work().content_access.clone(),
             state.discovery_tmdb(),
             false,
         )
-        .await?;
+        .await;
+    let prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            // A racing request can win the reservation while this caller waits.
+            if let Some(record) =
+                repository.lookup_request(&corpus, &request, false).await?
+            {
+                return Ok(Json(ApiResponse::success(start_response(record))));
+            }
+            return Err(error.into());
+        }
+    };
     let response = DiscoveryStartResponse {
         proposal_id: prepared.proposal_id,
         run_id: prepared.run_id,
@@ -58,6 +76,74 @@ pub async fn start(
         if let Err(error) = runtime.execute_discovery(prepared).await {
             // Provider text and prompts are kept out of server logs.
             tracing::warn!(error_kind = ?std::mem::discriminant(&error), "Discovery ended without a proposal");
+        }
+    });
+    Ok(Json(ApiResponse::success(response)))
+}
+
+fn start_response(record: DiscoveryRunRecord) -> DiscoveryStartResponse {
+    DiscoveryStartResponse {
+        proposal_id: record.proposal_id,
+        run_id: record.run_id,
+    }
+}
+
+pub async fn operation(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Path(request_id): Path<Uuid>,
+) -> AppResult<Json<ApiResponse<DiscoveryOperation>>> {
+    Ok(Json(ApiResponse::success(
+        repository(&state).operation(&corpus, request_id).await?,
+    )))
+}
+
+pub async fn refine(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Json(request): Json<DiscoveryRefinementRequest>,
+) -> AppResult<Json<ApiResponse<DiscoveryStartResponse>>> {
+    let repository = repository(&state);
+    if let Some(record) =
+        repository.lookup_refinement(&corpus, &request).await?
+    {
+        return Ok(Json(ApiResponse::success(start_response(record))));
+    }
+    let (effective, context) = repository
+        .prepare_refinement_request(&corpus, request.clone())
+        .await?;
+    let runtime = state.discovery_runtime().ok_or_else(|| {
+        AppError::new(StatusCode::SERVICE_UNAVAILABLE, "Discovery is disabled")
+    })?;
+    let prepared = runtime
+        .prepare_discovery_with_refinement(
+            corpus.clone(),
+            effective,
+            repository.clone(),
+            state.unit_of_work().content_access.clone(),
+            state.discovery_tmdb(),
+            false,
+            Some(context),
+        )
+        .await;
+    let prepared = match prepared {
+        Ok(prepared) => prepared,
+        Err(error) => {
+            if let Some(record) =
+                repository.lookup_refinement(&corpus, &request).await?
+            {
+                return Ok(Json(ApiResponse::success(start_response(record))));
+            }
+            return Err(error.into());
+        }
+    };
+    let response = DiscoveryStartResponse {
+        proposal_id: prepared.proposal_id,
+        run_id: prepared.run_id,
+    };
+    tokio::spawn(async move {
+        if let Err(error) = runtime.execute_discovery(prepared).await {
+            tracing::warn!(error_kind = ?std::mem::discriminant(&error), "Refinement ended without a proposal");
         }
     });
     Ok(Json(ApiResponse::success(response)))

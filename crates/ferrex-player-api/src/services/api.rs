@@ -296,6 +296,62 @@ pub trait ApiService: Send + Sync + Debug {
     async fn revoke_device(&self, device_id: Uuid) -> RepositoryResult<()>;
 
     /// Explicit semantic discovery. Ordinary search never calls this method.
+    async fn refine_discovery(
+        &self,
+        _request: ferrex_core::api::types::semantic_discovery::DiscoveryRefinementRequest,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+    > {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Reviewed discovery operations are unavailable on this server"
+                    .into(),
+            ),
+        )
+    }
+
+    async fn read_discovery_operation(
+        &self,
+        _request_id: Uuid,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryOperation,
+    > {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Reviewed discovery operations are unavailable on this server"
+                    .into(),
+            ),
+        )
+    }
+
+    async fn create_live_collection_from_proposal(
+        &self,
+        _request: ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::live_collections::CreatedLiveCollectionReceipt,
+    > {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Reviewed discovery operations are unavailable on this server"
+                    .into(),
+            ),
+        )
+    }
+
+    async fn read_live_collection_creation(
+        &self,
+        _request_id: Uuid,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::live_collections::CreatedLiveCollectionReceipt,
+    > {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Reviewed discovery operations are unavailable on this server"
+                    .into(),
+            ),
+        )
+    }
+
     async fn start_discovery(
         &self,
         _request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,

@@ -73,6 +73,8 @@ pub mod v1 {
 
     pub mod discovery {
         pub const RUNS: &str = v1_path!("/discovery/runs");
+        pub const REFINEMENTS: &str = v1_path!("/discovery/refinements");
+        pub const REQUEST: &str = v1_path!("/discovery/requests/{request_id}");
         pub const PROPOSAL: &str =
             v1_path!("/discovery/proposals/{proposal_id}");
         pub const CANCEL: &str =
@@ -83,6 +85,10 @@ pub mod v1 {
     }
 
     pub mod collections {
+        pub const LIVE_CREATE_FROM_PROPOSAL: &str =
+            v1_path!("/collections/live:create-from-proposal");
+        pub const LIVE_CREATION_REQUEST: &str =
+            v1_path!("/collections/live-creation-requests/{request_id}");
         pub const COLLECTION: &str = v1_path!("/collections");
         pub const MANUAL_CREATE_ONCE: &str =
             v1_path!("/collections/manual:create-once");

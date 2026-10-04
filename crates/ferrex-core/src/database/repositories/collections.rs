@@ -317,7 +317,7 @@ impl PostgresCollectionRepository {
         Ok(())
     }
 
-    async fn insert_collection_definition(
+    pub(super) async fn insert_collection_definition(
         connection: &mut sqlx::PgConnection,
         id: CollectionId,
         request: &CreateCollectionRequest,

@@ -26,6 +26,7 @@ pub struct PreparedDiscoveryRun {
     pub run_id: Uuid,
     corpus: AuthorizedCorpus,
     request: DiscoveryRequest,
+    refinement: Option<DiscoveryRefinementContext>,
     usage_known: std::sync::atomic::AtomicBool,
     repository: Arc<SemanticDiscoveryRepository>,
     content_access: Arc<dyn ContentAccessRepository>,
@@ -247,6 +248,11 @@ fn validate_selection(
 }
 /// Shared request bounds for interactive and live collection acceptance.
 pub fn validate_discovery_request(request: &DiscoveryRequest) -> Result<()> {
+    if request.request_id.is_nil() {
+        return Err(invalid(
+            "Discovery requires a nonempty operation identity",
+        ));
+    }
     if request.prompt.trim().is_empty()
         || request.prompt.len() > 2048
         || !(1..=24).contains(&request.target_count)
@@ -308,6 +314,28 @@ impl IntelligenceRunManager {
         tmdb: Option<Arc<TmdbApiProvider>>,
         background: bool,
     ) -> Result<PreparedDiscoveryRun> {
+        self.prepare_discovery_with_refinement(
+            corpus,
+            request,
+            repository,
+            content_access,
+            tmdb,
+            background,
+            None,
+        )
+        .await
+    }
+
+    pub async fn prepare_discovery_with_refinement(
+        &self,
+        corpus: AuthorizedCorpus,
+        request: DiscoveryRequest,
+        repository: Arc<SemanticDiscoveryRepository>,
+        content_access: Arc<dyn ContentAccessRepository>,
+        tmdb: Option<Arc<TmdbApiProvider>>,
+        background: bool,
+        refinement: Option<DiscoveryRefinementContext>,
+    ) -> Result<PreparedDiscoveryRun> {
         self.ensure_enabled()?;
         if self.config.default_model.as_deref() != Some(NEMOTRON_MODEL)
             || self.config.provider_name != "openrouter"
@@ -349,7 +377,14 @@ impl IntelligenceRunManager {
         };
         let proposal_id = Uuid::now_v7();
         if let Err(error) = repository
-            .reserve(proposal_id, run_id, &corpus, &request, background)
+            .reserve_with_refinement(
+                proposal_id,
+                run_id,
+                &corpus,
+                &request,
+                background,
+                refinement.as_ref(),
+            )
             .await
         {
             self.release_active_slot(slot);
@@ -375,6 +410,7 @@ impl IntelligenceRunManager {
             run_id,
             corpus,
             request,
+            refinement,
             usage_known: std::sync::atomic::AtomicBool::new(true),
             repository,
             content_access,
@@ -902,6 +938,12 @@ impl IntelligenceRunManager {
             }
         };
         self.check_discovery_authority(run).await?;
+        if let Some(context) = &run.refinement {
+            crate::application::discovery_refinement::order_refinement_choices(
+                &mut choices,
+                context,
+            );
+        }
         let ids: Vec<_> = choices
             .iter()
             .map(|choice| choice.media_id)

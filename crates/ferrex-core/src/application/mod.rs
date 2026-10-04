@@ -22,3 +22,6 @@ pub mod lab_selection;
 
 /// Idempotent private collection creation request policy.
 pub mod collection_creation;
+
+/// Structured discovery rules, proposal revisions and contextual refinement.
+pub mod discovery_refinement;

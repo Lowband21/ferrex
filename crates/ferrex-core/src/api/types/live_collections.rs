@@ -7,6 +7,43 @@ use uuid::Uuid;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct CreateLiveCollectionFromProposalRequest {
+    pub request_id: Uuid,
+    pub authority: super::semantic_discovery::DiscoveryAuthority,
+    pub proposal_id: Uuid,
+    pub proposal_revision: String,
+    pub reviewed_media_ids: Vec<MediaID>,
+    pub rule: super::semantic_discovery::DiscoveryRule,
+    pub title: String,
+    pub refresh_interval_minutes: u32,
+    pub automatic: bool,
+    #[serde(default)]
+    pub pinned_media_ids: Vec<MediaID>,
+    #[serde(default)]
+    pub excluded_media_ids: Vec<MediaID>,
+}
+
+/// The exact original transaction result. Read current collection state
+/// separately; replay never rewrites that collection, even after deletion.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CreatedLiveCollectionReceipt {
+    pub request_id: Uuid,
+    pub authority: super::semantic_discovery::DiscoveryAuthority,
+    pub collection_id: CollectionId,
+    pub collection_revision: i64,
+    pub version: LiveCollectionVersion,
+    pub proposal_id: Uuid,
+    pub proposal_revision: String,
+    pub rule: super::semantic_discovery::DiscoveryRule,
+    pub members: Vec<MediaID>,
+    pub pinned: Vec<MediaID>,
+    pub excluded: Vec<MediaID>,
+    pub replayed: bool,
+    pub collection_available: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct LiveCollectionPolicy {
     pub discovery: DiscoveryRequest,
     pub refresh_interval_minutes: u32,

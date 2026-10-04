@@ -15,6 +15,8 @@ use sha2::{Digest, Sha256};
 use sqlx::{PgPool, Postgres, Transaction};
 use uuid::Uuid;
 
+mod creation;
+
 #[derive(Debug, Clone)]
 pub struct LiveCollectionRepository {
     pool: PgPool,

@@ -1240,6 +1240,50 @@ impl ApiClient {
         Ok(snapshot)
     }
 
+    pub async fn refine_discovery(
+        &self,
+        request: ferrex_core::api::types::semantic_discovery::DiscoveryRefinementRequest,
+    ) -> Result<
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+    > {
+        self.post(v1::discovery::REFINEMENTS, &request).await
+    }
+
+    pub async fn read_discovery_operation(
+        &self,
+        request_id: uuid::Uuid,
+    ) -> Result<ferrex_core::api::types::semantic_discovery::DiscoveryOperation>
+    {
+        self.get(
+            &v1::discovery::REQUEST
+                .replace("{request_id}", &request_id.to_string()),
+        )
+        .await
+    }
+
+    pub async fn create_live_collection_from_proposal(
+        &self,
+        request: ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest,
+    ) -> Result<
+        ferrex_core::api::types::live_collections::CreatedLiveCollectionReceipt,
+    > {
+        self.post(v1::collections::LIVE_CREATE_FROM_PROPOSAL, &request)
+            .await
+    }
+
+    pub async fn read_live_collection_creation(
+        &self,
+        request_id: uuid::Uuid,
+    ) -> Result<
+        ferrex_core::api::types::live_collections::CreatedLiveCollectionReceipt,
+    > {
+        self.get(
+            &v1::collections::LIVE_CREATION_REQUEST
+                .replace("{request_id}", &request_id.to_string()),
+        )
+        .await
+    }
+
     pub async fn start_discovery(
         &self,
         request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,
