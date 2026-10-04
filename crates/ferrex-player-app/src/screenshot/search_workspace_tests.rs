@@ -111,18 +111,6 @@ fn native_search_result_material() {
         _ => unreachable!(),
     };
     assert!(state.image_service.get(&request).is_some());
-    let deadline = Instant::now() + Duration::from_secs(2);
-    while state
-        .image_service
-        .reflection(&request, 2.4, false)
-        .is_none()
-    {
-        assert!(
-            Instant::now() < deadline,
-            "loaded native fixture artwork must produce a reflection"
-        );
-        std::thread::sleep(Duration::from_millis(5));
-    }
     let mut state = stage(
         state,
         &[Step::Frames(12)],
@@ -136,6 +124,102 @@ fn native_search_result_material() {
         &evidence.join("search-material-short.png"),
         Size::new(1280.0, 700.0),
     );
+}
+
+/// Material-only layouts on an isolated native renderer. No live-window,
+/// navigation, inference or previously accepted caller-restoration checks.
+#[test]
+#[ignore = "requires the native renderer and retained curated artwork"]
+fn native_search_material_variants() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    let mut state = fixture();
+    // Deterministic visual comparisons, including a saturated, dark and bright
+    // image. The real results order is untouched outside this fixture.
+    state
+        .domains
+        .search
+        .state
+        .results
+        .sort_by(|a, b| a.title.cmp(&b.title));
+    state.domains.search.state.selected_index = Some(0);
+    for (name, size, scale) in [
+        ("horizontal", Size::new(1280., 700.), 1.),
+        ("narrow", Size::new(640., 900.), 1.),
+        ("large-text", Size::new(1280., 1440.), 1.5),
+        ("4k", Size::new(3840., 2160.), 1.),
+    ] {
+        state.domains.ui.state.scaling_context.set_user_scale(scale);
+        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        state = stage(
+            state,
+            &[Step::Frames(4)],
+            &evidence.join(format!("material-{name}.png")),
+            size,
+        );
+    }
+    // The shared cache is the only artwork source: revocation must remove the
+    // sharp background and reflection together, with no private derivative.
+    state.image_service.revoke_content_access();
+    state.domains.search.state.results.truncate(1);
+    stage(
+        state,
+        &[Step::Frames(4)],
+        &evidence.join("material-revoked-fallback.png"),
+        Size::new(640., 900.),
+    );
+}
+
+#[test]
+#[ignore = "requires the native renderer and retained curated artwork"]
+fn native_search_material_poster() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    let mut state = fixture();
+    state
+        .domains
+        .search
+        .state
+        .results
+        .sort_by(|a, b| a.title.cmp(&b.title));
+    state.domains.search.state.selected_index = Some(0);
+    // Native narrow capture: the first poster spans x32..108, y381..495.
+    // Actual pointer input must pass through the new material/focus layers.
+    let state = stage(
+        state,
+        &[
+            Step::Input("move (60,430)"),
+            Step::Input("click right"),
+            Step::Frames(64),
+        ],
+        &evidence.join("material-poster-menu.png"),
+        Size::new(640., 900.),
+    );
+    let key = state
+        .domains
+        .ui
+        .state
+        .poster_menu_open
+        .as_ref()
+        .expect("right-click must reach the production poster");
+    assert!(state.domains.ui.state.poster_menu_states[key].angle.cos() < -0.95);
+    assert_eq!(
+        key.item_identity.as_deref(),
+        Some(
+            format!(
+                "search:{}:poster",
+                state.domains.search.state.results[0].group_id
+            )
+            .as_str()
+        ),
+        "the visible Search poster must own the interaction"
+    );
+    assert_eq!(state.domains.search.state.selected_index, Some(0));
 }
 
 #[test]

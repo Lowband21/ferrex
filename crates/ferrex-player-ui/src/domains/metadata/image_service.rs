@@ -40,8 +40,6 @@ pub enum LoadState {
 #[derive(Debug)]
 pub struct ImageEntry {
     pub state: LoadState,
-    // The displayed blob identity survives the transient download-ready token.
-    pub source_token: Option<String>,
     pub last_accessed: Instant,
     pub loaded_at: Option<Instant>,
     pub requested_at: Option<Instant>,
@@ -92,8 +90,6 @@ pub struct UnifiedImageService {
 
     // CPU analysis/downsample sidecars for Theater Plate detail backgrounds.
     theater_plate_analysis_cache: Arc<Mutex<TheaterPlateAnalysisCache>>,
-    reflections: Arc<Mutex<super::reflection::ReflectionCache>>,
-    reflection_worker: super::reflection::Worker,
 }
 
 #[cfg_attr(
@@ -107,11 +103,6 @@ pub struct UnifiedImageService {
 impl UnifiedImageService {
     pub fn new(max_concurrent: usize) -> (Self, mpsc::UnboundedReceiver<()>) {
         let (load_sender, load_receiver) = mpsc::unbounded_channel();
-        let reflections = Arc::new(Mutex::new(Default::default()));
-        let reflection_worker = super::reflection::Worker::new(
-            Arc::clone(&reflections),
-            load_sender.clone(),
-        );
 
         let service = Self {
             cache: Arc::new(DashMap::new()),
@@ -128,8 +119,6 @@ impl UnifiedImageService {
             ram_max_bytes: Arc::new(AtomicU64::new(
                 memory_usage::MAX_RAM_BYTES,
             )),
-            reflections,
-            reflection_worker,
             theater_plate_analysis_cache: Arc::new(Mutex::new(
                 TheaterPlateAnalysisCache::default(),
             )),
@@ -152,9 +141,6 @@ impl UnifiedImageService {
         for request in requests {
             self.cancel_inflight(&request);
         }
-        if let Ok(mut reflections) = self.reflections.lock() {
-            reflections.clear();
-        }
         self.cache.clear();
         self.ready_tokens.clear();
         self.loading.clear();
@@ -165,81 +151,6 @@ impl UnifiedImageService {
             *analysis = TheaterPlateAnalysisCache::default();
         }
         self.last_known_ram_usage.store(0, Ordering::Release);
-    }
-
-    /// Samples the already-decoded authorized image in the loader, never the view.
-    pub fn cache_reflection_source(
-        &self,
-        request: ImageRequest,
-        token: &str,
-        epoch: u64,
-        pixels: &image::RgbaImage,
-    ) {
-        if let Ok(mut cache) = self.reflections.lock() {
-            if epoch == self.authority_epoch()
-                && self.ready_token(&request).as_deref() == Some(token)
-            {
-                cache.source(request, token.into(), epoch, pixels);
-            }
-        }
-    }
-
-    /// Fixture/bootstrap seam for an already-decoded, in-memory image.
-    pub fn cache_reflection_handle(
-        &self,
-        request: ImageRequest,
-        token: &str,
-        handle: &Handle,
-    ) {
-        if let Handle::Rgba {
-            width,
-            height,
-            pixels,
-            ..
-        } = handle
-        {
-            if let Some(rgba) = image::RgbaImage::from_raw(
-                *width,
-                *height,
-                pixels.as_ref().to_vec(),
-            ) {
-                self.cache_reflection_source(
-                    request,
-                    token,
-                    self.authority_epoch(),
-                    &rgba,
-                );
-            }
-        }
-    }
-
-    pub fn reflection(
-        &self,
-        request: &ImageRequest,
-        aspect: f32,
-        sideways: bool,
-    ) -> Option<Handle> {
-        use super::reflection::Request;
-        // No decoration-only fetch: the exact displayed variant must be loaded.
-        self.get(request)?;
-        let token = self.cache.get(request)?.source_token.clone()?;
-        let mut cache = self.reflections.lock().ok()?;
-        match cache.request(
-            request,
-            &token,
-            self.authority_epoch(),
-            aspect,
-            sideways,
-        ) {
-            Request::Ready(handle) => Some(handle),
-            Request::Pending => None,
-            Request::Build(key, pixels) => {
-                if !self.reflection_worker.submit(key.clone(), pixels) {
-                    cache.discard(&key);
-                }
-                None
-            }
-        }
     }
 
     pub fn get_theater_plate_analysis(
@@ -566,7 +477,6 @@ impl UnifiedImageService {
             request.clone(),
             ImageEntry {
                 state: LoadState::Loading,
-                source_token: None,
                 last_accessed: now,
                 loaded_at: None,
                 requested_at: existing_requested_at.or(Some(now)),
@@ -586,7 +496,6 @@ impl UnifiedImageService {
         handle: Handle,
         estimated_bytes: u64,
     ) {
-        let source_token = self.ready_token(request);
         self.clear_ready_token(request);
         self.loading.remove(request);
         let now = std::time::Instant::now();
@@ -618,7 +527,6 @@ impl UnifiedImageService {
             request.clone(),
             ImageEntry {
                 state: LoadState::Loaded(handle),
-                source_token,
                 last_accessed: now,
                 loaded_at: Some(now),
                 requested_at: prev_requested,
@@ -682,7 +590,6 @@ impl UnifiedImageService {
                     request.clone(),
                     ImageEntry {
                         state: LoadState::Failed(error.clone()),
-                        source_token: None,
                         last_accessed: now,
                         loaded_at: None,
                         requested_at: Some(now),
@@ -751,7 +658,6 @@ impl UnifiedImageService {
                     request.clone(),
                     ImageEntry {
                         state: LoadState::Pending,
-                        source_token: None,
                         last_accessed: now,
                         loaded_at: None,
                         requested_at: Some(now),
@@ -782,7 +688,6 @@ impl UnifiedImageService {
             request.clone(),
             ImageEntry {
                 state: LoadState::Loading,
-                source_token: None,
                 last_accessed: Instant::now(),
                 loaded_at: None,
                 requested_at: Some(Instant::now()),
@@ -1351,43 +1256,6 @@ mod tests {
     fn rgba_handle(width: u32, height: u32) -> Handle {
         let bytes = vec![0u8; (width * height * 4) as usize];
         Handle::from_rgba(width, height, bytes)
-    }
-
-    #[test]
-    fn reflection_survives_load_completion_without_a_view_runtime() {
-        // The ordinary UI view thread has no Tokio context. Completing a load
-        // consumes its manifest token, but must not lose the displayed identity.
-        assert!(tokio::runtime::Handle::try_current().is_err());
-        let (service, mut wake) = UnifiedImageService::new(4);
-        let request = ImageRequest::new(Uuid::new_v4(), ImageSize::backdrop());
-        let handle = Handle::from_rgba(8, 8, [220, 60, 15, 255].repeat(64));
-        service.set_ready_token(&request, "displayed-blob".into());
-        service.cache_reflection_handle(
-            request.clone(),
-            "displayed-blob",
-            &handle,
-        );
-        service.mark_loaded(&request, handle, 256);
-        assert!(service.ready_token(&request).is_none());
-        assert!(service.reflection(&request, 1.5, false).is_none());
-        let deadline = std::time::Instant::now() + Duration::from_secs(2);
-        let reflected = loop {
-            if let Some(handle) = service.reflection(&request, 1.5, false) {
-                break handle;
-            }
-            assert!(
-                std::time::Instant::now() < deadline,
-                "reflection worker did not complete"
-            );
-            std::thread::sleep(Duration::from_millis(5));
-        };
-        assert!(wake.try_recv().is_ok());
-        let Handle::Rgba { pixels, .. } = reflected else {
-            panic!("expected decoded reflection")
-        };
-        assert!(pixels.chunks_exact(4).any(|p| p[0] > p[1] * 2));
-        service.revoke_content_access();
-        assert!(service.reflection(&request, 1.5, false).is_none());
     }
 
     #[test]

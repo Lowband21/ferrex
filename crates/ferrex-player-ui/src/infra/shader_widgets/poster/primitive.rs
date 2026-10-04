@@ -26,6 +26,8 @@ use std::time::Instant;
 pub struct PosterPrimitive {
     pub id: u64,
     pub handle: Handle,
+    /// Zero for posters; otherwise the reflected artwork material parameters.
+    pub artwork: [f32; 4],
     pub radius: f32,
     pub animation: PosterAnimationType,
     pub load_time: Option<Instant>,
@@ -99,6 +101,7 @@ impl BatchPrimitive for PosterPrimitive {
         state.enqueue(PendingPrimitive {
             id: self.id,
             handle: self.handle.clone(),
+            artwork: self.artwork,
             // Use renderer-provided bounds so batched instances inherit scroll/scale transforms.
             bounds: transformed_bounds,
             radius: self.radius,

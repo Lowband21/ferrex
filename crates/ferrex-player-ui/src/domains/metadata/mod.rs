@@ -6,7 +6,6 @@
 
 pub mod demand_planner;
 pub mod image_service;
-mod reflection;
 pub mod messages;
 pub mod update;
 pub mod update_handlers;

@@ -1,7 +1,7 @@
 //! Desktop Search/Discover uses the available window, without changing retrieval.
 use iced::widget::{
-    Space, Stack, button, column, container, image, responsive, row,
-    scrollable, text_input, tooltip,
+    Space, Stack, button, column, container, responsive, row, scrollable,
+    text_input, tooltip,
 };
 use iced::{Alignment, Border, Color, Element, Length, Padding, Size};
 
@@ -725,31 +725,29 @@ fn result_card<'a>(
     let content: Element<'a, Message> = if !hydrated {
         reading.into()
     } else {
-        let reading: Element<'a, Message> = if let Some(handle) =
-            reflection(state, result, art_width / art_height, sideways)
-        {
-            Stack::new()
-                .push(reading)
-                .push_under(
-                    image(handle)
-                        .width(Length::Fill)
-                        .height(Length::Fill)
-                        .content_fit(iced::ContentFit::Fill),
-                )
+        let layout: Element<'a, Message> = if sideways {
+            row![Space::new().width(art_width).height(art_height), reading]
                 .into()
         } else {
-            reading.into()
+            column![
+                Space::new().width(Length::Fill).height(art_height),
+                reading
+            ]
+            .into()
         };
+        let material = reflected_artwork(
+            state,
+            result,
+            if sideways { art_width } else { art_height },
+            sideways,
+            scale,
+        );
+        let stack = Stack::new().push(layout).push_under(material);
         if sideways {
-            row![art(state, result, art_width, art_height, true), reading]
-                .into()
+            stack.into()
         } else {
-            // The poster bridges sharp art and reflection, matching approved G.
-            Stack::new()
-                .push(column![
-                    art(state, result, art_width, art_height, true),
-                    reading
-                ])
+            // The interactive poster is a separate sharp draw over the seam.
+            stack
                 .push(
                     container(art(
                         state,
@@ -767,19 +765,42 @@ fn result_card<'a>(
                 .into()
         }
     };
-    container(content)
-        .width(Length::Fill)
-        .style(move |_| container::Style {
+    // A container border is drawn behind its children. Keep keyboard focus in
+    // a separate foreground layer so neither sharp art nor reflection covers it.
+    let content: Element<'a, Message> = if selected {
+        Stack::new()
+            .push(content)
+            .push(
+                container(Space::new())
+                    .width(Length::Fill)
+                    .height(Length::Fill)
+                    .style(move |_| container::Style {
+                        border: Border {
+                            color: surfaces.focus(FOCUS),
+                            width: 2.0,
+                            radius: surfaces.card_radius(5.0).into(),
+                        },
+                        ..Default::default()
+                    }),
+            )
+            .into()
+    } else {
+        content
+    };
+    // Shader messages do not capture pointer presses themselves. Keep a card
+    // interaction from also opening a poster beneath the Search surface.
+    iced::widget::opaque(container(content).width(Length::Fill).style(
+        move |_| container::Style {
             background: Some(surfaces.surface(PLANE).into()),
             border: Border {
                 color: surfaces.focus(FOCUS),
-                width: if selected { 2.0 } else { 0.0 },
+                width: 0.0,
                 radius: surfaces.card_radius(5.0).into(),
             },
             text_color: Some(surfaces.primary(WHITE)),
             ..Default::default()
-        })
-        .into()
+        },
+    ))
 }
 
 fn metadata(result: &SearchResponse) -> String {
@@ -978,25 +999,76 @@ fn art<'a>(
     image.map(Message::Ui)
 }
 
-fn reflection(
+fn reflected_artwork<'a>(
     state: &State,
     result: &SearchResponse,
-    aspect: f32,
+    extent: f32,
     sideways: bool,
-) -> Option<iced::widget::image::Handle> {
-    let (iid, size) = match result.media_ref.as_ref()? {
-        Media::Movie(m) => (m.details.primary_backdrop_iid, backdrop_size()),
-        Media::Series(m) => (m.details.primary_backdrop_iid, backdrop_size()),
-        Media::Season(m) => (m.details.primary_poster_iid, ImageSize::poster()),
-        Media::Episode(m) => {
+    scale: f32,
+) -> Element<'a, Message> {
+    use crate::infra::shader_widgets::poster::artwork::{
+        ReflectedArtwork, ReflectionAxis,
+    };
+    use std::hash::{Hash, Hasher};
+    let source = match result.media_ref.as_ref() {
+        Some(Media::Movie(m)) => {
+            (m.details.primary_backdrop_iid, backdrop_size())
+        }
+        Some(Media::Series(m)) => {
+            (m.details.primary_backdrop_iid, backdrop_size())
+        }
+        Some(Media::Season(m)) => {
+            (m.details.primary_poster_iid, ImageSize::poster())
+        }
+        Some(Media::Episode(m)) => {
             (m.details.primary_still_iid, ImageSize::thumbnail())
         }
+        None => (None, backdrop_size()),
     };
-    state.image_service.reflection(
-        &ferrex_model::ImageRequest::new(iid?, size),
-        aspect,
-        sideways,
-    )
+    let handle = source.0.and_then(|iid| {
+        let request = ferrex_model::ImageRequest::new(iid, source.1)
+            .with_priority(Priority::Visible);
+        // Consume/touch the same authorized entry used by production posters.
+        // No second image, derivative, independent residency, or decoration fetch.
+        if let Some((handle, _, _)) =
+            state.image_service.take_loaded_entry(&request)
+        {
+            Some(handle)
+        } else {
+            state.image_service.request_image(request);
+            None
+        }
+    });
+    if let Some(handle) = handle {
+        let mut hash = std::collections::hash_map::DefaultHasher::new();
+        ("search-artwork", &result.group_id).hash(&mut hash);
+        let shader: Element<'a, UiMessage> =
+            iced::widget::shader(ReflectedArtwork {
+                handle,
+                id: hash.finish(),
+                axis: if sideways {
+                    ReflectionAxis::Beside
+                } else {
+                    ReflectionAxis::Below
+                },
+                extent,
+                blur_radius: 24.0 * scale,
+                fallback: PLANE,
+            })
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into();
+        shader.map(Message::Ui)
+    } else {
+        container(Space::new())
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(PLANE.into()),
+                ..Default::default()
+            })
+            .into()
+    }
 }
 
 fn backdrop_size() -> ImageSize {

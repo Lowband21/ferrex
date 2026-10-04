@@ -4,6 +4,8 @@
 //! with anti-aliasing, providing better performance than Canvas-based approaches
 //! and greater flexibility in rendering and functionality.
 
+pub mod artwork;
+
 pub mod animation;
 pub mod font_atlas;
 pub mod render_pipeline;

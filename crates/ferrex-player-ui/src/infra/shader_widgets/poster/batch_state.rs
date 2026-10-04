@@ -160,6 +160,7 @@ pub struct PosterInstance {
     pub title_chars: [u32; 6], // 24 chars max
     pub meta_chars: [u32; 4],  // 16 chars max
     pub text_params: [f32; 4], // [title_len, meta_len, text_zone_height, reserved]
+    pub artwork: [f32; 4],     // axis, split, relative blur radius, reserved
 }
 
 /// Batched primitive metadata captured during encoding.
@@ -167,6 +168,7 @@ pub struct PosterInstance {
 pub struct PendingPrimitive {
     pub id: u64,
     pub handle: Handle,
+    pub artwork: [f32; 4],
     pub bounds: LayoutRect,
     pub radius: f32,
     pub animation: PosterAnimationType,
@@ -213,6 +215,8 @@ pub struct PosterBatchState {
     render_pipeline_front: Option<Arc<wgpu::RenderPipeline>>,
     render_pipeline_back: Option<Arc<wgpu::RenderPipeline>>,
     shader: Arc<wgpu::ShaderModule>,
+    shader_artwork: Arc<wgpu::ShaderModule>,
+    render_pipeline_artwork: Option<Arc<wgpu::RenderPipeline>>,
     shader_back: Arc<wgpu::ShaderModule>,
     atlas_bind_group_layout: Option<Arc<wgpu::BindGroupLayout>>,
     surface_format: wgpu::TextureFormat,
@@ -244,7 +248,7 @@ pub struct PosterBatchState {
 impl PosterBatchState {
     /// Vertex layout describing instance attributes including text data.
     fn vertex_buffer_layout<'a>() -> wgpu::VertexBufferLayout<'a> {
-        const ATTRS: [wgpu::VertexAttribute; 13] = [
+        const ATTRS: [wgpu::VertexAttribute; 14] = [
             // Original 9 attributes
             wgpu::VertexAttribute {
                 offset: 0,
@@ -312,6 +316,11 @@ impl PosterBatchState {
                 shader_location: 12,
                 format: wgpu::VertexFormat::Float32x4, // text_params
             },
+            wgpu::VertexAttribute {
+                offset: 200,
+                shader_location: 13,
+                format: wgpu::VertexFormat::Float32x4,
+            },
         ];
 
         wgpu::VertexBufferLayout {
@@ -330,6 +339,7 @@ impl PosterBatchState {
         if let Some(existing) = &self.atlas_bind_group_layout {
             if Arc::ptr_eq(existing, &atlas_layout)
                 && self.render_pipeline_front.is_some()
+                && self.render_pipeline_artwork.is_some()
             {
                 return;
             }
@@ -391,6 +401,46 @@ impl PosterBatchState {
             });
 
         self.render_pipeline_front = Some(Arc::new(pipeline));
+        let pipeline =
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("Reflected Artwork Pipeline (Batched)"),
+                layout: Some(&pipeline_layout),
+                vertex: wgpu::VertexState {
+                    module: &self.shader_artwork,
+                    entry_point: Some("vs_artwork"),
+                    buffers: &[Self::vertex_buffer_layout()],
+                    compilation_options: Default::default(),
+                },
+                fragment: Some(wgpu::FragmentState {
+                    module: &self.shader_artwork,
+                    entry_point: Some("fs_artwork"),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: self.surface_format,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                    compilation_options: Default::default(),
+                }),
+                primitive: wgpu::PrimitiveState {
+                    topology: wgpu::PrimitiveTopology::TriangleStrip,
+                    strip_index_format: None,
+                    front_face: wgpu::FrontFace::Ccw,
+                    cull_mode: None,
+                    unclipped_depth: false,
+                    polygon_mode: wgpu::PolygonMode::Fill,
+                    conservative: false,
+                },
+                depth_stencil: None,
+                multisample: wgpu::MultisampleState {
+                    count: 1,
+                    mask: !0,
+                    alpha_to_coverage_enabled: false,
+                },
+                multiview: None,
+                cache: None,
+            });
+
+        self.render_pipeline_artwork = Some(Arc::new(pipeline));
         self.atlas_bind_group_layout = Some(atlas_layout);
     }
 
@@ -540,7 +590,7 @@ impl PosterBatchState {
     }
 
     fn push_placeholder(&mut self, pending: &PendingPrimitive) {
-        let instance = create_placeholder_instance(
+        let mut instance = create_placeholder_instance(
             &pending.bounds,
             pending.radius,
             pending.theme_color,
@@ -553,7 +603,23 @@ impl PosterBatchState {
             pending.meta.as_deref(),
         );
 
+        Self::apply_artwork(&mut instance, pending);
         self.push_pending_instance(pending.face, instance);
+    }
+
+    fn apply_artwork(
+        instance: &mut PosterInstance,
+        pending: &PendingPrimitive,
+    ) {
+        instance.artwork = pending.artwork;
+        if pending.artwork[0] > 0.0 {
+            instance.position_and_size = [
+                pending.bounds.x,
+                pending.bounds.y,
+                pending.bounds.width,
+                pending.bounds.height,
+            ];
+        }
     }
 
     fn push_pending_instance(
@@ -588,17 +654,22 @@ impl PosterBatchState {
         &mut self,
         face: PosterFace,
         group: Arc<wgpu::BindGroup>,
+        artwork: bool,
     ) {
         let groups = match face {
             PosterFace::Front => &mut self.groups_front,
             PosterFace::Back => &mut self.groups_back,
         };
         match groups.last_mut() {
-            Some(last) if Arc::ptr_eq(&last.atlas, &group) => {
+            Some(last)
+                if Arc::ptr_eq(&last.atlas, &group)
+                    && last.artwork == artwork =>
+            {
                 last.instance_count += 1;
             }
             _ => groups.push(PosterGroup {
                 atlas: group,
+                artwork,
                 instance_count: 1,
             }),
         }
@@ -666,6 +737,7 @@ impl PosterBatchState {
 
 #[derive(Debug, Clone)]
 struct PosterGroup {
+    artwork: bool,
     atlas: Arc<wgpu::BindGroup>,
     instance_count: u32,
 }
@@ -782,6 +854,20 @@ impl PrimitiveBatchState for PosterBatchState {
                 source: wgpu::ShaderSource::Wgsl(shader_src.into()),
             },
         ));
+
+        let shader_artwork = Arc::new(
+            device.create_shader_module(wgpu::ShaderModuleDescriptor {
+                label: Some("Reflected Artwork Shader"),
+                source: wgpu::ShaderSource::Wgsl(
+                    format!(
+                        "{}\n{}",
+                        include_str!("../../shaders/common.wgsl"),
+                        include_str!("../../shaders/artwork.wgsl")
+                    )
+                    .into(),
+                ),
+            }),
+        );
 
         let shader_src_back = format!(
             "{}\n{}",
@@ -918,6 +1004,8 @@ impl PrimitiveBatchState for PosterBatchState {
             render_pipeline_back: None,
             shader: shader.clone(),
             shader_back,
+            shader_artwork,
+            render_pipeline_artwork: None,
             atlas_bind_group_layout: None,
             surface_format: format,
             globals_buffer: None,
@@ -1007,7 +1095,7 @@ impl PrimitiveBatchState for PosterBatchState {
                     if !self.upload_budget.can_upload() {
                         // Over budget: draw a placeholder instance and, if we
                         // have seen any atlas bind group already, use it.
-                        let instance = create_placeholder_instance(
+                        let mut instance = create_placeholder_instance(
                             &pending.bounds,
                             pending.radius,
                             pending.theme_color,
@@ -1019,6 +1107,7 @@ impl PrimitiveBatchState for PosterBatchState {
                             pending.title.as_deref(),
                             pending.meta.as_deref(),
                         );
+                        Self::apply_artwork(&mut instance, &pending);
                         self.push_pending_instance(pending.face, instance);
 
                         let group_arc = match &last_group {
@@ -1031,7 +1120,11 @@ impl PrimitiveBatchState for PosterBatchState {
                             }
                         };
 
-                        self.push_group_instance(pending.face, group_arc);
+                        self.push_group_instance(
+                            pending.face,
+                            group_arc,
+                            pending.artwork[0] > 0.0,
+                        );
 
                         continue;
                     }
@@ -1057,7 +1150,7 @@ impl PrimitiveBatchState for PosterBatchState {
 
                 let Some(region) = atlas_region else {
                     // Still no region: draw a placeholder; use last_group if present
-                    let instance = create_placeholder_instance(
+                    let mut instance = create_placeholder_instance(
                         &pending.bounds,
                         pending.radius,
                         pending.theme_color,
@@ -1069,6 +1162,7 @@ impl PrimitiveBatchState for PosterBatchState {
                         pending.title.as_deref(),
                         pending.meta.as_deref(),
                     );
+                    Self::apply_artwork(&mut instance, &pending);
                     self.push_pending_instance(pending.face, instance);
 
                     let group_arc = match &last_group {
@@ -1080,7 +1174,11 @@ impl PrimitiveBatchState for PosterBatchState {
                         }
                     };
 
-                    self.push_group_instance(pending.face, group_arc);
+                    self.push_group_instance(
+                        pending.face,
+                        group_arc,
+                        pending.artwork[0] > 0.0,
+                    );
                     continue;
                 };
 
@@ -1162,7 +1260,7 @@ impl PrimitiveBatchState for PosterBatchState {
                     0.0
                 };
 
-                let instance = create_batch_instance(
+                let mut instance = create_batch_instance(
                     Some(region),
                     &pending.bounds,
                     pending.radius,
@@ -1183,6 +1281,8 @@ impl PrimitiveBatchState for PosterBatchState {
                     pending.title.as_deref(),
                     pending.meta.as_deref(),
                 );
+
+                Self::apply_artwork(&mut instance, &pending);
 
                 // Track groups by atlas bind group. If none obtained yet, try to
                 // fallback to the main atlas bind group by triggering an upload_raster
@@ -1213,7 +1313,11 @@ impl PrimitiveBatchState for PosterBatchState {
                 self.push_pending_instance(pending.face, instance);
 
                 last_group = Some(group_arc.clone());
-                self.push_group_instance(pending.face, group_arc);
+                self.push_group_instance(
+                    pending.face,
+                    group_arc,
+                    pending.artwork[0] > 0.0,
+                );
             }
         } else {
             if !self.pending_primitives.is_empty() {
@@ -1540,6 +1644,7 @@ impl PrimitiveBatchState for PosterBatchState {
                 &self.instance_manager_front,
                 &self.groups_front,
                 self.render_pipeline_front.as_ref(),
+                self.render_pipeline_artwork.as_ref(),
                 self.globals_bind_group.as_ref(),
                 render_pass,
                 context,
@@ -1552,6 +1657,7 @@ impl PrimitiveBatchState for PosterBatchState {
                 &self.instance_manager_back,
                 &self.groups_back,
                 self.render_pipeline_back.as_ref(),
+                None,
                 self.globals_bind_group.as_ref(),
                 render_pass,
                 context,
@@ -1609,6 +1715,7 @@ impl PosterBatchState {
         manager: &InstanceBufferManager<PosterInstance>,
         groups: &[PosterGroup],
         pipeline: Option<&Arc<wgpu::RenderPipeline>>,
+        artwork_pipeline: Option<&Arc<wgpu::RenderPipeline>>,
         globals: Option<&wgpu::BindGroup>,
         render_pass: &mut wgpu::RenderPass<'_>,
         context: &mut RenderContext<'_>,
@@ -1656,6 +1763,11 @@ impl PosterBatchState {
             let draw_end = end.min(group_end);
 
             if draw_start < draw_end {
+                render_pass.set_pipeline(if group.artwork {
+                    artwork_pipeline.unwrap_or(pipeline)
+                } else {
+                    pipeline
+                });
                 render_pass.set_bind_group(1, group.atlas.as_ref(), &[]);
                 render_pass.draw(0..4, draw_start..draw_end);
             }
@@ -1863,3 +1975,7 @@ mod tests {
         assert_face_ranges(&flipped_sequence, 2..3, Some(1..2), None);
     }
 }
+
+#[cfg(test)]
+#[path = "artwork_tests.rs"]
+mod artwork_tests;

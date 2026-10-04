@@ -211,19 +211,6 @@ pub(crate) fn state(config: &AppConfig) -> State {
         }
         if let Some(handle) = &work.backdrop {
             for size in [BackdropSize::W780, BackdropSize::W1280] {
-                // Seed the same authorized sample seam as the production loader.
-                let request = ImageRequest::new(
-                    atmosphere::artwork_id(i, true),
-                    ImageSize::Backdrop(size),
-                );
-                state
-                    .image_service
-                    .set_ready_token(&request, "curated-native-fixture".into());
-                state.image_service.cache_reflection_handle(
-                    request,
-                    "curated-native-fixture",
-                    handle,
-                );
                 state.image_service.mark_loaded(
                     &ImageRequest::new(
                         atmosphere::artwork_id(i, true),

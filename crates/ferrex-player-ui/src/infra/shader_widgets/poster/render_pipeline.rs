@@ -568,6 +568,7 @@ pub(crate) fn create_batch_instance(
         title_chars,
         meta_chars,
         text_params: [title_len as f32, meta_len as f32, text_zone_height, 0.0],
+        artwork: [0.0; 4],
     }
 }
 
@@ -664,6 +665,7 @@ pub fn create_placeholder_instance(
         title_chars,
         meta_chars,
         text_params: [title_len as f32, meta_len as f32, text_zone_height, 0.0],
+        artwork: [0.0; 4],
     }
 }
 
