@@ -7,7 +7,7 @@ use axum::{
 use chrono::Utc;
 use ferrex_core::api::types::ApiResponse;
 use ferrex_core::database::repository_ports::media_files::PlaybackMediaSource;
-use ferrex_core::domain::users::auth::domain::value_objects::SessionScope;
+use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::domain::{users::user::User, watch::UpdateProgressRequest};
 use ferrex_model::VideoMediaType;
 use serde::Deserialize;
@@ -212,19 +212,26 @@ pub async fn stream_with_progress_handler(
         .map(|s| s.to_string())
         .or_else(|| query.access_token.clone());
 
-    if let Some(token) = token_opt {
-        // Validate token; reject unauthorized/expired sessions and enforce scope
-        match state.auth_service().validate_session_token(&token).await {
-            Ok(validated) => match validated.scope {
-                SessionScope::Full | SessionScope::Playback => {}
-            },
-            Err(_) => {
-                warn!("stream token validation failed");
-                return Err(PlaybackHttpError::invalid_token());
-            }
-        }
-    } else {
-        return Err(PlaybackHttpError::missing_token());
+    let token = token_opt.ok_or_else(PlaybackHttpError::missing_token)?;
+    let validated = state
+        .auth_service()
+        .validate_session_token(&token)
+        .await
+        .map_err(|_| PlaybackHttpError::invalid_token())?;
+    let corpus = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(validated.user_id)
+        .await
+        .map_err(|_| PlaybackHttpError::invalid_token())?;
+    if !state
+        .unit_of_work()
+        .content_access
+        .ensure_file_access(&corpus, media_id)
+        .await
+        .map_err(|_| PlaybackHttpError::internal())?
+    {
+        return Err(PlaybackHttpError::media_not_found());
     }
 
     let media_file = load_playback_source(&state, media_id).await?;
@@ -328,11 +335,22 @@ pub struct PlaybackTicketResponse {
 /// accepts them for media delivery.
 pub async fn playback_ticket_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(user): Extension<User>,
     Extension(device_session_id): Extension<Option<Uuid>>,
     Path(media_id): Path<Uuid>,
 ) -> Result<axum::Json<ApiResponse<PlaybackTicketResponse>>, PlaybackHttpError>
 {
+    if !state
+        .unit_of_work()
+        .content_access
+        .ensure_file_access(&corpus, media_id)
+        .await
+        .map_err(|_| PlaybackHttpError::internal())?
+    {
+        return Err(PlaybackHttpError::media_not_found());
+    }
+
     let media_file = load_playback_source(&state, media_id).await?;
     ensure_playback_source_available(&state, &media_file)?;
 
@@ -359,10 +377,29 @@ pub async fn playback_ticket_handler(
 /// Report playback progress during streaming
 pub async fn report_progress_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(user): Extension<User>,
     Path((media_type, media_id)): Path<(VideoMediaType, Uuid)>,
     Json(progress): Json<ProgressReport>,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    if !state
+        .unit_of_work()
+        .content_access
+        .ensure_media_access(
+            &corpus,
+            ferrex_model::MediaID::from((media_id, media_type)),
+        )
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Content access unavailable".to_string(),
+            )
+        })?
+    {
+        return Err((StatusCode::NOT_FOUND, "Media not found".to_string()));
+    }
+
     // Create update request
     let request = UpdateProgressRequest {
         media_id,

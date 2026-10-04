@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT policy_revision,membership_revision,overlay_revision FROM live_collection_heads WHERE collection_id=$1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "policy_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "membership_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "overlay_revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "193dbd06e467708a29d7e4948a8dcb9c3de3ab81a1d020e546438706e2462512"
+}

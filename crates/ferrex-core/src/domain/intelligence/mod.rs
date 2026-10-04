@@ -235,6 +235,27 @@ pub struct IntelligenceChatCompletionRequest {
     pub response_schema: IntelligenceJsonSchema,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
+    /// Explicit hosted generation bounds; absent for legacy/local callers.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub generation: Option<IntelligenceGenerationPolicy>,
+}
+
+/// Server-owned routing and generation settings, never copied from model output.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IntelligenceGenerationPolicy {
+    pub max_output_tokens: u32,
+    pub provider: String,
+    pub free_only: bool,
+    pub reasoning_enabled: bool,
+}
+
+/// Provider accounting. Missing usage remains unknown, rather than zero.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+pub struct IntelligenceTokenUsage {
+    pub prompt_tokens: Option<u64>,
+    pub completion_tokens: Option<u64>,
+    pub total_tokens: Option<u64>,
+    pub cost_microusd: Option<u64>,
 }
 
 impl IntelligenceChatCompletionRequest {
@@ -247,6 +268,7 @@ impl IntelligenceChatCompletionRequest {
             messages,
             response_schema,
             temperature: Some(0.0),
+            generation: None,
         }
     }
 }
@@ -257,6 +279,8 @@ pub struct IntelligenceChatCompletion {
     pub model: String,
     pub content: Value,
     pub attempts: u32,
+    #[serde(default)]
+    pub usage: IntelligenceTokenUsage,
 }
 
 /// Action/function callable by an intelligence runtime.
@@ -878,6 +902,7 @@ mod tests {
             model: "fake-no-tools".to_string(),
             content: json!({"title": "Arrival"}),
             attempts: 1,
+            usage: Default::default(),
         }));
         provider.push_action(Ok(IntelligenceActionCompletion {
             model: "fake-no-tools".to_string(),

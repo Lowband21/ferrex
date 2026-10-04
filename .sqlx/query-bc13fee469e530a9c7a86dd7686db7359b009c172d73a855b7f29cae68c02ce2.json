@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO semantic_discovery_runs(id,run_id,owner_id,request_id,policy_revision,corpus_revision,request,status,background,reserved_tokens,server_id) VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,$10)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Jsonb",
+        "Bool",
+        "Int8",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bc13fee469e530a9c7a86dd7686db7359b009c172d73a855b7f29cae68c02ce2"
+}

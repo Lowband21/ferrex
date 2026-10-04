@@ -6,7 +6,6 @@ use ferrex_core::api::routes::{utils::replace_param, v1};
 use ferrex_core::api::types::collections::*;
 use ferrex_core::types::{MediaID, MovieID};
 use ferrex_server::infra::{app_state::AppState, startup::NoopStartupHooks};
-use serde_json::json;
 use sqlx::PgPool;
 use std::net::SocketAddr;
 use tempfile::TempDir;
@@ -17,12 +16,6 @@ use common::build_test_app_with_hooks;
 
 fn bearer(token: &str) -> String {
     format!("Bearer {token}")
-}
-
-fn data_field<'a>(body: &'a serde_json::Value, key: &str) -> &'a str {
-    body["data"][key]
-        .as_str()
-        .unwrap_or_else(|| panic!("{key} missing"))
 }
 
 async fn build_server(pool: PgPool) -> Result<(TestServer, AppState, TempDir)> {
@@ -40,25 +33,18 @@ async fn build_server(pool: PgPool) -> Result<(TestServer, AppState, TempDir)> {
 
 async fn register_named_user(
     server: &TestServer,
+    state: &AppState,
     username: &str,
 ) -> Result<(Uuid, String)> {
-    let response = server
-        .post(v1::auth::REGISTER)
-        .json(&json!({
-            "username": username,
-            "display_name": format!("{username} display"),
-            "password": "Password#123"
-        }))
-        .await;
-    response.assert_status_ok();
-    let body: serde_json::Value = response.json();
-    let user_id = Uuid::parse_str(data_field(&body, "user_id"))?;
-    Ok((user_id, data_field(&body, "access_token").to_string()))
+    common::create_test_account(server, state, username).await
 }
 
-async fn register_user(server: &TestServer) -> Result<String> {
-    let (_user_id, token) =
-        register_named_user(server, "collection_route_user").await?;
+async fn register_user(
+    server: &TestServer,
+    state: &AppState,
+) -> Result<String> {
+    let (_, token) =
+        register_named_user(server, state, "collection_route_user").await?;
     Ok(token)
 }
 
@@ -235,12 +221,12 @@ async fn collection_routes_enforce_auth_and_cover_manual_flow(
         false,
     )
     .await?;
-    let (server, _state, _tempdir) = build_server(pool.clone()).await?;
+    let (server, state, _tempdir) = build_server(pool.clone()).await?;
 
     let unauthenticated = server.get(v1::collections::COLLECTION).await;
     unauthenticated.assert_status(StatusCode::UNAUTHORIZED);
 
-    let token = register_user(&server).await?;
+    let token = register_user(&server, &state).await?;
     let create = server
         .post(v1::collections::COLLECTION)
         .add_header("Authorization", bearer(&token))
@@ -417,11 +403,11 @@ async fn collection_mutation_routes_require_collection_owner_or_admin(
     .await?;
     let (server, state, _tempdir) = build_server(pool.clone()).await?;
     let (owner_id, owner_token) =
-        register_named_user(&server, "collection_owner").await?;
+        register_named_user(&server, &state, "collection_owner").await?;
     let (_other_id, other_token) =
-        register_named_user(&server, "collection_intruder").await?;
+        register_named_user(&server, &state, "collection_intruder").await?;
     let (admin_id, admin_token) =
-        register_named_user(&server, "collection_admin").await?;
+        register_named_user(&server, &state, "collection_admin").await?;
     grant_admin(&state, admin_id).await?;
 
     let collection = state
@@ -635,11 +621,11 @@ async fn collection_mutation_routes_require_collection_owner_or_admin(
 async fn collection_create_and_import_routes_constrain_caller_scope(
     pool: PgPool,
 ) -> Result<()> {
-    let (server, _state, _tempdir) = build_server(pool).await?;
+    let (server, state, _tempdir) = build_server(pool).await?;
     let (user_id, user_token) =
-        register_named_user(&server, "collection_creator").await?;
+        register_named_user(&server, &state, "collection_creator").await?;
     let (other_id, _other_token) =
-        register_named_user(&server, "collection_target").await?;
+        register_named_user(&server, &state, "collection_target").await?;
 
     let create = server
         .post(v1::collections::COLLECTION)
@@ -711,5 +697,108 @@ async fn collection_create_and_import_routes_constrain_caller_scope(
         .await
         .assert_status(StatusCode::FORBIDDEN);
 
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn manual_create_once_route_auth_identity_replay_and_payload_conflict(
+    pool: PgPool,
+) -> Result<()> {
+    let (server, state, _tempdir) = build_server(pool.clone()).await?;
+    let (a, token_a) =
+        register_named_user(&server, &state, "create_once_a").await?;
+    let (b, token_b) =
+        register_named_user(&server, &state, "create_once_b").await?;
+    let mut request = CreateManualCollectionOnceRequest {
+        request_id: Uuid::new_v4(),
+        collection: manual_collection_request("Inline destination"),
+    };
+    request.collection.kind = CollectionKind::System;
+    request.collection.scope = CollectionScope::Global;
+    request.collection.visibility = CollectionVisibility::Public;
+    request.collection.owner = CollectionOwner {
+        owner_type: CollectionOwnerType::User,
+        user_id: Some(b),
+        device_id: None,
+        display_name: Some("Forged".into()),
+    };
+    server
+        .post(v1::collections::MANUAL_CREATE_ONCE)
+        .json(&request)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    server
+        .post(v1::collections::MANUAL_CREATE_ONCE)
+        .add_header("authorization", bearer(&token_a))
+        .json(&request)
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM collection_creation_requests WHERE owner_id=$1",
+    )
+    .bind(a)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count, 0);
+    request.collection.owner.user_id = Some(a);
+    let first = server
+        .post(v1::collections::MANUAL_CREATE_ONCE)
+        .add_header("authorization", bearer(&token_a))
+        .json(&request)
+        .await;
+    first.assert_status_ok();
+    let first: serde_json::Value = first.json();
+    let collection = &first["data"]["collection"]["summary"];
+    assert_eq!(collection["owner"]["user_id"], a.to_string());
+    assert_eq!(collection["kind"], "manual");
+    assert_eq!(collection["scope"], "user");
+    assert_eq!(collection["visibility"], "private");
+    assert_eq!(first["data"]["replayed"], false);
+    let again = server
+        .post(v1::collections::MANUAL_CREATE_ONCE)
+        .add_header("authorization", bearer(&token_a))
+        .json(&request)
+        .await;
+    again.assert_status_ok();
+    let again: serde_json::Value = again.json();
+    assert_eq!(
+        again["data"]["collection"]["summary"]["identity"]["id"],
+        collection["identity"]["id"]
+    );
+    assert_eq!(again["data"]["replayed"], true);
+    // Same queued request under switched credentials must not create under B.
+    server
+        .post(v1::collections::MANUAL_CREATE_ONCE)
+        .add_header("authorization", bearer(&token_b))
+        .json(&request)
+        .await
+        .assert_status(StatusCode::BAD_REQUEST);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM collection_definitions WHERE owner_user_id=$1",
+    )
+    .bind(b)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count, 0);
+    request.collection.owner.user_id = Some(b);
+    let other = server
+        .post(v1::collections::MANUAL_CREATE_ONCE)
+        .add_header("authorization", bearer(&token_b))
+        .json(&request)
+        .await;
+    other.assert_status_ok();
+    let other: serde_json::Value = other.json();
+    assert_ne!(
+        other["data"]["collection"]["summary"]["identity"]["id"],
+        collection["identity"]["id"]
+    );
+    request.collection.owner.user_id = Some(a);
+    request.collection.title = "Changed payload".into();
+    server
+        .post(v1::collections::MANUAL_CREATE_ONCE)
+        .add_header("authorization", bearer(&token_a))
+        .json(&request)
+        .await
+        .assert_status(StatusCode::CONFLICT);
     Ok(())
 }

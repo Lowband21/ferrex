@@ -65,12 +65,35 @@ pub struct SearchResponse {
     pub year: Option<i32>,
     /// Poster URL if available
     pub poster_url: Option<String>,
-    /// Match relevance score (0.0 - 1.0)
-    pub match_score: f32,
+    /// Server evidence label; never a fabricated confidence percentage.
+    pub match_label: String,
+    pub group_id: String,
+    pub is_episode_match: bool,
+    pub discovery_facts: Vec<String>,
+    pub discovery_interpretation: Option<String>,
     /// Which field matched the search
     pub match_field: SearchField,
     /// Library this result belongs to
     pub library_id: Option<LibraryId>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SearchPage {
+    pub results: Vec<SearchResponse>,
+    pub total_groups: usize,
+    pub next_cursor: Option<String>,
+    pub policy_revision: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchRequestIdentity {
+    pub generation: u64,
+    pub scope: String,
+    pub query: String,
+    pub fields: Vec<SearchField>,
+    pub library_id: Option<LibraryId>,
+    pub fuzzy: bool,
+    pub filters_identity: String,
 }
 
 /// Search cache entry
@@ -91,6 +114,14 @@ pub struct CachedSearchResponses {
 /// Main search domain state
 #[derive(Debug, Clone)]
 pub struct SearchState {
+    pub discovery:
+        Option<ferrex_core::api::types::semantic_discovery::DiscoveryProposal>,
+    pub discovery_id: Option<uuid::Uuid>,
+    pub is_discovering: bool,
+    pub discovery_started: Option<Instant>,
+    pub generation: u64,
+    pub next_cursor: Option<String>,
+    pub loaded_groups: usize,
     /// Current search query
     pub query: String,
     /// Previous query (for incremental search)
@@ -115,6 +146,7 @@ pub struct SearchState {
     pub window_scroll_offset: f32,
     /// Indicates that escape was pressed once and next press should close
     pub escape_pending: bool,
+    pub save_focused: bool,
     /// Search result cache (query -> results)
     pub cache: HashMap<String, CachedSearchResponses>,
     /// Cache TTL
@@ -129,6 +161,8 @@ pub struct SearchState {
     pub error: Option<String>,
     /// Selected library for search scope
     pub library_id: Option<LibraryId>,
+    /// Exact filters shared by deterministic Search and explicit Discover.
+    pub filters: ferrex_core::query::types::MediaFilters,
     /// Search fields to include
     pub search_fields: Vec<SearchField>,
     /// Enable fuzzy matching
@@ -144,6 +178,13 @@ pub struct SearchState {
 impl Default for SearchState {
     fn default() -> Self {
         Self {
+            discovery: None,
+            discovery_id: None,
+            is_discovering: false,
+            discovery_started: None,
+            generation: 0,
+            next_cursor: None,
+            loaded_groups: 0,
             query: String::new(),
             previous_query: None,
             results: Vec::new(),
@@ -156,6 +197,7 @@ impl Default for SearchState {
             selected_index: None,
             window_scroll_offset: 0.0,
             escape_pending: false,
+            save_focused: false,
             cache: HashMap::new(),
             cache_ttl: Duration::from_secs(300), // 5 minute cache
             last_search_time: None,
@@ -163,7 +205,8 @@ impl Default for SearchState {
             current_strategy: None,
             error: None,
             library_id: None,
-            search_fields: vec![SearchField::Title], // Start with title-only search
+            filters: Default::default(),
+            search_fields: vec![SearchField::All], // Start with title-only search
             fuzzy_matching: true,
             decision_engine: SearchDecisionEngine::new_simple(), // Start with simple engine
             last_metric: None,
@@ -229,6 +272,13 @@ impl SearchState {
 
     /// Clear search state
     pub fn clear(&mut self) {
+        self.discovery = None;
+        self.discovery_id = None;
+        self.is_discovering = false;
+        self.discovery_started = None;
+        self.generation = self.generation.wrapping_add(1);
+        self.next_cursor = None;
+        self.loaded_groups = 0;
         self.query.clear();
         self.previous_query = None;
         self.results.clear();
@@ -239,6 +289,7 @@ impl SearchState {
         self.total_results = 0;
         self.displayed_results = 0;
         self.escape_pending = false;
+        self.save_focused = false;
     }
 
     /// Navigate selection up

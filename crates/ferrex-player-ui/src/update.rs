@@ -35,7 +35,9 @@
 //! - Profiling tracks message processing time
 
 use crate::common::focus::FocusMessage;
-use crate::common::messages::{DomainMessage, DomainUpdateResult};
+use crate::common::messages::{
+    ContentTaskAuthority, DomainMessage, DomainUpdateResult,
+};
 use crate::domains::auth::update::update_auth;
 use crate::domains::library::update::update_library;
 use crate::domains::media::update::update_media;
@@ -74,6 +76,28 @@ pub fn update(
         // Call finish_frame for puffin to mark frame boundaries
         profiling::finish_frame!();
     }
+
+    let mut message = message;
+    while let DomainMessage::ContentScoped {
+        authority,
+        message: inner,
+    } = message
+    {
+        if !authority.is_current(state) {
+            return Task::none();
+        }
+        message = *inner;
+    }
+    let content_task = matches!(
+        &message,
+        DomainMessage::Library(_)
+            | DomainMessage::Ui(_)
+            | DomainMessage::Metadata(_)
+            | DomainMessage::Player(_)
+            | DomainMessage::Media(_)
+            | DomainMessage::Search(_)
+            | DomainMessage::Focus(_)
+    );
 
     // Get message name for profiling and debug logging
     let message_name = message.name();
@@ -228,6 +252,10 @@ pub fn update(
             DomainUpdateResult::task(task)
         }
 
+        DomainMessage::ContentScoped { .. } => {
+            unreachable!("authority envelopes were unwrapped")
+        }
+
         // Cross-domain messages
         DomainMessage::NoOp => DomainUpdateResult::task(Task::none()),
 
@@ -263,6 +291,17 @@ pub fn update(
         ));
     }
 
-    // Batch all tasks together
-    Task::batch(tasks)
+    // Bind content results through reducer application, including responses
+    // queued before an account change or known policy revocation.
+    let tasks = Task::batch(tasks);
+    if content_task
+        && let Some(authority) = ContentTaskAuthority::capture(state)
+    {
+        tasks.map(move |message| DomainMessage::ContentScoped {
+            authority: authority.clone(),
+            message: Box::new(message),
+        })
+    } else {
+        tasks
+    }
 }

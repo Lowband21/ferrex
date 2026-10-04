@@ -39,6 +39,60 @@ pub type DomainUpdateResult =
         CrossDomainEvent,
     >;
 
+/// Authority captured when a native content task is launched. Response decoding
+/// and reducer application are distinct asynchronous boundaries.
+#[derive(Clone, Debug)]
+pub struct ContentTaskAuthority {
+    pub account_id: uuid::Uuid,
+    pub server_url: String,
+    pub api_identity: usize,
+    pub snapshot:
+        Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
+}
+impl ContentTaskAuthority {
+    pub fn capture(state: &crate::state::State) -> Option<Self> {
+        let crate::domains::auth::types::AuthenticationFlow::Authenticated {
+            user,
+            ..
+        } = &state.domains.auth.state.auth_flow
+        else {
+            return None;
+        };
+        state.is_authenticated.then(|| Self {
+            account_id: user.id,
+            server_url: state.server_url.clone(),
+            api_identity: std::sync::Arc::as_ptr(&state.api_service)
+                as *const () as usize,
+            snapshot: state.content_access.clone(),
+        })
+    }
+
+    pub fn is_current(&self, state: &crate::state::State) -> bool {
+        let Some(current) = Self::capture(state) else {
+            return false;
+        };
+        if current.account_id != self.account_id
+            || current.server_url != self.server_url
+            || current.api_identity != self.api_identity
+        {
+            return false;
+        }
+        match (&self.snapshot, &current.snapshot) {
+            (None, None) => true,
+            (Some(old), Some(current)) => {
+                current.is_current_at(chrono::Utc::now())
+                    && old.account_id == current.account_id
+                    && old.server_id == current.server_id
+                    && old.policy_revision == current.policy_revision
+                    && old.corpus_revision == current.corpus_revision
+                    && old.permitted_library_ids
+                        == current.permitted_library_ids
+            }
+            _ => false,
+        }
+    }
+}
+
 /// The main domain message router
 #[derive(Clone)]
 pub enum DomainMessage {
@@ -75,6 +129,12 @@ pub enum DomainMessage {
 
     /// Focus orchestration
     Focus(FocusMessage),
+
+    /// A delayed content response must still belong to the active authority.
+    ContentScoped {
+        authority: ContentTaskAuthority,
+        message: Box<DomainMessage>,
+    },
 
     /// Cross-domain coordination messages
     NoOp,
@@ -166,6 +226,7 @@ impl DomainMessage {
             Self::UserManagement(msg) => msg.name(),
             Self::Search(msg) => msg.as_str(),
             Self::Focus(msg) => msg.name(),
+            Self::ContentScoped { message, .. } => message.name(),
             Self::NoOp => "DomainMessage::NoOp",
             Self::Tick => "DomainMessage::Tick",
             Self::ClearError => "DomainMessage::ClearError",
@@ -199,6 +260,11 @@ impl std::fmt::Debug for DomainMessage {
             }
             Self::Search(msg) => write!(f, "DomainMessage::Search({:?})", msg),
             Self::Focus(msg) => write!(f, "DomainMessage::Focus({:?})", msg),
+            Self::ContentScoped { authority, message } => f
+                .debug_struct("ContentScoped")
+                .field("authority", authority)
+                .field("message", message)
+                .finish(),
             Self::NoOp => write!(f, "DomainMessage::NoOp"),
             Self::Tick => write!(f, "DomainMessage::Tick"),
             Self::ClearError => write!(f, "DomainMessage::ClearError"),
@@ -215,6 +281,14 @@ pub enum CrossDomainEvent {
     // Auth events
     UserAuthenticated(User, UserPermissions),
     UserLoggedOut,
+    ContentAccessChecked {
+        account_id: uuid::Uuid,
+        server_url: String,
+        snapshot:
+            Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
+        unreachable: bool,
+    },
+    ContentAccessExpiryCheck,
     AuthenticationComplete, // Signals auth flow is complete and app should proceed
     AuthConfigurationChanged, // Auth settings/configuration was changed
     AuthCommandRequested(crate::domains::auth::messages::AuthCommand), // Request to execute auth command

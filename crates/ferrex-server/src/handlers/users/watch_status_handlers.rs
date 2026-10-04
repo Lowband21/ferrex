@@ -3,6 +3,7 @@ use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
 };
+use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::types::watch::{
     EpisodeKey, NextEpisode, SeasonWatchStatus, SeriesWatchStatus,
 };
@@ -308,9 +309,24 @@ async fn resolve_episode_key_for_logical_media(
 pub async fn update_progress_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Json(body): Json<UpdateProgressBody>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    let request = resolve_update_progress_request(&state, body).await?;
+    authorize_watch_id(&state, &corpus, body.media_id).await?;
+    if let Some(id) = body.last_media_uuid {
+        authorize_watch_id(&state, &corpus, id).await?;
+    }
+    let mut request = resolve_update_progress_request(&state, body).await?;
+    // Derive episode identity from the authorized canonical episode; a client
+    // cannot point watch-state writes at a different TMDB identity.
+    request.episode = if request.media_type == VideoMediaType::Episode {
+        Some(
+            resolve_episode_key_for_logical_media(&state, request.media_id)
+                .await?,
+        )
+    } else {
+        None
+    };
 
     // Validate the request
     if request.position < 0.0 || request.duration <= 0.0 {
@@ -371,12 +387,13 @@ pub async fn update_progress_handler(
 /// - Completed items are returned as a set for efficient lookup
 pub async fn get_watch_state_handler(
     State(state): State<AppState>,
-    Extension(user): Extension<User>,
+    Extension(_user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
 ) -> Result<Json<ApiResponse<UserWatchState>>, (StatusCode, String)> {
     let watch_state = state
         .unit_of_work()
         .watch_status
-        .get_user_watch_state(user.id)
+        .get_user_watch_state_authorized(&corpus)
         .await
         .map_err(|e| {
             (
@@ -391,14 +408,15 @@ pub async fn get_watch_state_handler(
 /// Get continue watching list for the current user
 pub async fn get_continue_watching_handler(
     State(state): State<AppState>,
-    Extension(user): Extension<User>,
+    Extension(_user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Query(params): Query<ContinueWatchingQuery>,
 ) -> Result<Json<ApiResponse<Vec<ContinueWatchingItem>>>, (StatusCode, String)>
 {
     let items = state
         .unit_of_work()
         .watch_status
-        .get_continue_watching(user.id, params.limit)
+        .get_continue_watching_authorized(&corpus, params.limit.min(100))
         .await
         .map_err(|e| {
             (
@@ -414,8 +432,10 @@ pub async fn get_continue_watching_handler(
 pub async fn clear_progress_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(media_id): Path<Uuid>,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    authorize_watch_id(&state, &corpus, media_id).await?;
     let target = resolve_watch_target(&state, media_id, None, None).await?;
 
     state
@@ -438,8 +458,10 @@ pub async fn clear_progress_handler(
 pub async fn mark_movie_watched_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(media_id): Path<Uuid>,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    authorize_watch_id(&state, &corpus, media_id).await?;
     let target = require_media_type(
         resolve_watch_target(&state, media_id, None, None).await?,
         VideoMediaType::Movie,
@@ -471,8 +493,10 @@ pub async fn mark_movie_watched_handler(
 pub async fn mark_movie_unwatched_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(media_id): Path<Uuid>,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    authorize_watch_id(&state, &corpus, media_id).await?;
     let target = require_media_type(
         resolve_watch_target(&state, media_id, None, None).await?,
         VideoMediaType::Movie,
@@ -503,8 +527,10 @@ pub async fn mark_movie_unwatched_handler(
 pub async fn mark_episode_watched_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(media_id): Path<Uuid>,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    authorize_watch_id(&state, &corpus, media_id).await?;
     let target = require_media_type(
         resolve_watch_target(&state, media_id, None, None).await?,
         VideoMediaType::Episode,
@@ -539,8 +565,10 @@ pub async fn mark_episode_watched_handler(
 pub async fn mark_episode_unwatched_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(media_id): Path<Uuid>,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    authorize_watch_id(&state, &corpus, media_id).await?;
     let target = require_media_type(
         resolve_watch_target(&state, media_id, None, None).await?,
         VideoMediaType::Episode,
@@ -574,21 +602,28 @@ pub async fn mark_episode_unwatched_handler(
 pub async fn mark_series_watched_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(tmdb_series_id): Path<u64>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    state
-        .unit_of_work()
-        .watch_status
-        .mark_series_watched(user.id, tmdb_series_id)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to mark series as watched: {}", e),
-            )
-        })?;
+    let ids: Vec<Uuid> = corpus.library_ids().iter().map(|id| id.0).collect();
+    let episodes = sqlx::query_scalar!(r#"SELECT er.id FROM episode_references er JOIN series s ON s.id = er.series_id WHERE er.tmdb_series_id = $1 AND s.library_id = ANY($2)"#, tmdb_series_id as i64, &ids).fetch_all(state.postgres().pool()).await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Content access unavailable".to_string()))?;
+    if episodes.is_empty() {
+        return Err((StatusCode::NOT_FOUND, "Series not found".to_string()));
+    }
+    for id in episodes {
+        state
+            .unit_of_work()
+            .watch_status
+            .mark_media_watched(user.id, id, VideoMediaType::Episode, None)
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Watch state update failed".to_string(),
+                )
+            })?;
+    }
     mark_system_discovery_watch_state_stale(&state, user.id).await?;
-
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -596,37 +631,46 @@ pub async fn mark_series_watched_handler(
 pub async fn mark_series_unwatched_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(tmdb_series_id): Path<u64>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    state
-        .unit_of_work()
-        .watch_status
-        .mark_series_unwatched(user.id, tmdb_series_id)
-        .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to mark series as unwatched: {}", e),
-            )
-        })?;
+    let ids: Vec<Uuid> = corpus.library_ids().iter().map(|id| id.0).collect();
+    let episodes = sqlx::query_scalar!(r#"SELECT er.id FROM episode_references er JOIN series s ON s.id = er.series_id WHERE er.tmdb_series_id = $1 AND s.library_id = ANY($2)"#, tmdb_series_id as i64, &ids).fetch_all(state.postgres().pool()).await.map_err(|_| (StatusCode::INTERNAL_SERVER_ERROR, "Content access unavailable".to_string()))?;
+    if episodes.is_empty() {
+        return Err((StatusCode::NOT_FOUND, "Series not found".to_string()));
+    }
+    for id in episodes {
+        state
+            .unit_of_work()
+            .watch_status
+            .mark_media_unwatched(user.id, id, VideoMediaType::Episode)
+            .await
+            .map_err(|_| {
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "Watch state update failed".to_string(),
+                )
+            })?;
+    }
     mark_system_discovery_watch_state_stale(&state, user.id).await?;
-
     Ok(StatusCode::NO_CONTENT)
 }
 
 /// Get progress for a specific media item
 pub async fn get_media_progress_handler(
     State(state): State<AppState>,
-    Extension(user): Extension<User>,
+    Extension(_user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(media_id): Path<Uuid>,
 ) -> Result<Json<ApiResponse<Option<ProgressResponse>>>, (StatusCode, String)> {
+    authorize_watch_id(&state, &corpus, media_id).await?;
     let target = resolve_watch_target(&state, media_id, None, None).await?;
     let logical_media_id = target.logical_media_id;
 
     let watch_state = state
         .unit_of_work()
         .watch_status
-        .get_user_watch_state(user.id)
+        .get_user_watch_state_authorized(&corpus)
         .await
         .map_err(|e| {
             (
@@ -669,8 +713,10 @@ pub async fn get_media_progress_handler(
 pub async fn mark_completed_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(media_id): Path<Uuid>,
 ) -> Result<StatusCode, (StatusCode, String)> {
+    authorize_watch_id(&state, &corpus, media_id).await?;
     let target = resolve_watch_target(&state, media_id, None, None).await?;
 
     state
@@ -698,8 +744,10 @@ pub async fn mark_completed_handler(
 pub async fn is_completed_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(media_id): Path<Uuid>,
 ) -> Result<Json<bool>, (StatusCode, String)> {
+    authorize_watch_id(&state, &corpus, media_id).await?;
     let target = resolve_watch_target(&state, media_id, None, None).await?;
 
     let is_completed = state
@@ -720,13 +768,14 @@ pub async fn is_completed_handler(
 /// Get series watch state (identity-based aggregation)
 pub async fn get_series_watch_state_handler(
     State(state): State<AppState>,
-    Extension(user): Extension<User>,
+    Extension(_user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(tmdb_series_id): Path<u64>,
 ) -> Result<Json<ApiResponse<SeriesWatchStatus>>, (StatusCode, String)> {
     let status = state
         .unit_of_work()
         .watch_status
-        .get_series_watch_status(user.id, tmdb_series_id)
+        .get_series_watch_status_authorized(&corpus, tmdb_series_id)
         .await
         .map_err(|e| {
             (
@@ -740,13 +789,14 @@ pub async fn get_series_watch_state_handler(
 /// Get season watch state (identity-based aggregation)
 pub async fn get_season_watch_state_handler(
     State(state): State<AppState>,
-    Extension(user): Extension<User>,
+    Extension(_user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path((tmdb_series_id, season_number)): Path<(u64, u16)>,
 ) -> Result<Json<ApiResponse<SeasonWatchStatus>>, (StatusCode, String)> {
     let status = state
         .unit_of_work()
         .watch_status
-        .get_season_watch_status(user.id, tmdb_series_id, season_number)
+        .get_series_watch_status_authorized(&corpus, tmdb_series_id)
         .await
         .map_err(|e| {
             (
@@ -754,19 +804,25 @@ pub async fn get_season_watch_state_handler(
                 format!("Failed to get season watch state: {}", e),
             )
         })?;
-    Ok(Json(ApiResponse::success(status)))
+    let season = status
+        .seasons
+        .get(&season_number)
+        .cloned()
+        .ok_or((StatusCode::NOT_FOUND, "Season not found".to_string()))?;
+    Ok(Json(ApiResponse::success(season)))
 }
 
 /// Get next episode for a series (identity-based)
 pub async fn get_series_next_episode_handler(
     State(state): State<AppState>,
-    Extension(user): Extension<User>,
+    Extension(_user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(tmdb_series_id): Path<u64>,
 ) -> Result<Json<ApiResponse<Option<NextEpisode>>>, (StatusCode, String)> {
     let next = state
         .unit_of_work()
         .watch_status
-        .get_next_episode(user.id, tmdb_series_id)
+        .get_series_watch_status_authorized(&corpus, tmdb_series_id)
         .await
         .map_err(|e| {
             (
@@ -774,5 +830,27 @@ pub async fn get_series_next_episode_handler(
                 format!("Failed to get next episode: {}", e),
             )
         })?;
-    Ok(Json(ApiResponse::success(next)))
+    Ok(Json(ApiResponse::success(next.next_episode)))
+}
+
+async fn authorize_watch_id(
+    state: &AppState,
+    corpus: &AuthorizedCorpus,
+    media_id: Uuid,
+) -> Result<(), (StatusCode, String)> {
+    if !state
+        .unit_of_work()
+        .content_access
+        .ensure_file_access(corpus, media_id)
+        .await
+        .map_err(|_| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Content access unavailable".to_string(),
+            )
+        })?
+    {
+        return Err((StatusCode::NOT_FOUND, "Media not found".to_string()));
+    }
+    Ok(())
 }

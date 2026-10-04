@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE semantic_discovery_budget SET background_enabled=$1,monthly_token_budget=$2,monthly_request_budget=$3,revision=revision+1,updated_at=now() WHERE singleton=true",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Bool",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1b416525b8314cbb3141cfe4374cc63be6946ef91a88d2948c833065ba9f63e5"
+}

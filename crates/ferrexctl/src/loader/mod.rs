@@ -281,7 +281,8 @@ impl ConfigLoader {
             setup_token: env.setup_token.clone().or(file_auth.setup_token),
         };
 
-        let intelligence = compose_intelligence_config(&env, file_intelligence);
+        let intelligence =
+            compose_intelligence_config(&env, file_intelligence)?;
 
         let (scanner, scanner_source) = ScannerConfig::load_from_env()
             .map_err(error::ConfigLoadError::Scanner)?;
@@ -349,13 +350,30 @@ impl ConfigLoader {
 fn compose_intelligence_config(
     env: &EnvConfig,
     file: FileIntelligenceConfig,
-) -> IntelligenceRuntimeConfig {
+) -> Result<IntelligenceRuntimeConfig, error::ConfigLoadError> {
     let default = IntelligenceRuntimeConfig::default();
     let provider_default = IntelligenceProviderConfig::default();
     let limit_default = IntelligenceRuntimeLimits::default();
     let retry_default = IntelligenceRetryConfig::default();
 
-    IntelligenceRuntimeConfig {
+    let discovery_api_key = if let Some(path) = &env.discovery_api_key_file {
+        Some(
+            std::fs::read_to_string(path)
+                .map_err(|source| error::ConfigLoadError::SecretFileIo {
+                    path: path.clone(),
+                    source,
+                })?
+                .trim()
+                .to_owned(),
+        )
+    } else {
+        env.discovery_api_key.clone()
+    };
+    Ok(IntelligenceRuntimeConfig {
+        discovery: crate::models::IntelligenceDiscoveryConfig {
+            enabled: env.discovery_enabled.unwrap_or(false),
+            api_key: discovery_api_key.filter(|key| !key.is_empty()),
+        },
         enabled: env
             .intelligence_enabled
             .or(file.enabled)
@@ -418,7 +436,7 @@ fn compose_intelligence_config(
                 .or(file.max_retries)
                 .unwrap_or(retry_default.max_retries),
         },
-    }
+    })
 }
 
 fn duration_from_ms(value: Option<u64>, default: Duration) -> Duration {
@@ -432,6 +450,53 @@ fn duration_from_ms(value: Option<u64>, default: Duration) -> Duration {
 mod tests {
     use super::*;
     use tempfile::tempdir;
+
+    #[test]
+    fn discovery_requires_explicit_opt_in_and_redacts_file_secret() {
+        let default = compose_intelligence_config(
+            &EnvConfig::default(),
+            FileIntelligenceConfig::default(),
+        )
+        .unwrap();
+        assert!(!default.discovery.enabled);
+        assert!(default.discovery.api_key.is_none());
+        let dir = tempdir().unwrap();
+        let key_path = dir.path().join("discovery-key");
+        std::fs::write(&key_path, "  file-only-secret\n").unwrap();
+        let env = EnvConfig {
+            discovery_enabled: Some(true),
+            discovery_api_key: Some("ignored-inline-secret".into()),
+            discovery_api_key_file: Some(key_path),
+            ..Default::default()
+        };
+        let loaded = compose_intelligence_config(
+            &env,
+            FileIntelligenceConfig::default(),
+        )
+        .unwrap();
+        assert!(loaded.discovery.enabled);
+        assert_eq!(
+            loaded.discovery.api_key.as_deref(),
+            Some("file-only-secret")
+        );
+        let debug = format!("{loaded:?}");
+        assert!(!debug.contains("file-only-secret"));
+        assert!(!debug.contains("ignored-inline-secret"));
+        assert_eq!(
+            loaded.provider.base_url, default.provider.base_url,
+            "Discovery opt-in must preserve the local runtime provider"
+        );
+        assert_eq!(loaded.provider.model, default.provider.model);
+        std::fs::remove_file(env.discovery_api_key_file.as_ref().unwrap())
+            .unwrap();
+        assert!(matches!(
+            compose_intelligence_config(
+                &env,
+                FileIntelligenceConfig::default()
+            ),
+            Err(error::ConfigLoadError::SecretFileIo { .. })
+        ));
+    }
 
     struct EnvGuard {
         key: &'static str,

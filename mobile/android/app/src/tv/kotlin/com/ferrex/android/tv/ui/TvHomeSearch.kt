@@ -77,8 +77,12 @@ internal fun TvSearchScreen(
     onOpenResult: (SearchDetailTarget) -> Unit,
     onBack: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    searchFilters: com.ferrex.android.core.search.SearchMediaFilters = com.ferrex.android.core.search.SearchMediaFilters(),
 ) {
     BackHandler(onBack = onBack)
+    var pageCursor by remember(scope.directoryName, query, searchFilters) { mutableStateOf<String?>(null) }
+    var accumulated by remember(scope.directoryName, query, searchFilters) { mutableStateOf<MediaSearchOutcome.Results?>(null) }
+    var discoveryRequested by remember(scope.directoryName, query, searchFilters) { mutableStateOf(false) }
     var retryNonce by remember(scope.directoryName) { mutableStateOf(0) }
     var uiState by remember(scope.directoryName) { mutableStateOf<TvSearchUiState>(TvSearchUiState.Idle) }
     val focusRequester = remember { FocusRequester() }
@@ -90,7 +94,7 @@ internal fun TvSearchScreen(
             runCatching { focusRequester.requestFocus() }
         }
     }
-    LaunchedEffect(searchRepository, scope.directoryName, query, retryNonce) {
+    LaunchedEffect(searchRepository, scope.directoryName, query, retryNonce, pageCursor, discoveryRequested, searchFilters) {
         val trimmed = query.trim()
         if (searchRepository == null) {
             uiState = TvSearchUiState.Unavailable
@@ -104,9 +108,14 @@ internal fun TvSearchScreen(
             uiState = TvSearchUiState.KeepTyping
             return@LaunchedEffect
         }
-        delay(SEARCH_DEBOUNCE_MILLIS)
-        uiState = TvSearchUiState.Loading(trimmed)
-        uiState = TvSearchUiState.Loaded(searchRepository.search(scope, trimmed))
+        if (!discoveryRequested) delay(SEARCH_DEBOUNCE_MILLIS)
+        if (pageCursor == null) uiState = TvSearchUiState.Loading(trimmed)
+        val outcome = if (discoveryRequested) searchRepository.discover(scope, trimmed, searchFilters) else searchRepository.search(scope, trimmed, cursor = pageCursor, filters = searchFilters)
+        val combined = if (outcome is MediaSearchOutcome.Results && pageCursor != null && accumulated != null) {
+            outcome.copy(rows = accumulated!!.rows + outcome.rows)
+        } else outcome
+        if (combined is MediaSearchOutcome.Results) accumulated = combined
+        uiState = TvSearchUiState.Loaded(combined)
     }
 
     val rows = ((uiState as? TvSearchUiState.Loaded)?.outcome as? MediaSearchOutcome.Results)?.rows.orEmpty()
@@ -164,12 +173,13 @@ internal fun TvSearchScreen(
                 singleLine = true,
                 enabled = searchRepository != null,
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-                keyboardActions = KeyboardActions(onSearch = { retryNonce += 1 }),
+                keyboardActions = KeyboardActions(onSearch = { discoveryRequested = false; pageCursor = null; retryNonce += 1 }),
             )
             TvButtonRow(
                 actions = listOf(
+                    TvButtonAction("discover", if (discoveryRequested && uiState is TvSearchUiState.Loading) "Cancel Discover" else "Discover", TvActionRole.Retry, enabled = searchRepository != null && query.trim().length >= 2, onSelect = { pageCursor = null; if (discoveryRequested && uiState is TvSearchUiState.Loading) discoveryRequested = false else { discoveryRequested = true; retryNonce += 1 } }),
                     TvButtonAction("back", "Back to Home", TvActionRole.Back, onSelect = onBack),
-                    TvButtonAction("retry", "Retry search", TvActionRole.Retry, enabled = query.trim().length >= 2, onSelect = { retryNonce += 1 }),
+                    TvButtonAction("retry", "Retry search", TvActionRole.Retry, enabled = query.trim().length >= 2, onSelect = { discoveryRequested = false; pageCursor = null; retryNonce += 1 }),
                     TvButtonAction("clear", "Clear search", TvActionRole.Cache, enabled = query.isNotEmpty(), onSelect = {
                         onQueryChange("")
                         uiState = TvSearchUiState.Idle
@@ -193,7 +203,8 @@ internal fun TvSearchScreen(
                     rows = rows,
                     resolutions = resolutions,
                     onOpenResult = onOpenResult,
-                    onRetry = { retryNonce += 1 },
+                    onRetry = { discoveryRequested = false; pageCursor = null; retryNonce += 1 },
+                    onLoadMore = { pageCursor = it },
                     focusRestorer = focusRestorer,
                     preferredSurface = preferredSurface,
                     resultListState = resultListState,
@@ -214,6 +225,7 @@ internal fun TvSearchOutcome(
     resolutions: Map<ImageRequestKey, ImageResolution>,
     onOpenResult: (SearchDetailTarget) -> Unit,
     onRetry: () -> Unit,
+    onLoadMore: (String) -> Unit = {},
     focusRestorer: TvFocusRestorer,
     preferredSurface: String,
     resultListState: LazyListState,
@@ -250,6 +262,8 @@ internal fun TvSearchOutcome(
             )
         }
         is MediaSearchOutcome.Results -> {
+            outcome.discoveryCoverage?.let { Text("Discovery: $it", style = MaterialTheme.typography.bodyLarge) }
+            outcome.discoveryNotices.forEach { Text(it, style = MaterialTheme.typography.bodyLarge) }
             if (outcome.staleCache) {
                 Text(
                     text = "Cache is stale or retryable; resolved rows use the current scoped cache and misses can be repaired with Retry sync.",
@@ -304,6 +318,11 @@ internal fun TvSearchOutcome(
                         )
                     }
                 }
+                outcome.nextCursor?.let { cursor ->
+                    item(key = "search-load-more") {
+                        TvButtonRow(actions = listOf(TvButtonAction("load-more", "Load more results", TvActionRole.Retry, onSelect = { onLoadMore(cursor) })), focusRestorer = focusRestorer, surfaceKey = "search-load-more", autoFocus = false)
+                    }
+                }
             }
         }
     }
@@ -335,6 +354,10 @@ internal fun TvSearchResolvedRow(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xs)) {
                 Text(row.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${row.subtitle} • image ${resolution?.label ?: "queued"}", style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                if (row.discoveryInterpretation != null) {
+                    Text("Catalog facts: ${row.discoveryFacts.joinToString(" • ")}", style = MaterialTheme.typography.bodyLarge, maxLines = 8)
+                    Text(row.discoveryInterpretation, style = MaterialTheme.typography.bodyLarge, maxLines = 8)
+                }
             }
             Text("Open", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
         }

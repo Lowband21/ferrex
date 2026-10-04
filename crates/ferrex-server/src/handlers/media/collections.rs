@@ -4,9 +4,14 @@ use axum::{
     http::StatusCode,
     response::{IntoResponse, Response},
 };
+use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::{
+    api::types::live_collections::LiveOverlayAction,
     api::{ApiResponse, types::collections::*},
-    database::repository_ports::collections::CollectionReadMode,
+    database::{
+        repositories::live_collections::LiveCollectionRepository,
+        repository_ports::collections::CollectionReadMode,
+    },
     error::MediaError,
     player_prelude::{User, UserPermissions},
 };
@@ -270,6 +275,29 @@ async fn authorize_collection_mutation(
     permissions: &UserPermissions,
     id: CollectionId,
 ) -> Result<(), CollectionHttpError> {
+    let corpus = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(user.id)
+        .await
+        .map_err(CollectionHttpError::from_media_error)?;
+    state
+        .unit_of_work()
+        .collections
+        .authorized(&corpus)
+        .map_err(CollectionHttpError::from_media_error)?
+        .get_collection_detail(
+            id,
+            GetCollectionDetailRequest::default(),
+            CollectionReadMode::Normal,
+        )
+        .await
+        .map_err(CollectionHttpError::from_media_error)?
+        .ok_or_else(|| {
+            CollectionHttpError::from_media_error(MediaError::NotFound(
+                "Collection".into(),
+            ))
+        })?;
     let summary = collection_read_handlers::load_collection_summary(state, id)
         .await
         .map_err(CollectionHttpError::from_app_error)?;
@@ -345,9 +373,37 @@ pub(crate) async fn create_collection_handler(
         .create_collection(request)
         .await
         .map_err(CollectionHttpError::from_media_error)?;
+    let collection =
+        authorized_detail(&state, user.id, collection.summary.identity.id)
+            .await?;
     Ok(Json(ApiResponse::success(CreateCollectionResponse {
         collection,
     })))
+}
+
+/// Dedicated endpoint so legacy servers cannot silently drop an idempotency field.
+pub(crate) async fn create_manual_collection_once_handler(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(_permissions): Extension<UserPermissions>,
+    Json(request): Json<CreateManualCollectionOnceRequest>,
+) -> Result<
+    Json<ApiResponse<CreateManualCollectionOnceResponse>>,
+    CollectionHttpError,
+> {
+    let mut response = state
+        .unit_of_work()
+        .collections
+        .create_manual_collection_once(user.id, request)
+        .await
+        .map_err(CollectionHttpError::from_media_error)?;
+    response.collection = authorized_detail(
+        &state,
+        user.id,
+        response.collection.summary.identity.id,
+    )
+    .await?;
+    Ok(Json(ApiResponse::success(response)))
 }
 
 pub(crate) async fn update_collection_handler(
@@ -367,6 +423,9 @@ pub(crate) async fn update_collection_handler(
         .update_collection(id, request)
         .await
         .map_err(CollectionHttpError::from_media_error)?;
+    let collection =
+        authorized_detail(&state, user.id, collection.summary.identity.id)
+            .await?;
     Ok(Json(ApiResponse::success(UpdateCollectionResponse {
         collection,
     })))
@@ -422,6 +481,65 @@ pub(crate) async fn manual_add_collection_items_handler(
 > {
     let id = collection_id(id);
     authorize_collection_mutation(&state, &user, &permissions, id).await?;
+    let corpus = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(user.id)
+        .await
+        .map_err(CollectionHttpError::from_media_error)?;
+    for item in &request.items {
+        if !state
+            .unit_of_work()
+            .content_access
+            .ensure_media_access(&corpus, item.media_id)
+            .await
+            .map_err(CollectionHttpError::from_media_error)?
+        {
+            return Err(CollectionHttpError::from_media_error(
+                MediaError::NotFound("Media".into()),
+            ));
+        }
+    }
+    let live = LiveCollectionRepository::new(state.postgres().pool().clone());
+    if live
+        .exists(id)
+        .await
+        .map_err(CollectionHttpError::from_media_error)?
+    {
+        if request.items.len() != 1
+            || request.items[0].position.is_some()
+            || request.items[0].title_override.is_some()
+        {
+            return Err(CollectionHttpError::from_media_error(MediaError::InvalidMedia("Save one title at a time to a live collection; use live overlays for curation".into())));
+        }
+        let revision = live_expected_revision(request.expected_revision)?;
+        let media_id = request.items[0].media_id;
+        let receipt = live
+            .legacy_overlay(
+                &corpus,
+                id,
+                revision,
+                media_id,
+                LiveOverlayAction::Pin,
+            )
+            .await
+            .map_err(CollectionHttpError::from_media_error)?;
+        return Ok(Json(ApiResponse::success(
+            ManualAddCollectionItemsResponse {
+                collection_id: id,
+                results: vec![CollectionManualAddResult {
+                    item_key: CollectionMemberKey::for_media(&media_id),
+                    status: if receipt.reason == "Title was already pinned" {
+                        CollectionManualAddStatus::AlreadyPresent
+                    } else {
+                        CollectionManualAddStatus::Added
+                    },
+                    message: Some("Pinned in this live collection".into()),
+                }],
+                version: live_definition_version(id, revision + 1),
+            },
+        )));
+    }
 
     let response = state
         .unit_of_work()
@@ -445,6 +563,43 @@ pub(crate) async fn manual_remove_collection_items_handler(
     let id = collection_id(id);
     authorize_collection_mutation(&state, &user, &permissions, id).await?;
 
+    let live = LiveCollectionRepository::new(state.postgres().pool().clone());
+    if live
+        .exists(id)
+        .await
+        .map_err(CollectionHttpError::from_media_error)?
+    {
+        if request.item_keys.len() != 1 {
+            return Err(CollectionHttpError::from_media_error(
+                MediaError::InvalidMedia("Undo one live pin at a time".into()),
+            ));
+        }
+        let revision = live_expected_revision(request.expected_revision)?;
+        let media_id = live_member_id(&request.item_keys[0])?;
+        let corpus = state
+            .unit_of_work()
+            .content_access
+            .resolve_corpus(user.id)
+            .await
+            .map_err(CollectionHttpError::from_media_error)?;
+        live.legacy_overlay(
+            &corpus,
+            id,
+            revision,
+            media_id,
+            LiveOverlayAction::Clear,
+        )
+        .await
+        .map_err(CollectionHttpError::from_media_error)?;
+        return Ok(Json(ApiResponse::success(
+            ManualRemoveCollectionItemsResponse {
+                collection_id: id,
+                removed_item_keys: request.item_keys,
+                missing_item_keys: vec![],
+                version: live_definition_version(id, revision + 1),
+            },
+        )));
+    }
     let response = state
         .unit_of_work()
         .collections
@@ -494,9 +649,39 @@ pub(crate) async fn validate_collection_rule_handler(
 
 pub(crate) async fn preview_collection_rule_handler(
     State(state): State<AppState>,
-    Json(request): Json<PreviewCollectionRuleRequest>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Json(mut request): Json<PreviewCollectionRuleRequest>,
 ) -> Result<Json<ApiResponse<PreviewCollectionRuleResponse>>, CollectionHttpError>
 {
+    if corpus.library_ids().is_empty() {
+        return Err(CollectionHttpError::from_media_error(
+            MediaError::NotFound("No permitted libraries".into()),
+        ));
+    }
+    if request
+        .rule
+        .watch_user_ids()
+        .iter()
+        .any(|id| *id != corpus.account_id())
+    {
+        return Err(CollectionHttpError::from_media_error(
+            MediaError::InvalidMedia(
+                "Watch context belongs to the requesting account".into(),
+            ),
+        ));
+    }
+    request.rule.predicate = CollectionRulePredicate::All {
+        clauses: vec![
+            request.rule.predicate,
+            CollectionRulePredicate::Field {
+                field: CollectionRuleField::LibraryId,
+                operator: CollectionRuleOperator::In,
+                value: CollectionRuleValue::Uuids(
+                    corpus.library_ids().iter().map(|id| id.0).collect(),
+                ),
+            },
+        ],
+    };
     let response = state
         .unit_of_work()
         .collections
@@ -516,6 +701,20 @@ pub(crate) async fn refresh_collection_rule_handler(
 {
     let id = collection_id(id);
     authorize_collection_mutation(&state, &user, &permissions, id).await?;
+    let access = state
+        .unit_of_work()
+        .content_access
+        .get_policy(user.id)
+        .await
+        .map_err(CollectionHttpError::from_media_error)?;
+    if !access.all_libraries {
+        return Err(CollectionHttpError::from_media_error(
+            MediaError::InvalidMedia(
+                "Use permission-scoped live discovery for restricted accounts"
+                    .into(),
+            ),
+        ));
+    }
 
     let response = state
         .unit_of_work()
@@ -577,24 +776,48 @@ pub(crate) async fn tmdb_import_collection_handler(
 ) -> Result<Json<ApiResponse<TmdbImportCollectionResponse>>, CollectionHttpError>
 {
     authorize_tmdb_import_request(&permissions)?;
+    if !state
+        .unit_of_work()
+        .content_access
+        .get_policy(user.id)
+        .await
+        .map_err(CollectionHttpError::from_media_error)?
+        .all_libraries
+    {
+        return Err(CollectionHttpError::from_media_error(
+            MediaError::InvalidMedia(
+                "TMDB catalog administration requires access to all libraries"
+                    .into(),
+            ),
+        ));
+    }
 
-    let response = state
+    let mut response = state
         .unit_of_work()
         .collections
         .tmdb_import_collection(request, Some(user.id))
         .await
         .map_err(CollectionHttpError::from_media_error)?;
+    response.collection = authorized_detail(
+        &state,
+        user.id,
+        response.collection.summary.identity.id,
+    )
+    .await?;
     Ok(Json(ApiResponse::success(response)))
 }
 
 pub(crate) async fn tmdb_list_collections_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Query(request): Query<TmdbListCollectionsRequest>,
 ) -> Result<Json<ApiResponse<TmdbListCollectionsResponse>>, CollectionHttpError>
 {
     let response = state
         .unit_of_work()
         .collections
+        .authorized(&corpus)
+        .map_err(CollectionHttpError::from_media_error)?
         .tmdb_list_collections(request)
         .await
         .map_err(CollectionHttpError::from_media_error)?;
@@ -653,4 +876,81 @@ mod tests {
         assert_eq!(value["error"]["code"], "validation_error");
         assert_eq!(value["error"]["details"][0]["path"], "limit.max_items");
     }
+}
+
+fn live_expected_revision(
+    revision: Option<u64>,
+) -> Result<i64, CollectionHttpError> {
+    revision
+        .and_then(|revision| i64::try_from(revision).ok())
+        .filter(|revision| *revision < i64::MAX)
+        .ok_or_else(|| {
+            CollectionHttpError::from_media_error(MediaError::InvalidMedia(
+                "Live Save requires the collection revision".into(),
+            ))
+        })
+}
+fn live_definition_version(
+    id: CollectionId,
+    revision: i64,
+) -> CollectionVersion {
+    CollectionVersion {
+        revision: revision as u64,
+        etag: Some(format!("collection:{id}:v{revision}")),
+        ..Default::default()
+    }
+}
+fn live_member_id(
+    key: &CollectionMemberKey,
+) -> Result<ferrex_model::MediaID, CollectionHttpError> {
+    let parsed = key.as_str().split_once(':').and_then(|(kind, id)| {
+        Uuid::parse_str(id).ok().and_then(|id| match kind {
+            "movie" => {
+                Some(ferrex_model::MediaID::Movie(ferrex_model::MovieID(id)))
+            }
+            "series" => {
+                Some(ferrex_model::MediaID::Series(ferrex_model::SeriesID(id)))
+            }
+            _ => None,
+        })
+    });
+    parsed.ok_or_else(|| {
+        CollectionHttpError::from_media_error(MediaError::InvalidMedia(
+            "Live collections contain movies and series".into(),
+        ))
+    })
+}
+
+async fn authorized_detail(
+    state: &AppState,
+    account: Uuid,
+    id: CollectionId,
+) -> Result<CollectionDetail, CollectionHttpError> {
+    let corpus = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(account)
+        .await
+        .map_err(CollectionHttpError::from_media_error)?;
+    state
+        .unit_of_work()
+        .collections
+        .authorized(&corpus)
+        .map_err(CollectionHttpError::from_media_error)?
+        .get_collection_detail(
+            id,
+            GetCollectionDetailRequest {
+                include_rule: true,
+                include_items_preview: true,
+                include_shelf_placements: true,
+            },
+            CollectionReadMode::Normal,
+        )
+        .await
+        .map_err(CollectionHttpError::from_media_error)?
+        .ok_or_else(|| {
+            CollectionHttpError::from_media_error(MediaError::NotFound(
+                "Collection".into(),
+            ))
+        })
 }

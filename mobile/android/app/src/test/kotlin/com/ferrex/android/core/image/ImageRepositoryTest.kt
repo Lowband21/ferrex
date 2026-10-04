@@ -3,6 +3,7 @@ package com.ferrex.android.core.image
 import com.ferrex.android.core.library.LibrarySyncFailure
 import com.ferrex.android.core.library.LibrarySyncResult
 import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.core.contentaccess.verifiedTestScope
 import com.ferrex.android.core.library.toFlatBufferUuid
 import com.ferrex.android.core.library.toJavaUuidOrNull
 import com.ferrex.android.core.library.toUuidString
@@ -301,7 +302,7 @@ class ImageRepositoryTest {
     private inner class Fixture(
         clockMillis: () -> Long = { 100L },
     ) {
-        val scope = ServerCacheScope.from("http://ferrex.local", "user-1")
+        val scope = verifiedTestScope("http://ferrex.local", "user-1")
         val cache = ImageDiskCache(temporaryFolder.newFolder("image-cache-${System.nanoTime()}"))
         val transport = FakeImageManifestTransport()
         val repository = ImageRepository(

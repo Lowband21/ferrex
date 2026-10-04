@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO live_collection_heads(collection_id,owner_id,policy_revision,policy) VALUES($1,$2,$3,$4) ON CONFLICT(collection_id) DO UPDATE SET policy_revision=EXCLUDED.policy_revision,policy=EXCLUDED.policy,next_refresh_at=now(),lease_id=NULL,lease_until=NULL,updated_at=now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4e0c997bb3a0829c24b76e6972275d2f390b5ecbcf68703d491515065b9dc05f"
+}

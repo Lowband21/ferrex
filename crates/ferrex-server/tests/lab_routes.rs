@@ -4,10 +4,7 @@ use async_trait::async_trait;
 use axum::{Router, http::StatusCode};
 use axum_test::TestServer;
 use ferrex_core::{
-    api::{
-        routes,
-        types::{intelligence::*, lab::*},
-    },
+    api::types::{intelligence::*, lab::*},
     application::intelligence_runtime::IntelligenceRunManagerConfig,
     domain::intelligence::*,
 };
@@ -80,6 +77,7 @@ impl IntelligenceModelProvider for ChoiceProvider {
             model: "fake-lab".into(),
             content,
             attempts: 1,
+            usage: Default::default(),
         })
     }
 }
@@ -102,15 +100,14 @@ fn config() -> IntelligenceRunManagerConfig {
 fn bearer(token: &str) -> String {
     format!("Bearer {token}")
 }
-async fn register(server: &TestServer, name: &str) -> Result<(Uuid, String)> {
-    let response=server.post(routes::v1::auth::REGISTER).json(&json!({"username":name,"password":"Password#123","display_name":name})).await;
-    response.assert_status_ok();
-    let body: Value = response.json();
-    Ok((
-        Uuid::parse_str(body["data"]["user_id"].as_str().unwrap())?,
-        body["data"]["access_token"].as_str().unwrap().into(),
-    ))
+async fn register(
+    server: &TestServer,
+    state: &ferrex_server::infra::app_state::AppState,
+    name: &str,
+) -> Result<(Uuid, String)> {
+    common::create_test_account(server, state, name).await
 }
+
 /// The Lab handoff uses the public channel preview/save/readback path. Reads
 /// and authoring must preserve inactive mode and a paused, ticketless session.
 async fn save_proposal_as_channel(
@@ -341,8 +338,8 @@ async fn lab_frozen_http_journey_uses_genuine_choices_and_scoped_artifacts(
         .http_transport()
         .build(router.into_make_service_with_connect_info::<SocketAddr>())
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    let (owner, token) = register(&server, "lab_owner").await?;
-    let (other, other_token) = register(&server, "lab_other").await?;
+    let (owner, token) = register(&server, &state, "lab_owner").await?;
+    let (other, other_token) = register(&server, &state, "lab_other").await?;
     server
         .get("/api/v1/lab/capabilities")
         .await
@@ -565,7 +562,7 @@ async fn lab_browser_fixture(pool: PgPool) -> Result<()> {
         .map_err(|error| anyhow::anyhow!(error.to_string()))?;
     // Synthetic fixture account; the password is the literal test-only value
     // from register(): Password#123. No user credential is read or written.
-    let (owner, _) = register(&server, "lab_browser_fixture").await?;
+    let (owner, _) = register(&server, &state, "lab_browser_fixture").await?;
     promote(&state, owner).await?;
     let url = server.server_address().expect("HTTP transport address");
     std::fs::write(&ready, url.join("lab")?.as_str())?;

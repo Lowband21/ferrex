@@ -2,7 +2,18 @@ package com.ferrex.android.core.search
 
 import com.ferrex.android.core.api.ApiResult
 import com.ferrex.android.core.api.messageOrFallback
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.image.ImageRequestKey
+import com.ferrex.android.core.image.BrowseImageCategory
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.NonCancellable
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import com.ferrex.android.core.library.CachedMediaLookupKey
 import com.ferrex.android.core.library.CachedMediaReference
 import com.ferrex.android.core.library.CachedMediaResyncSummary
@@ -20,15 +31,94 @@ class MediaSearchRepository(
     private val transport: MediaSearchTransport,
     private val cache: MediaSearchCache,
 ) {
+    /** Only explicit Discover actions call this; typing and Search remain deterministic. */
+    suspend fun discover(scope: ServerCacheScope, text: String, filters: SearchMediaFilters = SearchMediaFilters()): MediaSearchOutcome {
+        val query = text.trim()
+        if (query.isEmpty()) return MediaSearchOutcome.Idle
+        if (!ContentAccessAuthority.isCurrent(scope)) return authorityFailure(query)
+        val hardFilters = try { filters.toDiscoveryFilters() } catch (error: IllegalArgumentException) {
+            return MediaSearchOutcome.Failure(query, SearchFailureKind.InvalidResponse, error.message ?: "Discovery cannot preserve these filters. Use Search.", false)
+        }
+        var proposalId: String? = null
+        var terminal = false
+        try {
+            return withTimeoutOrNull(190_000L) {
+                val started = transport.startDiscovery(DiscoveryRequest(prompt = query, libraryIds = filters.libraryIds, filters = hardFilters))
+                if (started is ApiResult.Success) proposalId = started.data.proposalId
+                currentCoroutineContext().ensureActive()
+                if (!acceptResponse(scope, started)) return@withTimeoutOrNull authorityFailure(query)
+                if (started !is ApiResult.Success) return@withTimeoutOrNull started.toFailure(query)
+                proposalId = started.data.proposalId
+                while (true) {
+                    delay(500L)
+                    if (!ContentAccessAuthority.isCurrent(scope)) return@withTimeoutOrNull authorityFailure(query)
+                    val result = transport.readDiscovery(started.data.proposalId)
+                    currentCoroutineContext().ensureActive()
+                    if (!acceptResponse(scope, result)) return@withTimeoutOrNull authorityFailure(query)
+                    if (result !is ApiResult.Success) return@withTimeoutOrNull result.toFailure(query)
+                    when (result.data.status) {
+                        "queued", "running" -> continue
+                        "succeeded" -> {
+                            terminal = true
+                            val proposal = result.data.proposal ?: return@withTimeoutOrNull MediaSearchOutcome.Failure(query, SearchFailureKind.InvalidResponse, "Discovery finished without a proposal. Retry explicitly.", true)
+                            if (proposal.choices.any { it.card == null || it.card.mediaId != it.mediaId }) return@withTimeoutOrNull MediaSearchOutcome.Failure(query, SearchFailureKind.InvalidResponse, "Discovery returned incomplete cards. Retry explicitly.", true)
+                            if (proposal.choices.any { !ContentAccessAuthority.permits(scope, it.card!!.libraryId) }) return@withTimeoutOrNull authorityFailure(query)
+                            val rows = proposal.choices.map { choice -> choice.card!!.toServerRow(choice.card.id, false, "Discovery suggestion", 0).copy(discoveryFacts = choice.facts, discoveryInterpretation = choice.interpretation) }
+                            return@withTimeoutOrNull MediaSearchOutcome.Results(query, rows, staleCache = false, totalGroups = rows.size,
+                                discoveryCoverage = "${proposal.coverage.scannedWorks} available works scanned; ${proposal.coverage.candidateWorks} candidates considered. ${if (proposal.coverage.complete) "Complete catalog coverage." else "Partial catalog coverage."}", discoveryNotices = proposal.notices)
+                        }
+                        "failed", "cancelled" -> { terminal = true; return@withTimeoutOrNull MediaSearchOutcome.Failure(query, SearchFailureKind.Server, result.data.error ?: "Discovery did not produce a proposal. Retry explicitly.", true) }
+                        else -> return@withTimeoutOrNull MediaSearchOutcome.Failure(query, SearchFailureKind.InvalidResponse, "Unknown Discovery state", true)
+                    }
+                }
+                @Suppress("UNREACHABLE_CODE") MediaSearchOutcome.Idle
+            } ?: MediaSearchOutcome.Failure(query, SearchFailureKind.Server, "Discovery reached its deadline. Retry explicitly.", true)
+        } finally {
+            val id = proposalId
+            if (!terminal && id != null) withContext(NonCancellable) { withTimeoutOrNull(2_000L) { transport.cancelDiscovery(id) } }
+        }
+    }
+
     suspend fun search(
         scope: ServerCacheScope,
         text: String,
         limit: Int = SearchLimits.DEFAULT,
+        cursor: String? = null,
+        filters: SearchMediaFilters = SearchMediaFilters(),
     ): MediaSearchOutcome {
         val query = text.trim()
         if (query.isEmpty()) return MediaSearchOutcome.Idle
+        if (!ContentAccessAuthority.isCurrent(scope)) return authorityFailure(query)
 
-        return when (val response = transport.queryMedia(query, SearchLimits.normalize(limit))) {
+        if (transport.supportsGlobalSearch) {
+            val response = transport.globalSearch(GlobalSearchRequest(query, filters = filters, pageSize = SearchLimits.normalize(limit), cursor = cursor))
+            // A cancelled A-B-A or account/server effect may not publish any outcome.
+            currentCoroutineContext().ensureActive()
+            if (!acceptResponse(scope, response)) return authorityFailure(query)
+            return when (response) {
+                is ApiResult.Success -> {
+                    val grant = ContentAccessAuthority.snapshot(scope) ?: return authorityFailure(query)
+                    if (response.data.policyRevision != grant.policyRevision) {
+                        if (response.data.policyRevision > grant.policyRevision) ContentAccessAuthority.invalidate(scope, response.data.policyRevision)
+                        return authorityFailure(query)
+                    }
+                    if (response.data.groups.any { group ->
+                        !ContentAccessAuthority.permits(scope, group.card.libraryId) ||
+                            group.episodes.any { !ContentAccessAuthority.permits(scope, it.card.libraryId) }
+                    }) return authorityFailure(query)
+                    if (response.data.groups.isEmpty()) MediaSearchOutcome.NoResults(query)
+                    else MediaSearchOutcome.Results(query, response.data.groups.flatMap { group ->
+                        listOf(group.card.toServerRow(group.id, false, group.primaryMatch?.label ?: "Matching episodes", group.totalMatchingEpisodes)) +
+                            group.episodes.map { episode -> episode.card.toServerRow(group.id, true, episode.matched.label, 0) }
+                    }, staleCache = false, nextCursor = response.data.nextCursor, totalGroups = response.data.totalGroups)
+                }
+                else -> response.toFailure(query)
+            }
+        }
+        val response = transport.queryMedia(query, SearchLimits.normalize(limit))
+        currentCoroutineContext().ensureActive()
+        if (!acceptResponse(scope, response)) return authorityFailure(query)
+        return when (response) {
             is ApiResult.Success -> resolveHits(scope, query, response.data)
             is ApiResult.HttpError -> MediaSearchOutcome.Failure(
                 query = query,
@@ -63,11 +153,42 @@ class MediaSearchRepository(
         }
     }
 
+    private fun authorityFailure(query: String) = MediaSearchOutcome.Failure(
+        query, SearchFailureKind.InvalidResponse, "Content access changed. Reconnect before searching again.", false,
+    )
+
+    private fun acceptResponse(scope: ServerCacheScope, response: ApiResult<*>): Boolean {
+        if (response is ApiResult.HttpError && response.code in listOf(401, 403)) ContentAccessAuthority.invalidate(scope)
+        return ContentAccessAuthority.isCurrent(scope)
+    }
+
+    private fun GlobalSearchCard.toServerRow(groupId: String, child: Boolean, evidence: String, episodeCount: Int): SearchResultRow.Resolved = SearchResultRow.Resolved(
+        sourceId = mediaId,
+        title = if (child) "↳ $title" else title,
+        subtitle = listOfNotNull(subtitle, year?.toString(), evidence, if (episodeCount > 0) "$episodeCount matching episodes" else null).joinToString(" • "),
+        libraryId = libraryId,
+        imageKey = posterIid?.let { ImageRequestKey(it, if (child) BrowseImageCategory.Episode else BrowseImageCategory.Poster) },
+        publicFallbackPath = posterPath,
+        target = SearchDetailTarget(mediaId.type, mediaId.id, libraryId),
+        groupId = groupId,
+        isEpisodeMatch = child,
+    )
+
+    private fun ApiResult<*>.toFailure(query: String): MediaSearchOutcome.Failure = when (this) {
+        is ApiResult.HttpError -> MediaSearchOutcome.Failure(query, SearchFailureKind.Http, "Server returned $code: $message", code == 408 || code == 409 || code == 425 || code == 429 || code >= 500)
+        is ApiResult.NetworkError -> MediaSearchOutcome.Failure(query, SearchFailureKind.NetworkOffline, message.ifBlank { "Network unavailable" }, true)
+        is ApiResult.ServerError -> MediaSearchOutcome.Failure(query, SearchFailureKind.Server, message, true)
+        ApiResult.EmptyBody -> MediaSearchOutcome.Failure(query, SearchFailureKind.InvalidResponse, "Server returned an empty search response", true)
+        is ApiResult.ParseError -> MediaSearchOutcome.Failure(query, SearchFailureKind.InvalidResponse, messageOrFallback("Search response was not understood"), true)
+        is ApiResult.Success -> error("A successful response must be handled before failure conversion")
+    }
+
     private suspend fun resolveHits(
         scope: ServerCacheScope,
         query: String,
         hits: List<SearchMediaWithStatus>,
     ): MediaSearchOutcome {
+        if (!ContentAccessAuthority.isCurrent(scope)) return authorityFailure(query)
         if (hits.isEmpty()) return MediaSearchOutcome.NoResults(query)
 
         var resolved = hits.associateWith { hit -> cache.resolve(scope, hit.id) }
@@ -80,6 +201,8 @@ class MediaSearchRepository(
         for (group in missingGroups) {
             val representative = resolved.keys.firstOrNull { it.id.resyncGroup() == group } ?: continue
             resyncSummaries[group] = cache.resync(scope, representative.id)
+            currentCoroutineContext().ensureActive()
+            if (!ContentAccessAuthority.isCurrent(scope)) return authorityFailure(query)
         }
 
         if (resyncSummaries.isNotEmpty()) {
@@ -90,6 +213,8 @@ class MediaSearchRepository(
             resolved[hit]?.let { reference -> reference.toRow(hit.id) }
                 ?: hit.id.toCacheMiss(resyncSummaries[hit.id.resyncGroup()])
         }
+        if (rows.any { it is SearchResultRow.Resolved && !ContentAccessAuthority.permits(scope, it.libraryId) }) return authorityFailure(query)
+        if (!ContentAccessAuthority.isCurrent(scope)) return authorityFailure(query)
 
         return MediaSearchOutcome.Results(
             query = query,
@@ -136,11 +261,11 @@ class MediaSearchRepository(
         is CachedMediaReference.Episode -> SearchResultRow.Resolved(
             sourceId = sourceId,
             title = title,
-            subtitle = "S$seasonNumber E$episodeNumber • Opens series detail",
+            subtitle = "S$seasonNumber E$episodeNumber • Episode",
             libraryId = libraryId,
             imageKey = imageKey,
             publicFallbackPath = publicFallbackPath,
-            target = SearchDetailTarget(SearchMediaType.Series, seriesId, libraryId),
+            target = SearchDetailTarget(SearchMediaType.Episode, id, libraryId),
         )
     }
 
@@ -187,6 +312,10 @@ sealed interface MediaSearchOutcome {
         val query: String,
         val rows: List<SearchResultRow>,
         val staleCache: Boolean,
+        val nextCursor: String? = null,
+        val totalGroups: Int = rows.size,
+        val discoveryCoverage: String? = null,
+        val discoveryNotices: List<String> = emptyList(),
     ) : MediaSearchOutcome
     data class Failure(
         val query: String,
@@ -214,6 +343,10 @@ sealed interface SearchResultRow {
         val imageKey: ImageRequestKey?,
         val publicFallbackPath: String?,
         val target: SearchDetailTarget,
+        val groupId: String? = null,
+        val isEpisodeMatch: Boolean = false,
+        val discoveryFacts: List<String> = emptyList(),
+        val discoveryInterpretation: String? = null,
     ) : SearchResultRow
 
     data class CacheMiss(
@@ -230,3 +363,24 @@ data class SearchDetailTarget(
     val mediaId: String,
     val libraryId: String?,
 )
+
+/** Fail before dispatch when a hard Search filter cannot be represented exactly. */
+internal fun SearchMediaFilters.toDiscoveryFilters(): DiscoveryHardFilters {
+    require(watchStatus == null && ratingRange == null && resolutionRange == null) {
+        "Discover does not support rating, resolution, or watch-status filters yet. Clear those filters or use Search."
+    }
+    val kinds = when (mediaType?.lowercase()) {
+        null -> emptyList()
+        "movie" -> listOf("movie")
+        "series" -> listOf("series")
+        else -> throw IllegalArgumentException("Discover selects movies and series. Clear the episode or season filter or use Search.")
+    }
+    val range = yearRange?.let { raw ->
+        val obj = raw as? JsonObject ?: throw IllegalArgumentException("The year filter is invalid. Adjust it or use Search.")
+        val min = obj["min"]?.jsonPrimitive?.intOrNull
+        val max = obj["max"]?.jsonPrimitive?.intOrNull
+        require(min != null && max != null && min <= max) { "The year filter is invalid. Adjust it or use Search." }
+        min to max
+    }
+    return DiscoveryHardFilters(mediaKinds = kinds, genresAny = genres, minYear = range?.first, maxYear = range?.second, availableOnly = true)
+}

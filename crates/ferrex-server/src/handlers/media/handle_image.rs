@@ -1,3 +1,4 @@
+use axum::Extension;
 use axum::{
     body::{Body, Bytes},
     extract::{Path, State},
@@ -7,6 +8,7 @@ use axum::{
 use base64::{
     Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD,
 };
+use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::{
     api::{
         routes::v1,
@@ -43,11 +45,12 @@ use crate::{
     },
 };
 
-const BLOB_CACHE_CONTROL: &str = "public, max-age=31536000, immutable";
+const BLOB_CACHE_CONTROL: &str = "private, no-store";
 
 /// POST /api/v1/images/manifest - Batch image readiness lookup.
 pub async fn post_image_manifest_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     AcceptedFormat(response_format): AcceptedFormat,
     headers: HeaderMap,
     body: Bytes,
@@ -57,7 +60,10 @@ pub async fn post_image_manifest_handler(
         Err(status) => return status.into_response(),
     };
 
-    let response = build_image_manifest_response(&state, request).await;
+    // Validate every association before looking at cache state. A guessed IID
+    // has the same missing response as nonexistent/unauthorized content.
+    let response =
+        build_image_manifest_response(&state, &corpus, request).await;
 
     match response_format {
         WireFormat::FlatBuffers => {
@@ -192,12 +198,23 @@ fn image_size_to_category(size: ImageSize) -> FbImageCategory {
 
 async fn build_image_manifest_response(
     state: &AppState,
+    corpus: &AuthorizedCorpus,
     request: ImageManifestRequest,
 ) -> ImageManifestResponse {
     let mut results = Vec::with_capacity(request.requests.len());
 
     for item in request.requests {
-        let status = image_manifest_status(state, item.iid, item.imz).await;
+        let status = match state
+            .unit_of_work()
+            .content_access
+            .ensure_image_access(corpus, item.iid)
+            .await
+        {
+            Ok(true) => image_manifest_status(state, item.iid, item.imz).await,
+            _ => ImageManifestStatus::Missing {
+                reason: "Image not found".to_string(),
+            },
+        };
         results.push(ImageManifestResult {
             iid: item.iid,
             imz: item.imz,
@@ -281,8 +298,19 @@ async fn image_manifest_status(
 /// GET /api/v1/images/iid/{iid} - Image-instance compatibility redirect.
 pub async fn get_image_iid_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(iid): Path<Uuid>,
 ) -> Response {
+    match state
+        .unit_of_work()
+        .content_access
+        .ensure_image_access(&corpus, iid)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
     match image_manifest_status(&state, iid, ImageSize::poster()).await {
         ImageManifestStatus::Ready { token, .. } => Response::builder()
             .status(StatusCode::TEMPORARY_REDIRECT)
@@ -319,8 +347,22 @@ pub async fn get_image_iid_handler(
 pub async fn get_image_blob_handler(
     headers: HeaderMap,
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(token): Path<String>,
 ) -> impl IntoResponse {
+    if !ImageFileStore::is_valid_token(&token) {
+        return StatusCode::BAD_REQUEST.into_response();
+    }
+    match state
+        .unit_of_work()
+        .content_access
+        .ensure_blob_access(&corpus, &token)
+        .await
+    {
+        Ok(true) => {}
+        Ok(false) => return StatusCode::NOT_FOUND.into_response(),
+        Err(_) => return StatusCode::INTERNAL_SERVER_ERROR.into_response(),
+    }
     let etag = format!("\"{token}\"");
 
     if let Some(if_none_match) = headers
@@ -396,6 +438,7 @@ pub async fn get_image_blob_handler(
 /// GET /api/v1/images/events - SSE stream for image readiness notifications.
 pub async fn image_events_sse_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
 ) -> Sse<
     impl tokio_stream::Stream<Item = Result<axum::response::sse::Event, Infallible>>,
 > {
@@ -408,6 +451,10 @@ pub async fn image_events_sse_handler(
         while let Some(item) = live.next().await {
             match item {
                 Ok(evt) => {
+                    // Refresh on every event so long-lived streams cannot retain
+                    // a grant after an administrator revokes it.
+                    let Ok(current) = state.unit_of_work().content_access.resolve_corpus(corpus.account_id()).await else { break; };
+                    if !state.unit_of_work().content_access.ensure_image_access(&current, evt.iid).await.unwrap_or(false) { continue; }
                     let Ok(bytes) = to_bytes::<RkyvError>(&evt) else {
                         continue;
                     };

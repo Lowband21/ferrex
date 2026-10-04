@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "LOCK TABLE movie_references,movie_metadata,movie_genres,series,series_metadata,series_genres,episode_references,media_files IN SHARE MODE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "4da8a44b857d1ed1460a3435caba4a88c6f6bcd8ba5a177f417d01e84afea417"
+}

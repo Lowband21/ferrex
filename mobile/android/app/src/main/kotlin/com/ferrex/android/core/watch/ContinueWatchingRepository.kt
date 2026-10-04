@@ -23,10 +23,16 @@ class ContinueWatchingRepository(
     private val _state = MutableStateFlow(ContinueWatchingState())
     val state: StateFlow<ContinueWatchingState> = _state.asStateFlow()
 
+    private val authorityEpoch = java.util.concurrent.atomic.AtomicLong()
+    fun clearResidentAuthority() { authorityEpoch.incrementAndGet(); _state.value = ContinueWatchingState() }
+
     suspend fun refresh(): ContinueWatchingState = withContext(ioDispatcher) {
+        val epoch = authorityEpoch.get()
         val previousCards = _state.value.cards
         publish(_state.value.copy(status = ContinueWatchingStatus.Loading))
-        when (val result = transport.fetchContinueWatching()) {
+        val result = transport.fetchContinueWatching()
+        if (authorityEpoch.get() != epoch) return@withContext _state.value
+        when (result) {
             is ContinueWatchingResult.Success -> {
                 val cards = result.value.map(ContinueWatchingMapper::toCard)
                 publish(

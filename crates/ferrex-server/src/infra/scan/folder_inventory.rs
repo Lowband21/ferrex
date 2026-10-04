@@ -1,5 +1,7 @@
 //! Folder inventory monitoring and management endpoints
 
+use ferrex_core::domain::content_access::AuthorizedCorpus;
+
 use axum::{
     extract::{Path, Query, State},
     http::StatusCode,
@@ -129,10 +131,15 @@ pub struct RescanResponse {
 /// List folders in a library with their scanning status
 pub async fn get_folder_inventory(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(library_id): Path<Uuid>, // TODO: Pass LibraryID all the way through
     Query(params): Query<FolderInventoryQuery>,
     Extension(_user): Extension<User>,
 ) -> Result<Json<FolderInventoryResponse>, StatusCode> {
+    if !corpus.permits_library(LibraryId(library_id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     // Fetch all folders for the library
     let all_folders = state
         .unit_of_work()
@@ -195,9 +202,14 @@ pub async fn get_folder_inventory(
 /// Get scan progress statistics for a library
 pub async fn get_scan_progress(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(library_id): Path<Uuid>,
     Extension(_user): Extension<User>,
 ) -> Result<Json<ScanProgressResponse>, StatusCode> {
+    if !corpus.permits_library(LibraryId(library_id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     // Fetch all folders for the library
     let folders = state
         .unit_of_work()

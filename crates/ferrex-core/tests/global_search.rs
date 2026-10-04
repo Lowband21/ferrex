@@ -1,0 +1,362 @@
+//! Contract-level PostgreSQL fixtures: episode floods, scope, filters and cursors.
+use ferrex_core::{
+    api::types::{ScalarRange, search::*},
+    database::{
+        repositories::{
+            content_access::PostgresContentAccessRepository,
+            query::PostgresQueryRepository,
+            watch_status::PostgresWatchStatusRepository,
+        },
+        repository_ports::{
+            content_access::ContentAccessRepository, query::QueryRepository,
+            watch_status::WatchStatusRepository,
+        },
+    },
+    domain::watch::WatchStatusFilter,
+    query::types::SearchField,
+};
+use ferrex_model::{EpisodeID, LibraryId, MediaID, MovieID, VideoMediaType};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+async fn movie(
+    pool: &PgPool,
+    library: Uuid,
+    title: &str,
+    tmdb: i64,
+    available: bool,
+) -> Uuid {
+    let id = Uuid::new_v4();
+    let file = Uuid::new_v4();
+    let image = Uuid::new_v4();
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size,is_available,technical_metadata) VALUES($1,$2,$3,'movie',$4,$4,100,$5,'{\"height\":1080}')").bind(file).bind(library).bind(id).bind(format!("/tmp/{id}.mkv")).bind(available).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id) VALUES($1,$2,$3,$4,$5,1)").bind(id).bind(library).bind(file).bind(tmdb).bind(title).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'poster',$2,$3,'movie',600,900,0,0)").bind(image).bind(format!("/{image}.jpg")).bind(id).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO movie_metadata(movie_id,library_id,batch_id,tmdb_id,title,primary_poster_image_id,release_date,vote_average) VALUES($1,$2,1,$3,$4,$5,'2024-01-01',8)").bind(id).bind(library).bind(tmdb).bind(title).bind(image).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO movie_genres(movie_id,library_id,batch_id,genre_id,name) VALUES($1,$2,1,18,'Drama')").bind(id).bind(library).execute(pool).await.unwrap();
+    id
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn grouped_search_does_not_pad_descendants_or_starve_exact_works(
+    pool: PgPool,
+) {
+    let account = Uuid::new_v4();
+    let library = Uuid::new_v4();
+    let hidden = Uuid::new_v4();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Search fixture')").bind(account).bind(format!("search-{account}")).execute(&pool).await.unwrap();
+    for id in [library, hidden] {
+        sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,$2,'movies',ARRAY['/tmp'])").bind(id).bind(id.to_string()).execute(&pool).await.unwrap();
+    }
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1").bind(account).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)").bind(account).bind(library).execute(&pool).await.unwrap();
+    let signal = movie(&pool, library, "Signal", 10, true).await;
+    movie(&pool, library, "Signal Returns", 11, true).await;
+    let flood_movie = movie(&pool, library, "Flood", 12, true).await;
+    movie(&pool, library, "Star Trek", 13, true).await;
+    let wars = movie(&pool, library, "Star Wars", 14, true).await;
+    movie(&pool, hidden, "Hidden Signal", 15, true).await;
+    movie(&pool, library, "Unavailable Signal", 16, false).await;
+    let series = Uuid::new_v4();
+    let season = Uuid::new_v4();
+    let image = Uuid::new_v4();
+    sqlx::query("INSERT INTO series(id,library_id,title,tmdb_id,created_at) VALUES($1,$2,'Signal',100,now())").bind(series).bind(library).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO season_references(id,series_id,library_id,season_number,tmdb_series_id) VALUES($1,$2,$3,1,100)").bind(season).bind(series).bind(library).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'poster',$2,$3,'series',600,900,0,0)").bind(image).bind(format!("/{image}.jpg")).bind(series).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO series_metadata(series_id,tmdb_id,name,primary_poster_image_id,first_air_date,vote_average) VALUES($1,100,'Signal',$2,'2024-01-01',8)").bind(series).bind(image).execute(&pool).await.unwrap();
+    // Hundreds of identically named episodes must consume one result group.
+    let mut exact_episode = Uuid::nil();
+    for number in 1i16..=320 {
+        let id = Uuid::new_v4();
+        let file = Uuid::new_v4();
+        if number == 2 {
+            exact_episode = id;
+        }
+        sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size,technical_metadata) VALUES($1,$2,$3,'episode',$4,$4,100,'{\"height\":1080}')").bind(file).bind(library).bind(id).bind(format!("/tmp/{id}.mkv")).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id) VALUES($1,$2,$3,$4,1,$5,100)").bind(id).bind(series).bind(season).bind(file).bind(number).execute(&pool).await.unwrap();
+        sqlx::query("INSERT INTO episode_metadata(episode_id,tmdb_id,name,season_number,episode_number,air_date,vote_average) VALUES($1,$2,$3,1,$4,'2024-01-01',8)").bind(id).bind(1000+i64::from(number)).bind(if number==2 {"Unique Landing"} else {"Flood"}).bind(i32::from(number)).execute(&pool).await.unwrap();
+    }
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(account)
+        .await
+        .unwrap();
+    let repository = PostgresQueryRepository::new(pool.clone());
+    let mut query = GlobalSearchRequest::new("Signal");
+    query.page_size = 2;
+    let page = repository.global_search(&query, &corpus).await.unwrap();
+    assert_eq!(page.total_groups, 3);
+    assert_eq!(page.groups.len(), 2);
+    assert!(
+        page.groups
+            .iter()
+            .any(|g| g.card.media_id == MediaID::Movie(MovieID(signal)))
+    );
+    assert!(
+        page.groups.iter().all(|g| g.episodes.is_empty()),
+        "parent title matches never manufacture descendants"
+    );
+    query.cursor = page.next_cursor.clone();
+    let second = repository.global_search(&query, &corpus).await.unwrap();
+    assert_eq!(second.groups.len(), 1);
+    assert!(second.next_cursor.is_none());
+    assert!(
+        second
+            .groups
+            .iter()
+            .all(|b| page.groups.iter().all(|a| a.id != b.id))
+    );
+    query.text = "Flood".into();
+    assert!(
+        repository.global_search(&query, &corpus).await.is_err(),
+        "cursor binds query"
+    );
+    query.cursor = None;
+    let flooded = repository.global_search(&query, &corpus).await.unwrap();
+    assert_eq!(flooded.total_groups, 2);
+    assert!(
+        flooded
+            .groups
+            .iter()
+            .any(|g| g.card.media_id == MediaID::Movie(MovieID(flood_movie)))
+    );
+    let group = flooded
+        .groups
+        .iter()
+        .find(|g| !g.episodes.is_empty())
+        .unwrap();
+    assert_eq!(group.total_matching_episodes, 319);
+    assert_eq!(group.episodes.len(), 8);
+    assert!(group.primary_match.is_none());
+    for text in ["Unique Landing", "Signal S01E02"] {
+        let exact = repository
+            .global_search(&GlobalSearchRequest::new(text), &corpus)
+            .await
+            .unwrap();
+        assert_eq!(exact.total_groups, 1);
+        assert_eq!(
+            exact.groups[0].episodes[0].card.media_id,
+            MediaID::Episode(EpisodeID(exact_episode))
+        );
+    }
+    let strict = repository
+        .global_search(&GlobalSearchRequest::new("Star Wars"), &corpus)
+        .await
+        .unwrap();
+    assert_eq!(strict.total_groups, 1);
+    assert_eq!(
+        strict.groups[0].card.media_id,
+        MediaID::Movie(MovieID(wars))
+    );
+    let reordered = movie(&pool, library, "The Lord of the Rings A Journey Through Middle Earth Across Mountains Rivers Forests And Kingdoms", 30, true).await;
+    let typo = movie(
+        &pool,
+        library,
+        "Xena Warrior Princess The Long Journey Through Ancient Kingdoms",
+        31,
+        true,
+    )
+    .await;
+    let recall = repository
+        .global_search(&GlobalSearchRequest::new("rings lord"), &corpus)
+        .await
+        .unwrap();
+    assert_eq!(
+        recall.total_groups, 1,
+        "full-token matching is independent of word order and title length"
+    );
+    assert_eq!(
+        recall.groups[0].card.media_id,
+        MediaID::Movie(MovieID(reordered))
+    );
+    let mut request = GlobalSearchRequest::new("xenz");
+    let fuzzy = repository.global_search(&request, &corpus).await.unwrap();
+    assert_eq!(
+        fuzzy.total_groups, 1,
+        "strong word typos must survive long-title retrieval"
+    );
+    assert_eq!(fuzzy.groups[0].card.media_id, MediaID::Movie(MovieID(typo)));
+    request.fuzzy = false;
+    assert_eq!(
+        repository
+            .global_search(&request, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        0,
+        "explicit fuzzy=false must be honored before pagination"
+    );
+    sqlx::query("UPDATE movie_metadata SET overview='A long journey of the rings through kingdoms of the lord' WHERE movie_id=$1").bind(reordered).execute(&pool).await.unwrap();
+    let mut overview = GlobalSearchRequest::new("rings lord");
+    overview.fields = vec![SearchField::Overview];
+    assert_eq!(
+        repository
+            .global_search(&overview, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        1,
+        "explicit overview matching must retain all-token recall"
+    );
+    let person = Uuid::new_v4();
+    sqlx::query("INSERT INTO persons(id,tmdb_id,name) VALUES($1,900,'Sigourney Weaver')").bind(person).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO movie_cast(movie_id,library_id,batch_id,person_tmdb_id,person_id,character) VALUES($1,$2,1,900,$3,'Lead')").bind(signal).bind(library).bind(person).execute(&pool).await.unwrap();
+    let people = repository
+        .global_search(&GlobalSearchRequest::new("Sigourney Weaver"), &corpus)
+        .await
+        .unwrap();
+    assert_eq!(people.total_groups, 1);
+    assert_eq!(
+        people.groups[0].primary_match.as_ref().unwrap().field,
+        SearchField::Cast
+    );
+    query = GlobalSearchRequest::new("Signal");
+    query.filters.year_range = Some(ScalarRange {
+        min: 2025,
+        max: 2026,
+    });
+    assert_eq!(
+        repository
+            .global_search(&query, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        0
+    );
+    query.filters.year_range = None;
+    query.filters.genres = vec!["Comedy".into()];
+    assert_eq!(
+        repository
+            .global_search(&query, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        0
+    );
+    query.filters.genres.clear();
+    query.filters.rating_range = Some(ScalarRange { min: 90, max: 100 });
+    assert_eq!(
+        repository
+            .global_search(&query, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        0
+    );
+    query.filters.rating_range = None;
+    query.filters.resolution_range = Some(ScalarRange {
+        min: 2160,
+        max: 4320,
+    });
+    assert_eq!(
+        repository
+            .global_search(&query, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        0
+    );
+    query.filters.resolution_range = None;
+    query.filters.watch_status = Some(WatchStatusFilter::Completed);
+    assert_eq!(
+        repository
+            .global_search(&query, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        0
+    );
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    watch
+        .mark_media_watched(account, signal, VideoMediaType::Movie, None)
+        .await
+        .unwrap();
+    watch
+        .mark_media_watched(
+            account,
+            exact_episode,
+            VideoMediaType::Episode,
+            None,
+        )
+        .await
+        .unwrap();
+    let completed = repository.global_search(&query, &corpus).await.unwrap();
+    assert_eq!(completed.total_groups, 1);
+    assert_eq!(
+        completed.groups[0].card.media_id,
+        MediaID::Movie(MovieID(signal))
+    );
+    query.filters.watch_status = Some(WatchStatusFilter::Unwatched);
+    assert!(
+        repository
+            .global_search(&query, &corpus)
+            .await
+            .unwrap()
+            .groups
+            .iter()
+            .all(|g| g.card.media_id != MediaID::Movie(MovieID(signal)))
+    );
+    query.filters.watch_status =
+        Some(WatchStatusFilter::RecentlyWatched { days: 1 });
+    assert!(
+        repository
+            .global_search(&query, &corpus)
+            .await
+            .unwrap()
+            .groups
+            .iter()
+            .any(|g| g.card.media_id == MediaID::Movie(MovieID(signal)))
+    );
+    sqlx::query("UPDATE user_completed_media SET completed_at=$2 WHERE user_id=$1 AND media_uuid=$3").bind(account).bind(chrono::Utc::now().timestamp_millis()-2*86_400_000).bind(signal).execute(&pool).await.unwrap();
+    assert!(
+        repository
+            .global_search(&query, &corpus)
+            .await
+            .unwrap()
+            .groups
+            .iter()
+            .all(|g| g.card.media_id != MediaID::Movie(MovieID(signal))),
+        "RecentlyWatched uses millisecond timestamps and excludes old completions"
+    );
+    let mut episode_query = GlobalSearchRequest::new("Signal S01E02");
+    episode_query.filters.watch_status = Some(WatchStatusFilter::Completed);
+    assert_eq!(
+        repository
+            .global_search(&episode_query, &corpus)
+            .await
+            .unwrap()
+            .groups[0]
+            .episodes[0]
+            .card
+            .media_id,
+        MediaID::Episode(EpisodeID(exact_episode))
+    );
+    query.filters.watch_status = None;
+    query.filters.library_ids = vec![hidden];
+    assert_eq!(
+        repository
+            .global_search(&query, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        0
+    );
+    query.filters.library_ids.clear();
+    query.page_size = 2;
+    query.cursor = page.next_cursor;
+    let changed =
+        ferrex_core::api::types::content_access::UpdateContentAccessRequest {
+            expected_revision: corpus.policy_revision(),
+            all_libraries: false,
+            library_ids: Vec::<LibraryId>::new(),
+        };
+    let access = PostgresContentAccessRepository::new(pool);
+    access
+        .update_policy(account, account, changed)
+        .await
+        .unwrap();
+    let revoked = access.resolve_corpus(account).await.unwrap();
+    assert!(
+        repository.global_search(&query, &revoked).await.is_err(),
+        "cursor binds account policy"
+    );
+}

@@ -51,6 +51,11 @@ struct InnerApiState {
     tmdb_collections: Vec<TmdbCollectionSummary>,
     next_collection_query_error: Option<String>,
     next_collection_write_error: Option<String>,
+    collection_add_attempts: usize,
+    collection_creation_receipts: HashMap<(Uuid, Uuid), (String, CollectionId)>,
+    collection_create_attempts: usize,
+    lose_next_collection_create_response: bool,
+    lose_next_collection_add_response: bool,
     watch_state: UserWatchState,
     setup_required: bool,
     setup_token_required: bool,
@@ -61,6 +66,19 @@ struct InnerApiState {
     current_permissions: Option<UserPermissions>,
     playback_ticket_result: Option<Result<String, String>>,
     reset_database_requests: Vec<ResetDatabaseRequest>,
+    discovery_start: Option<
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+    >,
+    discovery_record:
+        Option<ferrex_core::api::types::semantic_discovery::DiscoveryRunRecord>,
+    discovery_requests:
+        Vec<ferrex_core::api::types::semantic_discovery::DiscoveryRequest>,
+    discovery_cancellations: Vec<Uuid>,
+    global_search_response:
+        Option<ferrex_core::api::types::search::GlobalSearchResponse>,
+    global_search_error: Option<String>,
+    global_search_requests:
+        Vec<ferrex_core::api::types::search::GlobalSearchRequest>,
 }
 
 #[derive(Debug, Clone)]
@@ -98,6 +116,11 @@ impl TestApiService {
                 tmdb_collections: sample_tmdb_collections(),
                 next_collection_query_error: None,
                 next_collection_write_error: None,
+                collection_add_attempts: 0,
+                collection_creation_receipts: HashMap::new(),
+                collection_create_attempts: 0,
+                lose_next_collection_create_response: false,
+                lose_next_collection_add_response: false,
                 watch_state: UserWatchState::new(),
                 setup_required: true,
                 setup_token_required: false,
@@ -108,9 +131,49 @@ impl TestApiService {
                 current_permissions: Some(sample_permissions),
                 playback_ticket_result: None,
                 reset_database_requests: Vec::new(),
+                discovery_start: None,
+                discovery_record: None,
+                discovery_requests: Vec::new(),
+                discovery_cancellations: Vec::new(),
+                global_search_response: None,
+                global_search_error: None,
+                global_search_requests: Vec::new(),
             })),
             base_url: Arc::from(base_url_string),
         }
+    }
+
+    pub fn set_discovery_response(
+        &self,
+        start:ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+        record: ferrex_core::api::types::semantic_discovery::DiscoveryRunRecord,
+    ) {
+        let mut state = self.inner.write().unwrap();
+        state.discovery_start = Some(start);
+        state.discovery_record = Some(record);
+    }
+    pub fn discovery_requests(
+        &self,
+    ) -> Vec<ferrex_core::api::types::semantic_discovery::DiscoveryRequest>
+    {
+        self.inner.read().unwrap().discovery_requests.clone()
+    }
+    pub fn discovery_cancellations(&self) -> Vec<Uuid> {
+        self.inner.read().unwrap().discovery_cancellations.clone()
+    }
+    pub fn set_global_search_response(
+        &self,
+        response: ferrex_core::api::types::search::GlobalSearchResponse,
+    ) {
+        self.inner.write().unwrap().global_search_response = Some(response);
+    }
+    pub fn fail_next_global_search(&self, error: impl Into<String>) {
+        self.inner.write().unwrap().global_search_error = Some(error.into());
+    }
+    pub fn global_search_requests(
+        &self,
+    ) -> Vec<ferrex_core::api::types::search::GlobalSearchRequest> {
+        self.inner.read().unwrap().global_search_requests.clone()
     }
 
     pub fn set_setup_required(&self, value: bool) {
@@ -164,6 +227,34 @@ impl TestApiService {
     }
 
     /// Seed or replace a collection detail in the in-memory API stub.
+    pub fn lose_next_collection_add_response(&self) {
+        self.inner
+            .write()
+            .expect("lock poisoned")
+            .lose_next_collection_add_response = true;
+    }
+
+    pub fn lose_next_collection_create_response(&self) {
+        self.inner
+            .write()
+            .expect("lock poisoned")
+            .lose_next_collection_create_response = true;
+    }
+
+    pub fn collection_create_attempts(&self) -> usize {
+        self.inner
+            .read()
+            .expect("lock poisoned")
+            .collection_create_attempts
+    }
+
+    pub fn collection_add_attempts(&self) -> usize {
+        self.inner
+            .read()
+            .expect("lock poisoned")
+            .collection_add_attempts
+    }
+
     pub fn upsert_collection(
         &self,
         detail: CollectionDetail,
@@ -958,6 +1049,59 @@ impl ApiService for TestApiService {
         Ok(())
     }
 
+    async fn start_discovery(
+        &self,
+        request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+    > {
+        let mut state = self.inner.write().unwrap();
+        state.discovery_requests.push(request);
+        state.discovery_start.clone().ok_or_else(|| {
+            RepositoryError::QueryFailed("Discovery fixture unavailable".into())
+        })
+    }
+    async fn read_discovery(
+        &self,
+        _id: Uuid,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryRunRecord,
+    > {
+        self.inner
+            .read()
+            .unwrap()
+            .discovery_record
+            .clone()
+            .ok_or_else(|| {
+                RepositoryError::QueryFailed(
+                    "Discovery fixture unavailable".into(),
+                )
+            })
+    }
+    async fn cancel_discovery(&self, id: Uuid) -> RepositoryResult<()> {
+        self.inner.write().unwrap().discovery_cancellations.push(id);
+        Ok(())
+    }
+    async fn global_search(
+        &self,
+        request: ferrex_core::api::types::search::GlobalSearchRequest,
+    ) -> RepositoryResult<ferrex_core::api::types::search::GlobalSearchResponse>
+    {
+        let mut state = self.inner.write().unwrap();
+        state.global_search_requests.push(request);
+        if let Some(error) = state.global_search_error.take() {
+            return Err(RepositoryError::QueryFailed(error));
+        }
+        Ok(state.global_search_response.clone().unwrap_or(
+            ferrex_core::api::types::search::GlobalSearchResponse {
+                groups: Vec::new(),
+                total_groups: 0,
+                next_cursor: None,
+                policy_revision: 1,
+            },
+        ))
+    }
+
     async fn query_media(
         &self,
         _query: MediaQuery,
@@ -1055,6 +1199,47 @@ impl ApiService for TestApiService {
         let items: Vec<_> = record
             .items
             .iter()
+            .filter(|item| match request.availability {
+                Some(status) => item.availability.status == status,
+                None => {
+                    item.availability.status
+                        == CollectionMemberAvailabilityStatus::Available
+                }
+            })
+            .cloned()
+            .collect();
+        let (items, page) = paginate(&items, &request.page);
+        Ok(ListCollectionItemsResponse {
+            collection_id,
+            items,
+            page,
+            materialization: record.detail.summary.materialization.clone(),
+            version: record.detail.summary.version.clone(),
+        })
+    }
+
+    async fn get_collection_detail_for_edit(
+        &self,
+        collection_id: CollectionId,
+        request: GetCollectionDetailRequest,
+    ) -> RepositoryResult<GetCollectionDetailResponse> {
+        self.get_collection_detail(collection_id, request).await
+    }
+
+    async fn list_collection_items_for_edit(
+        &self,
+        collection_id: CollectionId,
+        request: ListCollectionItemsRequest,
+    ) -> RepositoryResult<ListCollectionItemsResponse> {
+        let mut guard = self.inner.write().expect("lock poisoned");
+        if let Some(message) = guard.take_collection_query_error() {
+            return Err(RepositoryError::QueryFailed(message));
+        }
+
+        let record = guard.collection_record(collection_id)?;
+        let items: Vec<_> = record
+            .items
+            .iter()
             .filter(|item| {
                 request
                     .availability
@@ -1069,6 +1254,62 @@ impl ApiService for TestApiService {
             page,
             materialization: record.detail.summary.materialization.clone(),
             version: record.detail.summary.version.clone(),
+        })
+    }
+
+    async fn create_manual_collection_once(
+        &self,
+        request: CreateManualCollectionOnceRequest,
+    ) -> RepositoryResult<CreateManualCollectionOnceResponse> {
+        use ferrex_core::application::collection_creation::{
+            manual_collection_create_payload_hash,
+            normalize_manual_collection_create,
+        };
+        let mut guard = self.inner.write().expect("lock poisoned");
+        guard.collection_create_attempts += 1;
+        let owner = guard
+            .current_user
+            .as_ref()
+            .ok_or_else(|| {
+                RepositoryError::CreateFailed("Authentication required".into())
+            })?
+            .id;
+        let request = normalize_manual_collection_create(owner, request)
+            .map_err(|e| RepositoryError::CreateFailed(e.to_string()))?;
+        let hash = manual_collection_create_payload_hash(&request.collection)
+            .map_err(|e| RepositoryError::CreateFailed(e.to_string()))?;
+        if let Some(message) = guard.take_collection_write_error() {
+            return Err(RepositoryError::CreateFailed(message));
+        }
+        let key = (owner, request.request_id);
+        let (detail, replayed) = if let Some((prior_hash, id)) =
+            guard.collection_creation_receipts.get(&key)
+        {
+            if prior_hash != &hash {
+                return Err(RepositoryError::CreateFailed("Collection conflict: creation request identity was already used with a different payload".into()));
+            }
+            (guard.collection_record(*id)?.detail.clone(), true)
+        } else {
+            let detail = collection_detail_from_create(request.collection);
+            let id = detail.summary.identity.id;
+            guard.collection_order.push(id);
+            guard.collections.insert(
+                id,
+                CollectionRecord {
+                    detail: detail.clone(),
+                    items: Vec::new(),
+                },
+            );
+            guard.collection_creation_receipts.insert(key, (hash, id));
+            (detail, false)
+        };
+        if std::mem::take(&mut guard.lose_next_collection_create_response) {
+            return Err(RepositoryError::CreateFailed("Response lost after collection creation; outcome requires same-request recovery".into()));
+        }
+        Ok(CreateManualCollectionOnceResponse {
+            request_id: request.request_id,
+            collection: detail,
+            replayed,
         })
     }
 
@@ -1224,6 +1465,7 @@ impl ApiService for TestApiService {
         request: ManualAddCollectionItemsRequest,
     ) -> RepositoryResult<ManualAddCollectionItemsResponse> {
         let mut guard = self.inner.write().expect("lock poisoned");
+        guard.collection_add_attempts += 1;
         if let Some(message) = guard.take_collection_write_error() {
             return Err(RepositoryError::UpdateFailed(message));
         }
@@ -1305,6 +1547,12 @@ impl ApiService for TestApiService {
             .summary
             .version
             .clone();
+        if std::mem::take(&mut guard.lose_next_collection_add_response) {
+            return Err(RepositoryError::UpdateFailed(
+                "Fixture transport response lost after collection addition"
+                    .into(),
+            ));
+        }
         Ok(ManualAddCollectionItemsResponse {
             collection_id,
             results,

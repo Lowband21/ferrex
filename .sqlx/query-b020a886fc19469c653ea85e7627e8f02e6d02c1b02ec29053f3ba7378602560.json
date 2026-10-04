@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT proposal FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2 AND status='succeeded'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "proposal",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "b020a886fc19469c653ea85e7627e8f02e6d02c1b02ec29053f3ba7378602560"
+}

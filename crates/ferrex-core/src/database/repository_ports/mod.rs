@@ -25,3 +25,5 @@ pub mod transcripts;
 pub mod users;
 pub mod watch_metrics;
 pub mod watch_status;
+
+pub mod content_access;

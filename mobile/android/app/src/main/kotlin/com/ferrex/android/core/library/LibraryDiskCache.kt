@@ -1,5 +1,7 @@
 package com.ferrex.android.core.library
 
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+
 import android.content.Context
 import java.io.File
 import java.io.FileInputStream
@@ -38,11 +40,13 @@ class LibraryDiskCache(
     }
 
     fun writeLibraryList(scope: ServerCacheScope, bytes: ByteArray) {
+        check(ContentAccessAuthority.isCurrent(scope)) { "Content access verification required" }
         ensureScope(scope)
         writeBytesAtomically(libraryListFile(scope), bytes)
     }
 
     fun readLibraryList(scope: ServerCacheScope): CachedPayload<Unit>? {
+        if (!ContentAccessAuthority.isCurrent(scope)) return null
         val file = libraryListFile(scope)
         if (!file.exists()) return null
         return CachedPayload(Unit, 0L, file, memoryMap(file))
@@ -55,9 +59,10 @@ class LibraryDiskCache(
     }
 
     fun cachedMovieBatchVersions(scope: ServerCacheScope, libraryId: String): Map<Int, Long> =
-        readVersions(movieVersionsFile(scope, libraryId)).mapKeysNotNull { key -> key.toIntOrNull() }
+        if (ContentAccessAuthority.permits(scope, libraryId)) readVersions(movieVersionsFile(scope, libraryId)).mapKeysNotNull { key -> key.toIntOrNull() } else emptyMap()
 
     fun writeMovieBatch(scope: ServerCacheScope, libraryId: String, batchId: Int, version: Long, bytes: ByteArray) {
+        check(ContentAccessAuthority.permits(scope, libraryId)) { "Library is outside verified account scope" }
         ensureScope(scope)
         writeBytesAtomically(movieBatchFile(scope, libraryId, batchId), bytes)
         val versions = cachedMovieBatchVersions(scope, libraryId).toMutableMap()
@@ -66,6 +71,7 @@ class LibraryDiskCache(
     }
 
     fun readMovieBatchPayloads(scope: ServerCacheScope, libraryId: String): List<CachedPayload<Int>> {
+        if (!ContentAccessAuthority.permits(scope, libraryId)) return emptyList()
         val versions = cachedMovieBatchVersions(scope, libraryId)
         val dir = movieBatchDir(scope, libraryId)
         if (!dir.exists()) return emptyList()
@@ -79,6 +85,7 @@ class LibraryDiskCache(
     }
 
     fun deleteMovieBatches(scope: ServerCacheScope, libraryId: String, batchIds: Collection<Int>) {
+        if (!ContentAccessAuthority.permits(scope, libraryId)) return
         if (batchIds.isEmpty()) return
         val versions = cachedMovieBatchVersions(scope, libraryId).toMutableMap()
         batchIds.forEach { batchId ->
@@ -89,6 +96,7 @@ class LibraryDiskCache(
     }
 
     fun quarantineMovieBatch(scope: ServerCacheScope, libraryId: String, batchId: Int, reason: String): File? {
+        if (!ContentAccessAuthority.permits(scope, libraryId)) return null
         val file = movieBatchFile(scope, libraryId, batchId)
         if (!file.exists()) return null
         val quarantined = quarantineFile(scope, "movie-batch", libraryId, batchId.toString(), file, reason)
@@ -97,9 +105,10 @@ class LibraryDiskCache(
     }
 
     fun cachedSeriesBundleVersions(scope: ServerCacheScope, libraryId: String): Map<String, Long> =
-        readVersions(seriesVersionsFile(scope, libraryId))
+        if (ContentAccessAuthority.permits(scope, libraryId)) readVersions(seriesVersionsFile(scope, libraryId)) else emptyMap()
 
     fun writeSeriesBundle(scope: ServerCacheScope, libraryId: String, seriesId: String, version: Long, bytes: ByteArray) {
+        check(ContentAccessAuthority.permits(scope, libraryId)) { "Library is outside verified account scope" }
         ensureScope(scope)
         writeBytesAtomically(seriesBundleFile(scope, libraryId, seriesId), bytes)
         val versions = cachedSeriesBundleVersions(scope, libraryId).toMutableMap()
@@ -108,6 +117,7 @@ class LibraryDiskCache(
     }
 
     fun readSeriesBundlePayloads(scope: ServerCacheScope, libraryId: String): List<CachedPayload<String>> {
+        if (!ContentAccessAuthority.permits(scope, libraryId)) return emptyList()
         val versions = cachedSeriesBundleVersions(scope, libraryId)
         val dir = seriesBundleDir(scope, libraryId)
         if (!dir.exists()) return emptyList()
@@ -118,6 +128,7 @@ class LibraryDiskCache(
     }
 
     fun deleteSeriesBundles(scope: ServerCacheScope, libraryId: String, seriesIds: Collection<String>) {
+        if (!ContentAccessAuthority.permits(scope, libraryId)) return
         if (seriesIds.isEmpty()) return
         val versions = cachedSeriesBundleVersions(scope, libraryId).toMutableMap()
         seriesIds.forEach { seriesId ->
@@ -128,6 +139,7 @@ class LibraryDiskCache(
     }
 
     fun quarantineSeriesBundle(scope: ServerCacheScope, libraryId: String, seriesId: String, reason: String): File? {
+        if (!ContentAccessAuthority.permits(scope, libraryId)) return null
         val file = seriesBundleFile(scope, libraryId, seriesId)
         if (!file.exists()) return null
         val quarantined = quarantineFile(scope, "series-bundle", libraryId, seriesId, file, reason)
@@ -163,6 +175,11 @@ class LibraryDiskCache(
     }
 
     fun diagnosticSnapshot(scope: ServerCacheScope): LibraryDiskCacheDiagnostics {
+        if (!ContentAccessAuthority.isCurrent(scope)) return LibraryDiskCacheDiagnostics(
+            scopeDirectoryName = scope.directoryName, relativeScopePath = "library_cache/v1/scopes/${scope.directoryName}",
+            approximateBytes = 0, libraryListPresent = false, libraryDirectoryCount = 0,
+            cachedMovieBatchFiles = 0, cachedSeriesBundleFiles = 0, quarantineFileCount = 0, staleOfflineMarkerPresent = false,
+        )
         ensureScope(scope)
         val scoped = scopeDir(scope)
         val files = scoped.walkTopDown().filter { it.isFile }.toList()
@@ -182,6 +199,7 @@ class LibraryDiskCache(
     }
 
     fun quarantinedFiles(scope: ServerCacheScope): List<File> {
+        if (!ContentAccessAuthority.isCurrent(scope)) return emptyList()
         val dir = quarantineDir(scope)
         return dir.listFiles { file -> file.isFile && file.extension == "fb" }?.toList().orEmpty()
     }

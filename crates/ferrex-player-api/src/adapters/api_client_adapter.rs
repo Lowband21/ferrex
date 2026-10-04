@@ -299,6 +299,26 @@ impl ApiService for ApiClientAdapter {
             .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
     }
 
+    async fn content_cache_identity(&self) -> Option<(Uuid, String)> {
+        self.client
+            .get_token()
+            .await
+            .and_then(|token| token.user_id)
+            .map(|id| (id, self.client.base_url().to_owned()))
+    }
+
+    async fn fetch_content_access_snapshot(
+        &self,
+    ) -> RepositoryResult<
+        ferrex_core::domain::content_access::ContentAccessSnapshot,
+    > {
+        self.client.content_access_snapshot().await.map_err(|error| {
+            if error.downcast_ref::<reqwest::Error>().is_some_and(|cause| cause.is_connect() || cause.is_timeout()) {
+                RepositoryError::StorageError("Server is temporarily unreachable for content access verification".into())
+            } else { map_collection_query_error(error) }
+        })
+    }
+
     async fn fetch_libraries(&self) -> RepositoryResult<Vec<Library>> {
         let bytes = self
             .client
@@ -627,6 +647,46 @@ impl ApiService for ApiClientAdapter {
             .map_err(|e| RepositoryError::UpdateFailed(e.to_string()))
     }
 
+    async fn start_discovery(
+        &self,
+        request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+    > {
+        self.client
+            .start_discovery(request)
+            .await
+            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
+    }
+    async fn read_discovery(
+        &self,
+        id: Uuid,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryRunRecord,
+    > {
+        self.client
+            .read_discovery(id)
+            .await
+            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
+    }
+    async fn cancel_discovery(&self, id: Uuid) -> RepositoryResult<()> {
+        self.client
+            .cancel_discovery(id)
+            .await
+            .map_err(|e| RepositoryError::UpdateFailed(e.to_string()))
+    }
+
+    async fn global_search(
+        &self,
+        request: ferrex_core::api::types::search::GlobalSearchRequest,
+    ) -> RepositoryResult<ferrex_core::api::types::search::GlobalSearchResponse>
+    {
+        self.client
+            .global_search(request)
+            .await
+            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
+    }
+
     async fn query_media(
         &self,
         query: MediaQuery,
@@ -735,6 +795,38 @@ impl ApiService for ApiClientAdapter {
             .list_collection_items(collection_id, &request)
             .await
             .map_err(map_collection_query_error)
+    }
+
+    async fn list_collection_items_for_edit(
+        &self,
+        collection_id: CollectionId,
+        request: ListCollectionItemsRequest,
+    ) -> RepositoryResult<ListCollectionItemsResponse> {
+        self.client
+            .list_collection_items_for_edit(collection_id, &request)
+            .await
+            .map_err(map_collection_query_error)
+    }
+
+    async fn get_collection_detail_for_edit(
+        &self,
+        collection_id: CollectionId,
+        request: GetCollectionDetailRequest,
+    ) -> RepositoryResult<GetCollectionDetailResponse> {
+        self.client
+            .get_collection_detail_for_edit(collection_id, &request)
+            .await
+            .map_err(map_collection_query_error)
+    }
+
+    async fn create_manual_collection_once(
+        &self,
+        request: CreateManualCollectionOnceRequest,
+    ) -> RepositoryResult<CreateManualCollectionOnceResponse> {
+        self.client
+            .create_manual_collection_once(&request)
+            .await
+            .map_err(map_collection_create_error)
     }
 
     async fn create_collection(

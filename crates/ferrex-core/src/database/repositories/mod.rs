@@ -6,6 +6,7 @@ pub mod collections;
 pub mod file_watch;
 pub mod folder_inventory;
 mod fuzzy_title_search;
+mod global_search;
 pub mod images;
 pub mod indices;
 pub mod intelligence;
@@ -17,9 +18,14 @@ pub mod processing_status;
 pub mod query;
 pub mod rbac;
 pub mod security_settings;
+pub mod semantic_discovery;
 pub mod setup_claims;
 pub mod sync_sessions;
 pub mod transcripts;
 pub mod users;
 pub mod watch_metrics;
 pub mod watch_status;
+
+pub mod content_access;
+
+pub mod live_collections;

@@ -2,7 +2,7 @@ use crate::{
     domain::watch::{ItemWatchStatus, WatchStatusFilter},
     error::Result,
     query::types::{MediaQuery, MediaWithStatus},
-    types::{EpisodeID, MovieID},
+    types::{EpisodeID, MediaID, MovieID},
 };
 
 use async_trait::async_trait;
@@ -10,6 +10,27 @@ use uuid::Uuid;
 
 #[async_trait]
 pub trait QueryRepository: Send + Sync {
+    async fn global_search_media_ids(
+        &self,
+        _request: &crate::api::types::search::GlobalSearchRequest,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+        _offset: usize,
+        _limit: usize,
+    ) -> Result<Vec<MediaID>> {
+        Err(crate::error::MediaError::InvalidMedia(
+            "Global search ID projection is unavailable".into(),
+        ))
+    }
+    async fn global_search(
+        &self,
+        _request: &crate::api::types::search::GlobalSearchRequest,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+    ) -> Result<crate::api::types::search::GlobalSearchResponse> {
+        Err(crate::error::MediaError::Internal(
+            "Global search unavailable".into(),
+        ))
+    }
+
     async fn query_media(
         &self,
         query: &MediaQuery,

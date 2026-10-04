@@ -38,6 +38,28 @@ impl SearchUpdateContext for State {
         &mut self.domains.search.state
     }
 
+    fn search_scope(&self) -> String {
+        let user = match &self.domains.auth.state.auth_flow {
+            ferrex_player_auth::types::AuthenticationFlow::Authenticated {
+                user,
+                ..
+            } => Some(user.id),
+            _ => None,
+        };
+        format!(
+            "{}:{:?}:{}:{:?}:{:?}",
+            self.server_url,
+            user,
+            self.domains.auth.state.is_authenticated,
+            self.domains.auth.state.user_permissions,
+            self.content_access.as_ref().map(|snapshot| (
+                snapshot.server_id,
+                snapshot.policy_revision,
+                snapshot.corpus_revision
+            ))
+        )
+    }
+
     fn search_service(&self) -> Arc<SearchService> {
         self.domains.search.service.clone()
     }
@@ -83,6 +105,7 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
                 && !state.domains.search.state.tenfoot_keyboard.is_open())
                 || state.domains.search.state.escape_pending
             {
+                state.domains.search.state.save_focused = false;
                 state.domains.search.state.select_previous();
                 let scroll_task = scroll_selected_into_view(state);
                 return DomainUpdateResult::task(scroll_task);
@@ -95,6 +118,7 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
                 && !state.domains.search.state.tenfoot_keyboard.is_open())
                 || state.domains.search.state.escape_pending
             {
+                state.domains.search.state.save_focused = false;
                 state.domains.search.state.select_next();
                 let scroll_task = scroll_selected_into_view(state);
                 return DomainUpdateResult::task(scroll_task);
@@ -102,7 +126,48 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
             DomainUpdateResult::task(Task::none())
         }
 
+        SearchMessage::ToggleSaveFocus { backward } => {
+            let search = &mut state.domains.search.state;
+            if !search.presentation.is_overlay()
+                || search.is_searching
+                || search.results.is_empty()
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            search.selected_index.get_or_insert(0);
+            let eligible = search.get_selected().is_some_and(|r| {
+                matches!(
+                    r.media_ref,
+                    ferrex_player_api::api_types::Media::Movie(_)
+                        | ferrex_player_api::api_types::Media::Series(_)
+                )
+            });
+            if !search.escape_pending {
+                search.escape_pending = true;
+                search.save_focused = backward && eligible;
+                return DomainUpdateResult::task(Task::batch([
+                    scroll_selected_into_view(state),
+                    iced::advanced::widget::operate(
+                        iced::advanced::widget::operation::focusable::unfocus(),
+                    ),
+                ]));
+            }
+            if (backward && search.save_focused)
+                || (!backward && !search.save_focused && eligible)
+            {
+                search.save_focused = !backward;
+                return DomainUpdateResult::task(Task::none());
+            }
+            search.save_focused = false;
+            search.escape_pending = false;
+            DomainUpdateResult::task(focus_active_search_input(state))
+        }
         SearchMessage::SelectCurrent => {
+            if state.domains.search.state.save_focused
+                && state.domains.search.state.escape_pending
+            {
+                return crate::domains::ui::collection_save::update(state, crate::domains::ui::collection_save::CollectionSaveMessage::OpenSelectedSearch);
+            }
             let selected_media = {
                 let search_state = &mut state.domains.search.state;
 
@@ -160,6 +225,7 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
                         search_state.selected_index = Some(0);
                     }
                     search_state.escape_pending = true;
+                    search_state.save_focused = false;
                 }
                 DomainUpdateResult::task(scroll_selected_into_view(state))
             }
@@ -221,55 +287,36 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
             DomainUpdateResult::task(Task::none())
         }
 
-        SearchMessage::ResultsReceived {
-            query,
-            results,
-            total_count,
-        } => {
-            if state.domains.search.state.query == query {
-                state.domains.search.state.results = results;
-                state.domains.search.state.total_results = total_count;
-                state.domains.search.state.displayed_results =
-                    total_count.min(state.domains.search.state.page_size);
-                state.domains.search.state.is_searching = false;
-                state.domains.search.state.error = None;
-                state.domains.search.state.escape_pending = false;
-                state.domains.search.state.window_scroll_offset = 0.0;
-                if state.domains.search.state.presentation.is_open() {
-                    state.domains.search.state.selected_index =
-                        if state.interface_mode.is_tenfoot()
-                            && !state
-                                .domains
-                                .search
-                                .state
-                                .tenfoot_keyboard
-                                .is_open()
-                            && !state.domains.search.state.results.is_empty()
-                        {
-                            Some(0)
-                        } else {
-                            None
-                        };
-                }
-
-                if let Some(metric) =
-                    state.domains.search.state.last_metric.take()
-                {
-                    state
-                        .domains
-                        .search
-                        .state
-                        .decision_engine
-                        .record_execution(metric);
-                }
-
-                DomainUpdateResult::task(Task::batch(vec![
-                    focus_active_search_input(state)
-                        .map(|_| DomainMessage::NoOp),
-                ]))
-            } else {
-                DomainUpdateResult::task(Task::none())
+        message @ SearchMessage::ResultsReceived { .. } => {
+            let (identity, append) = match &message {
+                SearchMessage::ResultsReceived {
+                    identity, append, ..
+                } => (identity, *append),
+                _ => unreachable!(),
+            };
+            if !ferrex_player_search::update::is_current(state, identity) {
+                return DomainUpdateResult::task(Task::none());
             }
+            let result = update_data_domain(state, message);
+            if append {
+                return result;
+            }
+            if state.domains.search.state.presentation.is_open() {
+                state.domains.search.state.selected_index = if state
+                    .interface_mode
+                    .is_tenfoot()
+                    && !state.domains.search.state.tenfoot_keyboard.is_open()
+                    && !state.domains.search.state.results.is_empty()
+                {
+                    Some(0)
+                } else {
+                    None
+                };
+            }
+            DomainUpdateResult::task(Task::batch([
+                result.task,
+                focus_active_search_input(state).map(|_| DomainMessage::NoOp),
+            ]))
         }
 
         other => update_data_domain(state, other),
@@ -372,14 +419,22 @@ impl ResultScrollMetrics {
 }
 
 fn result_scroll_metrics(state: &State) -> ResultScrollMetrics {
-    if state.interface_mode.is_tenfoot() {
+    let mut metrics = if state.interface_mode.is_tenfoot() {
         ResultScrollMetrics::tenfoot(
             state.window_size.height,
             state.domains.search.state.tenfoot_keyboard.is_open(),
         )
     } else {
         ResultScrollMetrics::desktop()
+    };
+    if state.domains.search.state.discovery.is_some() {
+        metrics.row_height = if state.interface_mode.is_tenfoot() {
+            420.0 * (state.window_size.height / 1080.0).clamp(0.8, 1.8)
+        } else {
+            320.0
+        };
     }
+    metrics
 }
 
 fn result_content_height(

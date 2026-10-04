@@ -1,9 +1,11 @@
+use axum::Extension;
 use axum::{
     body::Bytes,
     extract::{Path, State},
     http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Json, Response},
 };
+use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::{
     api::types::{
         ApiResponse, MovieBatchFetchRequest, MovieBatchSyncRequest,
@@ -119,9 +121,14 @@ async fn refresh_unfinalized_movie_batch_hash(
 
 pub async fn get_movie_reference_batch_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     AcceptedFormat(response_format): AcceptedFormat,
     Path((library_id, batch_id)): Path<(Uuid, u32)>,
 ) -> Result<Response, StatusCode> {
+    if !corpus.permits_library(LibraryId(library_id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     if demo_mode::is_demo_mode(&state)
         && !demo_mode::is_demo_library(&LibraryId(library_id))
     {
@@ -152,9 +159,14 @@ pub async fn get_movie_reference_batch_handler(
 
 pub async fn get_movie_reference_batch_bundle_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     AcceptedFormat(response_format): AcceptedFormat,
     Path(library_id): Path<Uuid>,
 ) -> Result<Response, StatusCode> {
+    if !corpus.permits_library(LibraryId(library_id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     if demo_mode::is_demo_mode(&state)
         && !demo_mode::is_demo_library(&LibraryId(library_id))
     {
@@ -180,11 +192,16 @@ pub async fn get_movie_reference_batch_bundle_handler(
 
 pub async fn post_movie_reference_batch_sync_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     AcceptedFormat(response_format): AcceptedFormat,
     Path(library_id): Path<Uuid>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, StatusCode> {
+    if !corpus.permits_library(LibraryId(library_id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     if demo_mode::is_demo_mode(&state)
         && !demo_mode::is_demo_library(&LibraryId(library_id))
     {
@@ -250,11 +267,16 @@ pub async fn post_movie_reference_batch_sync_handler(
 
 pub async fn post_movie_reference_batch_fetch_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     AcceptedFormat(response_format): AcceptedFormat,
     Path(library_id): Path<Uuid>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, StatusCode> {
+    if !corpus.permits_library(LibraryId(library_id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     if demo_mode::is_demo_mode(&state)
         && !demo_mode::is_demo_library(&LibraryId(library_id))
     {

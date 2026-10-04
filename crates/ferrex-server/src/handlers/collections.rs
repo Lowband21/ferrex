@@ -1,3 +1,4 @@
+use ferrex_core::domain::content_access::AuthorizedCorpus;
 use std::collections::HashSet;
 
 use axum::{
@@ -125,6 +126,7 @@ impl ListShelfPlacementsQueryParams {
 pub async fn list_collections_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(permissions): Extension<UserPermissions>,
     Query(params): Query<ListCollectionsQueryParams>,
 ) -> Result<Json<ApiResponse<ListCollectionsResponse>>, AppError> {
@@ -161,6 +163,7 @@ pub async fn list_collections_handler(
     let mut response = state
         .unit_of_work()
         .collections
+        .authorized(&corpus)?
         .list_collections(params.into_request(), mode)
         .await?;
     filter_collection_response(
@@ -179,6 +182,7 @@ pub async fn list_collections_handler(
 pub async fn get_collection_detail_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(permissions): Extension<UserPermissions>,
     Path(id): Path<Uuid>,
     Query(params): Query<GetCollectionDetailQueryParams>,
@@ -191,6 +195,7 @@ pub async fn get_collection_detail_handler(
     let mut collection = state
         .unit_of_work()
         .collections
+        .authorized(&corpus)?
         .get_collection_detail(id, params.into_request(), mode)
         .await?
         .ok_or_else(|| AppError::not_found("Collection not found"))?;
@@ -212,6 +217,7 @@ pub async fn get_collection_detail_handler(
 pub async fn list_collection_items_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(permissions): Extension<UserPermissions>,
     Path(id): Path<Uuid>,
     Query(params): Query<ListCollectionItemsQueryParams>,
@@ -224,6 +230,7 @@ pub async fn list_collection_items_handler(
     let response = state
         .unit_of_work()
         .collections
+        .authorized(&corpus)?
         .list_collection_items(id, params.into_request(), mode)
         .await?;
     Ok(Json(ApiResponse::success(response)))
@@ -385,13 +392,27 @@ async fn filter_shelf_placements(
     user_id: Uuid,
     is_admin: bool,
 ) -> Result<(), AppError> {
+    let corpus = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(user_id)
+        .await?;
+    let repository = state.unit_of_work().collections.authorized(&corpus)?;
     let mut visible = Vec::with_capacity(response.placements.len());
     for placement in response.placements.drain(..) {
         if !is_admin && placement.surface == ShelfSurface::Admin {
             continue;
         }
-        match load_collection_summary(state, placement.collection_id).await {
-            Ok(summary) => {
+        match repository
+            .get_collection_detail(
+                placement.collection_id,
+                GetCollectionDetailRequest::default(),
+                CollectionReadMode::Normal,
+            )
+            .await
+        {
+            Ok(Some(detail)) => {
+                let summary = detail.summary;
                 let owned = collection_owned_by(&summary, user_id);
                 if collection_visible_to_user(
                     &summary, user_id, is_admin, is_admin,
@@ -403,8 +424,8 @@ async fn filter_shelf_placements(
                     visible.push(placement);
                 }
             }
-            Err(err) if err.status == axum::http::StatusCode::NOT_FOUND => {}
-            Err(err) => return Err(err),
+            Ok(None) | Err(ferrex_core::error::MediaError::NotFound(_)) => {}
+            Err(err) => return Err(err.into()),
         }
     }
     response.placements = visible;

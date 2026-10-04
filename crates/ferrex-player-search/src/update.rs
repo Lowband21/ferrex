@@ -3,7 +3,7 @@
 use crate::{
     calibrator::SearchCalibrator,
     messages::SearchMessage,
-    types::{SearchMode, SearchStrategy},
+    types::{SearchMode, SearchRequestIdentity, SearchStrategy},
 };
 use ferrex_player_foundation::domain::{DomainTask, DomainUpdateResult};
 use std::sync::Arc;
@@ -17,6 +17,9 @@ pub trait SearchUpdateContext {
     fn search_state_mut(&mut self) -> &mut crate::SearchState;
     fn search_service(&self) -> Arc<crate::SearchService>;
     fn search_message(message: SearchMessage) -> Self::AppMessage;
+    fn search_scope(&self) -> String {
+        String::new()
+    }
     fn close_search_message(&self) -> Option<Self::AppMessage> {
         None
     }
@@ -43,40 +46,234 @@ where
 {
     match message {
         SearchMessage::UpdateQuery(query) => {
+            let cancel = cancel_active_discovery(context);
             let state = context.search_state_mut();
+            state.generation = state.generation.wrapping_add(1);
+            state.discovery = None;
+            state.discovery_id = None;
+            state.is_discovering = false;
+            state.discovery_started = None;
             state.escape_pending = false;
+            state.save_focused = false;
             state.query = query.clone();
             state.selected_index = None;
-
-            if query.is_empty() {
+            state.next_cursor = None;
+            state.results.clear();
+            state.total_results = 0;
+            state.loaded_groups = 0;
+            state.is_searching = false;
+            state.error = None;
+            if query.trim().is_empty() {
                 state.clear();
-                DomainUpdateResult::task(DomainTask::none())
-            } else {
-                DomainUpdateResult::task(DomainTask::perform(
+                return DomainUpdateResult::task(cancel);
+            }
+            let identity = request_identity(context);
+            DomainUpdateResult::task(DomainTask::batch([
+                cancel,
+                DomainTask::perform(
                     async move {
                         tokio::time::sleep(tokio::time::Duration::from_millis(
                             200,
                         ))
                         .await;
-                        query
+                        identity
                     },
-                    |query| {
-                        C::search_message(SearchMessage::SearchDebounced(query))
+                    |identity| {
+                        C::search_message(SearchMessage::SearchDebounced(
+                            identity,
+                        ))
                     },
-                ))
-            }
+                ),
+            ]))
         }
-        SearchMessage::SearchDebounced(query) => {
-            if context.search_state().query == query {
+        SearchMessage::SearchDebounced(identity) => {
+            if is_current(context, &identity) {
                 execute_search(context, false)
             } else {
                 DomainUpdateResult::task(DomainTask::none())
             }
         }
         SearchMessage::ExecuteSearch => execute_search(context, true),
-        SearchMessage::ClearSearch => {
-            context.search_state_mut().clear();
+        SearchMessage::Discover => {
+            if context.search_state().query.trim().is_empty()
+                || context.search_state().is_discovering
+            {
+                return DomainUpdateResult::task(DomainTask::none());
+            }
+            let state = context.search_state_mut();
+            state.generation = state.generation.wrapping_add(1);
+            state.discovery = None;
+            state.discovery_id = None;
+            state.is_discovering = true;
+            state.discovery_started = Some(Instant::now());
+            state.is_searching = true;
+            state.results.clear();
+            state.next_cursor = None;
+            state.total_results = 0;
+            state.loaded_groups = 0;
+            state.error = None;
+            state.selected_index = None;
+            let identity = request_identity(context);
+            let service = context.search_service();
+            let filters = context.search_state().filters.clone();
+            DomainUpdateResult::task(DomainTask::perform(
+                async move {
+                    let result = service
+                        .start_discovery(
+                            &identity.query,
+                            identity.library_id,
+                            filters,
+                        )
+                        .await
+                        .map_err(|error| error.to_string());
+                    (identity, result)
+                },
+                |(identity, result)| {
+                    C::search_message(SearchMessage::DiscoveryStarted {
+                        identity,
+                        result,
+                    })
+                },
+            ))
+        }
+        SearchMessage::CancelDiscovery => {
+            let id = context.search_state().discovery_id;
+            let state = context.search_state_mut();
+            state.generation = state.generation.wrapping_add(1);
+            state.is_discovering = false;
+            state.is_searching = false;
+            state.discovery_id = None;
+            state.error = Some("Discovery cancellation requested".into());
+            DomainUpdateResult::task(
+                id.map(|id| cancel_discovery_task_reporting(context, id, true))
+                    .unwrap_or_else(DomainTask::none),
+            )
+        }
+        SearchMessage::DiscoveryStarted { identity, result } => {
+            if !is_current(context, &identity)
+                || !context.search_state().is_discovering
+            {
+                return DomainUpdateResult::task(
+                    result
+                        .ok()
+                        .map(|started| {
+                            cancel_discovery_task(context, started.proposal_id)
+                        })
+                        .unwrap_or_else(DomainTask::none),
+                );
+            }
+            match result {
+                Ok(started) => {
+                    context.search_state_mut().discovery_id =
+                        Some(started.proposal_id);
+                    DomainUpdateResult::task(poll_discovery(
+                        context,
+                        identity,
+                        started.proposal_id,
+                    ))
+                }
+                Err(error) => {
+                    let state = context.search_state_mut();
+                    state.is_discovering = false;
+                    state.is_searching = false;
+                    state.error = Some(error);
+                    DomainUpdateResult::task(DomainTask::none())
+                }
+            }
+        }
+        SearchMessage::DiscoveryPolled {
+            identity,
+            proposal_id,
+            result,
+        } => {
+            if !is_current(context, &identity)
+                || !context.search_state().is_discovering
+            {
+                return DomainUpdateResult::task(cancel_discovery_task(
+                    context,
+                    proposal_id,
+                ));
+            }
+            if context
+                .search_state()
+                .discovery_started
+                .is_some_and(|started| {
+                    started.elapsed() > std::time::Duration::from_secs(190)
+                })
+            {
+                let cancel = cancel_discovery_task(context, proposal_id);
+                let state = context.search_state_mut();
+                state.is_discovering = false;
+                state.is_searching = false;
+                state.error=Some("Discovery exceeded its deadline. Retry explicitly when connected.".into());
+                return DomainUpdateResult::task(cancel);
+            }
+            match result {
+                Ok(record) => match record.status {
+                    ferrex_core::api::types::lab::ProposalStatus::Queued
+                    | ferrex_core::api::types::lab::ProposalStatus::Running => {
+                        DomainUpdateResult::task(poll_discovery(
+                            context,
+                            identity,
+                            proposal_id,
+                        ))
+                    }
+                    ferrex_core::api::types::lab::ProposalStatus::Succeeded => {
+                        let state = context.search_state_mut();
+                        state.is_discovering = false;
+                        state.is_searching = false;
+                        if let Some(proposal) = record.proposal {
+                            state.results =
+                                crate::SearchService::discovery_results(
+                                    &proposal,
+                                );
+                            state.total_results = state.results.len();
+                            state.displayed_results = state.results.len();
+                            state.loaded_groups = state.results.len();
+                            state.error = None;
+                            state.discovery = Some(proposal);
+                        } else {
+                            state.error=Some("Discovery finished without a readable proposal. Retry explicitly.".into());
+                        }
+                        DomainUpdateResult::task(DomainTask::none())
+                    }
+                    _ => {
+                        let state = context.search_state_mut();
+                        state.is_discovering = false;
+                        state.is_searching = false;
+                        state.error=Some(record.error.unwrap_or_else(||"Discovery did not produce a proposal. Retry explicitly.".into()));
+                        DomainUpdateResult::task(DomainTask::none())
+                    }
+                },
+                Err(error) => {
+                    let cancel = cancel_discovery_task(context, proposal_id);
+                    let state = context.search_state_mut();
+                    state.is_discovering = false;
+                    state.is_searching = false;
+                    state.error = Some(error);
+                    DomainUpdateResult::task(cancel)
+                }
+            }
+        }
+        SearchMessage::DiscoveryCancellationFinished {
+            report,
+            identity,
+            result,
+        } => {
+            if report && is_current(context, &identity) {
+                context.search_state_mut().error = Some(match result {
+                    Ok(()) => "Discovery cancelled".into(),
+                    Err(error) => format!(
+                        "{error}. The server run may continue until its deadline. Reconnect to check its status."
+                    ),
+                });
+            }
             DomainUpdateResult::task(DomainTask::none())
+        }
+        SearchMessage::ClearSearch => {
+            let cancel = cancel_active_discovery(context);
+            context.search_state_mut().clear();
+            DomainUpdateResult::task(cancel)
         }
         SearchMessage::SelectResult(media_ref) => {
             context.search_state_mut().clear();
@@ -95,9 +292,12 @@ where
             DomainUpdateResult::task(task)
         }
         SearchMessage::LoadMore => {
-            let state = context.search_state_mut();
-            state.displayed_results += state.page_size;
-            DomainUpdateResult::task(DomainTask::none())
+            if context.search_state().is_searching
+                || context.search_state().next_cursor.is_none()
+            {
+                return DomainUpdateResult::task(DomainTask::none());
+            }
+            execute_page(context, true)
         }
         SearchMessage::ToggleMode => {
             let new_mode = match context.search_state().mode {
@@ -112,29 +312,39 @@ where
             DomainUpdateResult::task(DomainTask::none())
         }
         SearchMessage::ResultsReceived {
-            query,
+            identity,
             results,
             total_count,
+            next_cursor,
+            append,
+            group_count,
         } => {
-            let state = context.search_state_mut();
-            if state.query == query {
-                state.results = results;
+            if is_current(context, &identity) {
+                let state = context.search_state_mut();
+                if append {
+                    state.results.extend(results);
+                    state.loaded_groups += group_count;
+                } else {
+                    state.results = results;
+                    state.loaded_groups = group_count;
+                    state.selected_index = None;
+                    state.escape_pending = false;
+                    state.window_scroll_offset = 0.0;
+                }
+                state.next_cursor = next_cursor;
                 state.total_results = total_count;
-                state.displayed_results = total_count.min(state.page_size);
+                state.displayed_results = state.results.len();
                 state.is_searching = false;
                 state.error = None;
-                state.escape_pending = false;
-                state.window_scroll_offset = 0.0;
-                if let Some(metric) = state.last_metric.take() {
-                    state.decision_engine.record_execution(metric);
-                }
             }
             DomainUpdateResult::task(DomainTask::none())
         }
-        SearchMessage::SearchError(error) => {
-            let state = context.search_state_mut();
-            state.is_searching = false;
-            state.error = Some(error);
+        SearchMessage::SearchError { identity, error } => {
+            if is_current(context, &identity) {
+                let state = context.search_state_mut();
+                state.is_searching = false;
+                state.error = Some(error);
+            }
             DomainUpdateResult::task(DomainTask::none())
         }
         SearchMessage::SetSearching(searching) => {
@@ -190,6 +400,7 @@ where
         }
         SearchMessage::SelectPrevious
         | SearchMessage::SelectNext
+        | SearchMessage::ToggleSaveFocus { .. }
         | SearchMessage::SelectCurrent
         | SearchMessage::HandleEscape
         | SearchMessage::TenFootKeyboardMove(_)
@@ -202,70 +413,172 @@ where
     }
 }
 
-fn execute_search<C>(
+fn cancel_discovery_task<C: SearchUpdateContext + 'static>(
+    context: &C,
+    id: uuid::Uuid,
+) -> DomainTask<C::AppMessage> {
+    cancel_discovery_task_reporting(context, id, false)
+}
+fn cancel_discovery_task_reporting<C: SearchUpdateContext + 'static>(
+    context: &C,
+    id: uuid::Uuid,
+    report: bool,
+) -> DomainTask<C::AppMessage> {
+    let service = context.search_service();
+    let identity = request_identity(context);
+    DomainTask::perform(
+        async move {
+            (
+                identity,
+                service
+                    .cancel_discovery(id)
+                    .await
+                    .map_err(|error| error.to_string()),
+            )
+        },
+        move |(identity, result)| {
+            C::search_message(SearchMessage::DiscoveryCancellationFinished {
+                report,
+                identity,
+                result,
+            })
+        },
+    )
+}
+fn cancel_active_discovery<C: SearchUpdateContext + 'static>(
+    context: &C,
+) -> DomainTask<C::AppMessage> {
+    if context.search_state().is_discovering {
+        context
+            .search_state()
+            .discovery_id
+            .map(|id| cancel_discovery_task(context, id))
+            .unwrap_or_else(DomainTask::none)
+    } else {
+        DomainTask::none()
+    }
+}
+fn poll_discovery<C: SearchUpdateContext + 'static>(
+    context: &C,
+    identity: SearchRequestIdentity,
+    proposal_id: uuid::Uuid,
+) -> DomainTask<C::AppMessage> {
+    let service = context.search_service();
+    DomainTask::perform(
+        async move {
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            let result = service
+                .read_discovery(proposal_id)
+                .await
+                .map_err(|error| error.to_string());
+            (identity, proposal_id, result)
+        },
+        |(identity, proposal_id, result)| {
+            C::search_message(SearchMessage::DiscoveryPolled {
+                identity,
+                proposal_id,
+                result,
+            })
+        },
+    )
+}
+
+fn request_identity<C: SearchUpdateContext>(
+    context: &C,
+) -> SearchRequestIdentity {
+    let state = context.search_state();
+    SearchRequestIdentity {
+        generation: state.generation,
+        scope: context.search_scope(),
+        query: state.query.clone(),
+        fields: state.search_fields.clone(),
+        library_id: state.library_id,
+        fuzzy: state.fuzzy_matching,
+        filters_identity: format!("{:?}", state.filters),
+    }
+}
+
+pub fn is_current<C: SearchUpdateContext>(
+    context: &C,
+    identity: &SearchRequestIdentity,
+) -> bool {
+    request_identity(context) == *identity
+}
+
+fn execute_search<C: SearchUpdateContext + 'static>(
     context: &mut C,
     switch_to_fullscreen: bool,
-) -> DomainUpdateResult<DomainTask<C::AppMessage>, ()>
-where
-    C: SearchUpdateContext + 'static,
-{
-    let query = context.search_state().query.clone();
-    if query.is_empty() {
+) -> DomainUpdateResult<DomainTask<C::AppMessage>, ()> {
+    if context.search_state().query.trim().is_empty() {
         return DomainUpdateResult::task(DomainTask::none());
     }
-
     if switch_to_fullscreen {
         context.search_state_mut().mode = SearchMode::FullScreen;
     }
-
-    if let Some(cached) = context.search_state().get_cached_results(&query) {
-        let results = cached.results.clone();
-        let total_count = cached.total_count;
-        return DomainUpdateResult::task(DomainTask::perform(
-            async move { (query, results, total_count) },
-            |(query, results, total_count)| {
-                C::search_message(SearchMessage::ResultsReceived {
-                    query,
-                    results,
-                    total_count,
-                })
-            },
-        ));
-    }
-
-    let strategy = SearchStrategy::Server;
-    {
-        let state = context.search_state_mut();
-        state.current_strategy = Some(strategy);
-        state.is_searching = true;
-        state.last_search_time = Some(Instant::now());
-    }
-
+    execute_page(context, false)
+}
+fn execute_page<C: SearchUpdateContext + 'static>(
+    context: &mut C,
+    append: bool,
+) -> DomainUpdateResult<DomainTask<C::AppMessage>, ()> {
+    let cursor = if append {
+        context.search_state().next_cursor.clone()
+    } else {
+        None
+    };
+    let cancel = cancel_active_discovery(context);
+    let state = context.search_state_mut();
+    state.discovery = None;
+    state.discovery_id = None;
+    state.is_discovering = false;
+    state.discovery_started = None;
+    state.generation = state.generation.wrapping_add(1);
+    state.current_strategy = Some(SearchStrategy::Server);
+    state.is_searching = true;
+    state.error = None;
+    state.last_search_time = Some(Instant::now());
+    let identity = request_identity(context);
+    let page_size = context.search_state().page_size;
+    let filters = context.search_state().filters.clone();
     let service = context.search_service();
-    let fields = context.search_state().search_fields.clone();
-    let fuzzy = context.search_state().fuzzy_matching;
-
-    DomainUpdateResult::task(DomainTask::perform(
-        async move {
-            match service.search(&query, &fields, strategy, None, fuzzy).await {
-                Ok(results) => {
-                    let total_count = results.len();
-                    (query, Ok((results, total_count)))
+    DomainUpdateResult::task(DomainTask::batch([
+        cancel,
+        DomainTask::perform(
+            async move {
+                let result = service
+                    .search_page_with_filters(
+                        &identity.query,
+                        &identity.fields,
+                        identity.library_id,
+                        filters,
+                        identity.fuzzy,
+                        page_size,
+                        cursor,
+                    )
+                    .await;
+                (identity, result)
+            },
+            move |(identity, result)| match result {
+                Ok(page) => {
+                    let group_count = page
+                        .results
+                        .iter()
+                        .filter(|r| !r.is_episode_match)
+                        .count();
+                    C::search_message(SearchMessage::ResultsReceived {
+                        identity,
+                        results: page.results,
+                        total_count: page.total_groups,
+                        next_cursor: page.next_cursor,
+                        append,
+                        group_count,
+                    })
                 }
-                Err(error) => (query, Err(error)),
-            }
-        },
-        |(query, result)| match result {
-            Ok((results, total_count)) => {
-                C::search_message(SearchMessage::ResultsReceived {
-                    query,
-                    results,
-                    total_count,
-                })
-            }
-            Err(error) => {
-                C::search_message(SearchMessage::SearchError(error.to_string()))
-            }
-        },
-    ))
+                Err(error) => C::search_message(SearchMessage::SearchError {
+                    identity,
+                    error: error.to_string(),
+                }),
+            },
+        ),
+    ]))
 }

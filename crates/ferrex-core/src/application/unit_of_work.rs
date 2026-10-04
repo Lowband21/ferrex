@@ -8,6 +8,7 @@ use crate::database::{
     postgres::PostgresDatabase,
     repositories::{
         collections::PostgresCollectionRepository,
+        content_access::PostgresContentAccessRepository,
         folder_inventory::PostgresFolderInventoryRepository,
         images::PostgresImageRepository, indices::PostgresIndicesRepository,
         intelligence::PostgresIntelligenceRepository,
@@ -24,17 +25,25 @@ use crate::database::{
     },
     repository_ports::{
         collections::CollectionRepository,
-        folder_inventory::FolderInventoryRepository, images::ImageRepository,
-        indices::IndicesRepository, intelligence::IntelligenceRepository,
-        library::LibraryRepository, media_files::MediaFilesReadPort,
+        content_access::{
+            ContentAccessRepository, DenyContentAccessRepository,
+        },
+        folder_inventory::FolderInventoryRepository,
+        images::ImageRepository,
+        indices::IndicesRepository,
+        intelligence::IntelligenceRepository,
+        library::LibraryRepository,
+        media_files::MediaFilesReadPort,
         media_files::MediaFilesWritePort,
         media_references::MediaReferencesRepository,
         processing_status::ProcessingStatusRepositoryTrait,
-        query::QueryRepository, rbac::RbacRepository,
+        query::QueryRepository,
+        rbac::RbacRepository,
         security_settings::SecuritySettingsRepository,
         setup_claims::SetupClaimsRepository,
         sync_sessions::SyncSessionsRepository,
-        transcripts::TranscriptRepository, users::UsersRepository,
+        transcripts::TranscriptRepository,
+        users::UsersRepository,
         watch_metrics::WatchMetricsReadPort,
         watch_status::WatchStatusRepository,
     },
@@ -56,6 +65,7 @@ pub struct AppUnitOfWork {
     pub images: Arc<dyn ImageRepository>,
     pub query: Arc<dyn QueryRepository>,
     pub collections: Arc<dyn CollectionRepository>,
+    pub content_access: Arc<dyn ContentAccessRepository>,
 
     pub users: Arc<dyn UsersRepository>,
     pub rbac: Arc<dyn RbacRepository>,
@@ -141,6 +151,7 @@ pub struct AppUnitOfWorkBuilder {
     images: Option<Arc<dyn ImageRepository>>,
     query: Option<Arc<dyn QueryRepository>>,
     collections: Option<Arc<dyn CollectionRepository>>,
+    content_access: Option<Arc<dyn ContentAccessRepository>>,
 
     users: Option<Arc<dyn UsersRepository>>,
     rbac: Option<Arc<dyn RbacRepository>>,
@@ -232,6 +243,14 @@ impl AppUnitOfWorkBuilder {
         self.collections = Some(repo);
         self
     }
+    pub fn with_content_access(
+        mut self,
+        repo: Arc<dyn ContentAccessRepository>,
+    ) -> Self {
+        self.content_access = Some(repo);
+        self
+    }
+
     pub fn with_users(mut self, repo: Arc<dyn UsersRepository>) -> Self {
         self.users = Some(repo);
         self
@@ -311,6 +330,9 @@ impl AppUnitOfWorkBuilder {
     /// repository is missing. Keep errors simple for ease of use at call sites.
     pub fn build(self) -> Result<AppUnitOfWork, String> {
         Ok(AppUnitOfWork {
+            content_access: self
+                .content_access
+                .unwrap_or_else(|| Arc::new(DenyContentAccessRepository)),
             libraries: self
                 .libraries
                 .ok_or_else(|| "missing LibraryRepository".to_string())?,
@@ -412,6 +434,8 @@ impl AppUnitOfWorkBuilder {
         let collections: Arc<dyn CollectionRepository> =
             Arc::new(PostgresCollectionRepository::new(pool.clone()));
         self.collections = Some(collections);
+        self.content_access =
+            Some(Arc::new(PostgresContentAccessRepository::new(pool.clone())));
 
         let users: Arc<dyn UsersRepository> =
             Arc::new(PostgresUsersRepository::new(pool.clone()));

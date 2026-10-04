@@ -60,7 +60,7 @@ fn watch_status_from_progress(
 
 #[derive(Clone, Debug)]
 pub struct PostgresQueryRepository {
-    pool: PgPool,
+    pub(super) pool: PgPool,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -584,6 +584,24 @@ impl PostgresQueryRepository {
 
 #[async_trait]
 impl QueryRepository for PostgresQueryRepository {
+    async fn global_search_media_ids(
+        &self,
+        request: &crate::api::types::search::GlobalSearchRequest,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        offset: usize,
+        limit: usize,
+    ) -> Result<Vec<MediaID>> {
+        self.execute_global_search_media_ids(request, corpus, offset, limit)
+            .await
+    }
+    async fn global_search(
+        &self,
+        request: &crate::api::types::search::GlobalSearchRequest,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+    ) -> Result<crate::api::types::search::GlobalSearchResponse> {
+        self.execute_global_search(request, corpus).await
+    }
+
     /// Execute a media query using optimized SQL queries with proper indexing
     async fn query_media(
         &self,

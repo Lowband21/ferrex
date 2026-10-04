@@ -1,6 +1,7 @@
 package com.ferrex.android.core.library
 
 import com.ferrex.android.core.api.ServerConfig
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import java.security.MessageDigest
 import java.util.Locale
@@ -18,18 +19,21 @@ class ServerCacheScope private constructor(
     val canonicalServerUrl: String,
     val userId: String?,
     val directoryName: String,
+    val authorizationKey: String?,
+    val authorizationEpoch: Long,
 ) {
     val isAuthenticated: Boolean get() = !userId.isNullOrBlank()
 
     override fun equals(other: Any?): Boolean = other is ServerCacheScope &&
         canonicalServerUrl == other.canonicalServerUrl &&
         userId == other.userId &&
-        directoryName == other.directoryName
+        directoryName == other.directoryName && authorizationEpoch == other.authorizationEpoch
 
     override fun hashCode(): Int {
         var result = canonicalServerUrl.hashCode()
         result = 31 * result + (userId?.hashCode() ?: 0)
         result = 31 * result + directoryName.hashCode()
+        result = 31 * result + authorizationEpoch.hashCode()
         return result
     }
 
@@ -40,10 +44,14 @@ class ServerCacheScope private constructor(
             val canonicalUrl = canonicalizeServerUrl(serverUrl)
             require(canonicalUrl.isNotBlank()) { "Server URL is not configured" }
             val normalizedUserId = userId?.trim()?.takeIf { it.isNotBlank() }
+            val authority = ContentAccessAuthority.snapshot(canonicalUrl, normalizedUserId)
+            val epoch = ContentAccessAuthority.state.value.epoch
             val keyMaterial = buildString {
                 append(canonicalUrl)
                 append('\n')
                 append(normalizedUserId.orEmpty())
+                append('\n')
+                append(authority?.cacheKey ?: "unverified")
             }
             val directoryName = buildString {
                 append("server-")
@@ -58,7 +66,9 @@ class ServerCacheScope private constructor(
             return ServerCacheScope(
                 canonicalServerUrl = canonicalUrl,
                 userId = normalizedUserId,
-                directoryName = directoryName,
+                directoryName = "content-v2-$directoryName",
+                authorizationKey = authority?.cacheKey,
+                authorizationEpoch = epoch,
             )
         }
 

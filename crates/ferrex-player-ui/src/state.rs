@@ -106,6 +106,8 @@ pub struct State {
     pub image_service: Arc<UnifiedImageService>,
     pub disk_image_cache: Option<Arc<PlayerDiskImageCache>>,
     pub disk_media_repo_cache: Option<Arc<PlayerDiskMediaRepoCache>>,
+    pub content_access:
+        Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
     pub image_receiver:
         Arc<std::sync::Mutex<Option<tokio::sync::mpsc::UnboundedReceiver<()>>>>,
     /// Top-level application state
@@ -224,6 +226,7 @@ impl State {
 
         let ui_state = UIDomainState {
             channels: Default::default(),
+            collection_save: Default::default(),
             view: crate::domains::ui::types::ViewState::Library,
             repo_accessor: ui_accessor.clone(),
             // New zero-copy fields
@@ -380,6 +383,7 @@ impl State {
             image_service: image_service_arc.clone(), // TODO: Fix this clone
             disk_image_cache,
             disk_media_repo_cache,
+            content_access: None,
             image_receiver: Arc::new(std::sync::Mutex::new(Some(receiver))),
             loading: true,
             is_authenticated: false,

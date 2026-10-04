@@ -37,6 +37,26 @@ impl PostgresWatchStatusRepository {
         Self { pool }
     }
 
+    async fn ensure_current_corpus(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+    ) -> Result<()> {
+        use crate::database::repository_ports::content_access::ContentAccessRepository;
+        let current =
+            super::content_access::PostgresContentAccessRepository::new(
+                self.pool.clone(),
+            )
+            .resolve_corpus(corpus.account_id())
+            .await?;
+        let now = Utc::now();
+        if !current.verifies_snapshot(&corpus.verification_snapshot(now), now) {
+            return Err(MediaError::NotFound(
+                "Content access has changed".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Apply an observed playback position in the caller's transaction.
     /// Channel receipts and cursor movement commit together with ordinary watch policy.
     pub async fn update_watch_progress_in_transaction(
@@ -878,6 +898,198 @@ fn series_continue_title_key(item: &SeriesContinueWatchingItem) -> &str {
 
 #[async_trait]
 impl WatchStatusRepository for PostgresWatchStatusRepository {
+    async fn get_user_watch_state_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+    ) -> Result<UserWatchState> {
+        self.ensure_current_corpus(corpus).await?;
+        let ids: Vec<Uuid> =
+            corpus.library_ids().iter().map(|id| id.0).collect();
+        let rows = sqlx::query!(r#"SELECT w.media_uuid, w.position, w.duration, w.last_watched FROM user_watch_progress w WHERE w.user_id = $1 AND (EXISTS (SELECT 1 FROM media_files f WHERE (f.id = w.media_uuid OR f.media_id = w.media_uuid) AND f.library_id = ANY($2)) OR EXISTS (SELECT 1 FROM series s WHERE s.id = w.media_uuid AND s.library_id = ANY($2))) ORDER BY w.last_watched DESC"#, corpus.account_id(), &ids).fetch_all(self.pool()).await?;
+        let mut in_progress = HashMap::new();
+        for row in rows {
+            let media_id = row.media_uuid;
+            in_progress.insert(
+                media_id,
+                InProgressItem {
+                    media_id,
+                    position: row.position,
+                    duration: row.duration,
+                    last_watched: row.last_watched,
+                },
+            );
+        }
+        let completed = sqlx::query_scalar!(r#"SELECT w.media_uuid FROM user_completed_media w WHERE w.user_id = $1 AND (EXISTS (SELECT 1 FROM media_files f WHERE (f.id = w.media_uuid OR f.media_id = w.media_uuid) AND f.library_id = ANY($2)) OR EXISTS (SELECT 1 FROM series s WHERE s.id = w.media_uuid AND s.library_id = ANY($2)))"#, corpus.account_id(), &ids).fetch_all(self.pool()).await?.into_iter().collect();
+        Ok(UserWatchState {
+            in_progress,
+            completed,
+        })
+    }
+
+    async fn get_continue_watching_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        limit: usize,
+    ) -> Result<Vec<ContinueWatchingItem>> {
+        self.ensure_current_corpus(corpus).await?;
+        let ids: Vec<Uuid> =
+            corpus.library_ids().iter().map(|id| id.0).collect();
+        let rows = sqlx::query!(r#"SELECT mr.id, mr.title, mm.primary_poster_image_id AS "poster_iid?", w.position, w.duration, w.last_watched FROM user_watch_progress w JOIN movie_references mr ON (mr.id = w.media_uuid OR mr.id = (SELECT f.media_id FROM media_files f WHERE f.id = w.media_uuid)) LEFT JOIN movie_metadata mm ON mm.movie_id = mr.id AND mm.library_id = mr.library_id AND mm.batch_id = mr.batch_id WHERE w.user_id = $1 AND mr.library_id = ANY($2) ORDER BY w.last_watched DESC"#, corpus.account_id(), &ids).fetch_all(self.pool()).await?;
+        let mut items = Vec::new();
+        for row in rows {
+            let position = row.position;
+            let duration = row.duration;
+            if !Self::is_resume_eligible(position, duration) {
+                continue;
+            }
+            let media_id = row.id;
+            items.push(ContinueWatchingItem {
+                media_id,
+                media_type: VideoMediaType::Movie,
+                card_media_id: media_id,
+                action_target: Self::movie_action(media_id),
+                action_hint: ContinueWatchingActionHint::Resume,
+                position,
+                duration,
+                last_watched: row.last_watched,
+                title: row.title,
+                subtitle: Self::format_remaining_label(duration - position)
+                    .map(|r| format!("Resume • {r} left")),
+                poster_iid: row.poster_iid,
+            });
+        }
+        for library_id in corpus.library_ids() {
+            for row in self
+                .get_library_series_continue_watching(
+                    corpus.account_id(),
+                    *library_id,
+                    limit,
+                )
+                .await?
+            {
+                let Some(media_id) = row.action_episode_id else {
+                    continue;
+                };
+                items.push(ContinueWatchingItem {
+                    media_id,
+                    media_type: VideoMediaType::Series,
+                    card_media_id: row.series_id,
+                    action_target: Self::episode_action(media_id),
+                    action_hint: row.action_hint,
+                    position: row.position,
+                    duration: row.duration,
+                    last_watched: row.last_watched,
+                    title: row.title.unwrap_or_default(),
+                    subtitle: row.subtitle,
+                    poster_iid: row.poster_iid,
+                });
+            }
+        }
+        items.sort_by(|a, b| {
+            b.last_watched
+                .cmp(&a.last_watched)
+                .then_with(|| a.card_media_id.cmp(&b.card_media_id))
+        });
+        items.truncate(limit.min(100));
+        Ok(items)
+    }
+
+    async fn get_series_watch_status_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        tmdb_series_id: u64,
+    ) -> Result<SeriesWatchStatus> {
+        use crate::domain::watch::{
+            EpisodeStatus, NextEpisode, NextReason, SeasonKey,
+        };
+        self.ensure_current_corpus(corpus).await?;
+        let ids: Vec<Uuid> =
+            corpus.library_ids().iter().map(|id| id.0).collect();
+        // Only available episode references participate in counts and next-up;
+        // hidden copies of the same TMDB identity cannot expand this catalog.
+        let rows = sqlx::query!(r#"SELECT DISTINCT ON (er.season_number, er.episode_number) er.id, er.season_number, er.episode_number, COALESCE(w.position, 0)::real AS "position!", COALESCE(w.duration, 0)::real AS "duration!", COALESCE(w.is_completed, false) AS "is_completed!" FROM episode_references er JOIN series s ON s.id = er.series_id JOIN media_files f ON f.id = er.file_id LEFT JOIN user_episode_state w ON w.user_id = $1 AND w.tmdb_series_id = er.tmdb_series_id AND w.season_number = er.season_number AND w.episode_number = er.episode_number WHERE er.tmdb_series_id = $2 AND s.library_id = ANY($3) AND f.library_id = s.library_id AND f.is_available ORDER BY er.season_number, er.episode_number, er.id"#, corpus.account_id(), tmdb_series_id as i64, &ids).fetch_all(self.pool()).await?;
+        if rows.is_empty() {
+            return Err(MediaError::NotFound("Series not found".into()));
+        }
+        let mut result = SeriesWatchStatus {
+            tmdb_series_id,
+            total_episodes: 0,
+            watched: 0,
+            in_progress: 0,
+            seasons: HashMap::new(),
+            next_episode: None,
+        };
+        for row in rows {
+            let season_number = row.season_number as u16;
+            let episode_number = row.episode_number as u16;
+            let position: f32 = row.position;
+            let duration: f32 = row.duration;
+            let completed: bool = row.is_completed;
+            let progress = if duration > 0.0 {
+                (position / duration).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let status = if completed {
+                EpisodeStatus::Completed
+            } else if Self::is_resume_eligible(position, duration) {
+                EpisodeStatus::InProgress { progress }
+            } else {
+                EpisodeStatus::Unwatched
+            };
+            let season =
+                result.seasons.entry(season_number).or_insert_with(|| {
+                    SeasonWatchStatus {
+                        key: SeasonKey {
+                            tmdb_series_id,
+                            season_number,
+                        },
+                        total: 0,
+                        watched: 0,
+                        in_progress: 0,
+                        is_completed: false,
+                        episodes: HashMap::new(),
+                    }
+                });
+            season.total += 1;
+            result.total_episodes += 1;
+            if completed {
+                season.watched += 1;
+                result.watched += 1;
+            } else if matches!(status, EpisodeStatus::InProgress { .. }) {
+                season.in_progress += 1;
+                result.in_progress += 1;
+            }
+            season.episodes.insert(episode_number, status);
+            season.is_completed = season.total == season.watched;
+            if !completed {
+                let reason =
+                    if matches!(status, EpisodeStatus::InProgress { .. }) {
+                        NextReason::ResumeInProgress
+                    } else {
+                        NextReason::FirstUnwatched
+                    };
+                let replace =
+                    result.next_episode.as_ref().is_none_or(|current| {
+                        current.reason == NextReason::FirstUnwatched
+                            && reason == NextReason::ResumeInProgress
+                    });
+                if replace {
+                    result.next_episode = Some(NextEpisode {
+                        key: EpisodeKey {
+                            tmdb_series_id,
+                            season_number,
+                            episode_number,
+                        },
+                        playable_media_id: Some(row.id),
+                        reason,
+                    });
+                }
+            }
+        }
+        Ok(result)
+    }
+
     async fn update_watch_progress(
         &self,
         user_id: Uuid,

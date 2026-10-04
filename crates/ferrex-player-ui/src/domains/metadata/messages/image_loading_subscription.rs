@@ -215,6 +215,9 @@ fn image_loader_stream_concurrent(
                                 drop(cancel_tx);
                             }
 
+                            let authority_epoch = get_image_service()
+                                .map(|service| service.authority_epoch())
+                                .unwrap_or(0);
                             let api = Arc::clone(&api_service);
                             let srv = server_url.clone();
                             let disk_cache = disk_cache.clone();
@@ -223,64 +226,17 @@ fn image_loader_stream_concurrent(
                             let task = tokio::spawn(async move {
                                 let fetch = async move {
                                     if srv.is_empty() {
-                                        // Offline/unknown server
-                                        if let Some(cache) = disk_cache.as_ref()
-                                            && let Some(bytes) = cache
-                                                .read_bytes(&request_for_fetch)
-                                                .await
-                                        {
-                                            cache_theater_plate_analysis_from_encoded_bytes(
-                                                &request_for_fetch,
-                                                &bytes,
-                                            );
-                                            let (handle, estimated_bytes) =
-                                                handle_from_encoded_bytes(
-                                                    &request_for_fetch,
-                                                    bytes,
-                                                );
-                                            return MetadataMessage::UnifiedImageLoaded(
-                                                request_for_fetch,
-                                                handle,
-                                                estimated_bytes,
-                                            );
-                                        }
-                                        return MetadataMessage::UnifiedImageLoadFailed(
-                                            request_for_fetch,
-                                            "Server URL is empty".to_string(),
-                                        );
+                                        return MetadataMessage::UnifiedImageLoadFailed(request_for_fetch, "Content access verification requires a server".to_string());
                                     }
-
-                                    if let Some(cache) = disk_cache.as_ref()
-                                        && let Some(bytes) = cache
-                                            .read_bytes(&request_for_fetch)
-                                            .await
-                                    {
-                                        cache_theater_plate_analysis_from_encoded_bytes(
-                                            &request_for_fetch,
-                                            &bytes,
-                                        );
-                                        let (handle, estimated_bytes) =
-                                            handle_from_encoded_bytes(
-                                                &request_for_fetch,
-                                                bytes,
-                                            );
-                                        return MetadataMessage::UnifiedImageLoaded(
-                                            request_for_fetch,
-                                            handle,
-                                            estimated_bytes,
-                                        );
-                                    }
-
                                     let image_query = ImageQuery {
                                         iid: request_for_fetch.iid,
                                         imz: request_for_fetch.size,
                                     };
 
-                                    let mut token = get_image_service()
-                                        .and_then(|svc| {
-                                            svc.ready_token(&request_for_fetch)
-                                        });
-
+                                    // A cached readiness token is not a content grant.
+                                    // Always verify the IID under the current account
+                                    // before using disk art or a remembered blob token.
+                                    let mut token: Option<String> = None;
                                     if token.is_none() {
                                         let mut batch =
                                             vec![request_for_fetch.clone()];
@@ -321,6 +277,15 @@ fn image_loader_stream_concurrent(
 
                                         match manifest {
                                             Ok(manifest) => {
+                                                if get_image_service()
+                                                    .is_none_or(|service| {
+                                                        service
+                                                            .authority_epoch()
+                                                            != authority_epoch
+                                                    })
+                                                {
+                                                    return MetadataMessage::NoOp;
+                                                }
                                                 if let Some(svc) =
                                                     get_image_service()
                                                 {
@@ -389,6 +354,20 @@ fn image_loader_stream_concurrent(
                                         }
                                         return MetadataMessage::NoOp;
                                     };
+
+                                    if let Some(cache) = disk_cache.as_ref()
+                                        && let Some(bytes) = cache
+                                            .read_bytes(&request_for_fetch)
+                                            .await
+                                    {
+                                        cache_theater_plate_analysis_from_encoded_bytes(&request_for_fetch, &bytes);
+                                        let (handle, estimated_bytes) =
+                                            handle_from_encoded_bytes(
+                                                &request_for_fetch,
+                                                bytes,
+                                            );
+                                        return MetadataMessage::UnifiedImageLoaded(request_for_fetch, handle, estimated_bytes, authority_epoch);
+                                    }
 
                                     let blob_path = replace_param(
                                         v1::images::BLOB_ITEM,
@@ -518,6 +497,7 @@ fn image_loader_stream_concurrent(
                                         request_for_fetch,
                                         handle,
                                         estimated_bytes,
+                                        authority_epoch,
                                     )
                                 };
 

@@ -1,4 +1,6 @@
 //! Private durable channels. One owner row lock serializes switches and watch writes.
+use crate::database::repositories::content_access::PostgresContentAccessRepository;
+use crate::database::repository_ports::content_access::ContentAccessRepository;
 use crate::{
     api::types::{channels::*, collections::*},
     application::channels::{
@@ -45,6 +47,24 @@ impl PostgresChannelRepository {
         owner: Uuid,
         request: ChannelPreviewRequest,
     ) -> Result<ChannelPreview> {
+        let access = PostgresContentAccessRepository::new(self.pool.clone());
+        let corpus = access.resolve_corpus(owner).await?;
+        if !corpus.permits_library(request.library_id)
+            || request
+                .additional_library_ids
+                .iter()
+                .any(|id| !corpus.permits_library(*id))
+        {
+            return Err(not_found());
+        }
+        if let ChannelSource::Manual { media_ids } = &request.source {
+            for id in media_ids {
+                if !access.ensure_media_access(&corpus, *id).await? {
+                    return Err(not_found());
+                }
+            }
+        }
+
         let ids = match &request.source {
             ChannelSource::Manual { media_ids } => media_ids.clone(),
             ChannelSource::Filter { rule } => {
@@ -106,6 +126,24 @@ impl PostgresChannelRepository {
         locked_media_ids: Vec<MediaID>,
         authoring_provenance: Option<Value>,
     ) -> Result<ChannelPreview> {
+        let access = PostgresContentAccessRepository::new(self.pool.clone());
+        let corpus = access.resolve_corpus(owner).await?;
+        if !corpus.permits_library(request.library_id)
+            || request
+                .additional_library_ids
+                .iter()
+                .any(|id| !corpus.permits_library(*id))
+        {
+            return Err(not_found());
+        }
+        if let ChannelSource::Manual { media_ids } = &request.source {
+            for id in media_ids {
+                if !access.ensure_media_access(&corpus, *id).await? {
+                    return Err(not_found());
+                }
+            }
+        }
+
         if request.title.trim().is_empty() || request.title.len() > 200 {
             return Err(invalid("channel title must contain 1 to 200 bytes"));
         }
@@ -310,7 +348,7 @@ impl PostgresChannelRepository {
     }
     pub async fn mode(&self, owner: Uuid) -> Result<ChannelModeResponse> {
         // Read only: opening the app never acquires a device or starts a player.
-        let mode = sqlx::query_scalar!(
+        let mut mode: ChannelMode = sqlx::query_scalar!(
             "SELECT document FROM channel_modes WHERE owner_id=$1",
             owner
         )
@@ -319,12 +357,19 @@ impl PostgresChannelRepository {
         .map(serde_json::from_value)
         .transpose()?
         .unwrap_or_default();
-        let sessions = self
+        let sessions: Vec<ChannelSession> = self
             .load_all(owner, None)
             .await?
             .into_iter()
             .map(|c| c.session)
             .collect();
+        if mode
+            .active_channel_id
+            .is_some_and(|id| !sessions.iter().any(|s| s.channel_id == id))
+        {
+            mode.active_channel_id = None;
+            mode.device_id = None;
+        }
         Ok(ChannelModeResponse { mode, sessions })
     }
     pub async fn session(
@@ -386,7 +431,7 @@ impl PostgresChannelRepository {
         {
             return Ok(serde_json::from_value(response)?);
         }
-        let value: Value = sqlx::query_scalar!("SELECT document FROM channel_previews WHERE id=$1 AND owner_id=$2 AND expires_at>now() FOR UPDATE" , preview_id, owner).fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::Conflict("preview expired or is unavailable; preview again".into()))?;
+        let value: Value = sqlx::query_scalar!(r#"SELECT document FROM channel_previews WHERE id=$1 AND owner_id=$2 AND expires_at>now() AND content_account_can_read_channel_preview($2, document) FOR UPDATE"#, preview_id, owner).fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::Conflict("preview expired or is unavailable; preview again".into()))?;
         let preview: ChannelPreview = serde_json::from_value(value)?;
         self.require_available(
             &preview
@@ -726,7 +771,7 @@ impl PostgresChannelRepository {
         tx: Option<&mut Transaction<'_, Postgres>>,
     ) -> Result<Vec<StoredChannel>> {
         let query = sqlx::query_scalar!(
-            "SELECT document FROM channels WHERE owner_id=$1 ORDER BY created_at,id",
+            r#"SELECT document FROM channels WHERE owner_id=$1 AND content_account_can_read_channel_preview($1, document->'definition'->'preview') AND content_account_can_read_entries($1, document->'session'->'lineup'->'entries') ORDER BY created_at,id"#,
             owner
         );
         let values = match tx {
@@ -781,12 +826,16 @@ async fn receipt(
     request: &Value,
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<Option<Value>> {
-    let row = sqlx::query!("SELECT request,response FROM channel_receipts WHERE owner_id=$1 AND command_id=$2" , owner, id).fetch_optional(&mut **tx).await?;
+    let row = sqlx::query!(r#"SELECT r.request, CASE WHEN r.content_policy_revision = p.revision AND r.content_corpus_revision = s.corpus_revision THEN r.response END AS response FROM channel_receipts r JOIN account_content_policies p ON p.account_id = r.owner_id CROSS JOIN content_access_server s WHERE r.owner_id=$1 AND r.command_id=$2"#, owner, id).fetch_optional(&mut **tx).await?;
     match row {
-        Some(row) if row.request == *request => Ok(Some(row.response)),
-        Some(_) => Err(conflict(
-            "command ID was already used with a different payload",
-        )),
+        Some(row) => {
+            if row.request != *request {
+                return Err(conflict(
+                    "command ID was already used with a different payload",
+                ));
+            }
+            row.response.map(Some).ok_or_else(|| conflict("Content access changed; reload the channel before issuing a new command"))
+        }
         None => Ok(None),
     }
 }
@@ -797,7 +846,7 @@ async fn write_receipt(
     response: Value,
     tx: &mut Transaction<'_, Postgres>,
 ) -> Result<()> {
-    sqlx::query!("INSERT INTO channel_receipts(owner_id,command_id,request,response) VALUES($1,$2,$3,$4)" , owner, id, request, response).execute(&mut **tx).await?;
+    sqlx::query!(r#"INSERT INTO channel_receipts(owner_id,command_id,request,response,content_policy_revision,content_corpus_revision) SELECT $1,$2,$3,$4,p.revision,s.corpus_revision FROM account_content_policies p CROSS JOIN content_access_server s WHERE p.account_id=$1"#, owner, id, request, response).execute(&mut **tx).await?;
     Ok(())
 }
 fn invalid(message: &str) -> MediaError {

@@ -1,0 +1,32 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT background_enabled,monthly_token_budget,monthly_request_budget FROM semantic_discovery_budget WHERE singleton=true",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "background_enabled",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "monthly_token_budget",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "monthly_request_budget",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "d4ffe36084863bf520037ed836acf4d8376ecf6a8ca293fbe6dc0d53d207cb1a"
+}

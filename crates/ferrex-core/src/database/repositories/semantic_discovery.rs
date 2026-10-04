@@ -1,0 +1,506 @@
+//! Durable scoped discovery proposals, keyset corpus windows and spend reservations.
+use crate::{
+    api::types::{
+        lab::{ProposalStatus, SnapshotRow},
+        semantic_discovery::*,
+    },
+    application::lab_selection::canonical_hash,
+    domain::{
+        content_access::AuthorizedCorpus, intelligence::IntelligenceTokenUsage,
+    },
+    error::{MediaError, Result},
+};
+use ferrex_model::{LibraryId, MediaID, MovieID, SeriesID};
+use sqlx::{PgConnection, PgPool};
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+pub struct SemanticDiscoveryRepository {
+    pool: PgPool,
+}
+#[derive(Debug, Clone)]
+pub struct CorpusWindowItem {
+    pub key: (String, Uuid),
+    pub tmdb_id: Option<u64>,
+    pub evidence: DiscoveryEvidence,
+}
+impl SemanticDiscoveryRepository {
+    pub fn new(pool: PgPool) -> Self {
+        Self { pool }
+    }
+    pub async fn card_for_id(
+        &self,
+        corpus: &AuthorizedCorpus,
+        id: &MediaID,
+    ) -> Result<crate::api::types::search::GlobalSearchCard> {
+        use crate::database::repository_ports::media_references::MediaReferencesRepository;
+        let media =
+            super::media_references::PostgresMediaReferencesRepository::new(
+                self.pool.clone(),
+            )
+            .get_media_reference(id)
+            .await?;
+        let card = super::global_search::card(media);
+        if !corpus.permits_library(card.library_id) {
+            return Err(MediaError::NotFound("Discovery work".into()));
+        }
+        Ok(card)
+    }
+    pub async fn reserve(
+        &self,
+        id: Uuid,
+        run_id: Uuid,
+        corpus: &AuthorizedCorpus,
+        request: &DiscoveryRequest,
+        background: bool,
+    ) -> Result<()> {
+        let mut tx = self.pool.begin().await?;
+        let policy=sqlx::query!("SELECT background_enabled,monthly_token_budget,monthly_request_budget FROM semantic_discovery_budget WHERE singleton=true FOR UPDATE").fetch_one(&mut *tx).await?;
+        // Worst-case bounded prompts + three 2500-token generations. Unknown
+        // provider usage remains reserved rather than being recorded as zero.
+        let reserved_tokens = DISCOVERY_RESERVED_TOKENS;
+        if background {
+            let interactive = sqlx::query!("SELECT EXISTS(SELECT 1 FROM semantic_discovery_runs WHERE NOT background AND status IN ('queued','running')) AS \"active!\"").fetch_one(&mut *tx).await?;
+            if interactive.active {
+                return Err(MediaError::ConcurrencyLimit(
+                    "Interactive discovery takes priority over background work"
+                        .into(),
+                ));
+            }
+            if !policy.background_enabled {
+                return Err(MediaError::InvalidMedia("Background discovery is disabled until an administrator sets a budget".into()));
+            }
+            let used=sqlx::query!(r#"SELECT COALESCE(SUM(CASE WHEN status IN ('queued','running') OR NOT usage_known THEN GREATEST(reserved_tokens,accounted_tokens) ELSE accounted_tokens END),0)::bigint AS "tokens!", COALESCE(SUM(CASE WHEN status IN ('queued','running') THEN 9 ELSE charged_requests END),0)::bigint AS "requests!" FROM semantic_discovery_runs WHERE background AND created_at>=date_trunc('month',now())"#).fetch_one(&mut *tx).await?;
+            if used.tokens.saturating_add(reserved_tokens)
+                > policy.monthly_token_budget
+                || used.requests.saturating_add(DISCOVERY_RESERVED_REQUESTS)
+                    > policy.monthly_request_budget
+            {
+                return Err(MediaError::ConcurrencyLimit(
+                    "Background discovery budget is exhausted".into(),
+                ));
+            }
+        }
+        let payload = serde_json::to_value(request)?;
+        let inserted=sqlx::query!("INSERT INTO semantic_discovery_runs(id,run_id,owner_id,request_id,policy_revision,corpus_revision,request,status,background,reserved_tokens,server_id) VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,$10)",id,run_id,corpus.account_id(),request.request_id,corpus.policy_revision(),corpus.corpus_revision(),payload,background,reserved_tokens,corpus.server_id()).execute(&mut *tx).await;
+        if let Err(sqlx::Error::Database(error)) = &inserted {
+            if error.is_unique_violation() {
+                return Err(MediaError::ConcurrencyLimit("A discovery request is already active, or this request was already submitted".into()));
+            }
+        }
+        inserted?;
+        tx.commit().await?;
+        Ok(())
+    }
+    /// Mark a provider request before dispatch. A crash, timeout or missing usage
+    /// retains the worst-case reservation rather than recording a zero charge.
+    pub async fn start_provider_request(&self, id: Uuid) -> Result<()> {
+        sqlx::query!("UPDATE semantic_discovery_runs SET charged_requests=charged_requests+1,usage_known=false WHERE id=$1 AND status='running'",id).execute(&self.pool).await?;
+        Ok(())
+    }
+    pub async fn finish_provider_usage(
+        &self,
+        id: Uuid,
+        usage: &IntelligenceTokenUsage,
+        prior_usage_known: bool,
+    ) -> Result<bool> {
+        let tokens = usage.total_tokens.and_then(|v| i64::try_from(v).ok());
+        let known = prior_usage_known && tokens.is_some();
+        sqlx::query!("UPDATE semantic_discovery_runs SET accounted_tokens=accounted_tokens+COALESCE($2::bigint,0),usage_known=$3 WHERE id=$1",id,tokens,known).execute(&self.pool).await?;
+        Ok(known)
+    }
+    pub async fn account_metadata_request(&self, id: Uuid) -> Result<()> {
+        sqlx::query!("UPDATE semantic_discovery_runs SET charged_requests=charged_requests+1 WHERE id=$1 AND status='running'",id).execute(&self.pool).await?;
+        Ok(())
+    }
+    /// Audit recovery runs before this on startup. Never replay uncertain work.
+    pub async fn recover_stale(&self) -> Result<u64> {
+        Ok(sqlx::query!("UPDATE semantic_discovery_runs d SET status='failed',finished_at=now(),error='Interrupted discovery; submit a new request' FROM intelligence_runs r WHERE d.run_id=r.id AND d.status IN ('queued','running') AND r.status NOT IN ('queued','running')").execute(&self.pool).await?.rows_affected())
+    }
+    pub async fn mark_running(&self, id: Uuid) -> Result<()> {
+        sqlx::query!("UPDATE semantic_discovery_runs SET status='running' WHERE id=$1 AND status='queued'",id).execute(&self.pool).await?;
+        Ok(())
+    }
+    pub async fn finish(
+        &self,
+        id: Uuid,
+        proposal: Option<&DiscoveryProposal>,
+        error: Option<&str>,
+        cancelled: bool,
+    ) -> Result<()> {
+        let payload = proposal.map(serde_json::to_value).transpose()?;
+        let status = if proposal.is_some() {
+            "succeeded"
+        } else if cancelled {
+            "cancelled"
+        } else {
+            "failed"
+        };
+        sqlx::query!("UPDATE semantic_discovery_runs SET status=$2,proposal=$3,error=$4,finished_at=now() WHERE id=$1 AND status IN ('queued','running')",id,status,payload,error).execute(&self.pool).await?;
+        Ok(())
+    }
+    pub async fn read(
+        &self,
+        corpus: &AuthorizedCorpus,
+        id: Uuid,
+    ) -> Result<DiscoveryRunRecord> {
+        let row=sqlx::query!("SELECT run_id,status,proposal,error,policy_revision,corpus_revision,server_id FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2",id,corpus.account_id()).fetch_optional(&self.pool).await?.ok_or_else(||MediaError::NotFound("Discovery proposal".into()))?;
+        if row.server_id != corpus.server_id()
+            || row.policy_revision != corpus.policy_revision()
+            || row.corpus_revision != corpus.corpus_revision()
+        {
+            return Err(MediaError::Conflict(
+                "Discovery access changed; prepare a new proposal".into(),
+            ));
+        }
+        let proposal = row.proposal.map(serde_json::from_value).transpose()?;
+        Ok(DiscoveryRunRecord {
+            proposal_id: id,
+            run_id: row.run_id,
+            status: match row.status.as_str() {
+                "queued" => ProposalStatus::Queued,
+                "running" => ProposalStatus::Running,
+                "succeeded" => ProposalStatus::Succeeded,
+                "cancelled" => ProposalStatus::Cancelled,
+                _ => ProposalStatus::Failed,
+            },
+            proposal,
+            error: row.error,
+        })
+    }
+    /// Adopt an existing reservation after a crash between prepare and live-job
+    /// recording. This never executes a model or changes the recorded payload.
+    pub async fn lookup_request(
+        &self,
+        corpus: &AuthorizedCorpus,
+        request: &DiscoveryRequest,
+        background: bool,
+    ) -> Result<Option<DiscoveryRunRecord>> {
+        let row=sqlx::query!("SELECT id,request,background,policy_revision,corpus_revision,server_id FROM semantic_discovery_runs WHERE owner_id=$1 AND request_id=$2",corpus.account_id(),request.request_id).fetch_optional(&self.pool).await?;
+        let Some(row) = row else {
+            return Ok(None);
+        };
+        if row.request != serde_json::to_value(request)?
+            || row.background != background
+        {
+            return Err(MediaError::Conflict("Discovery request ID already names a different payload or execution mode".into()));
+        }
+        if row.server_id != corpus.server_id()
+            || row.policy_revision != corpus.policy_revision()
+            || row.corpus_revision != corpus.corpus_revision()
+        {
+            return Err(MediaError::Conflict("Discovery reservation authority changed; submit a new request ID".into()));
+        }
+        self.read(corpus, row.id).await.map(Some)
+    }
+    pub async fn update_budget(
+        &self,
+        policy: DiscoveryBudgetPolicy,
+    ) -> Result<DiscoveryBudgetPolicy> {
+        if policy.monthly_token_budget < 0
+            || policy.monthly_request_budget < 0
+            || (policy.background_enabled
+                && (policy.monthly_token_budget < DISCOVERY_RESERVED_TOKENS
+                    || policy.monthly_request_budget
+                        < DISCOVERY_RESERVED_REQUESTS))
+        {
+            return Err(MediaError::InvalidMedia("An enabled background budget must cover at least one bounded run (205000 tokens, 9 requests)".into()));
+        }
+        sqlx::query!("UPDATE semantic_discovery_budget SET background_enabled=$1,monthly_token_budget=$2,monthly_request_budget=$3,revision=revision+1,updated_at=now() WHERE singleton=true",policy.background_enabled,policy.monthly_token_budget,policy.monthly_request_budget).execute(&self.pool).await?;
+        Ok(policy)
+    }
+    pub async fn budget(&self) -> Result<DiscoveryBudgetPolicy> {
+        let row=sqlx::query!("SELECT background_enabled,monthly_token_budget,monthly_request_budget FROM semantic_discovery_budget WHERE singleton=true").fetch_one(&self.pool).await?;
+        Ok(DiscoveryBudgetPolicy {
+            background_enabled: row.background_enabled,
+            monthly_token_budget: row.monthly_token_budget,
+            monthly_request_budget: row.monthly_request_budget,
+        })
+    }
+    /// No 2000-row snapshot cap. Each statement is a bounded authorized window.
+    pub async fn corpus_window(
+        &self,
+        corpus: &AuthorizedCorpus,
+        libraries: &[LibraryId],
+        after: Option<(String, Uuid)>,
+        use_watch_history: bool,
+    ) -> Result<Vec<CorpusWindowItem>> {
+        let libraries: Vec<_> = corpus
+            .intersect_libraries(libraries)
+            .iter()
+            .map(|id| id.0)
+            .collect();
+        if libraries.is_empty() {
+            return Ok(Vec::new());
+        }
+        let after_kind = after.as_ref().map(|(kind, _)| kind.as_str());
+        let after_id = after.as_ref().map(|(_, id)| *id);
+        let rows=sqlx::query!(r#"
+            SELECT id AS "id!",library_id AS "library_id!",kind AS "kind!",tmdb_id,title AS "title!",year,summary,runtime_minutes,genres AS "genres!",watched AS "watched!" FROM (
+                SELECT mr.id,mr.library_id,'movie'::text AS kind,mr.tmdb_id,COALESCE(mm.title,mr.title) AS title,EXTRACT(YEAR FROM mm.release_date)::int AS year,mm.overview AS summary,mm.runtime AS runtime_minutes,
+                    ARRAY(SELECT name FROM movie_genres WHERE movie_id=mr.id ORDER BY name) AS genres,
+                    ($4 AND (EXISTS(SELECT 1 FROM user_watch_progress w WHERE w.user_id=$5 AND w.media_uuid=mr.id AND w.position>0) OR EXISTS(SELECT 1 FROM user_completed_media w WHERE w.user_id=$5 AND w.media_uuid=mr.id))) AS watched
+                FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id
+                LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id
+                WHERE mr.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL
+                UNION ALL
+                SELECT sr.id,sr.library_id,'series',sr.tmdb_id,COALESCE(sm.name,sr.title),EXTRACT(YEAR FROM sm.first_air_date)::int,sm.overview,NULL::int,
+                    ARRAY(SELECT name FROM series_genres WHERE series_id=sr.id ORDER BY name),
+                    ($4 AND (EXISTS(SELECT 1 FROM user_watch_progress w JOIN episode_references er ON er.id=w.media_uuid WHERE w.user_id=$5 AND er.series_id=sr.id AND w.position>0) OR EXISTS(SELECT 1 FROM user_completed_media w WHERE w.user_id=$5 AND (w.media_uuid=sr.id OR EXISTS(SELECT 1 FROM episode_references er WHERE er.id=w.media_uuid AND er.series_id=sr.id)))))
+                FROM series sr LEFT JOIN series_metadata sm ON sm.series_id=sr.id
+                WHERE sr.library_id=ANY($1) AND EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=sr.library_id WHERE er.series_id=sr.id AND mf.is_available AND mf.tombstoned_at IS NULL)
+            ) corpus WHERE ($2::text IS NULL OR (kind,id)>($2,$3::uuid)) ORDER BY kind,id LIMIT 256
+        "#,&libraries,after_kind,after_id,use_watch_history,corpus.account_id()).fetch_all(&self.pool).await?;
+        rows.into_iter()
+            .map(|row| {
+                let media_id = if row.kind == "movie" {
+                    MediaID::Movie(MovieID(row.id))
+                } else {
+                    MediaID::Series(SeriesID(row.id))
+                };
+                let metadata = SnapshotRow {
+                    media_id,
+                    title: row.title,
+                    year: row.year,
+                    genres: row.genres,
+                    summary: row.summary,
+                    runtime_minutes: row
+                        .runtime_minutes
+                        .and_then(|n| u32::try_from(n).ok()),
+                    available: true,
+                    synthetic_fields: Vec::new(),
+                };
+                let metadata_hash = canonical_hash(&metadata)?;
+                Ok(CorpusWindowItem {
+                    key: (row.kind, row.id),
+                    tmdb_id: row.tmdb_id.and_then(|id| u64::try_from(id).ok()),
+                    evidence: DiscoveryEvidence {
+                        reference: String::new(),
+                        library_id: LibraryId(row.library_id),
+                        metadata,
+                        metadata_hash,
+                        sources: vec!["server:canonical-catalog".into()],
+                        supplement: None,
+                        watch_context: use_watch_history.then(|| {
+                            if row.watched {
+                                "Previously watched or started".into()
+                            } else {
+                                "No recorded viewing".into()
+                            }
+                        }),
+                    },
+                })
+            })
+            .collect()
+    }
+    /// Recheck durable selections immediately before accepting a delayed proposal.
+    /// The caller must also fence policy/availability in its commit transaction.
+    pub async fn revalidate_proposal(
+        &self,
+        corpus: &AuthorizedCorpus,
+        proposal: &DiscoveryProposal,
+    ) -> Result<()> {
+        if proposal.server_id != corpus.server_id()
+            || proposal.owner_id != corpus.account_id()
+            || proposal.policy_revision != corpus.policy_revision()
+            || proposal.corpus_revision != corpus.corpus_revision()
+        {
+            return Err(MediaError::Conflict(
+                "Discovery authority changed; prepare again".into(),
+            ));
+        }
+        let ids: Vec<_> = proposal
+            .choices
+            .iter()
+            .map(|choice| choice.media_id)
+            .chain(
+                proposal
+                    .reference_context
+                    .iter()
+                    .map(|e| e.metadata.media_id),
+            )
+            .collect();
+        let current = self
+            .evidence_for_ids(
+                corpus,
+                &proposal.request.library_ids,
+                &ids,
+                false,
+            )
+            .await?;
+        for id in ids {
+            let original = proposal
+                .candidates
+                .iter()
+                .chain(proposal.reference_context.iter())
+                .find(|e| e.metadata.media_id == id)
+                .ok_or_else(|| {
+                    MediaError::InvalidMedia(
+                        "Selected discovery identity has no evidence".into(),
+                    )
+                })?;
+            if !current.iter().any(|item| {
+                item.evidence.metadata.media_id == id
+                    && item.evidence.metadata_hash == original.metadata_hash
+            }) {
+                return Err(MediaError::Conflict(
+                    "Selected metadata or availability changed; prepare again"
+                        .into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+    /// Direct selected-ID read on the caller's SERIALIZABLE commit connection.
+    /// Reading policy, account, server revision and selected catalog rows in this
+    /// transaction lets PostgreSQL reject a concurrent change at commit.
+    pub async fn revalidate_proposal_in_transaction(
+        &self,
+        connection: &mut PgConnection,
+        corpus: &AuthorizedCorpus,
+        proposal: &DiscoveryProposal,
+    ) -> Result<()> {
+        if proposal.server_id != corpus.server_id()
+            || proposal.owner_id != corpus.account_id()
+            || proposal.policy_revision != corpus.policy_revision()
+            || proposal.corpus_revision != corpus.corpus_revision()
+        {
+            return Err(MediaError::Conflict(
+                "Discovery authority changed; prepare again".into(),
+            ));
+        }
+        let ids: Vec<_> = proposal
+            .choices
+            .iter()
+            .map(|choice| choice.media_id)
+            .chain(
+                proposal
+                    .reference_context
+                    .iter()
+                    .map(|e| e.metadata.media_id),
+            )
+            .collect();
+        let current = self
+            .evidence_for_ids_in_transaction(
+                connection,
+                corpus,
+                &proposal.request.library_ids,
+                &ids,
+                false,
+            )
+            .await?;
+        for id in ids {
+            let original = proposal
+                .candidates
+                .iter()
+                .chain(proposal.reference_context.iter())
+                .find(|e| e.metadata.media_id == id)
+                .ok_or_else(|| {
+                    MediaError::InvalidMedia(
+                        "Selected identity has no discovery evidence".into(),
+                    )
+                })?;
+            if !current.iter().any(|item| {
+                item.evidence.metadata.media_id == id
+                    && item.evidence.metadata_hash == original.metadata_hash
+            }) {
+                return Err(MediaError::Conflict("Selected or reference metadata/availability changed; prepare again".into()));
+            }
+        }
+        Ok(())
+    }
+    pub async fn evidence_for_ids_in_transaction(
+        &self,
+        connection: &mut PgConnection,
+        corpus: &AuthorizedCorpus,
+        libraries: &[LibraryId],
+        ids: &[MediaID],
+        use_watch_history: bool,
+    ) -> Result<Vec<CorpusWindowItem>> {
+        let authority=sqlx::query_scalar!(r#"SELECT EXISTS(SELECT 1 FROM account_content_policies p JOIN users u ON u.id=p.account_id CROSS JOIN content_access_server s WHERE p.account_id=$1 AND p.revision=$2 AND u.is_active AND s.server_id=$3 AND s.corpus_revision=$4) AS "current!""#,corpus.account_id(),corpus.policy_revision(),corpus.server_id(),corpus.corpus_revision()).fetch_one(&mut *connection).await?;
+        if !authority {
+            return Err(MediaError::Conflict(
+                "Discovery authority changed; prepare again".into(),
+            ));
+        }
+        let libraries: Vec<_> = corpus
+            .intersect_libraries(libraries)
+            .iter()
+            .map(|id| id.0)
+            .collect();
+        let ids: Vec<_> = ids.iter().map(|id| *id.as_uuid()).collect();
+        let rows=sqlx::query!(r#"
+            SELECT id AS "id!",library_id AS "library_id!",kind AS "kind!",tmdb_id,title AS "title!",year,summary,runtime_minutes,genres AS "genres!",watched AS "watched!" FROM (
+                SELECT mr.id,mr.library_id,'movie'::text AS kind,mr.tmdb_id,COALESCE(mm.title,mr.title) AS title,EXTRACT(YEAR FROM mm.release_date)::int AS year,mm.overview AS summary,mm.runtime AS runtime_minutes,
+                    ARRAY(SELECT name FROM movie_genres WHERE movie_id=mr.id ORDER BY name) AS genres,
+                    ($3 AND (EXISTS(SELECT 1 FROM user_watch_progress w WHERE w.user_id=$4 AND w.media_uuid=mr.id AND w.position>0) OR EXISTS(SELECT 1 FROM user_completed_media w WHERE w.user_id=$4 AND w.media_uuid=mr.id))) AS watched
+                FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id
+                LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id
+                WHERE mr.library_id=ANY($1) AND mr.id=ANY($2) AND mf.is_available AND mf.tombstoned_at IS NULL
+                UNION ALL
+                SELECT sr.id,sr.library_id,'series',sr.tmdb_id,COALESCE(sm.name,sr.title),EXTRACT(YEAR FROM sm.first_air_date)::int,sm.overview,NULL::int,
+                    ARRAY(SELECT name FROM series_genres WHERE series_id=sr.id ORDER BY name),
+                    ($3 AND (EXISTS(SELECT 1 FROM user_watch_progress w JOIN episode_references er ON er.id=w.media_uuid WHERE w.user_id=$4 AND er.series_id=sr.id AND w.position>0) OR EXISTS(SELECT 1 FROM user_completed_media w WHERE w.user_id=$4 AND (w.media_uuid=sr.id OR EXISTS(SELECT 1 FROM episode_references er WHERE er.id=w.media_uuid AND er.series_id=sr.id)))))
+                FROM series sr LEFT JOIN series_metadata sm ON sm.series_id=sr.id
+                WHERE sr.library_id=ANY($1) AND sr.id=ANY($2) AND EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=sr.library_id WHERE er.series_id=sr.id AND mf.is_available AND mf.tombstoned_at IS NULL)
+            ) selected
+        "#,&libraries,&ids,use_watch_history,corpus.account_id()).fetch_all(&mut *connection).await?;
+        rows.into_iter()
+            .map(|row| {
+                let metadata = SnapshotRow {
+                    media_id: if row.kind == "movie" {
+                        MediaID::Movie(MovieID(row.id))
+                    } else {
+                        MediaID::Series(SeriesID(row.id))
+                    },
+                    title: row.title,
+                    year: row.year,
+                    genres: row.genres,
+                    summary: row.summary,
+                    runtime_minutes: row
+                        .runtime_minutes
+                        .and_then(|n| u32::try_from(n).ok()),
+                    available: true,
+                    synthetic_fields: Vec::new(),
+                };
+                let metadata_hash = canonical_hash(&metadata)?;
+                Ok(CorpusWindowItem {
+                    key: (row.kind, row.id),
+                    tmdb_id: row.tmdb_id.and_then(|id| u64::try_from(id).ok()),
+                    evidence: DiscoveryEvidence {
+                        reference: String::new(),
+                        library_id: LibraryId(row.library_id),
+                        metadata,
+                        metadata_hash,
+                        sources: vec!["server:canonical-catalog".into()],
+                        supplement: None,
+                        watch_context: use_watch_history.then(|| {
+                            if row.watched {
+                                "Previously watched or started".into()
+                            } else {
+                                "No recorded viewing".into()
+                            }
+                        }),
+                    },
+                })
+            })
+            .collect()
+    }
+    pub async fn evidence_for_ids(
+        &self,
+        corpus: &AuthorizedCorpus,
+        libraries: &[LibraryId],
+        ids: &[MediaID],
+        use_watch_history: bool,
+    ) -> Result<Vec<CorpusWindowItem>> {
+        let mut connection = self.pool.acquire().await?;
+        self.evidence_for_ids_in_transaction(
+            &mut connection,
+            corpus,
+            libraries,
+            ids,
+            use_watch_history,
+        )
+        .await
+    }
+}

@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT w.media_uuid, w.position, w.duration, w.last_watched FROM user_watch_progress w WHERE w.user_id = $1 AND (EXISTS (SELECT 1 FROM media_files f WHERE (f.id = w.media_uuid OR f.media_id = w.media_uuid) AND f.library_id = ANY($2)) OR EXISTS (SELECT 1 FROM series s WHERE s.id = w.media_uuid AND s.library_id = ANY($2))) ORDER BY w.last_watched DESC",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "media_uuid",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "position",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 2,
+        "name": "duration",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 3,
+        "name": "last_watched",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "9964627e41eb94f08aa9b978fb0def1926670b6d7982ed68e3950017c11e7ec5"
+}

@@ -1,0 +1,128 @@
+//! Explicit semantic discovery. Every selectable identity is server grounded.
+use super::lab::{HardFilters, SnapshotRow};
+use ferrex_model::{LibraryId, MediaID};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+pub const NEMOTRON_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b:free";
+pub const NEMOTRON_PROVIDER: &str = "nvidia";
+pub const DISCOVERY_CANDIDATE_LIMIT: usize = 48;
+// Three bounded 64 KiB prompts plus three 2500-token generations, rounded up.
+// Conservatively allow one input token per byte; missing usage keeps this charge.
+pub const DISCOVERY_RESERVED_TOKENS: i64 = 205_000;
+pub const DISCOVERY_RESERVED_REQUESTS: i64 = 9;
+
+fn default_count() -> usize {
+    8
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryRequest {
+    pub request_id: Uuid,
+    pub prompt: String,
+    #[serde(default)]
+    pub library_ids: Vec<LibraryId>,
+    #[serde(default)]
+    pub filters: HardFilters,
+    /// Reference context is retained even when the same title is excluded.
+    #[serde(default)]
+    pub reference_media_ids: Vec<MediaID>,
+    #[serde(default)]
+    pub pinned_media_ids: Vec<MediaID>,
+    #[serde(default = "default_count")]
+    pub target_count: usize,
+    #[serde(default)]
+    pub use_watch_history: bool,
+    pub language: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryEvidence {
+    pub reference: String,
+    pub library_id: LibraryId,
+    pub metadata: SnapshotRow,
+    pub metadata_hash: String,
+    pub sources: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub watch_context: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub supplement: Option<DiscoverySupplement>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiscoveryCoverage {
+    pub scanned_works: u64,
+    pub eligible_works: u64,
+    pub candidate_works: usize,
+    pub complete: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryChoice {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub card: Option<super::search::GlobalSearchCard>,
+    pub media_id: MediaID,
+    pub title: String,
+    pub evidence_reference: String,
+    /// Facts are rendered from the evidence packet, never copied from model prose.
+    pub facts: Vec<String>,
+    pub interpretation: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryProposal {
+    pub id: Uuid,
+    pub run_id: Uuid,
+    pub owner_id: Uuid,
+    pub server_id: Uuid,
+    pub policy_revision: i64,
+    pub corpus_revision: i64,
+    pub request: DiscoveryRequest,
+    pub candidates: Vec<DiscoveryEvidence>,
+    pub reference_context: Vec<DiscoveryEvidence>,
+    pub coverage: DiscoveryCoverage,
+    pub choices: Vec<DiscoveryChoice>,
+    pub notices: Vec<String>,
+    pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryStartResponse {
+    pub proposal_id: Uuid,
+    pub run_id: Uuid,
+}
+
+/// An advisory annotation cannot replace explicit account or selection policy.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ClassifierAnnotation {
+    pub media_id: MediaID,
+    pub model_revision: String,
+    pub rubric_revision: String,
+    pub metadata_hash: String,
+    pub label: String,
+    pub score: Option<f32>,
+    pub insufficient_evidence: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryRunRecord {
+    pub proposal_id: Uuid,
+    pub run_id: Uuid,
+    pub status: super::lab::ProposalStatus,
+    pub proposal: Option<DiscoveryProposal>,
+    pub error: Option<String>,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiscoveryBudgetPolicy {
+    pub background_enabled: bool,
+    pub monthly_token_budget: i64,
+    pub monthly_request_budget: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoverySupplement {
+    pub summary: Option<String>,
+    pub genres: Vec<String>,
+    pub source: String,
+}

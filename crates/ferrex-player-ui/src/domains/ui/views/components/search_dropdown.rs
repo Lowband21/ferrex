@@ -185,29 +185,31 @@ fn view_tenfoot_search_overlay(state: &State) -> Element<'_, Message> {
             .style(ButtonStyle::Primary.style())
             .width(Length::Fixed(150.0))
             .height(Length::Fixed(64.0)),
+        discovery_action(state, 22.0),
     ]
     .spacing(16)
     .align_y(Alignment::Center);
 
-    let input_panel = container(input_row)
-        .width(Length::Fill)
-        .padding(Padding::from([16.0, 18.0]))
-        .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(Color::from_rgba(
-                0.10, 0.10, 0.14, 0.96,
-            ))),
-            border: iced::Border {
-                color: accent(),
-                width: 2.0,
-                radius: 18.0.into(),
-            },
-            shadow: iced::Shadow {
-                color: accent_glow(),
-                offset: iced::Vector::default(),
-                blur_radius: 18.0,
-            },
-            ..Default::default()
-        });
+    let input_panel =
+        container(column![input_row, discovery_status(state)].spacing(6))
+            .width(Length::Fill)
+            .padding(Padding::from([16.0, 18.0]))
+            .style(|_theme: &Theme| container::Style {
+                background: Some(iced::Background::Color(Color::from_rgba(
+                    0.10, 0.10, 0.14, 0.96,
+                ))),
+                border: iced::Border {
+                    color: accent(),
+                    width: 2.0,
+                    radius: 18.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: accent_glow(),
+                    offset: iced::Vector::default(),
+                    blur_radius: 18.0,
+                },
+                ..Default::default()
+            });
 
     let guidance = if keyboard_open {
         row![
@@ -636,19 +638,23 @@ fn view_tenfoot_search_result(
         format!("{:02}", index + 1)
     };
 
+    let mut info = column![
+        text(&result.title)
+            .size(if is_selected { 31 } else { 29 })
+            .color(MediaServerTheme::TEXT_PRIMARY),
+        text(subtitle)
+            .size(21)
+            .color(MediaServerTheme::TEXT_SECONDARY),
+        metadata,
+    ]
+    .spacing(8)
+    .width(Length::Fill);
+    if result.discovery_interpretation.is_some() {
+        info = info.push(discovery_annotation(result, 18.0));
+    }
     let row_content = row![
         tenfoot_result_art(&result.media_ref),
-        column![
-            text(&result.title)
-                .size(if is_selected { 31 } else { 29 })
-                .color(MediaServerTheme::TEXT_PRIMARY),
-            text(subtitle)
-                .size(21)
-                .color(MediaServerTheme::TEXT_SECONDARY),
-            metadata,
-        ]
-        .spacing(8)
-        .width(Length::Fill),
+        info,
         container(text(trailing).size(22).color(if is_selected {
             Color::WHITE
         } else {
@@ -675,7 +681,13 @@ fn view_tenfoot_search_result(
         container(row_content)
             .padding(Padding::from([12.0, 18.0]))
             .width(Length::Fill)
-            .height(Length::Fixed(128.0))
+            .height(Length::Fixed(
+                if result.discovery_interpretation.is_some() {
+                    420.0
+                } else {
+                    128.0
+                },
+            ))
             .style(move |_theme: &Theme| container::Style {
                 background: Some(iced::Background::Color(background)),
                 border: iced::Border {
@@ -929,29 +941,31 @@ fn view_search_panel(
             .style(ButtonStyle::Primary.style())
             .width(Length::FillPortion(1))
             .height(Length::Fixed(46.0)),
+        discovery_action(state, 15.0),
     ]
     .spacing(12)
     .align_y(Alignment::Center);
 
-    let input_panel = container(input_row)
-        .padding(Padding::from([12.0, 16.0]))
-        .width(Length::Fill)
-        .style(|_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(
-                MediaServerTheme::SOFT_GREY_MEDIUM,
-            )),
-            border: iced::Border {
-                color: accent(),
-                width: 1.0,
-                radius: 10.0.into(),
-            },
-            shadow: iced::Shadow {
-                color: accent_glow(),
-                offset: iced::Vector::default(),
-                blur_radius: 8.0,
-            },
-            ..Default::default()
-        });
+    let input_panel =
+        container(column![input_row, discovery_status(state)].spacing(6))
+            .padding(Padding::from([12.0, 16.0]))
+            .width(Length::Fill)
+            .style(|_theme: &Theme| container::Style {
+                background: Some(iced::Background::Color(
+                    MediaServerTheme::SOFT_GREY_MEDIUM,
+                )),
+                border: iced::Border {
+                    color: accent(),
+                    width: 1.0,
+                    radius: 10.0.into(),
+                },
+                shadow: iced::Shadow {
+                    color: accent_glow(),
+                    offset: iced::Vector::default(),
+                    blur_radius: 8.0,
+                },
+                ..Default::default()
+            });
 
     let results = build_results_content(state).unwrap_or_else(|| {
         container(
@@ -1067,8 +1081,12 @@ fn build_results_content(state: &State) -> Option<Element<'_, Message>> {
             .enumerate()
         {
             let is_selected = search_state.selected_index == Some(index);
-            results_column =
-                results_column.push(view_search_result(result, is_selected));
+            results_column = results_column.push(view_search_result(
+                result,
+                is_selected,
+                state.is_authenticated,
+                is_selected && search_state.save_focused,
+            ));
         }
 
         if search_state.total_results > 0 {
@@ -1127,6 +1145,20 @@ fn build_results_content(state: &State) -> Option<Element<'_, Message>> {
 fn view_search_result(
     result: &SearchResponse,
     is_selected: bool,
+    allow_save: bool,
+    save_focused: bool,
+) -> Element<'_, Message> {
+    search_save_row(
+        result,
+        render_search_result(result, is_selected),
+        allow_save,
+        save_focused,
+    )
+}
+
+fn render_search_result(
+    result: &SearchResponse,
+    is_selected: bool,
 ) -> Element<'_, Message> {
     let background = if is_selected {
         MediaServerTheme::CARD_HOVER
@@ -1140,7 +1172,15 @@ fn view_search_result(
         MediaServerTheme::BORDER_COLOR
     };
 
-    let mut text_column = column![text(&result.title).size(17)].spacing(6);
+    let mut text_column = column![
+        text(if result.is_episode_match {
+            format!("↳ {}", result.title)
+        } else {
+            result.title.clone()
+        })
+        .size(17)
+    ]
+    .spacing(6);
 
     if let Some(subtitle) = &result.subtitle {
         text_column = text_column.push(
@@ -1159,12 +1199,13 @@ fn view_search_result(
     metadata_row = metadata_row.push(metadata_badge(
         match_field_label(result.match_field).to_owned(),
     ));
-    metadata_row = metadata_row.push(metadata_badge(format!(
-        "{:.0}% match",
-        result.match_score * 100.0
-    )));
+    metadata_row =
+        metadata_row.push(metadata_badge(result.match_label.clone()));
 
     text_column = text_column.push(metadata_row);
+    if result.discovery_interpretation.is_some() {
+        text_column = text_column.push(discovery_annotation(result, 14.0));
+    }
 
     let content_row = row![
         container(text(get_media_icon(&result.media_ref)).size(26))
@@ -1192,6 +1233,11 @@ fn view_search_result(
         container(content_row)
             .padding(Padding::from([14.0, 18.0]))
             .width(Length::Fill)
+            .height(if result.discovery_interpretation.is_some() {
+                Length::Fixed(320.0)
+            } else {
+                Length::Shrink
+            })
             .style(move |_theme: &Theme| container::Style {
                 background: Some(iced::Background::Color(background)),
                 border: iced::Border {
@@ -1218,6 +1264,38 @@ fn view_search_result(
     ))
     .style(ButtonStyle::Text.style())
     .width(Length::Fill)
+    .into()
+}
+
+fn search_save_row<'a>(
+    result: &'a SearchResponse,
+    details: Element<'a, Message>,
+    allow_save: bool,
+    focused: bool,
+) -> Element<'a, Message> {
+    let Some(media) =
+        crate::domains::ui::collection_save::search_media_id(&result.media_ref)
+            .filter(|_| allow_save)
+    else {
+        return details;
+    };
+    let save = button(text("Save").size(14))
+        .on_press(DomainMessage::Ui(crate::domains::ui::collection_save::CollectionSaveMessage::OpenFromSearch(media).into()))
+        .style(if focused { ButtonStyle::Primary } else { ButtonStyle::Secondary }.style());
+    row![
+        details,
+        iced::widget::tooltip(
+            container(save).id(iced::widget::Id::from(format!(
+                "search-save:{}",
+                media.as_uuid()
+            ))),
+            text(format!("Save {} to collection · Ctrl+S", result.title)),
+            iced::widget::tooltip::Position::Top
+        )
+    ]
+    .spacing(8)
+    .width(Length::Fill)
+    .align_y(Alignment::Center)
     .into()
 }
 
@@ -1302,13 +1380,14 @@ pub fn view_search_fullscreen(state: &State) -> Element<'_, Message> {
         button(text("Search").size(14))
             .on_press(DomainMessage::Ui(UiShellMessage::ExecuteSearch.into()))
             .style(ButtonStyle::Primary.style()),
+        discovery_action(state, 14.0),
     ]
     .spacing(8)
     .padding(Padding::from([0.0, 20.0]))
     .align_y(Alignment::Center);
 
     // Results grid/list
-    let mut results_column = column![].spacing(4);
+    let mut results_column = column![discovery_status(state)].spacing(4);
 
     if search_state.is_searching {
         results_column = results_column.push(
@@ -1316,6 +1395,12 @@ pub fn view_search_fullscreen(state: &State) -> Element<'_, Message> {
                 .padding(40)
                 .width(Length::Fill)
                 .center_x(Length::Fill),
+        );
+    } else if let Some(error) = &search_state.error {
+        results_column = results_column.push(
+            container(text(error).size(16).color(MediaServerTheme::ERROR))
+                .padding(20)
+                .width(Length::Fill),
         );
     } else if search_state.results.is_empty() {
         results_column = results_column.push(
@@ -1336,12 +1421,13 @@ pub fn view_search_fullscreen(state: &State) -> Element<'_, Message> {
     } else {
         // Show all results in a grid
         for result in &search_state.results {
-            results_column =
-                results_column.push(view_search_result_fullscreen(result));
+            results_column = results_column.push(
+                view_search_result_fullscreen(result, state.is_authenticated),
+            );
         }
 
         // Load more button
-        if search_state.total_results > search_state.results.len() {
+        if search_state.next_cursor.is_some() {
             results_column = results_column.push(
                 container(
                     button(text("Load More Results").size(14))
@@ -1380,6 +1466,18 @@ pub fn view_search_fullscreen(state: &State) -> Element<'_, Message> {
 )]
 fn view_search_result_fullscreen(
     result: &SearchResponse,
+    allow_save: bool,
+) -> Element<'_, Message> {
+    search_save_row(
+        result,
+        render_search_result_fullscreen(result),
+        allow_save,
+        false,
+    )
+}
+
+fn render_search_result_fullscreen(
+    result: &SearchResponse,
 ) -> Element<'_, Message> {
     let mut content_row = row![].spacing(16).align_y(Alignment::Center);
 
@@ -1416,12 +1514,20 @@ fn view_search_result_fullscreen(
             text_column.push(text(format!("Year: {}", year)).size(12));
     }
 
+    if result.discovery_interpretation.is_some() {
+        text_column = text_column.push(discovery_annotation(result, 14.0));
+    }
     content_row = content_row.push(text_column);
 
     button(
         container(content_row)
             .padding(Padding::from([12.0, 20.0]))
             .width(Length::Fill)
+            .height(if result.discovery_interpretation.is_some() {
+                Length::Fixed(320.0)
+            } else {
+                Length::Shrink
+            })
             .style(|_theme: &Theme| {
                 container::Style {
                     background: Some(iced::Background::Color(
@@ -1443,5 +1549,69 @@ fn view_search_result_fullscreen(
     ))
     .style(ButtonStyle::Text.style())
     .width(Length::Fill)
+    .into()
+}
+
+fn discovery_action(state: &State, size: f32) -> Element<'_, Message> {
+    let search = &state.domains.search.state;
+    button(
+        text(if search.is_discovering {
+            "Cancel Discover"
+        } else {
+            "Discover"
+        })
+        .size(size),
+    )
+    .on_press_maybe((!search.query.trim().is_empty()).then_some(
+        DomainMessage::Search(if search.is_discovering {
+            SearchMessage::CancelDiscovery
+        } else {
+            SearchMessage::Discover
+        }),
+    ))
+    .style(ButtonStyle::Secondary.style())
+    .into()
+}
+fn discovery_status(state: &State) -> Element<'_, Message> {
+    let search = &state.domains.search.state;
+    let label = if search.is_discovering {
+        "Discovering themes and similar works… Watch history is off."
+            .to_string()
+    } else if let Some(proposal) = &search.discovery {
+        format!(
+            "Discovery: {} available works scanned; {} candidates considered. {}",
+            proposal.coverage.scanned_works,
+            proposal.coverage.candidate_works,
+            if proposal.coverage.complete {
+                "Complete catalog coverage."
+            } else {
+                "Partial catalog coverage."
+            }
+        )
+    } else {
+        "Use Discover for themes and similar works. Watch history is off."
+            .to_string()
+    };
+    text(label)
+        .size(13)
+        .color(MediaServerTheme::TEXT_SECONDARY)
+        .into()
+}
+fn discovery_annotation(
+    result: &SearchResponse,
+    size: f32,
+) -> Element<'_, Message> {
+    column![
+        text(format!(
+            "Catalog facts: {}",
+            result.discovery_facts.join(" • ")
+        ))
+        .size(size)
+        .color(MediaServerTheme::TEXT_SECONDARY),
+        text(result.discovery_interpretation.as_deref().unwrap_or(""))
+            .size(size)
+            .color(MediaServerTheme::TEXT_PRIMARY),
+    ]
+    .spacing(8)
     .into()
 }

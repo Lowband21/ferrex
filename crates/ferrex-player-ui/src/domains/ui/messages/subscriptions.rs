@@ -57,6 +57,7 @@ use iced::time;
     profiling::function
 )]
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
+    let keyboard_enabled = !state.domains.ui.state.collection_save.visible;
     let mut subscriptions = vec![];
     let mut needs_frame_tick = false;
     let search_open = state.domains.search.state.presentation.is_open();
@@ -77,7 +78,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     );
 
     // Search surface keyboard interactions (overlay or detached window)
-    if search_open {
+    if keyboard_enabled && search_open {
         let tenfoot_search_overlay = state.interface_mode.is_tenfoot()
             && state.domains.search.state.presentation.is_overlay();
         let tenfoot_keyboard_open = tenfoot_search_overlay
@@ -121,19 +122,20 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         && matches!(state.domains.ui.state.scope, Scope::Library(_))
         && matches!(state.tab_manager.active_tab_id(), TabId::Library(_));
 
-    if in_grid_context {
+    if keyboard_enabled && in_grid_context {
         subscriptions.push(event::listen_with(main_window_grid_key_handler));
     }
 
-    if !search_open && tenfoot_home_active {
+    if keyboard_enabled && !search_open && tenfoot_home_active {
         subscriptions.push(event::listen_with(tenfoot_home_key_handler));
     }
 
-    if !search_open && tenfoot_detail_active {
+    if keyboard_enabled && !search_open && tenfoot_detail_active {
         subscriptions.push(event::listen_with(tenfoot_detail_key_handler));
     }
 
-    if !search_open
+    if keyboard_enabled
+        && !search_open
         && !tenfoot_home_active
         && !tenfoot_detail_active
         && !tenfoot_playback_surface_active
@@ -510,6 +512,14 @@ fn search_surface_key_handler(
         ..
     }) = event
     {
+        if !tenfoot_search_overlay
+            && modifiers.control()
+            && !modifiers.alt()
+            && !modifiers.logo()
+            && matches!(&key, Key::Character(value) if value.eq_ignore_ascii_case("s"))
+        {
+            return Some(DomainMessage::Ui(super::super::collection_save::CollectionSaveMessage::OpenSelectedSearch.into()));
+        }
         if modifiers.control() || modifiers.alt() || modifiers.logo() {
             return None;
         }
@@ -547,6 +557,11 @@ fn search_surface_key_handler(
         }
 
         match key {
+            Key::Named(Named::Tab) if !tenfoot_search_overlay => {
+                Some(DomainMessage::Search(SearchMessage::ToggleSaveFocus {
+                    backward: modifiers.shift(),
+                }))
+            }
             Key::Named(Named::Escape) => {
                 Some(DomainMessage::Search(SearchMessage::HandleEscape))
             }

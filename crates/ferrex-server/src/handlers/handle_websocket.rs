@@ -42,8 +42,20 @@ async fn handle_socket(socket: WebSocket, state: AppState, user: User) {
 
     // Spawn task to handle outgoing messages
     let mut ws_sender = ws_sender;
+    let delivery_state = state.clone();
+    let delivery_user = user.clone();
     tokio::spawn(async move {
         while let Some(msg) = rx.recv().await {
+            if !sync_connection_authorized(
+                &delivery_state,
+                conn_id,
+                delivery_user.id,
+            )
+            .await
+            .unwrap_or(false)
+            {
+                break;
+            }
             if let Ok(ws_msg) = messages::sync_to_websocket(&msg)
                 && ws_sender.send(ws_msg).await.is_err()
             {
@@ -149,6 +161,9 @@ async fn handle_sync_message(
     user: &User,
 ) -> anyhow::Result<()> {
     use SyncMessage::*;
+    if !sync_connection_authorized(state, conn_id, user.id).await? {
+        return Err(anyhow::anyhow!("Sync session access revoked"));
+    }
 
     match msg {
         // Host commands - verify sender is host and broadcast to room
@@ -345,4 +360,45 @@ async fn handle_disconnect(state: &AppState, conn_id: Uuid, user: &User) {
             }
         }
     }
+}
+
+async fn sync_connection_authorized(
+    state: &AppState,
+    conn_id: Uuid,
+    account_id: Uuid,
+) -> anyhow::Result<bool> {
+    let corpus = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(account_id)
+        .await?;
+    let Some(connection) = state.websocket_manager().get_connection(&conn_id)
+    else {
+        return Ok(false);
+    };
+    let Some(code) = connection.get_room_code().await else {
+        return Ok(true);
+    };
+    let Some(session) = state
+        .unit_of_work()
+        .sync_sessions
+        .get_sync_session_by_code(&code)
+        .await?
+    else {
+        return Ok(false);
+    };
+    if !session.participants.iter().any(|p| p.user_id == account_id) {
+        return Ok(false);
+    }
+    Ok(state
+        .unit_of_work()
+        .content_access
+        .ensure_media_access(
+            &corpus,
+            ferrex_core::types::MediaID::from((
+                session.media_id,
+                session.media_type,
+            )),
+        )
+        .await?)
 }

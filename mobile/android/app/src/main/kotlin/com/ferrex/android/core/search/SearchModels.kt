@@ -156,3 +156,81 @@ object SearchMediaIdSerializer : KSerializer<SearchMediaId> {
             ?: obj["0"]?.uuidStringOrNull()
     }
 }
+
+@Serializable
+data class GlobalSearchRequest(
+    val text: String,
+    val fuzzy: Boolean = true,
+    val fields: List<String> = listOf("title", "cast", "crew"),
+    val filters: SearchMediaFilters = SearchMediaFilters(),
+    @SerialName("page_size") val pageSize: Int = SearchLimits.DEFAULT,
+    val cursor: String? = null,
+)
+
+@Serializable
+data class GlobalSearchResponse(
+    val groups: List<GlobalSearchGroup>,
+    @SerialName("total_groups") val totalGroups: Int,
+    @SerialName("next_cursor") val nextCursor: String? = null,
+    @SerialName("policy_revision") val policyRevision: Long,
+)
+
+@Serializable
+data class GlobalSearchGroup(
+    val id: String,
+    val card: GlobalSearchCard,
+    @SerialName("primary_match") val primaryMatch: GlobalSearchMatch? = null,
+    val episodes: List<GlobalSearchEpisode> = emptyList(),
+    @SerialName("total_matching_episodes") val totalMatchingEpisodes: Int = episodes.size,
+)
+
+@Serializable
+data class GlobalSearchEpisode(val card: GlobalSearchCard, val matched: GlobalSearchMatch)
+
+@Serializable
+data class GlobalSearchMatch(val tier: String, val field: String, val label: String)
+
+@Serializable
+data class GlobalSearchCard(
+    val id: String,
+    @SerialName("media_id") val mediaId: SearchMediaId,
+    @SerialName("library_id") val libraryId: String,
+    val title: String,
+    val subtitle: String? = null,
+    val year: Int? = null,
+    @SerialName("poster_iid") val posterIid: String? = null,
+    @SerialName("poster_path") val posterPath: String? = null,
+)
+
+@Serializable
+data class DiscoveryRequest(
+    @SerialName("request_id") val requestId: String = java.util.UUID.randomUUID().toString(),
+    val prompt: String,
+    @SerialName("library_ids") val libraryIds: List<String> = emptyList(),
+    val filters: DiscoveryHardFilters = DiscoveryHardFilters(),
+    @SerialName("reference_media_ids") val referenceMediaIds: List<SearchMediaId> = emptyList(),
+    @SerialName("pinned_media_ids") val pinnedMediaIds: List<SearchMediaId> = emptyList(),
+    @SerialName("target_count") val targetCount: Int = 8,
+    @SerialName("use_watch_history") val useWatchHistory: Boolean = false,
+    val language: String? = null,
+)
+@Serializable
+data class DiscoveryHardFilters(
+    @SerialName("media_kinds") val mediaKinds: List<String> = emptyList(),
+    @SerialName("genres_any") val genresAny: List<String> = emptyList(),
+    @SerialName("min_year") val minYear: Int? = null,
+    @SerialName("max_year") val maxYear: Int? = null,
+    @SerialName("max_runtime_minutes") val maxRuntimeMinutes: Int? = null,
+    @SerialName("exclude_media_ids") val excludeMediaIds: List<SearchMediaId> = emptyList(),
+    @SerialName("available_only") val availableOnly: Boolean = true,
+)
+@Serializable
+data class DiscoveryStartResponse(@SerialName("proposal_id") val proposalId: String, @SerialName("run_id") val runId: String)
+@Serializable
+data class DiscoveryRunRecord(val status: String, val proposal: DiscoveryProposal? = null, val error: String? = null)
+@Serializable
+data class DiscoveryProposal(val choices: List<DiscoveryChoice>, val coverage: DiscoveryCoverage, val notices: List<String> = emptyList())
+@Serializable
+data class DiscoveryChoice(@SerialName("media_id") val mediaId: SearchMediaId, val title: String, val card: GlobalSearchCard? = null, val facts: List<String>, val interpretation: String)
+@Serializable
+data class DiscoveryCoverage(@SerialName("scanned_works") val scannedWorks: Long, @SerialName("candidate_works") val candidateWorks: Int, val complete: Boolean)

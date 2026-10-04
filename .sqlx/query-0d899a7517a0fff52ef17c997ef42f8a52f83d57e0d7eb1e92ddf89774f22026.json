@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE semantic_discovery_runs SET charged_requests=charged_requests+1,usage_known=false WHERE id=$1 AND status='running'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0d899a7517a0fff52ef17c997ef42f8a52f83d57e0d7eb1e92ddf89774f22026"
+}

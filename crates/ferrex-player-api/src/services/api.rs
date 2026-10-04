@@ -71,6 +71,26 @@ pub trait ApiService: Send + Sync + Debug {
 
     // === Common API operations ===
 
+    /// Identity used to retain a previously verified cache during a transport
+    /// outage. Unknown identities never authorize offline restoration.
+    async fn content_cache_identity(&self) -> Option<(Uuid, String)> {
+        None
+    }
+
+    /// Read fresh server-owned account cache authority. Unsupported adapters
+    /// deliberately disable cached catalog restoration.
+    async fn fetch_content_access_snapshot(
+        &self,
+    ) -> RepositoryResult<
+        ferrex_core::domain::content_access::ContentAccessSnapshot,
+    > {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Content access verification is unavailable".into(),
+            ),
+        )
+    }
+
     /// Fetch all libraries from the server
     async fn fetch_libraries(&self) -> RepositoryResult<Vec<Library>>;
 
@@ -275,6 +295,51 @@ pub trait ApiService: Send + Sync + Debug {
     /// Revoke a device
     async fn revoke_device(&self, device_id: Uuid) -> RepositoryResult<()>;
 
+    /// Explicit semantic discovery. Ordinary search never calls this method.
+    async fn start_discovery(
+        &self,
+        _request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+    > {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Discovery is unavailable on this server".into(),
+            ),
+        )
+    }
+    async fn read_discovery(
+        &self,
+        _id: Uuid,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryRunRecord,
+    > {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Discovery is unavailable on this server".into(),
+            ),
+        )
+    }
+    async fn cancel_discovery(&self, _id: Uuid) -> RepositoryResult<()> {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Discovery is unavailable on this server".into(),
+            ),
+        )
+    }
+
+    async fn global_search(
+        &self,
+        _request: ferrex_core::api::types::search::GlobalSearchRequest,
+    ) -> RepositoryResult<ferrex_core::api::types::search::GlobalSearchResponse>
+    {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Global search is unavailable on this server".into(),
+            ),
+        )
+    }
+
     /// Query media with complex filters
     async fn query_media(
         &self,
@@ -380,6 +445,35 @@ pub trait ApiService: Send + Sync + Debug {
     ) -> RepositoryResult<ListCollectionItemsResponse>;
 
     /// Create a collection definition.
+    async fn list_collection_items_for_edit(
+        &self,
+        _collection_id: CollectionId,
+        _request: ListCollectionItemsRequest,
+    ) -> RepositoryResult<ListCollectionItemsResponse> {
+        Err(ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+            "Complete collection membership reads are not supported by this service".into(),
+        ))
+    }
+
+    async fn get_collection_detail_for_edit(
+        &self,
+        _collection_id: CollectionId,
+        _request: GetCollectionDetailRequest,
+    ) -> RepositoryResult<GetCollectionDetailResponse> {
+        Err(ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+            "Collection edit metadata reads are not supported by this service".into(),
+        ))
+    }
+
+    async fn create_manual_collection_once(
+        &self,
+        _request: CreateManualCollectionOnceRequest,
+    ) -> RepositoryResult<CreateManualCollectionOnceResponse> {
+        Err(ferrex_player_foundation::repository::RepositoryError::CreateFailed(
+            "Idempotent manual collection creation is not supported by this service".into(),
+        ))
+    }
+
     async fn create_collection(
         &self,
         request: CreateCollectionRequest,

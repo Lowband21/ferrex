@@ -110,7 +110,10 @@ impl OpenAiCompatibleProvider {
     pub fn new(
         config: OpenAiCompatibleProviderConfig,
     ) -> IntelligenceProviderResult<Self> {
-        let transport = ReqwestOpenAiTransport::new(config.request_timeout)?;
+        let transport = ReqwestOpenAiTransport::new(
+            config.request_timeout,
+            config.max_output_bytes,
+        )?;
         Ok(Self::with_transport(config, Arc::new(transport)))
     }
 
@@ -284,7 +287,7 @@ impl IntelligenceModelProvider for OpenAiCompatibleProvider {
 
         loop {
             attempts += 1;
-            let body = chat_completion_body(
+            let mut body = chat_completion_body(
                 &model,
                 &messages,
                 request.temperature,
@@ -292,8 +295,61 @@ impl IntelligenceModelProvider for OpenAiCompatibleProvider {
                 None,
                 None,
             );
+            if let Some(policy) = &request.generation {
+                if policy.max_output_tokens == 0
+                    || policy.max_output_tokens > 8192
+                    || policy.provider.trim().is_empty()
+                {
+                    return Err(IntelligenceProviderError::InvalidRequest {
+                        message: "invalid bounded generation policy".into(),
+                    });
+                }
+                body["max_tokens"] = json!(policy.max_output_tokens);
+                body["reasoning"] =
+                    json!({"enabled": policy.reasoning_enabled});
+                body["provider"] = json!({
+                    "order": [policy.provider], "only": [policy.provider],
+                    "allow_fallbacks": false, "require_parameters": true,
+                });
+                if policy.free_only {
+                    body["provider"]["max_price"] =
+                        json!({"prompt": 0, "completion": 0});
+                }
+            }
+            if request.generation.is_some()
+                && serde_json::to_vec(&body)
+                    .map_err(|error| {
+                        IntelligenceProviderError::InvalidRequest {
+                            message: error.to_string(),
+                        }
+                    })?
+                    .len()
+                    > 64 * 1024
+            {
+                return Err(IntelligenceProviderError::InvalidRequest{message:"Bounded discovery request envelope exceeds 64 KiB, including schema and routing".into()});
+            }
             match self.post_chat(body, &options).await {
                 Ok(response) => {
+                    if let Some(policy) = &request.generation {
+                        if !response.provider.as_deref().is_some_and(
+                            |provider| {
+                                provider.eq_ignore_ascii_case(&policy.provider)
+                            },
+                        ) {
+                            return Err(IntelligenceProviderError::ProviderRejectedOptions {
+                                message: "Bounded generation did not confirm the pinned provider".into(),
+                            });
+                        }
+                    }
+                    if request.generation.is_some()
+                        && response
+                            .choices
+                            .first()
+                            .and_then(|choice| choice.finish_reason.as_deref())
+                            != Some("stop")
+                    {
+                        return Err(IntelligenceProviderError::MalformedOutput { message: "Bounded generation did not finish normally; partial or filtered output was discarded".into() });
+                    }
                     match parse_chat_json_completion(
                         response,
                         &request.response_schema,
@@ -320,7 +376,10 @@ impl IntelligenceModelProvider for OpenAiCompatibleProvider {
                         }
                     }
                 }
-                Err(err) if should_fallback_options(&err) => {
+                Err(err)
+                    if request.generation.is_none()
+                        && should_fallback_options(&err) =>
+                {
                     if let Some(next) = mode.fallback() {
                         mode = next;
                         messages = messages_with_schema_instruction(
@@ -505,17 +564,30 @@ trait OpenAiTransport: Send + Sync {
 #[derive(Debug, Clone)]
 struct ReqwestOpenAiTransport {
     client: reqwest::Client,
+    max_envelope_bytes: usize,
 }
 
 impl ReqwestOpenAiTransport {
-    fn new(timeout: Duration) -> IntelligenceProviderResult<Self> {
+    fn new(
+        timeout: Duration,
+        max_output_bytes: usize,
+    ) -> IntelligenceProviderResult<Self> {
         let client = reqwest::Client::builder()
+            .retry(reqwest::retry::never())
+            .redirect(reqwest::redirect::Policy::none())
             .timeout(timeout)
             .build()
             .map_err(|err| IntelligenceProviderError::Internal {
                 message: format!("failed to build provider HTTP client: {err}"),
             })?;
-        Ok(Self { client })
+        // Allow JSON escaping plus bounded routing/usage metadata, while
+        // enforcing the smaller message-content limit after decoding.
+        let max_envelope_bytes =
+            max_output_bytes.saturating_mul(6).saturating_add(64 * 1024);
+        Ok(Self {
+            client,
+            max_envelope_bytes,
+        })
     }
 }
 
@@ -540,11 +612,39 @@ impl OpenAiTransport for ReqwestOpenAiTransport {
 
         let response =
             builder.send().await.map_err(reqwest_error_to_provider)?;
-        let status = response.status().as_u16();
-        let body = response.text().await.map_err(reqwest_error_to_provider)?;
-
-        Ok(OpenAiHttpResponse { status, body })
+        bounded_http_response(response, self.max_envelope_bytes).await
     }
+}
+
+async fn bounded_http_response(
+    mut response: reqwest::Response,
+    limit: usize,
+) -> IntelligenceProviderResult<OpenAiHttpResponse> {
+    let oversized = || IntelligenceProviderError::MalformedOutput {
+        message: format!("Provider HTTP envelope exceeded {limit} bytes"),
+    };
+    if response
+        .content_length()
+        .is_some_and(|length| length > limit as u64)
+    {
+        return Err(oversized());
+    }
+    let status = response.status().as_u16();
+    let mut bytes = Vec::new();
+    while let Some(chunk) =
+        response.chunk().await.map_err(reqwest_error_to_provider)?
+    {
+        if bytes.len().saturating_add(chunk.len()) > limit {
+            return Err(oversized());
+        }
+        bytes.extend_from_slice(&chunk);
+    }
+    let body = String::from_utf8(bytes).map_err(|_| {
+        IntelligenceProviderError::MalformedOutput {
+            message: "Provider HTTP envelope is not UTF-8".into(),
+        }
+    })?;
+    Ok(OpenAiHttpResponse { status, body })
 }
 
 fn reqwest_error_to_provider(err: reqwest::Error) -> IntelligenceProviderError {
@@ -698,11 +798,25 @@ impl OpenAiModel {
 struct OpenAiChatResponse {
     model: Option<String>,
     #[serde(default)]
+    provider: Option<String>,
+    #[serde(default)]
+    usage: Option<OpenAiUsage>,
+    #[serde(default)]
     choices: Vec<OpenAiChoice>,
 }
 
 #[derive(Debug, Deserialize)]
+struct OpenAiUsage {
+    prompt_tokens: Option<u64>,
+    completion_tokens: Option<u64>,
+    total_tokens: Option<u64>,
+    cost: Option<f64>,
+}
+
+#[derive(Debug, Deserialize)]
 struct OpenAiChoice {
+    #[serde(default)]
+    finish_reason: Option<String>,
     message: OpenAiMessage,
 }
 
@@ -894,6 +1008,20 @@ fn parse_chat_json_completion(
         model,
         content: value,
         attempts,
+        usage: response
+            .usage
+            .map(
+                |usage| crate::domain::intelligence::IntelligenceTokenUsage {
+                    prompt_tokens: usage.prompt_tokens,
+                    completion_tokens: usage.completion_tokens,
+                    total_tokens: usage.total_tokens,
+                    cost_microusd: usage
+                        .cost
+                        .filter(|cost| cost.is_finite() && *cost >= 0.0)
+                        .map(|cost| (cost * 1_000_000.0).ceil() as u64),
+                },
+            )
+            .unwrap_or_default(),
     })
 }
 
@@ -1175,6 +1303,30 @@ fn openai_tool_choice(force_action: Option<&str>) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn streamed_provider_envelopes_are_bounded_before_json_decoding() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for status in [200, 500] {
+            let listener =
+                tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = [0u8; 4096];
+                let _ = socket.read(&mut request).await;
+                let body = "x".repeat(2048);
+                let response = format!(
+                    "HTTP/1.1 {status} Fixture\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n800\r\n{body}\r\n0\r\n\r\n"
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+            let response =
+                reqwest::get(format!("http://{address}")).await.unwrap();
+            assert!(matches!(super::bounded_http_response(response,1024).await,Err(crate::domain::intelligence::IntelligenceProviderError::MalformedOutput{..})));
+            server.await.unwrap();
+        }
+    }
+
     use super::*;
     use std::{collections::VecDeque, sync::Mutex};
 
@@ -1531,7 +1683,10 @@ mod tests {
         );
         let response = OpenAiChatResponse {
             model: Some("fake".to_string()),
+            provider: None,
+            usage: None,
             choices: vec![OpenAiChoice {
+                finish_reason: None,
                 message: OpenAiMessage {
                     content: Some(json!(
                         r#"{"action":"search","arguments":{}}"#
@@ -1561,5 +1716,148 @@ mod tests {
     fn validates_response_schema_before_building_response_format() {
         assert_eq!(provider_safe_schema_name("movie answer!"), "movie_answer");
         assert_eq!(provider_safe_schema_name("!!!"), "ferrex_response");
+    }
+    #[tokio::test]
+    async fn bounded_discovery_pins_free_provider_and_reports_usage() {
+        let mut body = chat_body(r#"{"title":"Arrival"}"#);
+        body["provider"] = json!("Nvidia");
+        body["choices"][0]["finish_reason"] = json!("stop");
+        body["usage"] = json!({"prompt_tokens":6,"completion_tokens":3,"total_tokens":9,"cost":0});
+        let (provider, transport) =
+            provider_with(vec![FakeResponse::Response { status: 200, body }]);
+        let mut request = chat_request();
+        request.generation =
+            Some(crate::domain::intelligence::IntelligenceGenerationPolicy {
+                max_output_tokens: 2500,
+                provider: "nvidia".into(),
+                free_only: true,
+                reasoning_enabled: false,
+            });
+        let completion = provider
+            .complete_chat(
+                request,
+                IntelligenceProviderRequestOptions {
+                    max_retries: Some(0),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(completion.usage.total_tokens, Some(9));
+        let calls = transport.requests();
+        let body = calls[0].body.as_ref().unwrap();
+        assert_eq!(body["max_tokens"], 2500);
+        assert_eq!(body["provider"]["only"], json!(["nvidia"]));
+        assert_eq!(body["provider"]["allow_fallbacks"], false);
+        assert_eq!(
+            body["provider"]["max_price"],
+            json!({"prompt":0,"completion":0})
+        );
+        assert_eq!(body["reasoning"]["enabled"], false);
+    }
+    #[tokio::test]
+    async fn bounded_discovery_rejects_missing_or_changed_provider_without_retry()
+     {
+        for actual_provider in [None, Some("unapproved-provider")] {
+            let mut body = chat_body(r#"{"title":"Arrival"}"#);
+            body["choices"][0]["finish_reason"] = json!("stop");
+            if let Some(actual_provider) = actual_provider {
+                body["provider"] = json!(actual_provider);
+            }
+            let (provider, transport) =
+                provider_with(vec![FakeResponse::Response {
+                    status: 200,
+                    body,
+                }]);
+            let mut request = chat_request();
+            request.generation = Some(
+                crate::domain::intelligence::IntelligenceGenerationPolicy {
+                    max_output_tokens: 2500,
+                    provider: "nvidia".into(),
+                    free_only: true,
+                    reasoning_enabled: false,
+                },
+            );
+            let error = provider
+                .complete_chat(
+                    request,
+                    IntelligenceProviderRequestOptions {
+                        max_retries: Some(0),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                IntelligenceProviderError::ProviderRejectedOptions { .. }
+            ));
+            assert_eq!(transport.requests().len(), 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn bounded_discovery_discards_partial_output_and_never_falls_back() {
+        for finish in [Some("length"), Some("content_filter"), None] {
+            let mut body =
+                chat_body(r#"{"title":"Looks valid but truncated"}"#);
+            body["provider"] = json!("Nvidia");
+            if let Some(reason) = finish {
+                body["choices"][0]["finish_reason"] = json!(reason);
+            }
+            let (provider, transport) =
+                provider_with(vec![FakeResponse::Response {
+                    status: 200,
+                    body,
+                }]);
+            let mut request = chat_request();
+            request.generation = Some(
+                crate::domain::intelligence::IntelligenceGenerationPolicy {
+                    max_output_tokens: 2500,
+                    provider: "Nvidia".into(),
+                    free_only: true,
+                    reasoning_enabled: false,
+                },
+            );
+            assert!(
+                provider
+                    .complete_chat(
+                        request,
+                        IntelligenceProviderRequestOptions {
+                            max_retries: Some(0),
+                            ..Default::default()
+                        }
+                    )
+                    .await
+                    .is_err()
+            );
+            assert_eq!(transport.requests().len(), 1);
+        }
+        let (provider, transport) =
+            provider_with(vec![FakeResponse::Response {
+                status: 400,
+                body: json!({"error":{"message":"json_schema unsupported"}}),
+            }]);
+        let mut request = chat_request();
+        request.generation =
+            Some(crate::domain::intelligence::IntelligenceGenerationPolicy {
+                max_output_tokens: 2500,
+                provider: "Nvidia".into(),
+                free_only: true,
+                reasoning_enabled: false,
+            });
+        assert!(matches!(
+            provider
+                .complete_chat(
+                    request,
+                    IntelligenceProviderRequestOptions {
+                        max_retries: Some(0),
+                        ..Default::default()
+                    }
+                )
+                .await,
+            Err(IntelligenceProviderError::ProviderRejectedOptions { .. })
+        ));
+        assert_eq!(transport.requests().len(), 1);
     }
 }

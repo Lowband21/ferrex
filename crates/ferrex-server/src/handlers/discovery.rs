@@ -8,6 +8,7 @@ use ferrex_core::{
     api::{ApiResponse, types::*},
     application::unit_of_work::AppUnitOfWork,
     domain::{
+        content_access::AuthorizedCorpus,
         users::user::User,
         watch::{
             ContinueWatchingActionHint, ItemWatchStatus,
@@ -77,6 +78,7 @@ fn discovery_section_limit(limit: Option<usize>) -> usize {
 pub async fn get_explore_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Query(params): Query<ExploreQueryParams>,
 ) -> Result<Json<ApiResponse<DiscoveryResponse>>, AppError> {
     let limit = params.section_limit();
@@ -88,7 +90,7 @@ pub async fn get_explore_handler(
 
     let recently_added = query_movie_shelf(
         uow.as_ref(),
-        user.id,
+        &corpus,
         None,
         SortBy::DateAdded,
         limit,
@@ -98,7 +100,7 @@ pub async fn get_explore_handler(
 
     let recently_released = query_movie_shelf(
         uow.as_ref(),
-        user.id,
+        &corpus,
         None,
         SortBy::ReleaseDate,
         limit,
@@ -108,7 +110,7 @@ pub async fn get_explore_handler(
 
     let audience_rating_picks = query_movie_shelf(
         uow.as_ref(),
-        user.id,
+        &corpus,
         None,
         SortBy::Rating,
         limit,
@@ -131,6 +133,7 @@ pub async fn get_explore_handler(
 pub async fn get_resume_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Query(params): Query<ResumeQueryParams>,
 ) -> Result<Json<ApiResponse<DiscoveryResponse>>, AppError> {
     let limit = params.section_limit();
@@ -141,7 +144,7 @@ pub async fn get_resume_handler(
         .await?;
     let continue_items = uow
         .watch_status
-        .get_continue_watching(user.id, limit)
+        .get_continue_watching_authorized(&corpus, limit)
         .await?;
     let items = continue_items
         .iter()
@@ -159,11 +162,15 @@ pub async fn get_resume_handler(
 pub async fn get_library_discovery_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(library_uuid): Path<Uuid>,
     Query(params): Query<LibraryDiscoveryQueryParams>,
 ) -> Result<Json<ApiResponse<DiscoveryResponse>>, AppError> {
     let limit = params.section_limit();
     let library_id = LibraryId(library_uuid);
+    if !corpus.permits_library(library_id) {
+        return Err(AppError::not_found("Library not found"));
+    }
 
     if demo_mode::is_demo_mode(&state)
         && !demo_mode::is_demo_library(&library_id)
@@ -193,7 +200,7 @@ pub async fn get_library_discovery_handler(
         LibraryType::Movies => {
             query_movie_library_sections(
                 uow.as_ref(),
-                user.id,
+                &corpus,
                 library_id,
                 &system_definitions,
                 limit,
@@ -217,14 +224,14 @@ pub async fn get_library_discovery_handler(
 
 async fn query_movie_library_sections(
     uow: &AppUnitOfWork,
-    user_id: Uuid,
+    corpus: &AuthorizedCorpus,
     library_id: LibraryId,
     system_definitions: &[SystemCollectionDefinition],
     limit: usize,
 ) -> Result<Vec<DiscoverySection>, AppError> {
     let recently_added = query_movie_shelf(
         uow,
-        user_id,
+        corpus,
         Some(library_id),
         SortBy::DateAdded,
         limit,
@@ -234,7 +241,7 @@ async fn query_movie_library_sections(
 
     let recently_released = query_movie_shelf(
         uow,
-        user_id,
+        corpus,
         Some(library_id),
         SortBy::ReleaseDate,
         limit,
@@ -244,7 +251,7 @@ async fn query_movie_library_sections(
 
     let audience_rating_picks = query_movie_shelf(
         uow,
-        user_id,
+        corpus,
         Some(library_id),
         SortBy::Rating,
         limit,
@@ -339,7 +346,7 @@ fn movie_discovery_sections(
 
 async fn query_movie_shelf<F>(
     uow: &AppUnitOfWork,
-    user_id: Uuid,
+    corpus: &AuthorizedCorpus,
     library_id: Option<LibraryId>,
     sort_by: SortBy,
     limit: usize,
@@ -348,8 +355,18 @@ async fn query_movie_shelf<F>(
 where
     F: Fn(&MovieReference) -> Option<String>,
 {
-    let query =
-        movie_query(user_id, sort_by, expanded_fetch_limit(limit), library_id);
+    let requested: Vec<_> = library_id.into_iter().collect();
+    let permitted = corpus.intersect_libraries(&requested);
+    if permitted.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut query = movie_query(
+        corpus.account_id(),
+        sort_by,
+        expanded_fetch_limit(limit),
+        library_id,
+    );
+    query.filters.library_ids = permitted.iter().map(|id| id.0).collect();
     let hits = uow.query.query_media(&query).await?;
     let movie_ids = movie_ids_from_hits(&hits);
     let movies = load_movie_references(uow, &movie_ids).await?;

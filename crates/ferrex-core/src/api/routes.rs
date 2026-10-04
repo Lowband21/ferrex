@@ -62,6 +62,7 @@ pub mod v1 {
 
     pub mod media {
         pub const QUERY: &str = v1_path!("/media/query");
+        pub const SEARCH: &str = v1_path!("/search");
 
         pub mod item {
             pub const PROGRESS: &str = v1_path!("/media/{id}/progress");
@@ -71,12 +72,20 @@ pub mod v1 {
     }
 
     pub mod discovery {
+        pub const RUNS: &str = v1_path!("/discovery/runs");
+        pub const PROPOSAL: &str =
+            v1_path!("/discovery/proposals/{proposal_id}");
+        pub const CANCEL: &str =
+            v1_path!("/discovery/proposals/{proposal_id}/cancel");
+        pub const BUDGET: &str = v1_path!("/admin/discovery/budget");
         pub const EXPLORE: &str = v1_path!("/discovery/explore");
         pub const RESUME: &str = v1_path!("/discovery/resume");
     }
 
     pub mod collections {
         pub const COLLECTION: &str = v1_path!("/collections");
+        pub const MANUAL_CREATE_ONCE: &str =
+            v1_path!("/collections/manual:create-once");
         pub const ITEM: &str = v1_path!("/collections/{collection_id}");
         pub const ITEMS: &str = v1_path!("/collections/{collection_id}/items");
         pub const ARCHIVE: &str =

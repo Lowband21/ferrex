@@ -768,6 +768,23 @@ pub struct CreateCollectionRequest {
     pub rule: Option<DynamicCollectionRule>,
 }
 
+/// Dedicated idempotent private manual creation. Never send this payload to
+/// the legacy create endpoint: older servers could ignore request identity.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(deny_unknown_fields)]
+pub struct CreateManualCollectionOnceRequest {
+    pub request_id: Uuid,
+    pub collection: CreateCollectionRequest,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct CreateManualCollectionOnceResponse {
+    pub request_id: Uuid,
+    pub collection: CollectionDetail,
+    /// Replay of creation only; does not attribute any later membership write.
+    pub replayed: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct CreateCollectionResponse {
     pub collection: CollectionDetail,

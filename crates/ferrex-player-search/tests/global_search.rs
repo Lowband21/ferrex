@@ -1,0 +1,329 @@
+use ferrex_core::{api::types::search::*, query::types::SearchField};
+use ferrex_player_api::testing::stubs::TestApiService;
+use ferrex_player_foundation::domain::DomainTask;
+use ferrex_player_search::{
+    SearchMessage, SearchService, SearchState,
+    types::SearchRequestIdentity,
+    update::{self, SearchUpdateContext},
+};
+use std::sync::Arc;
+use uuid::Uuid;
+
+struct Context {
+    state: SearchState,
+    service: Arc<SearchService>,
+    scope: String,
+}
+impl SearchUpdateContext for Context {
+    type AppMessage = SearchMessage;
+    fn search_state(&self) -> &SearchState {
+        &self.state
+    }
+    fn search_state_mut(&mut self) -> &mut SearchState {
+        &mut self.state
+    }
+    fn search_service(&self) -> Arc<SearchService> {
+        self.service.clone()
+    }
+    fn search_message(message: SearchMessage) -> SearchMessage {
+        message
+    }
+    fn search_scope(&self) -> String {
+        self.scope.clone()
+    }
+}
+fn identity(context: &Context) -> SearchRequestIdentity {
+    SearchRequestIdentity {
+        generation: context.state.generation,
+        scope: context.scope.clone(),
+        query: context.state.query.clone(),
+        fields: context.state.search_fields.clone(),
+        library_id: context.state.library_id,
+        fuzzy: context.state.fuzzy_matching,
+        filters_identity: format!("{:?}", context.state.filters),
+    }
+}
+fn api_page(next_cursor: Option<String>) -> GlobalSearchResponse {
+    let id = Uuid::new_v4();
+    let library = Uuid::new_v4();
+    let media=serde_json::from_value(serde_json::json!({"Movie": {"id":id,"library_id":library,"tmdb_id":1,"title":"Signal","endpoint":"/stream/signal","file":{"id":Uuid::new_v4(),"media_id":{"Movie":id},"path":"/tmp/signal.mkv","filename":"signal.mkv","size":10,"discovered_at":"2024-01-01T00:00:00Z","created_at":"2024-01-01T00:00:00Z","library_id":library},"details":{"id":1,"title":"Signal","images":{"posters":[],"backdrops":[],"logos":[],"stills":[]},"cast":[],"crew":[],"external_ids":{}}}})).unwrap();
+    GlobalSearchResponse {
+        groups: vec![GlobalSearchGroup {
+            id: format!("movie:{id}"),
+            card: GlobalSearchCard {
+                id: format!("movie:{id}"),
+                media_id: ferrex_model::MediaID::Movie(ferrex_model::MovieID(
+                    id,
+                )),
+                library_id: ferrex_model::LibraryId(library),
+                title: "Signal".into(),
+                subtitle: Some("Movie".into()),
+                year: Some(2024),
+                poster_iid: None,
+                poster_path: None,
+                media,
+            },
+            primary_match: Some(GlobalSearchMatch {
+                tier: GlobalSearchMatchTier::Exact,
+                field: SearchField::Title,
+                label: "Title match".into(),
+            }),
+            episodes: Vec::new(),
+            total_matching_episodes: 0,
+        }],
+        total_groups: 2,
+        next_cursor,
+        policy_revision: 1,
+    }
+}
+#[test]
+fn late_success_and_error_cannot_cross_a_b_a_or_scope_changes() {
+    let mut context = Context {
+        state: SearchState::default(),
+        service: Arc::new(SearchService::new(None, None)),
+        scope: "server/account-A".into(),
+    };
+    update::update(&mut context, SearchMessage::UpdateQuery("A".into()));
+    let old = identity(&context);
+    update::update(&mut context, SearchMessage::UpdateQuery("B".into()));
+    update::update(&mut context, SearchMessage::UpdateQuery("A".into()));
+    context.state.is_searching = true;
+    update::update(
+        &mut context,
+        SearchMessage::ResultsReceived {
+            identity: old.clone(),
+            results: Vec::new(),
+            total_count: 999,
+            next_cursor: None,
+            append: false,
+            group_count: 0,
+        },
+    );
+    assert_eq!(context.state.total_results, 0);
+    assert!(context.state.is_searching);
+    update::update(
+        &mut context,
+        SearchMessage::SearchError {
+            identity: old,
+            error: "old network failure".into(),
+        },
+    );
+    assert!(context.state.error.is_none());
+    assert!(context.state.is_searching);
+    for change in ["server/account-B", "other-server/account-A"] {
+        let request = identity(&context);
+        context.scope = change.into();
+        assert!(!update::is_current(&context, &request));
+    }
+    let request = identity(&context);
+    context.state.search_fields = vec![SearchField::Cast];
+    assert!(!update::is_current(&context, &request));
+    let request = identity(&context);
+    context.state.library_id = Some(ferrex_model::LibraryId(Uuid::new_v4()));
+    assert!(!update::is_current(&context, &request));
+}
+#[tokio::test]
+async fn cold_cache_keeps_server_cards_and_load_more_fetches_cursor() {
+    let api = TestApiService::default();
+    api.set_global_search_response(api_page(Some("page-2".into())));
+    let service =
+        Arc::new(SearchService::new(Some(Arc::new(api.clone())), None));
+    let first = service
+        .search_page("Signal", &[SearchField::Title], None, 1, None)
+        .await
+        .unwrap();
+    assert_eq!(first.results.len(), 1);
+    assert_eq!(first.results[0].title, "Signal");
+    assert_eq!(first.results[0].match_label, "Exact · Title match");
+    let mut context = Context {
+        state: SearchState::default(),
+        service,
+        scope: "server/account-A".into(),
+    };
+    context.state.query = "Signal".into();
+    context.state.next_cursor = first.next_cursor;
+    context.state.results = first.results;
+    api.set_global_search_response(api_page(None));
+    let DomainTask::Future(task) =
+        update::update(&mut context, SearchMessage::LoadMore).task
+    else {
+        panic!("Load More must fetch a page");
+    };
+    let received = task.await;
+    update::update(&mut context, received);
+    assert_eq!(
+        api.global_search_requests()
+            .last()
+            .unwrap()
+            .cursor
+            .as_deref(),
+        Some("page-2")
+    );
+    assert_eq!(context.state.results.len(), 2);
+    assert!(context.state.next_cursor.is_none());
+    api.fail_next_global_search("offline");
+    assert!(
+        context
+            .service
+            .search_page("Signal", &[SearchField::Title], None, 1, None)
+            .await
+            .is_err(),
+        "network failure must never become empty success"
+    );
+}
+
+#[tokio::test]
+async fn discover_requires_explicit_action_and_stale_start_is_cancelled() {
+    use ferrex_core::api::types::{lab::ProposalStatus, semantic_discovery::*};
+    let api = Arc::new(TestApiService::default());
+    api.set_global_search_response(api_page(None));
+    let id = Uuid::new_v4();
+    let run_id = Uuid::new_v4();
+    api.set_discovery_response(
+        DiscoveryStartResponse {
+            proposal_id: id,
+            run_id,
+        },
+        DiscoveryRunRecord {
+            proposal_id: id,
+            run_id,
+            status: ProposalStatus::Queued,
+            proposal: None,
+            error: None,
+        },
+    );
+    let mut context = Context {
+        state: SearchState::default(),
+        service: Arc::new(SearchService::new(Some(api.clone()), None)),
+        scope: "server/account-A".into(),
+    };
+    context.state.query = "Dramas like Signal".into();
+    let DomainTask::Future(task) =
+        update::update(&mut context, SearchMessage::ExecuteSearch).task
+    else {
+        panic!("Search must fetch")
+    };
+    update::update(&mut context, task.await);
+    assert!(
+        api.discovery_requests().is_empty(),
+        "Search/Enter cannot dispatch semantic work"
+    );
+    let DomainTask::Future(task) =
+        update::update(&mut context, SearchMessage::Discover).task
+    else {
+        panic!("Discover must dispatch explicitly")
+    };
+    let started = task.await;
+    assert_eq!(api.discovery_requests().len(), 1);
+    assert!(!api.discovery_requests()[0].use_watch_history);
+    update::update(
+        &mut context,
+        SearchMessage::UpdateQuery("Other query".into()),
+    );
+    let DomainTask::Future(cancel) = update::update(&mut context, started).task
+    else {
+        panic!("Late preparation must cancel its run")
+    };
+    cancel.await;
+    assert_eq!(api.discovery_cancellations(), vec![id]);
+    assert!(!context.state.is_discovering);
+    assert!(context.state.discovery.is_none());
+}
+
+#[tokio::test]
+async fn discovery_preserves_supported_filters_and_rejects_unsupported_filters_before_dispatch()
+ {
+    use ferrex_core::{
+        api::types::ScalarRange,
+        query::types::{MediaFilters, MediaTypeFilter},
+    };
+    let api = Arc::new(TestApiService::default());
+    let id = Uuid::new_v4();
+    let run_id = Uuid::new_v4();
+    api.set_discovery_response(
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse {
+            proposal_id: id,
+            run_id,
+        },
+        ferrex_core::api::types::semantic_discovery::DiscoveryRunRecord {
+            proposal_id: id,
+            run_id,
+            status: ferrex_core::api::types::lab::ProposalStatus::Queued,
+            proposal: None,
+            error: None,
+        },
+    );
+    let library = ferrex_model::LibraryId(Uuid::new_v4());
+    let service = SearchService::new(Some(api.clone()), None);
+    let filters = MediaFilters {
+        media_type: Some(MediaTypeFilter::Movie),
+        genres: vec!["Mystery".into()],
+        year_range: Some(ScalarRange {
+            min: 1990,
+            max: 2024,
+        }),
+        library_ids: vec![library.0],
+        ..Default::default()
+    };
+    service
+        .start_discovery("quiet mysteries", Some(library), filters.clone())
+        .await
+        .unwrap();
+    let request = api.discovery_requests().pop().unwrap();
+    assert_eq!(request.library_ids, vec![library]);
+    assert_eq!(
+        request.filters.media_kinds,
+        vec![ferrex_core::api::types::lab::MediaKind::Movie]
+    );
+    assert_eq!(request.filters.genres_any, vec!["Mystery"]);
+    assert_eq!(request.filters.min_year, Some(1990));
+    assert_eq!(request.filters.max_year, Some(2024));
+    let mut unsupported = filters;
+    unsupported.resolution_range = Some(ScalarRange {
+        min: 2160,
+        max: 4320,
+    });
+    assert!(
+        service
+            .start_discovery("quiet mysteries", Some(library), unsupported)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("resolution")
+    );
+    assert_eq!(
+        api.discovery_requests().len(),
+        1,
+        "unsupported hard constraints must fail before dispatch"
+    );
+    let mut context = Context {
+        state: SearchState::default(),
+        service: Arc::new(service),
+        scope: "server/account-A".into(),
+    };
+    context.state.query = "A".into();
+    let old = identity(&context);
+    context.state.filters.genres = vec!["Drama".into()];
+    assert!(
+        !update::is_current(&context, &old),
+        "filter changes must invalidate success and errors"
+    );
+}
+
+#[tokio::test]
+async fn explicit_fuzzy_flag_reaches_the_server() {
+    let api = Arc::new(TestApiService::default());
+    api.set_global_search_response(api_page(None));
+    let service = SearchService::new(Some(api.clone()), None);
+    service
+        .search(
+            "Arival",
+            &[SearchField::Title],
+            ferrex_player_search::types::SearchStrategy::Server,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(!api.global_search_requests()[0].fuzzy);
+}

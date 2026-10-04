@@ -31,6 +31,8 @@ class TokenRefreshAuthenticator(
     private val json = FerrexApiClient.DefaultJson
 
     override fun authenticate(route: Route?, response: Response): Request? {
+        val expectedEpoch = response.request.tag(AuthRequestEpoch::class.java)?.value
+        if (expectedEpoch != null && expectedEpoch != authInterceptor.sessionEpoch) return null
         val path = response.request.url.encodedPath
         if (path.endsWith(FerrexApiClient.Routes.REFRESH)) {
             return null
@@ -52,10 +54,12 @@ class TokenRefreshAuthenticator(
         }
 
         synchronized(lock) {
+            if (expectedEpoch != null && expectedEpoch != authInterceptor.sessionEpoch) return null
             retryWithCurrentTokenIfRotated(response)?.let { return it }
 
-            val refreshedTokens = requestRefresh(refreshToken) ?: return null
-            authInterceptor.setAccessToken(refreshedTokens.accessToken)
+            val epoch = expectedEpoch ?: authInterceptor.sessionEpoch
+            val refreshedTokens = requestRefresh(refreshToken, epoch) ?: return null
+            if (!authInterceptor.setRefreshedAccessToken(refreshedTokens.accessToken, epoch)) return null
             onTokenRefreshed?.invoke(refreshedTokens)
             return response.request.newBuilder()
                 .header("Authorization", "Bearer ${refreshedTokens.accessToken}")
@@ -76,10 +80,10 @@ class TokenRefreshAuthenticator(
         return null
     }
 
-    private fun requestRefresh(refreshToken: String): AuthTokens? {
+    private fun requestRefresh(refreshToken: String, expectedEpoch: Long): AuthTokens? {
         val baseUrl = serverConfig.serverUrl
         if (baseUrl.isBlank()) {
-            invalidate(RefreshInvalidationReason.MissingServerUrl)
+            invalidate(RefreshInvalidationReason.MissingServerUrl, expectedEpoch)
             return null
         }
 
@@ -96,46 +100,46 @@ class TokenRefreshAuthenticator(
                 if (!refreshResponse.isSuccessful) {
                     when {
                         refreshResponse.code == 401 || refreshResponse.code == 403 -> {
-                            invalidate(RefreshInvalidationReason.RefreshRejected)
+                            invalidate(RefreshInvalidationReason.RefreshRejected, expectedEpoch)
                         }
-                        refreshResponse.code.isTemporaryRefreshFailure() -> markTemporaryRefreshUnavailable()
-                        else -> invalidate(RefreshInvalidationReason.RefreshRejected)
+                        refreshResponse.code.isTemporaryRefreshFailure() -> if (expectedEpoch == authInterceptor.sessionEpoch) markTemporaryRefreshUnavailable()
+                        else -> invalidate(RefreshInvalidationReason.RefreshRejected, expectedEpoch)
                     }
                     return null
                 }
 
                 val body = refreshResponse.body?.string()
                 if (body.isNullOrBlank()) {
-                    invalidate(RefreshInvalidationReason.InvalidRefreshResponse)
+                    invalidate(RefreshInvalidationReason.InvalidRefreshResponse, expectedEpoch)
                     return null
                 }
 
                 val envelope = try {
                     json.decodeFromString(ApiEnvelope.serializer(AuthTokens.serializer()), body)
                 } catch (e: SerializationException) {
-                    invalidate(RefreshInvalidationReason.InvalidRefreshResponse)
+                    invalidate(RefreshInvalidationReason.InvalidRefreshResponse, expectedEpoch)
                     return null
                 } catch (e: IllegalArgumentException) {
-                    invalidate(RefreshInvalidationReason.InvalidRefreshResponse)
+                    invalidate(RefreshInvalidationReason.InvalidRefreshResponse, expectedEpoch)
                     return null
                 }
 
                 val tokens = envelope.data
                 if (envelope.status != null && envelope.status != "success") {
-                    invalidate(RefreshInvalidationReason.RefreshRejected)
+                    invalidate(RefreshInvalidationReason.RefreshRejected, expectedEpoch)
                     return null
                 }
                 if (tokens == null || tokens.accessToken.isBlank() || tokens.refreshToken.isBlank()) {
-                    invalidate(RefreshInvalidationReason.InvalidRefreshResponse)
+                    invalidate(RefreshInvalidationReason.InvalidRefreshResponse, expectedEpoch)
                     return null
                 }
                 tokens
             }
         } catch (e: IOException) {
-            markTemporaryRefreshUnavailable()
+            if (expectedEpoch == authInterceptor.sessionEpoch) markTemporaryRefreshUnavailable()
             null
         } catch (e: IllegalArgumentException) {
-            markTemporaryRefreshUnavailable()
+            if (expectedEpoch == authInterceptor.sessionEpoch) markTemporaryRefreshUnavailable()
             null
         }
     }
@@ -144,7 +148,8 @@ class TokenRefreshAuthenticator(
         onRefreshTemporarilyUnavailable?.invoke()
     }
 
-    private fun invalidate(reason: RefreshInvalidationReason) {
+    private fun invalidate(reason: RefreshInvalidationReason, expectedEpoch: Long? = null) {
+        if (expectedEpoch != null && expectedEpoch != authInterceptor.sessionEpoch) return
         authInterceptor.clearAccessToken()
         onSessionInvalidated?.invoke(reason)
     }

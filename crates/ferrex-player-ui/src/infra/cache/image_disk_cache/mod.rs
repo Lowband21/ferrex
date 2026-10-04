@@ -598,7 +598,17 @@ fn namespace_for_server_url(server_url: &str) -> ImageCacheNamespace {
 }
 
 fn normalize_server_url(server_url: &str) -> String {
-    server_url.trim().trim_end_matches('/').to_ascii_lowercase()
+    let trimmed = server_url.trim().trim_end_matches('/');
+    let Some((scheme, rest)) = trimmed.split_once("://") else {
+        return trimmed.to_owned();
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    format!(
+        "{}://{}{}",
+        scheme.to_ascii_lowercase(),
+        rest[..authority_end].to_ascii_lowercase(),
+        &rest[authority_end..]
+    )
 }
 
 fn unix_ms_now() -> u64 {
@@ -731,6 +741,10 @@ mod tests {
         assert_eq!(
             normalize_server_url("HTTPS://localhost:3000/"),
             "https://localhost:3000"
+        );
+        assert_ne!(
+            super::namespace_for_server_url("https://server.test/Ferrex"),
+            super::namespace_for_server_url("https://server.test/ferrex")
         );
     }
 

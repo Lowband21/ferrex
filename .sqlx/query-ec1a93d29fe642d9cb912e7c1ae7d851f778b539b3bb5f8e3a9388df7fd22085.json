@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT\n                item_key,\n                media_type::text AS \"media_type!\",\n                media_id,\n                title_snapshot,\n                subtitle_snapshot,\n                (ROW_NUMBER() OVER (ORDER BY position_key, id) - 1)::int AS \"position!\",\n                sort_key,\n                added_at,\n                added_by\n            FROM collection_manual_memberships\n            WHERE collection_id = $1\n              AND ($2::uuid[] IS NULL OR EXISTS(SELECT 1 FROM content_media_libraries a\n                WHERE a.kind=collection_manual_memberships.media_type::text AND a.id=collection_manual_memberships.media_id\n                AND a.library_id=ANY($2)))\n            ORDER BY position_key, id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "media_type!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "media_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "title_snapshot",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "subtitle_snapshot",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "position!",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "sort_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "added_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 8,
+        "name": "added_by",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      null,
+      false,
+      true,
+      true,
+      null,
+      true,
+      false,
+      true
+    ]
+  },
+  "hash": "ec1a93d29fe642d9cb912e7c1ae7d851f778b539b3bb5f8e3a9388df7fd22085"
+}

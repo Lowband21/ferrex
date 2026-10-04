@@ -1,5 +1,7 @@
 package com.ferrex.android.core.image
 
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+
 import android.content.Context
 import com.ferrex.android.core.library.LibrarySyncFailure
 import com.ferrex.android.core.library.ServerCacheScope
@@ -28,6 +30,7 @@ class ImageDiskCache(
     }
 
     fun writeManifestEntry(scope: ServerCacheScope, record: ImageManifestRecord) {
+        check(ContentAccessAuthority.isCurrent(scope)) { "Content access verification required" }
         ensureScope(scope)
         val properties = Properties().apply {
             setProperty("iid", record.key.iid)
@@ -54,6 +57,7 @@ class ImageDiskCache(
     }
 
     fun readManifestEntry(scope: ServerCacheScope, key: ImageRequestKey): ManifestCacheRead {
+        if (!ContentAccessAuthority.isCurrent(scope)) return ManifestCacheRead.Missing
         val file = manifestFile(scope, key)
         if (!file.exists()) return ManifestCacheRead.Missing
         return try {
@@ -143,6 +147,7 @@ class ImageDiskCache(
     }
 
     fun coilDiskCacheDir(scope: ServerCacheScope): File {
+        check(ContentAccessAuthority.isCurrent(scope)) { "Content access verification required" }
         ensureScope(scope)
         return File(imagesDir(scope), "coil-blobs").also { it.mkdirs() }
     }
@@ -150,6 +155,10 @@ class ImageDiskCache(
     fun debugManifestFile(scope: ServerCacheScope, key: ImageRequestKey): File = manifestFile(scope, key)
 
     fun diagnosticSnapshot(scope: ServerCacheScope): ImageDiskCacheDiagnostics {
+        if (!ContentAccessAuthority.isCurrent(scope)) return ImageDiskCacheDiagnostics(
+            scopeDirectoryName = scope.directoryName, relativeImagesPath = "library_cache/v1/scopes/${scope.directoryName}/images",
+            approximateBytes = 0, manifestEntryFiles = 0, coilBlobBytes = 0, quarantineFileCount = 0, staleOfflineMarkerPresent = false,
+        )
         ensureScope(scope)
         val images = imagesDir(scope)
         val files = if (images.exists()) images.walkTopDown().filter { it.isFile }.toList() else emptyList()
@@ -175,6 +184,7 @@ class ImageDiskCache(
     }
 
     fun quarantinedManifestFiles(scope: ServerCacheScope): List<File> {
+        if (!ContentAccessAuthority.isCurrent(scope)) return emptyList()
         val dir = quarantineDir(scope)
         return dir.listFiles { file ->
             file.isFile && file.extension == "properties" && !file.name.endsWith(".reason.properties")

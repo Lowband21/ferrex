@@ -1,0 +1,607 @@
+//! PostgreSQL acceptance of durable live state, stale workers and scoped reads.
+use ferrex_core::{
+    api::types::{collections::*, live_collections::*, semantic_discovery::*},
+    database::{
+        repositories::{
+            collections::PostgresCollectionRepository,
+            content_access::PostgresContentAccessRepository,
+            live_collections::LiveCollectionRepository,
+            semantic_discovery::SemanticDiscoveryRepository,
+        },
+        repository_ports::{
+            collections::{CollectionReadMode, CollectionRepository},
+            content_access::ContentAccessRepository,
+        },
+    },
+    domain::content_access::AuthorizedCorpus,
+    error::MediaError,
+};
+use ferrex_model::{LibraryId, MediaID, MovieID};
+use sqlx::PgPool;
+use uuid::Uuid;
+
+struct Fixture {
+    owner: Uuid,
+    library: Uuid,
+    hidden: Uuid,
+    id: CollectionId,
+    corpus: AuthorizedCorpus,
+    movies: Vec<MediaID>,
+    repo: LiveCollectionRepository,
+}
+async fn fixture(pool: &PgPool) -> Fixture {
+    let owner = Uuid::new_v4();
+    let library = Uuid::new_v4();
+    let hidden = Uuid::new_v4();
+    let id = CollectionId(Uuid::new_v4());
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Live fixture')").bind(owner).bind(format!("live-{owner}")).execute(pool).await.unwrap();
+    for lib in [library, hidden] {
+        sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,$2,'movies',ARRAY['/tmp'])").bind(lib).bind(lib.to_string()).execute(pool).await.unwrap();
+    }
+    let mut movies = vec![];
+    for n in 0..4i64 {
+        let movie = Uuid::new_v4();
+        let file = Uuid::new_v4();
+        let lib = if n == 3 { hidden } else { library };
+        sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size,is_available) VALUES($1,$2,$3,'movie',$4,$4,100,true)").bind(file).bind(lib).bind(movie).bind(format!("/tmp/{movie}.mkv")).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id) VALUES($1,$2,$3,$4,$5,1)").bind(movie).bind(lib).bind(file).bind(100+n).bind(format!("Film {n}")).execute(pool).await.unwrap();
+        let image = Uuid::new_v4();
+        sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'poster',$2,$3,'movie',600,900,0,0)").bind(image).bind(format!("/{image}.jpg")).bind(movie).execute(pool).await.unwrap();
+        sqlx::query("INSERT INTO movie_metadata(movie_id,library_id,batch_id,tmdb_id,title,release_date,overview,runtime,primary_poster_image_id) VALUES($1,$2,1,$3,$4,'2024-01-01','A catalog drama',90,$5)").bind(movie).bind(lib).bind(100+n).bind(format!("Film {n}")).bind(image).execute(pool).await.unwrap();
+        movies.push(MediaID::Movie(MovieID(movie)));
+    }
+    sqlx::query("INSERT INTO collection_definitions(id,stable_key,title,owner_type,owner_user_id,kind,source,visibility) VALUES($1,$2,'Live fixture','user',$3,'manual','manual','private')").bind(id.0).bind(id.stable_key()).bind(owner).execute(pool).await.unwrap();
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(owner)
+        .await
+        .unwrap();
+    Fixture {
+        owner,
+        library,
+        hidden,
+        id,
+        corpus,
+        movies,
+        repo: LiveCollectionRepository::new(pool.clone()),
+    }
+}
+fn policy() -> LiveCollectionPolicy {
+    LiveCollectionPolicy {
+        discovery: DiscoveryRequest {
+            request_id: Uuid::new_v4(),
+            prompt: "Strange company, warm but not sentimental".into(),
+            library_ids: vec![],
+            filters: Default::default(),
+            reference_media_ids: vec![],
+            pinned_media_ids: vec![],
+            target_count: 3,
+            use_watch_history: false,
+            language: None,
+        },
+        refresh_interval_minutes: 60,
+        automatic: true,
+    }
+}
+async fn accept(f: &Fixture) -> LiveCollectionVersion {
+    f.repo
+        .accept_policy(
+            &f.corpus,
+            f.id,
+            AcceptLivePolicyRequest {
+                request_id: Uuid::new_v4(),
+                expected: Default::default(),
+                expected_collection_revision: 0,
+                policy: policy(),
+            },
+        )
+        .await
+        .unwrap()
+        .version
+}
+async fn proposal(
+    pool: &PgPool,
+    f: &Fixture,
+    version: LiveCollectionVersion,
+    ids: &[MediaID],
+) -> DiscoveryProposal {
+    let request = f
+        .repo
+        .refresh_request(
+            &f.corpus,
+            f.id,
+            RefreshLiveCollectionRequest {
+                request_id: Uuid::new_v4(),
+                expected: version,
+            },
+        )
+        .await
+        .unwrap();
+    let repo = SemanticDiscoveryRepository::new(pool.clone());
+    let mut candidates: Vec<_> = repo
+        .evidence_for_ids(&f.corpus, &[], ids, false)
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|r| r.evidence)
+        .collect();
+    for (i, e) in candidates.iter_mut().enumerate() {
+        e.reference = format!("E{i}");
+    }
+    let proposal = DiscoveryProposal {
+        id: Uuid::new_v4(),
+        run_id: Uuid::new_v4(),
+        owner_id: f.owner,
+        server_id: f.corpus.server_id(),
+        policy_revision: f.corpus.policy_revision(),
+        corpus_revision: f.corpus.corpus_revision(),
+        request,
+        candidates: candidates.clone(),
+        reference_context: vec![],
+        coverage: DiscoveryCoverage {
+            scanned_works: 4,
+            eligible_works: 4,
+            candidate_works: candidates.len(),
+            complete: true,
+        },
+        choices: candidates
+            .iter()
+            .map(|e| DiscoveryChoice {
+                media_id: e.metadata.media_id,
+                title: e.metadata.title.clone(),
+                evidence_reference: e.reference.clone(),
+                facts: vec![],
+                card: None,
+                interpretation: "Fixture interpretation".into(),
+            })
+            .collect(),
+        notices: vec![],
+        model: NEMOTRON_MODEL.into(),
+    };
+    sqlx::query("INSERT INTO intelligence_runs(id,run_kind,status,user_id,started_at,finished_at) VALUES($1,'recommend','succeeded',$2,now(),now())").bind(proposal.run_id).bind(f.owner).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO semantic_discovery_runs(id,run_id,owner_id,request_id,policy_revision,corpus_revision,request,status,reserved_tokens,proposal,server_id) VALUES($1,$2,$3,$4,$5,$6,$7,'succeeded',0,$8,$9)").bind(proposal.id).bind(proposal.run_id).bind(f.owner).bind(proposal.request.request_id).bind(proposal.policy_revision).bind(proposal.corpus_revision).bind(serde_json::to_value(&proposal.request).unwrap()).bind(serde_json::to_value(&proposal).unwrap()).bind(proposal.server_id).execute(pool).await.unwrap();
+    proposal
+}
+fn overlay(
+    version: LiveCollectionVersion,
+    media_id: MediaID,
+    action: LiveOverlayAction,
+) -> UpdateLiveOverlayRequest {
+    UpdateLiveOverlayRequest {
+        request_id: Uuid::new_v4(),
+        expected: version,
+        media_id,
+        action,
+        expected_collection_revision: None,
+    }
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn pins_exclusions_undo_replay_and_projection_are_atomic(pool: PgPool) {
+    let f = fixture(&pool).await;
+    let version = accept(&f).await;
+    let p = proposal(&pool, &f, version, &f.movies[..2]).await;
+    let refresh = f
+        .repo
+        .commit_refresh(&f.corpus, f.id, Uuid::new_v4(), version, &p, None)
+        .await
+        .unwrap();
+    // Saving an already generated title is an explicit pin; undo preserves its
+    // generated membership. A new pin is removed by undo until selected later.
+    let pin = f
+        .repo
+        .legacy_overlay(&f.corpus, f.id, 2, f.movies[0], LiveOverlayAction::Pin)
+        .await
+        .unwrap();
+    let replay = f
+        .repo
+        .legacy_overlay(&f.corpus, f.id, 2, f.movies[0], LiveOverlayAction::Pin)
+        .await
+        .unwrap();
+    assert!(replay.replayed);
+    assert_eq!(replay.version, pin.version);
+    let clear = f
+        .repo
+        .legacy_overlay(
+            &f.corpus,
+            f.id,
+            3,
+            f.movies[0],
+            LiveOverlayAction::Clear,
+        )
+        .await
+        .unwrap();
+    let state = f.repo.state(f.owner, f.id).await.unwrap();
+    assert!(state.pinned.is_empty());
+    assert!(state.members.contains(&f.movies[0]));
+    let pinned = f
+        .repo
+        .update_overlay(
+            &f.corpus,
+            f.id,
+            overlay(clear.version, f.movies[2], LiveOverlayAction::Pin),
+        )
+        .await
+        .unwrap();
+    let excluded = f
+        .repo
+        .update_overlay(
+            &f.corpus,
+            f.id,
+            overlay(pinned.version, f.movies[2], LiveOverlayAction::Exclude),
+        )
+        .await
+        .unwrap();
+    let state = f.repo.state(f.owner, f.id).await.unwrap();
+    assert!(!state.pinned.contains(&f.movies[2]));
+    assert!(!state.members.contains(&f.movies[2]));
+    assert!(state.excluded.contains(&f.movies[2]));
+    assert!(matches!(
+        f.repo
+            .commit_refresh(
+                &f.corpus,
+                f.id,
+                Uuid::new_v4(),
+                refresh.version,
+                &p,
+                None
+            )
+            .await,
+        Err(MediaError::Conflict(_))
+    ));
+    // Old manual SQL paths cannot bypass the live projection lock.
+    let bypass = sqlx::query(
+        "DELETE FROM collection_manual_memberships WHERE collection_id=$1",
+    )
+    .bind(f.id.0)
+    .execute(&pool)
+    .await;
+    assert!(bypass.is_err());
+    let detail = PostgresCollectionRepository::new(pool.clone())
+        .get_collection_detail(
+            f.id,
+            Default::default(),
+            CollectionReadMode::Normal,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.summary.version.revision, 6);
+    assert_eq!(
+        detail.summary.version.etag,
+        Some(format!("collection:{}:v6", f.id))
+    );
+    let count:i64=sqlx::query_scalar("SELECT COUNT(*) FROM live_collection_overlay_versions WHERE collection_id=$1").bind(f.id.0).fetch_one(&pool).await.unwrap();
+    assert_eq!(count, 5);
+    assert_eq!(excluded.version.overlay, 4);
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn delayed_refresh_rechecks_metadata_and_atomic_job_outcome(
+    pool: PgPool,
+) {
+    let f = fixture(&pool).await;
+    let version = accept(&f).await;
+    let p = proposal(&pool, &f, version, &f.movies[..1]).await;
+    let request = Uuid::new_v4();
+    f.repo
+        .record_job(
+            f.owner,
+            &LiveRefreshJob {
+                request_id: request,
+                collection_id: f.id,
+                expected: version,
+                proposal_id: p.id,
+                run_id: p.run_id,
+                lease_id: None,
+                status: "running".into(),
+                error: None,
+            },
+        )
+        .await
+        .unwrap();
+    sqlx::query("UPDATE movie_metadata SET overview='Changed evidence' WHERE movie_id=$1").bind(f.movies[0].as_uuid()).execute(&pool).await.unwrap();
+    assert!(matches!(
+        f.repo
+            .commit_refresh(&f.corpus, f.id, request, version, &p, None)
+            .await,
+        Err(MediaError::Conflict(_))
+    ));
+    assert!(
+        f.repo
+            .state(f.owner, f.id)
+            .await
+            .unwrap()
+            .members
+            .is_empty()
+    );
+    sqlx::query("UPDATE movie_metadata SET overview='A catalog drama' WHERE movie_id=$1").bind(f.movies[0].as_uuid()).execute(&pool).await.unwrap();
+    let committed = f
+        .repo
+        .commit_refresh(&f.corpus, f.id, request, version, &p, None)
+        .await
+        .unwrap();
+    f.repo.finish_job(f.owner, request, false).await.unwrap();
+    assert_eq!(
+        f.repo
+            .refresh_job(f.owner, request)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        "succeeded"
+    );
+    assert!(
+        f.repo
+            .commit_refresh(&f.corpus, f.id, request, version, &p, None)
+            .await
+            .unwrap()
+            .replayed
+    );
+    assert_eq!(
+        f.repo.state(f.owner, f.id).await.unwrap().version,
+        committed.version
+    );
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn lease_fencing_archive_and_authority_reject_stale_workers(
+    pool: PgPool,
+) {
+    let f = fixture(&pool).await;
+    let version = accept(&f).await;
+    let (_, _, lease) = f.repo.claim_due().await.unwrap().unwrap();
+    assert!(f.repo.claim_due().await.unwrap().is_none());
+    let p = proposal(&pool, &f, version, &f.movies[..1]).await;
+    sqlx::query("UPDATE live_collection_heads SET lease_until=now()-interval '1 second' WHERE collection_id=$1").bind(f.id.0).execute(&pool).await.unwrap();
+    let (_, _, new_lease) = f.repo.claim_due().await.unwrap().unwrap();
+    assert_ne!(new_lease, lease);
+    assert!(matches!(
+        f.repo
+            .commit_refresh(
+                &f.corpus,
+                f.id,
+                Uuid::new_v4(),
+                version,
+                &p,
+                Some(lease)
+            )
+            .await,
+        Err(MediaError::Conflict(_))
+    ));
+    f.repo.defer_lease(f.id, lease).await.unwrap();
+    let actual: Option<Uuid> = sqlx::query_scalar(
+        "SELECT lease_id FROM live_collection_heads WHERE collection_id=$1",
+    )
+    .bind(f.id.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(actual, Some(new_lease));
+    sqlx::query("UPDATE users SET is_active=false WHERE id=$1")
+        .bind(f.owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    assert!(
+        f.repo
+            .commit_refresh(
+                &f.corpus,
+                f.id,
+                Uuid::new_v4(),
+                version,
+                &p,
+                Some(new_lease)
+            )
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE users SET is_active=true WHERE id=$1")
+        .bind(f.owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    sqlx::query("UPDATE account_content_policies SET revision=revision+1 WHERE account_id=$1").bind(f.owner).execute(&pool).await.unwrap();
+    assert!(matches!(
+        f.repo
+            .commit_refresh(
+                &f.corpus,
+                f.id,
+                Uuid::new_v4(),
+                version,
+                &p,
+                Some(new_lease)
+            )
+            .await,
+        Err(MediaError::Conflict(_))
+    ));
+    f.repo.defer_lease(f.id, new_lease).await.unwrap();
+    sqlx::query(
+        "UPDATE collection_definitions SET archived_at=now() WHERE id=$1",
+    )
+    .bind(f.id.0)
+    .execute(&pool)
+    .await
+    .unwrap();
+    sqlx::query("UPDATE live_collection_heads SET next_refresh_at=now() WHERE collection_id=$1").bind(f.id.0).execute(&pool).await.unwrap();
+    assert!(f.repo.claim_due().await.unwrap().is_none());
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn accepted_policy_bounds_history_cursor_and_authorized_projection(
+    pool: PgPool,
+) {
+    let f = fixture(&pool).await;
+    let mut invalid = policy();
+    invalid.discovery.prompt = "x".repeat(2049);
+    assert!(
+        f.repo
+            .accept_policy(
+                &f.corpus,
+                f.id,
+                AcceptLivePolicyRequest {
+                    request_id: Uuid::new_v4(),
+                    expected: Default::default(),
+                    expected_collection_revision: 0,
+                    policy: invalid
+                }
+            )
+            .await
+            .is_err()
+    );
+    let version = accept(&f).await;
+    let p = proposal(&pool, &f, version, &[f.movies[0], f.movies[3]]).await;
+    f.repo
+        .commit_refresh(&f.corpus, f.id, Uuid::new_v4(), version, &p, None)
+        .await
+        .unwrap();
+    // Shared timestamps still paginate every receipt exactly once.
+    let template = serde_json::to_value(
+        &f.repo.history(f.owner, f.id, None).await.unwrap().entries[0].receipt,
+    )
+    .unwrap();
+    for _ in 0..105 {
+        let request = Uuid::new_v4();
+        let mut receipt = template.clone();
+        receipt["request_id"] = serde_json::json!(request);
+        sqlx::query("INSERT INTO live_collection_receipts(owner_id,request_id,collection_id,payload_hash,receipt,created_at) VALUES($1,$2,$3,'fixture',$4,'2026-01-01')").bind(f.owner).bind(request).bind(f.id.0).bind(receipt).execute(&pool).await.unwrap();
+    }
+    let first = f.repo.history(f.owner, f.id, None).await.unwrap();
+    assert_eq!(first.entries.len(), 100);
+    let second = f
+        .repo
+        .history(f.owner, f.id, first.next_cursor)
+        .await
+        .unwrap();
+    assert_eq!(second.entries.len(), 7);
+    assert!(second.next_cursor.is_none());
+    assert!(first.entries.iter().all(|a| {
+        second
+            .entries
+            .iter()
+            .all(|b| a.receipt.request_id != b.receipt.request_id)
+    }));
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false,revision=revision+1 WHERE account_id=$1").bind(f.owner).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)").bind(f.owner).bind(f.library).execute(&pool).await.unwrap();
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(f.owner)
+        .await
+        .unwrap();
+    assert!(!corpus.permits_library(LibraryId(f.hidden)));
+    let scoped = PostgresCollectionRepository::new(pool.clone())
+        .authorized(&corpus)
+        .unwrap();
+    let items = scoped
+        .list_collection_items(
+            f.id,
+            ListCollectionItemsRequest::default(),
+            CollectionReadMode::Normal,
+        )
+        .await
+        .unwrap();
+    assert_eq!(items.page.total, 1);
+    assert_eq!(items.items.len(), 1);
+    assert_eq!(items.items[0].media_id, f.movies[0]);
+    let detail = scoped
+        .get_collection_detail(
+            f.id,
+            GetCollectionDetailRequest {
+                include_items_preview: true,
+                ..Default::default()
+            },
+            CollectionReadMode::Normal,
+        )
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(detail.items_preview.len(), 1);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn refresh_waits_for_inflight_metadata_write_then_revalidates(
+    pool: PgPool,
+) {
+    let f = fixture(&pool).await;
+    let version = accept(&f).await;
+    let p = proposal(&pool, &f, version, &f.movies[..1]).await;
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("UPDATE movie_metadata SET overview='New evidence before commit' WHERE movie_id=$1").bind(f.movies[0].as_uuid()).execute(&mut *writer).await.unwrap();
+    let repository = f.repo.clone();
+    let corpus = f.corpus.clone();
+    let id = f.id;
+    let commit = tokio::spawn(async move {
+        repository
+            .commit_refresh(&corpus, id, Uuid::new_v4(), version, &p, None)
+            .await
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(60)).await;
+    assert!(
+        !commit.is_finished(),
+        "Refresh must wait for the metadata writer before taking its validation snapshot"
+    );
+    writer.commit().await.unwrap();
+    assert!(matches!(
+        commit.await.unwrap(),
+        Err(MediaError::Conflict(_))
+    ));
+    assert!(
+        f.repo
+            .state(f.owner, f.id)
+            .await
+            .unwrap()
+            .members
+            .is_empty()
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn policy_refinement_immediately_removes_hard_violations_and_cannot_resurrect_them(
+    pool: PgPool,
+) {
+    let f = fixture(&pool).await;
+    let version = accept(&f).await;
+    let p = proposal(&pool, &f, version, &f.movies[..3]).await;
+    let refreshed = f
+        .repo
+        .commit_refresh(&f.corpus, f.id, Uuid::new_v4(), version, &p, None)
+        .await
+        .unwrap();
+    let mut next = policy();
+    next.discovery.filters.exclude_media_ids = vec![f.movies[1]];
+    next.discovery.target_count = 1;
+    let accepted = f
+        .repo
+        .accept_policy(
+            &f.corpus,
+            f.id,
+            AcceptLivePolicyRequest {
+                request_id: Uuid::new_v4(),
+                expected: refreshed.version,
+                expected_collection_revision: 2,
+                policy: next,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(accepted.removed.len(), 2);
+    let state = f.repo.state(f.owner, f.id).await.unwrap();
+    assert_eq!(state.members.len(), 1);
+    assert!(!state.members.contains(&f.movies[1]));
+    let result = f
+        .repo
+        .update_overlay(
+            &f.corpus,
+            f.id,
+            overlay(accepted.version, f.movies[1], LiveOverlayAction::Pin),
+        )
+        .await;
+    assert!(result.is_err(), "A Save cannot override an exact exclusion");
+    let cleared = f
+        .repo
+        .update_overlay(
+            &f.corpus,
+            f.id,
+            overlay(accepted.version, f.movies[2], LiveOverlayAction::Clear),
+        )
+        .await
+        .unwrap();
+    let state = f.repo.state(f.owner, f.id).await.unwrap();
+    assert_eq!(state.members.len(), 1);
+    assert!(!state.members.contains(&f.movies[1]));
+    assert_eq!(state.version, cleared.version);
+}

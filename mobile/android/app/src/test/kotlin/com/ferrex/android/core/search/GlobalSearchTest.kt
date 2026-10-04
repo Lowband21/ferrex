@@ -1,0 +1,160 @@
+package com.ferrex.android.core.search
+
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.api.ServerConfig
+import com.ferrex.android.core.contentaccess.verifiedTestScope
+import com.ferrex.android.core.library.CachedMediaReference
+import com.ferrex.android.core.library.CachedMediaResyncSummary
+import com.ferrex.android.core.library.LibraryFreshness
+import com.ferrex.android.core.library.ServerCacheScope
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.test.runTest
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.coroutines.withContext
+import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.MockResponse
+import okhttp3.mockwebserver.MockWebServer
+import org.junit.Assert.*
+import org.junit.Test
+
+class GlobalSearchTest {
+    private val movie = SearchMediaId(SearchMediaType.Movie, "00000000-0000-0000-0000-000000000001")
+    private val series = SearchMediaId(SearchMediaType.Series, "00000000-0000-0000-0000-000000000002")
+    private val episode = SearchMediaId(SearchMediaType.Episode, "00000000-0000-0000-0000-000000000003")
+    private val library = "00000000-0000-0000-0000-000000000010"
+    private val scope = verifiedTestScope("https://server.example", "account-A", listOf(library))
+    private val noCache = object : MediaSearchCache {
+        override fun resolve(scope: ServerCacheScope, id: SearchMediaId): CachedMediaReference? = error("Server cards must not resolve through cache")
+        override fun freshness(scope: ServerCacheScope): LibraryFreshness = error("Server cards must not inspect cache freshness")
+        override suspend fun resync(scope: ServerCacheScope, id: SearchMediaId): CachedMediaResyncSummary = error("Server cards must not trigger resync")
+    }
+    private fun page() = GlobalSearchResponse(
+        groups = listOf(
+            GlobalSearchGroup("movie:1", GlobalSearchCard("movie:1", movie, library, "Signal"), GlobalSearchMatch("exact", "title", "Title match")),
+            GlobalSearchGroup("series:2", GlobalSearchCard("series:2", series, library, "The Signal"), episodes = listOf(GlobalSearchEpisode(GlobalSearchCard("episode:3", episode, library, "Landing", "S01E02"), GlobalSearchMatch("exact", "title", "Episode number match")))),
+        ), totalGroups = 3, nextCursor = "page-2", policyRevision = 1,
+    )
+
+    @Test fun cardsWorkOnColdCacheAndEpisodesKeepTheirExactTarget() = runTest {
+        val requests = mutableListOf<GlobalSearchRequest>()
+        val transport = object : MediaSearchTransport {
+            override val supportsGlobalSearch = true
+            override suspend fun globalSearch(request: GlobalSearchRequest): ApiResult<GlobalSearchResponse> { requests += request; return ApiResult.Success(page()) }
+            override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("Global search must use its dedicated endpoint")
+        }
+        val repository = MediaSearchRepository(transport, noCache)
+        val results = repository.search(scope, "S01E02", cursor = "previous") as MediaSearchOutcome.Results
+        val rows = results.rows.filterIsInstance<SearchResultRow.Resolved>()
+        assertEquals(3, rows.size)
+        assertEquals(SearchDetailTarget(SearchMediaType.Episode, episode.id, library), rows.last().target)
+        assertTrue(rows.last().isEpisodeMatch)
+        assertEquals(rows[1].groupId, rows[2].groupId)
+        assertEquals("page-2", results.nextCursor)
+        assertEquals("previous", requests.single().cursor)
+    }
+
+    @Test fun cancelledAccountOrQueryRequestCannotPublishALateFailure() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val transport = object : MediaSearchTransport {
+            override val supportsGlobalSearch = true
+            override suspend fun globalSearch(request: GlobalSearchRequest): ApiResult<GlobalSearchResponse> = withContext(NonCancellable) { started.complete(Unit); release.await(); ApiResult.NetworkError("old request failed") }
+            override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("legacy")
+        }
+        var published: MediaSearchOutcome? = null
+        val job = launch { published = MediaSearchRepository(transport, noCache).search(scope, "A") }
+        started.await(); job.cancel(); release.complete(Unit); job.join()
+        assertNull(published)
+    }
+
+    @Test fun discoveryIsExplicitPreservesExactFiltersAndRendersSeparateEvidence() = runTest {
+        val requests = mutableListOf<DiscoveryRequest>()
+        val transport = object : MediaSearchTransport {
+            override val supportsGlobalSearch = true
+            override suspend fun globalSearch(request: GlobalSearchRequest) = ApiResult.Success(page())
+            override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("legacy")
+            override suspend fun startDiscovery(request: DiscoveryRequest): ApiResult<DiscoveryStartResponse> {
+                requests += request
+                return ApiResult.Success(DiscoveryStartResponse("proposal", "run"))
+            }
+            override suspend fun readDiscovery(proposalId: String) = ApiResult.Success(DiscoveryRunRecord("succeeded", DiscoveryProposal(
+                listOf(DiscoveryChoice(movie, "Signal", page().groups.first().card, listOf("Year: 2024"), "Model interpretation: a quiet mystery")),
+                DiscoveryCoverage(2001, 48, true),
+            )))
+        }
+        val repository = MediaSearchRepository(transport, noCache)
+        repository.search(scope, "quiet mysteries")
+        assertTrue("Typing/Search must not dispatch Discovery", requests.isEmpty())
+        val filters = SearchMediaFilters(mediaType = "movie", genres = listOf("Mystery"), yearRange = Json.parseToJsonElement("{\"min\":1990,\"max\":2024}"), libraryIds = listOf(library))
+        val outcome = repository.discover(scope, "quiet mysteries", filters) as MediaSearchOutcome.Results
+        assertEquals(1, requests.size)
+        assertFalse(requests.single().useWatchHistory)
+        assertEquals(listOf(library), requests.single().libraryIds)
+        assertEquals(listOf("movie"), requests.single().filters.mediaKinds)
+        assertEquals(listOf("Mystery"), requests.single().filters.genresAny)
+        assertEquals(1990, requests.single().filters.minYear)
+        assertEquals(2024, requests.single().filters.maxYear)
+        val row = outcome.rows.single() as SearchResultRow.Resolved
+        assertEquals(listOf("Year: 2024"), row.discoveryFacts)
+        assertEquals("Model interpretation: a quiet mystery", row.discoveryInterpretation)
+        assertTrue(outcome.discoveryCoverage!!.contains("2001"))
+        val unsupported = repository.discover(scope, "quiet mysteries", filters.copy(ratingRange = JsonPrimitive(80))) as MediaSearchOutcome.Failure
+        assertTrue(unsupported.message.contains("rating"))
+        assertEquals("Unsupported filters must fail before model dispatch", 1, requests.size)
+    }
+
+    @Test fun cancelledDiscoveryCancelsALatePreparedRun() = runTest {
+        val started = CompletableDeferred<Unit>()
+        val release = CompletableDeferred<Unit>()
+        val cancellations = mutableListOf<String>()
+        val transport = object : MediaSearchTransport {
+            override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("legacy")
+            override suspend fun startDiscovery(request: DiscoveryRequest): ApiResult<DiscoveryStartResponse> = withContext(NonCancellable) {
+                started.complete(Unit); release.await(); ApiResult.Success(DiscoveryStartResponse("late-proposal", "run"))
+            }
+            override suspend fun cancelDiscovery(proposalId: String): ApiResult<kotlinx.serialization.json.JsonObject> { cancellations += proposalId; return ApiResult.Success(kotlinx.serialization.json.JsonObject(emptyMap())) }
+        }
+        var published: MediaSearchOutcome? = null
+        val job = launch { published = MediaSearchRepository(transport, noCache).discover(scope, "quiet mysteries") }
+        started.await(); job.cancel(); release.complete(Unit); job.join()
+        assertNull(published)
+        assertEquals(listOf("late-proposal"), cancellations)
+    }
+
+    @Test fun discoveryTransportUsesRunReadAndSlashCancelEndpoints() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"status":"success","data":{"proposal_id":"proposal","run_id":"run"}}"""))
+            server.enqueue(MockResponse().setBody("""{"status":"success","data":{"status":"queued"}}"""))
+            server.enqueue(MockResponse().setBody("""{"status":"success","data":{"run_id":"run","cancelled":true}}"""))
+            server.start()
+            val transport = OkHttpMediaSearchTransport(OkHttpClient(), ServerConfig().apply { setUrl(server.url("/").toString()) })
+            assertTrue(transport.startDiscovery(DiscoveryRequest(prompt = "quiet mysteries")) is ApiResult.Success)
+            val start = server.takeRequest()
+            assertEquals("/api/v1/discovery/runs", start.path)
+            assertFalse(start.body.readUtf8().contains("\"use_watch_history\":true"))
+            assertTrue(transport.readDiscovery("proposal") is ApiResult.Success)
+            assertEquals("/api/v1/discovery/proposals/proposal", server.takeRequest().path)
+            assertTrue(transport.cancelDiscovery("proposal") is ApiResult.Success)
+            assertEquals("/api/v1/discovery/proposals/proposal/cancel", server.takeRequest().path)
+        }
+    }
+
+    @Test fun transportSendsDedicatedGroupedQueryAndCursor() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"status":"success","data":{"groups":[{"id":"movie:1","card":{"id":"movie:1","media_id":{"Movie":"00000000-0000-0000-0000-000000000001"},"library_id":"$library","title":"Signal","media":{"Movie":{}}},"primary_match":{"tier":"exact","field":"title","label":"Title match"},"episodes":[],"total_matching_episodes":0}],"total_groups":1,"next_cursor":null,"policy_revision":1}}"""))
+            server.start()
+            val transport = OkHttpMediaSearchTransport(OkHttpClient(), ServerConfig().apply { setUrl(server.url("/").toString()) })
+            val result = transport.globalSearch(GlobalSearchRequest("  Signal  ", pageSize = 999, cursor = "bound-cursor"))
+            assertTrue(result is ApiResult.Success)
+            val request = server.takeRequest()
+            assertEquals("/api/v1/search", request.path)
+            val body = request.body.readUtf8()
+            assertTrue(body.contains("\"text\":\"Signal\""))
+            assertTrue(body.contains("\"page_size\":100"))
+            assertTrue(body.contains("\"cursor\":\"bound-cursor\""))
+        }
+    }
+}

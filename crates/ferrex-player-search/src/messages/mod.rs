@@ -5,7 +5,7 @@
 
 use super::keyboard::{TenFootKeyboardDirection, TenFootKeyboardKey};
 use super::metrics::SearchPerformanceMetrics;
-use super::types::{SearchMode, SearchResponse};
+use super::types::{SearchMode, SearchRequestIdentity, SearchResponse};
 use ferrex_player_api::api_types::Media;
 
 /// Search subscription payloads.
@@ -19,6 +19,29 @@ pub enum SearchMessage {
     UpdateQuery(String),
     /// Execute search (called after debounce)
     ExecuteSearch,
+    /// Explicit semantic request; never emitted by typing or Search/Enter.
+    Discover,
+    CancelDiscovery,
+    DiscoveryStarted {
+        identity: SearchRequestIdentity,
+        result: Result<
+            ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+            String,
+        >,
+    },
+    DiscoveryPolled {
+        identity: SearchRequestIdentity,
+        proposal_id: uuid::Uuid,
+        result: Result<
+            ferrex_core::api::types::semantic_discovery::DiscoveryRunRecord,
+            String,
+        >,
+    },
+    DiscoveryCancellationFinished {
+        report: bool,
+        identity: SearchRequestIdentity,
+        result: Result<(), String>,
+    },
     /// Clear search and results
     ClearSearch,
     /// Select a search result
@@ -35,6 +58,10 @@ pub enum SearchMessage {
     SelectNext,
     /// Select current highlighted result
     SelectCurrent,
+    /// Move between a selected result and its collection Save action.
+    ToggleSaveFocus {
+        backward: bool,
+    },
     /// Handle escape press inside search window
     HandleEscape,
     /// Move focus within the 10-foot on-screen keyboard.
@@ -50,15 +77,21 @@ pub enum SearchMessage {
 
     // Internal events
     /// Debounced search trigger
-    SearchDebounced(String),
+    SearchDebounced(SearchRequestIdentity),
     /// Results received from search execution
     ResultsReceived {
-        query: String,
+        identity: SearchRequestIdentity,
         results: Vec<SearchResponse>,
         total_count: usize,
+        next_cursor: Option<String>,
+        append: bool,
+        group_count: usize,
     },
     /// Search error occurred
-    SearchError(String),
+    SearchError {
+        identity: SearchRequestIdentity,
+        error: String,
+    },
     /// Set searching state
     SetSearching(bool),
     /// Record search performance metrics
@@ -84,6 +117,13 @@ impl std::fmt::Debug for SearchMessage {
             // User actions
             Self::UpdateQuery(query) => write!(f, "UpdateQuery({})", query),
             Self::ExecuteSearch => write!(f, "ExecuteSearch"),
+            Self::Discover => write!(f, "Discover"),
+            Self::CancelDiscovery => write!(f, "CancelDiscovery"),
+            Self::DiscoveryStarted { .. } => write!(f, "DiscoveryStarted"),
+            Self::DiscoveryPolled { .. } => write!(f, "DiscoveryPolled"),
+            Self::DiscoveryCancellationFinished { .. } => {
+                write!(f, "DiscoveryCancellationFinished")
+            }
             Self::ClearSearch => write!(f, "ClearSearch"),
             Self::SelectResult(media_ref) => {
                 write!(f, "SelectResult({:?})", media_ref)
@@ -94,6 +134,9 @@ impl std::fmt::Debug for SearchMessage {
             Self::SelectPrevious => write!(f, "SelectPrevious"),
             Self::SelectNext => write!(f, "SelectNext"),
             Self::SelectCurrent => write!(f, "SelectCurrent"),
+            Self::ToggleSaveFocus { backward } => {
+                write!(f, "ToggleSaveFocus({backward})")
+            }
             Self::HandleEscape => write!(f, "HandleEscape"),
             Self::TenFootKeyboardMove(direction) => {
                 write!(f, "TenFootKeyboardMove({direction:?})")
@@ -109,22 +152,25 @@ impl std::fmt::Debug for SearchMessage {
 
             // Internal events
             Self::SearchDebounced(query) => {
-                write!(f, "SearchDebounced({})", query)
+                write!(f, "SearchDebounced({:?})", query)
             }
             Self::ResultsReceived {
-                query,
+                identity,
                 results,
                 total_count,
+                ..
             } => {
                 write!(
                     f,
                     "ResultsReceived(query: {}, results: {}, total: {})",
-                    query,
+                    identity.query,
                     results.len(),
                     total_count
                 )
             }
-            Self::SearchError(error) => write!(f, "SearchError({})", error),
+            Self::SearchError { error, .. } => {
+                write!(f, "SearchError({})", error)
+            }
             Self::SetSearching(searching) => {
                 write!(f, "SetSearching({})", searching)
             }
@@ -168,6 +214,13 @@ impl SearchMessage {
         match self {
             Self::UpdateQuery(_) => "UpdateQuery",
             Self::ExecuteSearch => "ExecuteSearch",
+            Self::Discover => "Discover",
+            Self::CancelDiscovery => "CancelDiscovery",
+            Self::DiscoveryStarted { .. } => "DiscoveryStarted",
+            Self::DiscoveryPolled { .. } => "DiscoveryPolled",
+            Self::DiscoveryCancellationFinished { .. } => {
+                "DiscoveryCancellationFinished"
+            }
             Self::ClearSearch => "ClearSearch",
             Self::SelectResult(_) => "SelectResult",
             Self::LoadMore => "LoadMore",
@@ -176,6 +229,7 @@ impl SearchMessage {
             Self::SelectPrevious => "SelectPrevious",
             Self::SelectNext => "SelectNext",
             Self::SelectCurrent => "SelectCurrent",
+            Self::ToggleSaveFocus { .. } => "ToggleSaveFocus",
             Self::HandleEscape => "HandleEscape",
             Self::TenFootKeyboardMove(_) => "TenFootKeyboardMove",
             Self::TenFootKeyboardActivate => "TenFootKeyboardActivate",
@@ -184,7 +238,7 @@ impl SearchMessage {
             Self::HideTenFootKeyboard => "HideTenFootKeyboard",
             Self::SearchDebounced(_) => "SearchDebounced",
             Self::ResultsReceived { .. } => "ResultsReceived",
-            Self::SearchError(_) => "SearchError",
+            Self::SearchError { .. } => "SearchError",
             Self::SetSearching(_) => "SetSearching",
             Self::RecordMetrics(_) => "RecordMetrics",
             Self::RequestMediaDetails(_) => "RequestMediaDetails",

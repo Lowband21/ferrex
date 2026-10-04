@@ -55,6 +55,7 @@ pub struct ImageEntry {
 pub struct UnifiedImageService {
     // Single cache for all images
     cache: Arc<DashMap<ImageRequest, ImageEntry>>,
+    authority_epoch: Arc<AtomicU64>,
 
     // Ready immutable blob tokens keyed by request (v2 image pipeline).
     ready_tokens: Arc<DashMap<ImageRequest, String>>,
@@ -105,6 +106,7 @@ impl UnifiedImageService {
 
         let service = Self {
             cache: Arc::new(DashMap::new()),
+            authority_epoch: Arc::new(AtomicU64::new(0)),
             ready_tokens: Arc::new(DashMap::new()),
             queue: Arc::new(Mutex::new(PriorityQueue::new())),
             loading: Arc::new(DashMap::new()),
@@ -123,6 +125,32 @@ impl UnifiedImageService {
         };
 
         (service, load_receiver)
+    }
+
+    pub fn authority_epoch(&self) -> u64 {
+        self.authority_epoch.load(Ordering::Acquire)
+    }
+
+    pub fn revoke_content_access(&self) {
+        self.authority_epoch.fetch_add(1, Ordering::AcqRel);
+        let requests: Vec<_> = self
+            .inflight_cancellers
+            .iter()
+            .map(|entry| entry.key().clone())
+            .collect();
+        for request in requests {
+            self.cancel_inflight(&request);
+        }
+        self.cache.clear();
+        self.ready_tokens.clear();
+        self.loading.clear();
+        if let Ok(mut queue) = self.queue.lock() {
+            queue.clear();
+        }
+        if let Ok(mut analysis) = self.theater_plate_analysis_cache.lock() {
+            *analysis = TheaterPlateAnalysisCache::default();
+        }
+        self.last_known_ram_usage.store(0, Ordering::Release);
     }
 
     pub fn get_theater_plate_analysis(
@@ -1225,6 +1253,27 @@ mod tests {
     fn rgba_handle(width: u32, height: u32) -> Handle {
         let bytes = vec![0u8; (width * height * 4) as usize];
         Handle::from_rgba(width, height, bytes)
+    }
+
+    #[test]
+    fn account_revocation_drops_resident_art_tokens_and_pending_downloads() {
+        let (service, _receiver) = UnifiedImageService::new(4);
+        let request = ImageRequest::new(
+            Uuid::new_v4(),
+            ImageSize::Poster(PosterSize::W185),
+        );
+        let epoch = service.authority_epoch();
+        service.mark_loaded(&request, rgba_handle(1, 1), 4);
+        service.set_ready_token(&request, "private-token".into());
+        let (sender, mut receiver) = tokio::sync::oneshot::channel();
+        service.register_inflight_cancel(&request, sender);
+        assert!(service.get(&request).is_some());
+        service.revoke_content_access();
+        assert_ne!(service.authority_epoch(), epoch);
+        assert!(service.get(&request).is_none());
+        assert!(service.ready_token(&request).is_none());
+        assert!(receiver.try_recv().is_ok());
+        assert!(service.get_next_request().is_none());
     }
 
     #[test]

@@ -190,30 +190,36 @@ class WatchRepository(
     private val _state = MutableStateFlow(WatchRepositoryState())
     val state: StateFlow<WatchRepositoryState> = _state.asStateFlow()
 
+    private val authorityEpoch = java.util.concurrent.atomic.AtomicLong()
+    fun clearResidentAuthority() { authorityEpoch.incrementAndGet(); _state.value = WatchRepositoryState() }
+
     suspend fun refreshMediaProgress(mediaId: String): WatchRepositoryState = withContext(ioDispatcher) {
+        val epoch = authorityEpoch.get()
         when (val result = transport.fetchMediaProgress(mediaId)) {
             is ApiResult.Success -> {
                 val progress = result.data ?: WatchMediaProgress.unwatched(mediaId)
-                publish(_state.value.copy(media = _state.value.media + (mediaId to progress), lastError = null))
+                publish(epoch, _state.value.copy(media = _state.value.media + (mediaId to progress), lastError = null))
             }
-            else -> publish(_state.value.copy(lastError = result.messageOrFallback("Unable to refresh watch progress")))
+            else -> publish(epoch, _state.value.copy(lastError = result.messageOrFallback("Unable to refresh watch progress")))
         }
     }
 
     suspend fun refreshWatchState(): WatchRepositoryState = withContext(ioDispatcher) {
+        val epoch = authorityEpoch.get()
         when (val result = transport.fetchWatchState()) {
             is ApiResult.Success -> {
                 val merged = buildMap {
                     putAll(result.data.inProgress)
                     result.data.completed.forEach { put(it, WatchMediaProgress.completed(it)) }
                 }
-                publish(_state.value.copy(media = _state.value.media + merged, lastError = null))
+                publish(epoch, _state.value.copy(media = _state.value.media + merged, lastError = null))
             }
-            else -> publish(_state.value.copy(lastError = result.messageOrFallback("Unable to refresh watch state")))
+            else -> publish(epoch, _state.value.copy(lastError = result.messageOrFallback("Unable to refresh watch state")))
         }
     }
 
     suspend fun refreshSeries(tmdbSeriesId: Long): WatchRepositoryState = withContext(ioDispatcher) {
+        val epoch = authorityEpoch.get()
         val status = transport.fetchSeriesWatchStatus(tmdbSeriesId)
         val next = transport.fetchSeriesNextEpisode(tmdbSeriesId)
         val current = _state.value
@@ -225,7 +231,7 @@ class WatchRepository(
             is ApiResult.Success -> updated.copy(nextEpisodes = updated.nextEpisodes + (tmdbSeriesId to next.data), lastError = updated.lastError)
             else -> updated.copy(lastError = next.messageOrFallback(updated.lastError ?: "Unable to refresh next episode"))
         }
-        publish(nextUpdated)
+        publish(epoch, nextUpdated)
     }
 
     suspend fun clearProgress(mediaId: String): ApiResult<Unit> = mutateMediaProgressClear(mediaId) {
@@ -245,9 +251,10 @@ class WatchRepository(
     ) { transport.markEpisodeWatched(mediaId, watched) }
 
     suspend fun markSeriesWatched(tmdbSeriesId: Long, watched: Boolean): ApiResult<Unit> = withContext(ioDispatcher) {
+        val epoch = authorityEpoch.get()
         val previous = _state.value
         val previousSeries = previous.series[tmdbSeriesId]
-        publish(
+        publish(epoch,
             previous.copy(
                 series = previous.series + (tmdbSeriesId to WatchSeriesStatus.optimistic(tmdbSeriesId, watched, previousSeries)),
                 lastError = null,
@@ -256,12 +263,12 @@ class WatchRepository(
         when (val result = transport.markSeriesWatched(tmdbSeriesId, watched)) {
             is ApiResult.Success -> {
                 val committed = _state.value.series[tmdbSeriesId]?.copy(pendingMutation = false)
-                if (committed != null) publish(_state.value.copy(series = _state.value.series + (tmdbSeriesId to committed)))
+                if (committed != null) publish(epoch, _state.value.copy(series = _state.value.series + (tmdbSeriesId to committed)))
                 invalidationBus.notifyWatchStateChanged("series ${if (watched) "watched" else "unwatched"}:$tmdbSeriesId")
                 result
             }
             else -> {
-                publish(previous.copy(lastError = result.messageOrFallback("Unable to update series watch state")))
+                publish(epoch, previous.copy(lastError = result.messageOrFallback("Unable to update series watch state")))
                 result
             }
         }
@@ -271,12 +278,13 @@ class WatchRepository(
         mediaId: String,
         call: suspend () -> ApiResult<Unit>,
     ): ApiResult<Unit> = withContext(ioDispatcher) {
+        val epoch = authorityEpoch.get()
         val previous = _state.value
         val optimistic = WatchMediaProgress.unwatched(mediaId, pendingMutation = true)
-        publish(previous.copy(media = previous.media + (mediaId to optimistic), lastError = null))
+        publish(epoch, previous.copy(media = previous.media + (mediaId to optimistic), lastError = null))
         when (val result = call()) {
             is ApiResult.Success -> {
-                publish(
+                publish(epoch,
                     _state.value.copy(
                         media = _state.value.media + (mediaId to optimistic.copy(pendingMutation = false)),
                         lastError = null,
@@ -286,7 +294,7 @@ class WatchRepository(
                 result
             }
             else -> {
-                publish(previous.copy(lastError = result.messageOrFallback("Unable to clear watch progress")))
+                publish(epoch, previous.copy(lastError = result.messageOrFallback("Unable to clear watch progress")))
                 result
             }
         }
@@ -298,16 +306,17 @@ class WatchRepository(
         kind: WatchMutationKind,
         call: suspend () -> ApiResult<Unit>,
     ): ApiResult<Unit> = withContext(ioDispatcher) {
+        val epoch = authorityEpoch.get()
         val previous = _state.value
         val optimistic = if (watched) {
             WatchMediaProgress.completed(mediaId, pendingMutation = true)
         } else {
             WatchMediaProgress.unwatched(mediaId, pendingMutation = true)
         }
-        publish(previous.copy(media = previous.media + (mediaId to optimistic), lastError = null))
+        publish(epoch, previous.copy(media = previous.media + (mediaId to optimistic), lastError = null))
         when (val result = call()) {
             is ApiResult.Success -> {
-                publish(
+                publish(epoch,
                     _state.value.copy(
                         media = _state.value.media + (mediaId to optimistic.copy(pendingMutation = false)),
                         lastError = null,
@@ -317,13 +326,14 @@ class WatchRepository(
                 result
             }
             else -> {
-                publish(previous.copy(lastError = result.messageOrFallback("Unable to update ${kind.label} watch state")))
+                publish(epoch, previous.copy(lastError = result.messageOrFallback("Unable to update ${kind.label} watch state")))
                 result
             }
         }
     }
 
-    private fun publish(state: WatchRepositoryState): WatchRepositoryState {
+    private fun publish(epoch: Long, state: WatchRepositoryState): WatchRepositoryState {
+        if (authorityEpoch.get() != epoch) return _state.value
         _state.value = state
         return state
     }

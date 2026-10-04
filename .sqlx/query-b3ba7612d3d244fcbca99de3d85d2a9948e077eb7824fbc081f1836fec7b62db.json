@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO channel_receipts(owner_id,command_id,request,response,content_policy_revision,content_corpus_revision) SELECT $1,$2,$3,$4,p.revision,s.corpus_revision FROM account_content_policies p CROSS JOIN content_access_server s WHERE p.account_id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b3ba7612d3d244fcbca99de3d85d2a9948e077eb7824fbc081f1836fec7b62db"
+}

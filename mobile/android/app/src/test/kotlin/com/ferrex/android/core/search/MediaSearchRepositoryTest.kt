@@ -1,6 +1,7 @@
 package com.ferrex.android.core.search
 
 import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.contentaccess.verifiedTestScope
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.library.CachedMediaReference
@@ -14,6 +15,7 @@ import org.junit.Test
 import java.util.ArrayDeque
 
 class MediaSearchRepositoryTest {
+    private val scope = verifiedTestScope("http://ferrex.local", "user-1", (1..7).map(::libraryId))
     @Test
     fun resolvesMovieAndSeriesHitsAgainstCachedReferences() = runTest {
         val movieId = mediaId(SearchMediaType.Movie, 1)
@@ -51,7 +53,7 @@ class MediaSearchRepositoryTest {
     }
 
     @Test
-    fun episodeAndSeasonHitsRouteToSeriesWhenBundleIsCached() = runTest {
+    fun episodeHitsRetainExactTargetAndSeasonHitsOpenSeries() = runTest {
         val episodeId = mediaId(SearchMediaType.Episode, 3)
         val seasonId = mediaId(SearchMediaType.Season, 4)
         val parentSeriesId = uuid(40)
@@ -84,8 +86,8 @@ class MediaSearchRepositoryTest {
 
         val rows = (repository.search(scope, "cqb") as MediaSearchOutcome.Results).rows.filterIsInstance<SearchResultRow.Resolved>()
 
-        assertEquals(SearchDetailTarget(SearchMediaType.Series, parentSeriesId, libraryId(3)), rows[0].target)
-        assertEquals("S1 E4 • Opens series detail", rows[0].subtitle)
+        assertEquals(SearchDetailTarget(SearchMediaType.Episode, episodeId.id, libraryId(3)), rows[0].target)
+        assertEquals("S1 E4 • Episode", rows[0].subtitle)
         assertEquals(SearchDetailTarget(SearchMediaType.Series, parentSeriesId, libraryId(3)), rows[1].target)
         assertEquals("Season 1 • Opens series detail", rows[1].subtitle)
     }
@@ -205,8 +207,6 @@ class MediaSearchRepositoryTest {
     }
 
     private companion object {
-        val scope: ServerCacheScope = ServerCacheScope.from("http://ferrex.local", "user-1")
-
         fun mediaId(type: SearchMediaType, seed: Int): SearchMediaId = SearchMediaId(type, uuid(seed))
 
         fun libraryId(seed: Int): String = uuid(100 + seed)

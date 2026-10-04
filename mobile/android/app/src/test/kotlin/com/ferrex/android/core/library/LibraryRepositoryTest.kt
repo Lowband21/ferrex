@@ -1,5 +1,7 @@
 package com.ferrex.android.core.library
 
+import com.ferrex.android.core.contentaccess.verifiedTestScope
+
 import com.google.flatbuffers.FlatBufferBuilder
 import ferrex.common.LibraryType
 import ferrex.library.BatchFetchResponse
@@ -337,11 +339,10 @@ class LibraryRepositoryTest {
         val root = temporaryFolder.newFolder("cache")
         val cache = LibraryDiskCache(root)
         val server = "HTTP://Ferrex.Local/"
-        val scopeA = ServerCacheScope.from(server, "user-a")
-        val scopeB = ServerCacheScope.from("http://ferrex.local", "user-b")
         val library = movieLibrary()
-
+        val scopeA = verifiedTestScope(server, "user-a", listOf(library.id))
         cache.writeMovieBatch(scopeA, library.id, 1, 1L, movieBatchResponse(batchId = 1, version = 1L, movieCount = 1))
+        val scopeB = verifiedTestScope("http://ferrex.local", "user-b", listOf(library.id))
         cache.writeMovieBatch(scopeB, library.id, 1, 2L, movieBatchResponse(batchId = 1, version = 2L, movieCount = 1))
         cache.clearSelectedLibrary(scopeA, library.id)
 
@@ -354,14 +355,16 @@ class LibraryRepositoryTest {
     fun selectedAndAllCacheClearStayInsideCurrentScope() {
         val root = temporaryFolder.newFolder("cache")
         val cache = LibraryDiskCache(root)
-        val scopeA = ServerCacheScope.from("http://ferrex.local", "user-a")
-        val scopeB = ServerCacheScope.from("http://other.local", "user-a")
         val firstLibrary = movieLibrary(id = uuid(60).toString())
         val secondLibrary = movieLibrary(id = uuid(61).toString())
+        val grants = listOf(firstLibrary.id, secondLibrary.id)
+        var scopeA = verifiedTestScope("http://ferrex.local", "user-a", grants)
 
         cache.writeMovieBatch(scopeA, firstLibrary.id, 1, 1L, movieBatchResponse(batchId = 1, version = 1L, movieCount = 1))
         cache.writeMovieBatch(scopeA, secondLibrary.id, 2, 1L, movieBatchResponse(batchId = 2, version = 1L, movieCount = 1))
+        var scopeB = verifiedTestScope("http://other.local", "user-a", grants)
         cache.writeMovieBatch(scopeB, firstLibrary.id, 1, 1L, movieBatchResponse(batchId = 1, version = 1L, movieCount = 1))
+        scopeA = verifiedTestScope("http://ferrex.local", "user-a", grants)
         val imageMetadata = cache.debugScopeDir(scopeA).resolve("images/manifest.properties")
         imageMetadata.parentFile?.mkdirs()
         imageMetadata.writeText("image=true")
@@ -381,6 +384,7 @@ class LibraryRepositoryTest {
         assertTrue(cache.cachedMovieBatchVersions(scopeA, secondLibrary.id).isEmpty())
         assertFalse(imageMetadata.exists())
         assertFalse(searchMetadata.exists())
+        scopeB = verifiedTestScope("http://other.local", "user-a", grants)
         assertEquals(mapOf(1 to 1L), cache.cachedMovieBatchVersions(scopeB, firstLibrary.id))
     }
 
@@ -443,7 +447,7 @@ class LibraryRepositoryTest {
 
     private inner class Fixture(ioDispatcher: CoroutineDispatcher = Dispatchers.IO) {
         val cache = LibraryDiskCache(temporaryFolder.newFolder("cache-${System.nanoTime()}"))
-        val scope = ServerCacheScope.from("http://ferrex.local/", "user-1")
+        val scope = verifiedTestScope("http://ferrex.local/", "user-1", listOf(movieLibrary().id, seriesLibrary().id))
         val transport = FakeLibrarySyncTransport()
         val repository = LibraryRepository(transport, cache, ioDispatcher)
         var capturedMovieVersions: Map<Int, Long> = emptyMap()

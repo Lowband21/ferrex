@@ -1,0 +1,79 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT id AS \"id!\",library_id AS \"library_id!\",kind AS \"kind!\",tmdb_id,title AS \"title!\",year,summary,runtime_minutes,genres AS \"genres!\",watched AS \"watched!\" FROM (\n                SELECT mr.id,mr.library_id,'movie'::text AS kind,mr.tmdb_id,COALESCE(mm.title,mr.title) AS title,EXTRACT(YEAR FROM mm.release_date)::int AS year,mm.overview AS summary,mm.runtime AS runtime_minutes,\n                    ARRAY(SELECT name FROM movie_genres WHERE movie_id=mr.id ORDER BY name) AS genres,\n                    ($3 AND (EXISTS(SELECT 1 FROM user_watch_progress w WHERE w.user_id=$4 AND w.media_uuid=mr.id AND w.position>0) OR EXISTS(SELECT 1 FROM user_completed_media w WHERE w.user_id=$4 AND w.media_uuid=mr.id))) AS watched\n                FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id\n                LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id AND mm.library_id=mr.library_id\n                WHERE mr.library_id=ANY($1) AND mr.id=ANY($2) AND mf.is_available AND mf.tombstoned_at IS NULL\n                UNION ALL\n                SELECT sr.id,sr.library_id,'series',sr.tmdb_id,COALESCE(sm.name,sr.title),EXTRACT(YEAR FROM sm.first_air_date)::int,sm.overview,NULL::int,\n                    ARRAY(SELECT name FROM series_genres WHERE series_id=sr.id ORDER BY name),\n                    ($3 AND (EXISTS(SELECT 1 FROM user_watch_progress w JOIN episode_references er ON er.id=w.media_uuid WHERE w.user_id=$4 AND er.series_id=sr.id AND w.position>0) OR EXISTS(SELECT 1 FROM user_completed_media w WHERE w.user_id=$4 AND (w.media_uuid=sr.id OR EXISTS(SELECT 1 FROM episode_references er WHERE er.id=w.media_uuid AND er.series_id=sr.id)))))\n                FROM series sr LEFT JOIN series_metadata sm ON sm.series_id=sr.id\n                WHERE sr.library_id=ANY($1) AND sr.id=ANY($2) AND EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=sr.library_id WHERE er.series_id=sr.id AND mf.is_available AND mf.tombstoned_at IS NULL)\n            ) selected\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "tmdb_id",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "year",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "summary",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "runtime_minutes",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 8,
+        "name": "genres!",
+        "type_info": "TextArray"
+      },
+      {
+        "ordinal": 9,
+        "name": "watched!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "Bool",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "3d3573b121a4ad517c0366aa02e4b3bb408862849e29cafc14cd8c8c7c8a2113"
+}

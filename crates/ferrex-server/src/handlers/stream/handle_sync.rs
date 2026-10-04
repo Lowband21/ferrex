@@ -4,6 +4,7 @@ use axum::{
     Json,
     extract::{Extension, Path, State},
 };
+use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::{
     domain::users::user::User,
     sync_session::{
@@ -19,8 +20,17 @@ use uuid::Uuid;
 pub async fn create_sync_session_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Json(req): Json<CreateSyncSessionRequest>,
 ) -> AppResult<Json<CreateSyncSessionResponse>> {
+    if !state
+        .unit_of_work()
+        .content_access
+        .ensure_media_access(&corpus, req.media_id)
+        .await?
+    {
+        return Err(AppError::not_found("Media not found"));
+    }
     // Generate room code
     let room_code = SyncSession::generate_room_code();
 
@@ -72,6 +82,7 @@ pub async fn create_sync_session_handler(
 pub async fn join_sync_session_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(room_code): Path<String>,
 ) -> AppResult<Json<JoinSyncSessionResponse>> {
     // Get session from database
@@ -85,6 +96,20 @@ pub async fn join_sync_session_handler(
         })?
         .ok_or_else(|| AppError::not_found("Invalid room code"))?;
 
+    if !state
+        .unit_of_work()
+        .content_access
+        .ensure_media_access(
+            &corpus,
+            ferrex_core::types::MediaID::from((
+                session.media_id,
+                session.media_type,
+            )),
+        )
+        .await?
+    {
+        return Err(AppError::not_found("Session not found"));
+    }
     // Check if session is expired
     if session.is_expired() {
         return Err(AppError::bad_request("Session expired"));
@@ -145,6 +170,7 @@ pub async fn join_sync_session_handler(
 pub async fn leave_sync_session_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(session_id): Path<Uuid>,
 ) -> AppResult<Json<()>> {
     // Get session from database
@@ -158,6 +184,23 @@ pub async fn leave_sync_session_handler(
         })?
         .ok_or_else(|| AppError::not_found("Session not found"))?;
 
+    if !session.participants.iter().any(|p| p.user_id == user.id) {
+        return Err(AppError::not_found("Session not found"));
+    }
+    if !state
+        .unit_of_work()
+        .content_access
+        .ensure_media_access(
+            &corpus,
+            ferrex_core::types::MediaID::from((
+                session.media_id,
+                session.media_type,
+            )),
+        )
+        .await?
+    {
+        return Err(AppError::not_found("Session not found"));
+    }
     // Remove participant
     session.remove_participant(user.id);
 
@@ -209,6 +252,7 @@ pub async fn leave_sync_session_handler(
 pub async fn get_sync_session_state_handler(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(session_id): Path<Uuid>,
 ) -> AppResult<Json<PlaybackState>> {
     // Get session from database
@@ -222,6 +266,20 @@ pub async fn get_sync_session_state_handler(
         })?
         .ok_or_else(|| AppError::not_found("Session not found"))?;
 
+    if !state
+        .unit_of_work()
+        .content_access
+        .ensure_media_access(
+            &corpus,
+            ferrex_core::types::MediaID::from((
+                session.media_id,
+                session.media_type,
+            )),
+        )
+        .await?
+    {
+        return Err(AppError::not_found("Session not found"));
+    }
     // Check if user is participant
     if !session.participants.iter().any(|p| p.user_id == user.id) {
         return Err(AppError::forbidden("Not a participant in this session"));

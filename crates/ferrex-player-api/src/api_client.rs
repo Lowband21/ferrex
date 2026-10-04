@@ -33,6 +33,13 @@ use crate::services::api::ImageFetchResult;
 
 pub use ferrex_player_foundation::auth::SetupStatus;
 
+#[derive(Serialize)]
+struct CollectionEditRead<'a, T> {
+    #[serde(flatten)]
+    request: &'a T,
+    mode: &'static str,
+}
+
 /// An HTTP failure whose status remains available to session recovery callers.
 #[derive(Debug)]
 pub struct HttpStatusError {
@@ -338,6 +345,12 @@ impl ApiClient {
         drop(store);
         let retry = request.try_clone();
         let response = self.client.execute(request).await?;
+        if response.status().is_success()
+            && ((failed_header.is_some() && !known_session)
+                || generation != self.session_generation.load(Ordering::SeqCst))
+        {
+            anyhow::bail!("Account changed during request");
+        }
         if response.status() != StatusCode::UNAUTHORIZED || !known_session {
             return Ok(response);
         }
@@ -386,7 +399,20 @@ impl ApiClient {
         drop(refresh_guard);
         let send = self.client.execute(retry);
         drop(store);
-        send.await.map_err(Into::into)
+        let response = send.await?;
+        if response.status().is_success()
+            && generation != self.session_generation.load(Ordering::SeqCst)
+        {
+            anyhow::bail!("Account changed during request");
+        }
+        Ok(response)
+    }
+
+    fn ensure_session_generation(&self, generation: u64) -> Result<()> {
+        if generation != self.session_generation.load(Ordering::SeqCst) {
+            anyhow::bail!("Account changed during response decoding");
+        }
+        Ok(())
     }
 
     /// Execute a request and decode its JSON envelope.
@@ -394,13 +420,16 @@ impl ApiClient {
         &self,
         request: RequestBuilder,
     ) -> Result<T> {
+        let generation = self.session_generation.load(Ordering::SeqCst);
         let response = self.send_authenticated(request).await?;
         let status = response.status();
         if status.is_success() {
             if status == StatusCode::NO_CONTENT {
                 anyhow::bail!("Empty response from server (204 No Content)");
             }
-            decode_api_response(response.json().await?)
+            let payload = response.json().await?;
+            self.ensure_session_generation(generation)?;
+            decode_api_response(payload)
         } else {
             Err(Self::response_error(response).await)
         }
@@ -424,6 +453,7 @@ impl ApiClient {
     ) -> Result<Vec<u8>> {
         // Add Accept header for rkyv format
         let request = request.header("Accept", "application/octet-stream");
+        let generation = self.session_generation.load(Ordering::SeqCst);
         let response = self.send_authenticated(request).await?;
 
         match response.status() {
@@ -438,6 +468,7 @@ impl ApiClient {
                 if content_type.contains("application/octet-stream") {
                     // Return raw bytes for the caller to deserialize
                     let bytes = response.bytes().await?;
+                    self.ensure_session_generation(generation)?;
                     Ok(bytes.to_vec())
                 } else {
                     Err(anyhow::anyhow!(
@@ -455,11 +486,13 @@ impl ApiClient {
         &self,
         request: RequestBuilder,
     ) -> Result<SetupStatus> {
+        let generation = self.session_generation.load(Ordering::SeqCst);
         let response = self.send_authenticated(request).await?;
 
         match response.status() {
             StatusCode::OK => {
                 let status: SetupStatus = response.json().await?;
+                self.ensure_session_generation(generation)?;
                 Ok(status)
             }
             status => {
@@ -509,9 +542,12 @@ impl ApiClient {
         let request = self.client.post(&url).json(body);
         let request = self.build_request(request).await;
 
+        let generation = self.session_generation.load(Ordering::SeqCst);
         let response = self.send_authenticated(request).await?;
         match response.status() {
-            StatusCode::OK | StatusCode::NO_CONTENT => Ok(()),
+            StatusCode::OK | StatusCode::NO_CONTENT => {
+                self.ensure_session_generation(generation)
+            }
             _ => Err(Self::response_error(response).await),
         }
     }
@@ -548,6 +584,7 @@ impl ApiClient {
             .header("Accept", "application/octet-stream")
             .timeout(timeout);
 
+        let generation = self.session_generation.load(Ordering::SeqCst);
         let response =
             self.send_authenticated(request).await.with_context(|| {
                 format!("GET rkyv {} (timeout {:?})", url, timeout)
@@ -568,6 +605,7 @@ impl ApiClient {
                             as usize;
                     let mut aligned = AlignedVec::with_capacity(size_hint);
                     let bytes = response.bytes().await?;
+                    self.ensure_session_generation(generation)?;
                     aligned.extend_from_slice(&bytes);
                     if aligned.capacity() > aligned.len() * 2 {
                         aligned.shrink_to_fit();
@@ -604,6 +642,7 @@ impl ApiClient {
         let timeout = Self::rkyv_timeout_for_url(&url);
         let request = request.timeout(timeout);
 
+        let generation = self.session_generation.load(Ordering::SeqCst);
         let response =
             self.send_authenticated(request).await.with_context(|| {
                 format!("POST rkyv {} (timeout {:?})", url, timeout)
@@ -623,6 +662,7 @@ impl ApiClient {
                             as usize;
                     let mut aligned = AlignedVec::with_capacity(size_hint);
                     let bytes = response.bytes().await?;
+                    self.ensure_session_generation(generation)?;
                     aligned.extend_from_slice(&bytes);
                     if aligned.capacity() > aligned.len() * 2 {
                         aligned.shrink_to_fit();
@@ -663,6 +703,7 @@ impl ApiClient {
         // // Avoid compressed transfer encodings for ranged/partial hazards.
         // .header("Accept-Encoding", "identity");
 
+        let generation = self.session_generation.load(Ordering::SeqCst);
         let response = self.send_authenticated(request).await?;
         match response.status() {
             StatusCode::OK => {
@@ -679,6 +720,7 @@ impl ApiClient {
                     .map(|s| s.to_string());
 
                 let bytes = response.bytes().await?;
+                self.ensure_session_generation(generation)?;
                 if let Some(expected) = cl
                     && expected != bytes.len()
                 {
@@ -713,6 +755,7 @@ impl ApiClient {
             .header("Accept", "image/jpeg")
             .json(&image_query);
 
+        let generation = self.session_generation.load(Ordering::SeqCst);
         let response = self.send_authenticated(request).await?;
 
         match response.status() {
@@ -729,6 +772,7 @@ impl ApiClient {
                     .map(|s| s.to_string());
 
                 let bytes = response.bytes().await?;
+                self.ensure_session_generation(generation)?;
                 if let Some(expected) = cl
                     && expected != bytes.len()
                 {
@@ -743,6 +787,7 @@ impl ApiClient {
                 Ok(ImageFetchResult::Ready(bytes.to_vec()))
             }
             StatusCode::ACCEPTED => {
+                self.ensure_session_generation(generation)?;
                 let retry_after = response
                     .headers()
                     .get(reqwest::header::RETRY_AFTER)
@@ -888,6 +933,46 @@ impl ApiClient {
     }
 
     /// Create a collection definition.
+    pub async fn list_collection_items_for_edit(
+        &self,
+        collection_id: CollectionId,
+        request: &ListCollectionItemsRequest,
+    ) -> Result<ListCollectionItemsResponse> {
+        let path = Self::collection_path(v1::collections::ITEMS, collection_id);
+        self.get_with_query(
+            &path,
+            &CollectionEditRead {
+                request,
+                mode: "edit",
+            },
+        )
+        .await
+    }
+
+    pub async fn get_collection_detail_for_edit(
+        &self,
+        collection_id: CollectionId,
+        request: &GetCollectionDetailRequest,
+    ) -> Result<GetCollectionDetailResponse> {
+        let path = Self::collection_path(v1::collections::ITEM, collection_id);
+        self.get_with_query(
+            &path,
+            &CollectionEditRead {
+                request,
+                mode: "edit",
+            },
+        )
+        .await
+    }
+
+    pub async fn create_manual_collection_once(
+        &self,
+        request: &CreateManualCollectionOnceRequest,
+    ) -> Result<CreateManualCollectionOnceResponse> {
+        self.post(v1::collections::MANUAL_CREATE_ONCE, request)
+            .await
+    }
+
     pub async fn create_collection(
         &self,
         request: &CreateCollectionRequest,
@@ -1134,6 +1219,57 @@ impl ApiClient {
             .await
     }
 
+    pub async fn content_access_snapshot(
+        &self,
+    ) -> Result<ferrex_core::domain::content_access::ContentAccessSnapshot>
+    {
+        let generation = self.session_generation.load(Ordering::SeqCst);
+        let snapshot: ferrex_core::domain::content_access::ContentAccessSnapshot = self.get("/api/v1/users/me/content-access").await?;
+        if generation != self.session_generation.load(Ordering::SeqCst) {
+            anyhow::bail!("Account changed during content access verification");
+        }
+        let token = self.token_store.read().await;
+        let token = token.as_ref().ok_or_else(|| {
+            anyhow::anyhow!(
+                "Authentication required for content access verification"
+            )
+        })?;
+        if token.user_id.is_some_and(|id| id != snapshot.account_id) {
+            anyhow::bail!("Content access snapshot belongs to another account");
+        }
+        Ok(snapshot)
+    }
+
+    pub async fn start_discovery(
+        &self,
+        request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,
+    ) -> Result<
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+    > {
+        self.post(v1::discovery::RUNS, &request).await
+    }
+    pub async fn read_discovery(
+        &self,
+        id: uuid::Uuid,
+    ) -> Result<ferrex_core::api::types::semantic_discovery::DiscoveryRunRecord>
+    {
+        self.get(
+            &v1::discovery::PROPOSAL.replace("{proposal_id}", &id.to_string()),
+        )
+        .await
+    }
+    pub async fn cancel_discovery(&self, id: uuid::Uuid) -> Result<()> {
+        let _: ferrex_core::api::types::intelligence::IntelligenceRunCancelResponse = self.post(&v1::discovery::CANCEL.replace("{proposal_id}",&id.to_string()), &ferrex_core::api::types::intelligence::IntelligenceRunCancelRequest::default()).await?;
+        Ok(())
+    }
+
+    pub async fn global_search(
+        &self,
+        request: ferrex_core::api::types::search::GlobalSearchRequest,
+    ) -> Result<ferrex_core::api::types::search::GlobalSearchResponse> {
+        self.post(v1::media::SEARCH, &request).await
+    }
+
     /// Execute a media query
     pub async fn query_media(
         &self,
@@ -1371,6 +1507,52 @@ mod tests {
             assert_eq!(
                 client.get_token().await.map(|token| token.access_token),
                 replacement.map(|token| token.access_token)
+            );
+            server.join().unwrap();
+        }
+    }
+
+    #[tokio::test]
+    async fn delayed_success_cannot_deliver_a_previous_accounts_content() {
+        for replacement in [None, Some(fake_token("different-login"))] {
+            let (started, started_rx) = tokio::sync::oneshot::channel();
+            let started = Arc::new(std::sync::Mutex::new(Some(started)));
+            let (release, release_rx) = std::sync::mpsc::channel();
+            let release_rx = Arc::new(std::sync::Mutex::new(release_rx));
+            let (url, server) = fake_server(1, move |request| {
+                assert!(request.to_ascii_lowercase().contains("bearer old"));
+                started.lock().unwrap().take().unwrap().send(()).unwrap();
+                release_rx
+                    .lock()
+                    .unwrap()
+                    .recv_timeout(Duration::from_secs(5))
+                    .unwrap();
+                (
+                    "200 OK",
+                    "application/json",
+                    r#"{"status":"success","data":"private previous-account content"}"#,
+                )
+            });
+            let client = ApiClient::new(url);
+            client.set_token(Some(fake_token("old"))).await;
+            let pending_client = client.clone();
+            let pending = tokio::spawn(async move {
+                pending_client.get::<String>("private").await
+            });
+            started_rx.await.unwrap();
+            client.set_token(replacement.clone()).await;
+            release.send(()).unwrap();
+            assert!(
+                pending
+                    .await
+                    .unwrap()
+                    .unwrap_err()
+                    .to_string()
+                    .contains("Account changed")
+            );
+            assert_eq!(
+                client.get_token().await.map(|t| t.access_token),
+                replacement.map(|t| t.access_token)
             );
             server.join().unwrap();
         }

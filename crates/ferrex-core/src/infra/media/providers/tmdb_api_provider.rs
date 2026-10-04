@@ -71,6 +71,7 @@ const TMDB_V3_BASE: &str = "https://api.themoviedb.org/3";
 pub struct TmdbApiProvider {
     client: Client<ReqwestClient>,
     http: reqwest::Client,
+    discovery_http: Option<reqwest::Client>,
     api_key: String,
     env_language: Option<String>,
     env_region: Option<String>,
@@ -91,6 +92,9 @@ impl Default for TmdbApiProvider {
 }
 
 impl TmdbApiProvider {
+    pub fn is_configured(&self) -> bool {
+        !self.api_key.trim().is_empty()
+    }
     pub fn new() -> Self {
         let api_key =
             std::env::var("TMDB_API_KEY").unwrap_or_else(|_| String::new());
@@ -102,10 +106,106 @@ impl TmdbApiProvider {
         Self {
             client,
             http: reqwest::Client::new(),
+            discovery_http: reqwest::Client::builder()
+                .retry(reqwest::retry::never())
+                .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(5))
+                .build()
+                .ok(),
             api_key,
             env_language,
             env_region,
         }
+    }
+
+    /// One bounded, fixed-origin lookup for semantic discovery. Scanner/provider
+    /// behavior is independent; this client never retries or follows redirects.
+    pub async fn get_discovery_metadata(
+        &self,
+        media: Media,
+        id: u64,
+        language: Option<&str>,
+    ) -> Result<
+        crate::api::types::semantic_discovery::DiscoverySupplement,
+        ProviderError,
+    > {
+        let client = self.discovery_http.as_ref().ok_or_else(|| {
+            ProviderError::ApiError(
+                "Discovery metadata client is unavailable".into(),
+            )
+        })?;
+        let kind = match media {
+            Media::Movie => "movie",
+            Media::Series => "tv",
+        };
+        let mut query = vec![("api_key", self.api_key.as_str())];
+        if let Some(language) = language.or(self.env_language.as_deref()) {
+            query.push(("language", language));
+        }
+        let mut response = client
+            .get(format!("{TMDB_V3_BASE}/{kind}/{id}"))
+            .query(&query)
+            .send()
+            .await
+            .map_err(|error| {
+                ProviderError::NetworkError(error.without_url())
+            })?;
+        if !response.status().is_success() {
+            return Err(ProviderError::ApiError(format!(
+                "Metadata provider returned {}",
+                response.status()
+            )));
+        }
+        const LIMIT: usize = 256 * 1024;
+        if response
+            .content_length()
+            .is_some_and(|length| length > LIMIT as u64)
+        {
+            return Err(ProviderError::ParseError(
+                "Metadata response exceeds its byte limit".into(),
+            ));
+        }
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response
+            .chunk()
+            .await
+            .map_err(|error| ProviderError::NetworkError(error.without_url()))?
+        {
+            if bytes.len().saturating_add(chunk.len()) > LIMIT {
+                return Err(ProviderError::ParseError(
+                    "Metadata response exceeds its byte limit".into(),
+                ));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        #[derive(Deserialize)]
+        struct Genre {
+            name: String,
+        }
+        #[derive(Deserialize)]
+        struct Metadata {
+            overview: Option<String>,
+            #[serde(default)]
+            genres: Vec<Genre>,
+        }
+        let metadata: Metadata =
+            serde_json::from_slice(&bytes).map_err(|_| {
+                ProviderError::ParseError(
+                    "Invalid discovery metadata response".into(),
+                )
+            })?;
+        Ok(crate::api::types::semantic_discovery::DiscoverySupplement {
+            summary: metadata
+                .overview
+                .map(|text| text.chars().take(600).collect()),
+            genres: metadata
+                .genres
+                .into_iter()
+                .take(8)
+                .map(|genre| genre.name.chars().take(80).collect())
+                .collect(),
+            source: format!("tmdb:{kind}:{id}"),
+        })
     }
 
     async fn get_tmdb_json<Q, T>(

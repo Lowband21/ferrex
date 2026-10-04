@@ -10,19 +10,12 @@ use chrono::{Duration, Utc};
 use ferrex_core::{
     api::types::ApiResponse,
     domain::users::{
-        auth::{
-            domain::{
-                services::{AuthenticationError, TokenBundle},
-                value_objects::SessionScope as CoreSessionScope,
-            },
-            policy::PasswordPolicyRule,
+        auth::domain::{
+            services::{AuthenticationError, TokenBundle},
+            value_objects::SessionScope as CoreSessionScope,
         },
-        user::{
-            AuthError, AuthToken, LoginRequest, RegisterRequest, User,
-            ValidationError,
-        },
+        user::{AuthError, AuthToken, LoginRequest, User},
     },
-    error::MediaError,
 };
 use ferrex_flatbuffers::conversions::auth as fb_auth;
 use serde::Deserialize;
@@ -31,7 +24,6 @@ use serde::Deserialize;
 pub struct RefreshRequest {
     pub refresh_token: String,
 }
-use uuid::Uuid;
 
 use crate::infra::{
     app_state::AppState,
@@ -40,101 +32,12 @@ use crate::infra::{
     fb_request_parsing::parse_json_or_flatbuffers,
 };
 
-pub async fn register(
-    State(state): State<AppState>,
-    Json(request): Json<RegisterRequest>,
-) -> AppResult<Json<ApiResponse<AuthToken>>> {
-    request.validate().map_err(|e: ValidationError| {
-        AppError::bad_request(format!("Validation error: {}", e))
-    })?;
-
-    if request.password.is_empty() {
-        return Err(AppError::bad_request("Password cannot be empty"));
-    }
-    if request.password.len() > 128 {
-        return Err(AppError::bad_request(
-            "Password cannot exceed 128 characters",
-        ));
-    }
-
-    let security_repo = state.unit_of_work().security_settings.clone();
-    let security_settings =
-        security_repo.get_settings().await.map_err(|e| {
-            AppError::internal(format!(
-                "Failed to load security settings: {}",
-                e
-            ))
-        })?;
-
-    let user_policy = security_settings.user_password_policy.clone();
-    let policy_check = user_policy.check(&request.password);
-
-    if user_policy.enforce && !policy_check.is_satisfied() {
-        return Err(AppError::bad_request(format!(
-            "Password does not meet the required policy: {}",
-            describe_policy_failures(&policy_check.failures)
-        )));
-    }
-
-    if !user_policy.enforce && !policy_check.is_satisfied() {
-        tracing::info!(
-            "User registration proceeding with relaxed password policy (failures: {})",
-            describe_policy_failures(&policy_check.failures)
-        );
-    }
-
-    // Check if username already exists
-    if let Ok(Some(_)) = state
-        .unit_of_work()
-        .users
-        .get_user_by_username(&request.username)
-        .await
-    {
-        return Err(AppError::conflict(AuthError::UsernameTaken.to_string()));
-    }
-
-    // Hash password using centralized crypto helper
-    let password_hash = state
-        .auth_crypto()
-        .hash_password(&request.password)
-        .map_err(|e| {
-            AppError::internal(format!("Failed to hash password: {e}"))
-        })?;
-
-    // Create user
-    let user_id = Uuid::now_v7();
-    let user = User {
-        id: user_id,
-        username: request.username.to_lowercase(),
-        display_name: request.display_name.clone(),
-        avatar_url: None,
-        created_at: Utc::now(),
-        updated_at: Utc::now(),
-        last_login: None,
-        is_active: true,
-        email: None,
-        preferences: Default::default(),
-    };
-
-    state
-        .unit_of_work()
-        .users
-        .create_user_with_password(&user, &password_hash)
-        .await
-        .map_err(|e| match e {
-            MediaError::Conflict(msg) => AppError::conflict(msg),
-            _ => AppError::internal("Failed to create user"),
-        })?;
-
-    let token_bundle = state
-        .auth_service()
-        .authenticate_with_password(&user.username, &request.password)
-        .await
-        .map_err(map_auth_error)?;
-
-    Ok(Json(ApiResponse::success(bundle_to_auth_token(
-        token_bundle,
-    ))))
+/// Public self-registration is closed. First-run owner setup and authenticated
+/// administrator creation remain the only account provisioning entry points.
+pub async fn register() -> AppResult<Json<ApiResponse<AuthToken>>> {
+    Err(AppError::forbidden(
+        "Accounts must be created by a server administrator",
+    ))
 }
 
 pub async fn login(
@@ -321,16 +224,4 @@ fn map_auth_error(err: AuthenticationError) -> AppError {
             AppError::internal(format!("Authentication failed: {e}"))
         }
     }
-}
-
-fn describe_policy_failures(failures: &[PasswordPolicyRule]) -> String {
-    if failures.is_empty() {
-        return "no failures".to_string();
-    }
-
-    failures
-        .iter()
-        .map(|rule| rule.to_string())
-        .collect::<Vec<_>>()
-        .join(", ")
 }

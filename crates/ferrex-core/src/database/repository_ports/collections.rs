@@ -5,22 +5,24 @@ use uuid::Uuid;
 use crate::api::types::collections::{
     ArchiveCollectionRequest, ArchiveCollectionResponse, CollectionDetail,
     CollectionId, CollectionMemberAvailability, CollectionMemberKey,
-    CollectionPageInfo, CreateCollectionRequest, DeleteCollectionRequest,
-    DeleteCollectionResponse, GetCollectionDetailRequest,
-    ListCollectionItemsRequest, ListCollectionItemsResponse,
-    ListCollectionsRequest, ListCollectionsResponse,
-    ListShelfPlacementsRequest, ListShelfPlacementsResponse,
-    MAX_COLLECTION_PAGE_LIMIT, ManualAddCollectionItemsRequest,
-    ManualAddCollectionItemsResponse, ManualRemoveCollectionItemsRequest,
-    ManualRemoveCollectionItemsResponse, ManualReorderCollectionItemsRequest,
-    ManualReorderCollectionItemsResponse, PinShelfPlacementRequest,
-    PinShelfPlacementResponse, PreviewCollectionRuleRequest,
-    PreviewCollectionRuleResponse, RefreshCollectionRuleRequest,
-    RefreshCollectionRuleResponse, ReorderShelfPlacementsRequest,
-    ReorderShelfPlacementsResponse, TmdbImportCollectionRequest,
-    TmdbImportCollectionResponse, TmdbListCollectionsRequest,
-    TmdbListCollectionsResponse, UpdateCollectionRequest,
-    ValidateCollectionRuleRequest, ValidateCollectionRuleResponse,
+    CollectionPageInfo, CreateCollectionRequest,
+    CreateManualCollectionOnceRequest, CreateManualCollectionOnceResponse,
+    DeleteCollectionRequest, DeleteCollectionResponse,
+    GetCollectionDetailRequest, ListCollectionItemsRequest,
+    ListCollectionItemsResponse, ListCollectionsRequest,
+    ListCollectionsResponse, ListShelfPlacementsRequest,
+    ListShelfPlacementsResponse, MAX_COLLECTION_PAGE_LIMIT,
+    ManualAddCollectionItemsRequest, ManualAddCollectionItemsResponse,
+    ManualRemoveCollectionItemsRequest, ManualRemoveCollectionItemsResponse,
+    ManualReorderCollectionItemsRequest, ManualReorderCollectionItemsResponse,
+    PinShelfPlacementRequest, PinShelfPlacementResponse,
+    PreviewCollectionRuleRequest, PreviewCollectionRuleResponse,
+    RefreshCollectionRuleRequest, RefreshCollectionRuleResponse,
+    ReorderShelfPlacementsRequest, ReorderShelfPlacementsResponse,
+    TmdbImportCollectionRequest, TmdbImportCollectionResponse,
+    TmdbListCollectionsRequest, TmdbListCollectionsResponse,
+    UpdateCollectionRequest, ValidateCollectionRuleRequest,
+    ValidateCollectionRuleResponse,
 };
 use crate::api::types::system_collections::{
     MarkSystemCollectionsStaleRequest, SystemCollectionDefinition,
@@ -79,10 +81,30 @@ pub struct CollectionResolvedItem {
 /// availability-aware membership projections.
 #[async_trait]
 pub trait CollectionRepository: Send + Sync {
+    /// User-facing projections require server-derived content authority. Custom
+    /// repositories fail closed until they implement this boundary.
+    fn authorized(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+    ) -> Result<std::sync::Arc<dyn CollectionRepository>> {
+        Err(MediaError::InvalidMedia(
+            "Authorized collection projection is unavailable".into(),
+        ))
+    }
     async fn create_collection(
         &self,
         request: CreateCollectionRequest,
     ) -> Result<CollectionDetail>;
+
+    /// Durable owner/request identity; default fails closed, never legacy-create.
+    async fn create_manual_collection_once(
+        &self,
+        owner_id: Uuid,
+        request: CreateManualCollectionOnceRequest,
+    ) -> Result<CreateManualCollectionOnceResponse> {
+        let _ = (owner_id, request);
+        Err(MediaError::InvalidMedia("Idempotent manual collection creation is not supported by this repository".into()))
+    }
 
     async fn update_collection(
         &self,

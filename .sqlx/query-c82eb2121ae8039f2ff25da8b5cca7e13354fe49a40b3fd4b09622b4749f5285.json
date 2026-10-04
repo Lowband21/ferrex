@@ -1,0 +1,71 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT policy_revision,membership_revision,overlay_revision,policy,pinned,excluded,members,lease_id,lease_until FROM live_collection_heads WHERE collection_id=$1 AND owner_id=$2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "policy_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "membership_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "overlay_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "policy",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "pinned",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "excluded",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "members",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 7,
+        "name": "lease_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 8,
+        "name": "lease_until",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "c82eb2121ae8039f2ff25da8b5cca7e13354fe49a40b3fd4b09622b4749f5285"
+}

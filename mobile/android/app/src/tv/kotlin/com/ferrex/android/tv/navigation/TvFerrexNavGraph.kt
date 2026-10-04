@@ -5,11 +5,13 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.ferrex.android.core.auth.AuthManager
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.browse.LibraryIndexTransport
 import com.ferrex.android.core.diagnostics.AndroidDiagnosticsCore
@@ -28,6 +30,7 @@ import com.ferrex.android.core.watch.WatchStateInvalidationBus
 import com.ferrex.android.tv.ui.TvDiagnosticsScreen
 import com.ferrex.android.tv.ui.TvHomeScreen
 import com.ferrex.android.tv.ui.TvLoadingScreen
+import com.ferrex.android.ui.recovery.ContentAccessScreen
 import com.ferrex.android.tv.ui.TvLoginScreen
 import com.ferrex.android.tv.ui.TvRecoverableScreen
 import com.ferrex.android.tv.ui.TvServerConnectScreen
@@ -53,6 +56,7 @@ fun TvFerrexNavGraph(
     diagnostics: AndroidDiagnosticsCore? = null,
 ) {
     val sessionState by authManager.sessionState.collectAsState()
+    val contentAuthority by ContentAccessAuthority.state.collectAsState()
     val retryScope = rememberCoroutineScope()
     var diagnosticsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -96,7 +100,10 @@ fun TvFerrexNavGraph(
             onResetConnection = authManager::resetConnection,
             onOpenDiagnostics = { diagnosticsOpen = true },
         )
-        is SessionState.Authenticated -> TvHomeScreen(
+        is SessionState.Authenticated -> if (ContentAccessAuthority.snapshot(state.serverUrl, state.user.id) == null) {
+            ContentAccessScreen(authManager::signOut)
+        } else key(contentAuthority.snapshot?.cacheKey, contentAuthority.epoch) {
+            TvHomeScreen(
             state = state,
             libraryRepository = libraryRepository,
             libraryIndexTransport = libraryIndexTransport,
@@ -117,6 +124,7 @@ fun TvFerrexNavGraph(
             onRetryConnection = authManager::retryAuthenticatedConnection,
             onPlaybackSessionInvalidated = authManager::invalidateSessionFromPlayback,
             onOpenDiagnostics = { diagnosticsOpen = true },
-        )
+            )
+        }
     }
 }

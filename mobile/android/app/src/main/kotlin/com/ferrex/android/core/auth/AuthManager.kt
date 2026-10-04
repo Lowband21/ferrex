@@ -567,7 +567,7 @@ class AuthManager(
                 requiresPinSetup = tokens.requiresPinSetup || storage.requiresPinSetup,
             )
             storage.storeTokens(mergedTokens, storage.username, mergedTokens.userId ?: storage.userId)
-            authInterceptor.setAccessToken(mergedTokens.accessToken)
+            authInterceptor.setRefreshedAccessToken(mergedTokens.accessToken, authInterceptor.sessionEpoch)
             markAuthenticatedOnlineAfterTokenRefresh()
         }
         tokenRefreshAuthenticator.onRefreshTemporarilyUnavailable = {

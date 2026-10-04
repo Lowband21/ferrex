@@ -63,7 +63,9 @@ use crate::{
 };
 
 mod lab;
+pub mod semantic_discovery;
 pub use lab::CheckpointSelectionRun;
+pub use semantic_discovery::PreparedDiscoveryRun;
 
 const PROVIDER_NAME: &str = "openai-compatible";
 const FINAL_RESPONSE_ACTION: &str = "final_response";

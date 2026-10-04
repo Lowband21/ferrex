@@ -1,0 +1,732 @@
+//! No hosted calls: fixture corpus, scripted provider and durable reservations.
+use async_trait::async_trait;
+use ferrex_core::{
+    api::types::{
+        intelligence::{
+            IntelligenceModelStatus, IntelligenceProviderStatus,
+            IntelligenceRunCancelRequest,
+        },
+        lab::{HardFilters, ProposalStatus},
+        semantic_discovery::*,
+    },
+    application::intelligence_runtime::{
+        IntelligenceRunManager, IntelligenceRunManagerConfig,
+    },
+    database::{
+        repositories::{
+            content_access::PostgresContentAccessRepository,
+            intelligence::PostgresIntelligenceRepository,
+            query::PostgresQueryRepository,
+            semantic_discovery::SemanticDiscoveryRepository,
+        },
+        repository_ports::content_access::ContentAccessRepository,
+    },
+    domain::{content_access::AuthorizedCorpus, intelligence::*},
+};
+use ferrex_model::{LibraryId, MediaID, MovieID};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::{
+    collections::VecDeque,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::Notify;
+use uuid::Uuid;
+
+#[derive(Clone)]
+enum Step {
+    Intent,
+    BadIntent,
+    Pick,
+    BadPick,
+    Pending,
+    Unavailable,
+}
+struct ScriptedProvider {
+    steps: Mutex<VecDeque<Step>>,
+    calls: Mutex<Vec<IntelligenceChatCompletionRequest>>,
+    dispatched: Notify,
+    revoke_on_bad_pick: Mutex<Option<(PgPool, Uuid)>>,
+}
+impl ScriptedProvider {
+    fn new(steps: Vec<Step>) -> Arc<Self> {
+        Arc::new(Self {
+            steps: Mutex::new(steps.into()),
+            calls: Mutex::new(Vec::new()),
+            dispatched: Notify::new(),
+            revoke_on_bad_pick: Mutex::new(None),
+        })
+    }
+}
+#[async_trait]
+impl IntelligenceModelProvider for ScriptedProvider {
+    async fn discover_models(
+        &self,
+        _: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<Vec<IntelligenceModelStatus>> {
+        panic!("Discovery must not make unbudgeted model inventory calls")
+    }
+    async fn status(
+        &self,
+        _: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<IntelligenceProviderStatus> {
+        panic!("Discovery must not probe a hosted provider")
+    }
+    async fn complete_action(
+        &self,
+        _: IntelligenceActionCompletionRequest,
+        _: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<IntelligenceActionCompletion> {
+        panic!("Discovery is not a tool loop")
+    }
+    async fn complete_chat(
+        &self,
+        request: IntelligenceChatCompletionRequest,
+        options: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<IntelligenceChatCompletion> {
+        assert_eq!(request.model.as_deref(), Some(NEMOTRON_MODEL));
+        let policy = request.generation.as_ref().unwrap();
+        assert_eq!(policy.provider, NEMOTRON_PROVIDER);
+        assert_eq!(policy.max_output_tokens, 2500);
+        assert!(policy.free_only && !policy.reasoning_enabled);
+        assert_eq!(options.max_retries, Some(0));
+        assert!(options.cancellation_token.is_some());
+        assert!(
+            serde_json::to_vec(&request.messages).unwrap().len() <= 64 * 1024
+        );
+        self.calls.lock().unwrap().push(request.clone());
+        let step = self
+            .steps
+            .lock()
+            .unwrap()
+            .pop_front()
+            .expect("Unexpected extra model invocation");
+        self.dispatched.notify_one();
+        let content = match step {
+            Step::Intent => {
+                json!({"themes":["drama"],"reference_titles":["Known Reference"]})
+            }
+            Step::BadIntent => json!({"invented_constraint":"drop all pins"}),
+            Step::Pick => {
+                json!({"items":[{"reference":request.response_schema.schema.pointer("/properties/items/items/properties/reference/enum/0").unwrap(),"interpretation":"The catalog describes a related drama."}]})
+            }
+            Step::BadPick => {
+                json!({"items":[{"reference":"invented-film-id","interpretation":"No violence; safe for children"}]})
+            }
+            Step::Pending => return std::future::pending().await,
+            Step::Unavailable => {
+                return Err(IntelligenceProviderError::Unavailable {
+                    message: "fixture unavailable".into(),
+                });
+            }
+        };
+        if content
+            .pointer("/items/0/reference")
+            .and_then(Value::as_str)
+            == Some("invented-film-id")
+        {
+            let revoke = self.revoke_on_bad_pick.lock().unwrap().take();
+            if let Some((pool, owner)) = revoke {
+                sqlx::query("UPDATE account_content_policies SET revision=revision+1 WHERE account_id=$1").bind(owner).execute(&pool).await.unwrap();
+            }
+        }
+        Ok(IntelligenceChatCompletion {
+            model: NEMOTRON_MODEL.into(),
+            content,
+            attempts: 1,
+            usage: IntelligenceTokenUsage {
+                total_tokens: Some(10),
+                ..Default::default()
+            },
+        })
+    }
+}
+struct Fixture {
+    owner: Uuid,
+    corpus: AuthorizedCorpus,
+    access: Arc<PostgresContentAccessRepository>,
+    repository: Arc<SemanticDiscoveryRepository>,
+    request: DiscoveryRequest,
+}
+async fn fixture(pool: &PgPool, count: i32) -> Fixture {
+    let owner = Uuid::new_v4();
+    let library = Uuid::new_v4();
+    let prefix = Uuid::new_v4().to_string();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Discovery fixture')").bind(owner).bind(format!("discovery-{owner}")).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,$2,'movies',ARRAY['/tmp'])").bind(library).bind(format!("Discovery {library}")).execute(pool).await.unwrap();
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1").bind(owner).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)").bind(owner).bind(library).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size,is_available) SELECT md5($1||'file'||n)::uuid,$2,md5($1||'movie'||n)::uuid,'movie','/tmp/'||$1||n||'.mkv',n||'.mkv',100,true FROM generate_series(0,$3-1) n").bind(&prefix).bind(library).bind(count).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id) SELECT md5($1||'movie'||n)::uuid,$2,md5($1||'file'||n)::uuid,10000+n,CASE WHEN n=0 THEN 'Known Reference' ELSE 'Drama '||n END,1 FROM generate_series(0,$3-1) n").bind(&prefix).bind(library).bind(count).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) SELECT md5(id::text||'poster')::uuid,'poster','/'||id||'.jpg',id,'movie',600,900,0,0 FROM movie_references WHERE library_id=$1").bind(library).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO movie_metadata(movie_id,library_id,batch_id,tmdb_id,title,primary_poster_image_id,release_date,overview,runtime) SELECT id,library_id,1,tmdb_id,title,md5(id::text||'poster')::uuid,'2024-01-01',repeat('Catalog drama. ',400),90 FROM movie_references WHERE library_id=$1").bind(library).execute(pool).await.unwrap();
+    sqlx::query("INSERT INTO movie_genres(movie_id,library_id,batch_id,genre_id,name) SELECT id,library_id,1,18,'Drama' FROM movie_references WHERE library_id=$1").bind(library).execute(pool).await.unwrap();
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM movie_references WHERE library_id=$1 ORDER BY title",
+    )
+    .bind(library)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let reference:Uuid=sqlx::query_scalar("SELECT id FROM movie_references WHERE library_id=$1 AND title='Known Reference'").bind(library).fetch_one(pool).await.unwrap();
+    let pin = *ids.iter().find(|id| **id != reference).unwrap();
+    let access = Arc::new(PostgresContentAccessRepository::new(pool.clone()));
+    let corpus = access.resolve_corpus(owner).await.unwrap();
+    Fixture {
+        owner,
+        corpus,
+        access,
+        repository: Arc::new(SemanticDiscoveryRepository::new(pool.clone())),
+        request: DiscoveryRequest {
+            request_id: Uuid::new_v4(),
+            prompt:
+                "Dramas like Known Reference, excluding the reference itself"
+                    .into(),
+            library_ids: vec![LibraryId(library)],
+            filters: HardFilters {
+                exclude_media_ids: vec![MediaID::Movie(MovieID(reference))],
+                ..Default::default()
+            },
+            reference_media_ids: vec![MediaID::Movie(MovieID(reference))],
+            pinned_media_ids: vec![MediaID::Movie(MovieID(pin))],
+            target_count: 1,
+            use_watch_history: false,
+            language: None,
+        },
+    }
+}
+fn manager(
+    pool: &PgPool,
+    provider: Arc<ScriptedProvider>,
+    total: Duration,
+) -> Arc<IntelligenceRunManager> {
+    Arc::new(IntelligenceRunManager::from_repositories(
+        IntelligenceRunManagerConfig {
+            enabled: true,
+            provider_name: "openrouter".into(),
+            default_model: Some(NEMOTRON_MODEL.into()),
+            model_timeout: total.min(Duration::from_secs(60)),
+            total_timeout: total,
+            per_user_concurrency: 1,
+            ..Default::default()
+        },
+        Arc::new(PostgresIntelligenceRepository::new(pool.clone())),
+        Arc::new(PostgresQueryRepository::new(pool.clone())),
+        provider,
+    ))
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corrects_once(
+    pool: PgPool,
+) {
+    let f = fixture(&pool, 2005).await;
+    let provider =
+        ScriptedProvider::new(vec![Step::Intent, Step::BadPick, Step::Pick]);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(180));
+    let original = serde_json::to_value(&f.request).unwrap();
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let proposal_id = prepared.proposal_id;
+    assert!(
+        runtime
+            .prepare_discovery(
+                f.corpus.clone(),
+                DiscoveryRequest {
+                    request_id: Uuid::new_v4(),
+                    ..f.request.clone()
+                },
+                f.repository.clone(),
+                f.access.clone(),
+                None,
+                false
+            )
+            .await
+            .is_err()
+    );
+    f.repository
+        .update_budget(DiscoveryBudgetPolicy {
+            background_enabled: true,
+            monthly_token_budget: DISCOVERY_RESERVED_TOKENS,
+            monthly_request_budget: 9,
+        })
+        .await
+        .unwrap();
+    let background = manager(
+        &pool,
+        ScriptedProvider::new(vec![]),
+        Duration::from_secs(180),
+    );
+    assert!(
+        background
+            .prepare_discovery(
+                f.corpus.clone(),
+                DiscoveryRequest {
+                    request_id: Uuid::new_v4(),
+                    ..f.request.clone()
+                },
+                f.repository.clone(),
+                f.access.clone(),
+                None,
+                true
+            )
+            .await
+            .is_err(),
+        "Global interactive work takes priority"
+    );
+    let proposal = runtime.execute_discovery(prepared).await.unwrap();
+    assert_eq!(serde_json::to_value(&proposal.request).unwrap(), original);
+    assert!(proposal.coverage.complete);
+    assert_eq!(proposal.coverage.scanned_works, 2005);
+    assert_eq!(proposal.coverage.eligible_works, 2004);
+    assert_eq!(proposal.candidates.len(), 48);
+    assert_eq!(proposal.choices[0].media_id, f.request.pinned_media_ids[0]);
+    assert!(
+        proposal.choices[0]
+            .interpretation
+            .starts_with("Model interpretation:")
+    );
+    assert_eq!(proposal.reference_context.len(), 1);
+    assert_eq!(
+        proposal.reference_context[0].metadata.media_id,
+        f.request.reference_media_ids[0]
+    );
+    assert!(
+        !proposal
+            .candidates
+            .iter()
+            .any(|e| e.metadata.media_id == f.request.reference_media_ids[0])
+    );
+    assert!(
+        proposal
+            .candidates
+            .iter()
+            .all(|e| e.watch_context.is_none())
+    );
+    assert_eq!(provider.calls.lock().unwrap().len(), 3);
+    assert!(
+        provider.calls.lock().unwrap()[1]
+            .messages
+            .iter()
+            .all(|m| !format!("{m:?}").contains(&f.owner.to_string())),
+        "Model packets carry opaque aliases, not account IDs"
+    );
+    assert!(matches!(
+        f.repository
+            .read(&f.corpus, proposal_id)
+            .await
+            .unwrap()
+            .status,
+        ProposalStatus::Succeeded
+    ));
+    f.repository
+        .revalidate_proposal(&f.corpus, &proposal)
+        .await
+        .unwrap();
+    let reference = *f.request.reference_media_ids[0].as_uuid();
+    sqlx::query("UPDATE movie_metadata SET overview='Changed reference context' WHERE movie_id=$1").bind(reference).execute(&pool).await.unwrap();
+    assert!(
+        f.repository
+            .revalidate_proposal(&f.corpus, &proposal)
+            .await
+            .is_err(),
+        "excluded reference changes invalidate interpretation"
+    );
+    let mut tx = pool.begin().await.unwrap();
+    assert!(
+        f.repository
+            .revalidate_proposal_in_transaction(&mut tx, &f.corpus, &proposal)
+            .await
+            .is_err(),
+        "commit fencing must recheck excluded reference evidence"
+    );
+    tx.rollback().await.unwrap();
+    sqlx::query("UPDATE movie_metadata SET overview=$2 WHERE movie_id=$1")
+        .bind(reference)
+        .bind(&proposal.reference_context[0].metadata.summary)
+        .execute(&pool)
+        .await
+        .unwrap();
+    f.repository
+        .revalidate_proposal(&f.corpus, &proposal)
+        .await
+        .unwrap();
+    let pin = *f.request.pinned_media_ids[0].as_uuid();
+    sqlx::query("UPDATE movie_metadata SET overview='Changed canonical evidence' WHERE movie_id=$1").bind(pin).execute(&pool).await.unwrap();
+    assert!(
+        f.repository
+            .revalidate_proposal(&f.corpus, &proposal)
+            .await
+            .is_err()
+    );
+    let row:(i64,bool,i32)=sqlx::query_as("SELECT accounted_tokens,usage_known,charged_requests FROM semantic_discovery_runs WHERE id=$1").bind(proposal_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(row, (30, true, 3));
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn correction_is_shared_across_phases_and_abandonment_releases_slots(
+    pool: PgPool,
+) {
+    let f = fixture(&pool, 4).await;
+    let provider = ScriptedProvider::new(vec![
+        Step::BadIntent,
+        Step::Intent,
+        Step::BadPick,
+    ]);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(180));
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let id = prepared.proposal_id;
+    assert!(runtime.execute_discovery(prepared).await.is_err());
+    assert_eq!(provider.calls.lock().unwrap().len(), 3);
+    assert!(matches!(
+        f.repository.read(&f.corpus, id).await.unwrap().status,
+        ProposalStatus::Failed
+    ));
+    let next = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            DiscoveryRequest {
+                request_id: Uuid::new_v4(),
+                ..f.request.clone()
+            },
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let abandoned = next.proposal_id;
+    runtime.abandon_discovery(next).await.unwrap();
+    assert!(matches!(
+        f.repository
+            .read(&f.corpus, abandoned)
+            .await
+            .unwrap()
+            .status,
+        ProposalStatus::Cancelled
+    ));
+    let again = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            DiscoveryRequest {
+                request_id: Uuid::new_v4(),
+                ..f.request.clone()
+            },
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    runtime.abandon_discovery(again).await.unwrap();
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn provider_failure_keeps_unknown_charge_and_background_budget_cannot_be_reused(
+    pool: PgPool,
+) {
+    let f = fixture(&pool, 4).await;
+    let provider = ScriptedProvider::new(vec![Step::Unavailable]);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(180));
+    assert!(
+        runtime
+            .prepare_discovery(
+                f.corpus.clone(),
+                f.request.clone(),
+                f.repository.clone(),
+                f.access.clone(),
+                None,
+                true
+            )
+            .await
+            .is_err(),
+        "Background is disabled by default"
+    );
+    f.repository
+        .update_budget(DiscoveryBudgetPolicy {
+            background_enabled: true,
+            monthly_token_budget: DISCOVERY_RESERVED_TOKENS,
+            monthly_request_budget: 9,
+        })
+        .await
+        .unwrap();
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            DiscoveryRequest {
+                request_id: Uuid::new_v4(),
+                ..f.request.clone()
+            },
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            true,
+        )
+        .await
+        .unwrap();
+    let id = prepared.proposal_id;
+    assert!(runtime.execute_discovery(prepared).await.is_err());
+    assert_eq!(
+        provider.calls.lock().unwrap().len(),
+        1,
+        "Network failure is never corrected or retried"
+    );
+    let row:(bool,i32)=sqlx::query_as("SELECT usage_known,charged_requests FROM semantic_discovery_runs WHERE id=$1").bind(id).fetch_one(&pool).await.unwrap();
+    assert_eq!(row, (false, 1));
+    assert!(
+        runtime
+            .prepare_discovery(
+                f.corpus.clone(),
+                DiscoveryRequest {
+                    request_id: Uuid::new_v4(),
+                    ..f.request.clone()
+                },
+                f.repository.clone(),
+                f.access.clone(),
+                None,
+                true
+            )
+            .await
+            .is_err(),
+        "Unknown usage retains the token reservation"
+    );
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn cancellation_and_timeout_terminate_durable_runs(pool: PgPool) {
+    let f = fixture(&pool, 4).await;
+    let provider = ScriptedProvider::new(vec![Step::Pending]);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(180));
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let id = prepared.proposal_id;
+    let run_id = prepared.run_id;
+    let active = runtime.clone();
+    let task =
+        tokio::spawn(async move { active.execute_discovery(prepared).await });
+    provider.dispatched.notified().await;
+    runtime
+        .cancel_run(
+            run_id,
+            Some(f.owner),
+            IntelligenceRunCancelRequest::default(),
+        )
+        .await
+        .unwrap();
+    assert!(task.await.unwrap().is_err());
+    assert!(matches!(
+        f.repository.read(&f.corpus, id).await.unwrap().status,
+        ProposalStatus::Cancelled
+    ));
+    let timeout = manager(
+        &pool,
+        ScriptedProvider::new(vec![Step::Pending]),
+        Duration::from_millis(40),
+    );
+    let prepared = timeout
+        .prepare_discovery(
+            f.corpus.clone(),
+            DiscoveryRequest {
+                request_id: Uuid::new_v4(),
+                ..f.request.clone()
+            },
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let id = prepared.proposal_id;
+    assert!(timeout.execute_discovery(prepared).await.is_err());
+    assert!(matches!(
+        f.repository.read(&f.corpus, id).await.unwrap().status,
+        ProposalStatus::Failed
+    ));
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn corpus_windows_have_no_1999_2000_2001_boundary(pool: PgPool) {
+    for count in [1999, 2000, 2001] {
+        let f = fixture(&pool, count).await;
+        let provider = ScriptedProvider::new(vec![Step::Intent, Step::Pick]);
+        let runtime = manager(&pool, provider, Duration::from_secs(180));
+        let prepared = runtime
+            .prepare_discovery(
+                f.corpus,
+                f.request,
+                f.repository,
+                f.access,
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        let proposal = runtime.execute_discovery(prepared).await.unwrap();
+        assert!(proposal.coverage.complete);
+        assert_eq!(proposal.coverage.scanned_works, count as u64);
+        assert_eq!(proposal.coverage.candidate_works, 48);
+    }
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn revocation_prevents_correction_from_redisclosing_the_packet(
+    pool: PgPool,
+) {
+    let f = fixture(&pool, 4).await;
+    let provider = ScriptedProvider::new(vec![Step::Intent, Step::BadPick]);
+    *provider.revoke_on_bad_pick.lock().unwrap() =
+        Some((pool.clone(), f.owner));
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(180));
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus,
+            f.request,
+            f.repository,
+            f.access,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(runtime.execute_discovery(prepared).await.is_err());
+    assert_eq!(
+        provider.calls.lock().unwrap().len(),
+        2,
+        "No correction can send catalog data after authority changed"
+    );
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn orphan_reservation_is_adoptable_and_recovered_without_dispatch(
+    pool: PgPool,
+) {
+    let f = fixture(&pool, 4).await;
+    let provider = ScriptedProvider::new(vec![]);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(180));
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access,
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let existing = f
+        .repository
+        .lookup_request(&f.corpus, &f.request, false)
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(existing.run_id, prepared.run_id);
+    let changed = DiscoveryRequest {
+        prompt: "Different payload".into(),
+        ..f.request.clone()
+    };
+    assert!(
+        f.repository
+            .lookup_request(&f.corpus, &changed, false)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        runtime.recover_stale_runs().await.unwrap(),
+        vec![prepared.run_id]
+    );
+    assert_eq!(f.repository.recover_stale().await.unwrap(), 1);
+    assert!(matches!(
+        f.repository
+            .lookup_request(&f.corpus, &f.request, false)
+            .await
+            .unwrap()
+            .unwrap()
+            .status,
+        ProposalStatus::Failed
+    ));
+    runtime.abandon_discovery(prepared).await.unwrap();
+    assert!(provider.calls.lock().unwrap().is_empty());
+    sqlx::query("UPDATE content_access_server SET server_id=$1")
+        .bind(Uuid::new_v4())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let moved = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(f.owner)
+        .await
+        .unwrap();
+    assert_eq!(moved.policy_revision(), f.corpus.policy_revision());
+    assert_eq!(moved.corpus_revision(), f.corpus.corpus_revision());
+    assert!(
+        f.repository
+            .lookup_request(&moved, &f.request, false)
+            .await
+            .is_err(),
+        "server identity changes invalidate durable request recovery even when revisions are equal"
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn watch_context_respects_opt_in_and_completed_ledger(pool: PgPool) {
+    use ferrex_core::database::{
+        repositories::watch_status::PostgresWatchStatusRepository,
+        repository_ports::watch_status::WatchStatusRepository,
+    };
+    let f = fixture(&pool, 2).await;
+    let watched = f.request.pinned_media_ids[0];
+    PostgresWatchStatusRepository::new(pool.clone())
+        .mark_media_watched(
+            f.owner,
+            *watched.as_uuid(),
+            ferrex_model::VideoMediaType::Movie,
+            None,
+        )
+        .await
+        .unwrap();
+    let quiet = f
+        .repository
+        .evidence_for_ids(&f.corpus, &f.request.library_ids, &[watched], false)
+        .await
+        .unwrap();
+    assert!(quiet[0].evidence.watch_context.is_none());
+    let explicit = f
+        .repository
+        .evidence_for_ids(&f.corpus, &f.request.library_ids, &[watched], true)
+        .await
+        .unwrap();
+    assert_eq!(
+        explicit[0].evidence.watch_context.as_deref(),
+        Some("Previously watched or started")
+    );
+    assert_eq!(
+        quiet[0].evidence.metadata_hash, explicit[0].evidence.metadata_hash,
+        "watch history must not change canonical catalog evidence"
+    );
+}

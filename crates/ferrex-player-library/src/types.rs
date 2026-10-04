@@ -45,6 +45,8 @@ pub struct SeriesBundleInstallCart {
 /// fetched within the same async task.
 #[derive(Debug, Clone)]
 pub struct LibrariesBootstrapPayload {
+    pub content_access:
+        Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
     pub libraries: Vec<Library>,
     pub movie_batches: Vec<MovieBatchInstallCart>,
     pub series_bundles: Vec<SeriesBundleInstallCart>,

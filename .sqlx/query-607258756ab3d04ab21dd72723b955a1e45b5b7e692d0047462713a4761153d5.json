@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT document FROM channel_previews WHERE id=$1 AND owner_id=$2 AND expires_at>now() AND content_account_can_read_channel_preview($2, document) FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "document",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "607258756ab3d04ab21dd72723b955a1e45b5b7e692d0047462713a4761153d5"
+}

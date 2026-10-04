@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT er.id FROM episode_references er JOIN series s ON s.id = er.series_id WHERE er.tmdb_series_id = $1 AND s.library_id = ANY($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Int8",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "fcb537cbebd44857cf42427c43f09651e7ff1ca4d8da60594f6d464f519da322"
+}

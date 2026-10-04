@@ -484,6 +484,16 @@ pub fn update_shell_ui(
             update_shell_ui(state, UiShellMessage::SelectScope(Scope::Home))
         }
         UiShellMessage::NavigateBack => {
+            if state.domains.ui.state.collection_save.visible {
+                return crate::domains::ui::collection_save::update(state, crate::domains::ui::collection_save::CollectionSaveMessage::Dismiss);
+            }
+            if let Some(result) =
+                crate::domains::ui::collection_save::return_from_collection(
+                    state,
+                )
+            {
+                return result;
+            }
             // Navigate to the previous view in history
             let library_id =
                 state.domains.ui.state.scope.lib_id().map(|id| id.to_uuid());

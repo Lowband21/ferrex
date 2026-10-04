@@ -33,6 +33,117 @@ pub fn handle_event(
     log::debug!("[CrossDomain] Processing event: {:?}", event);
 
     match event {
+        CrossDomainEvent::ContentAccessChecked {
+            account_id,
+            server_url,
+            snapshot,
+            unreachable,
+        } => {
+            let active = match &state.domains.auth.state.auth_flow {
+                ferrex_player_auth::types::AuthenticationFlow::Authenticated { user, .. } => Some(user.id), _ => None,
+            };
+            if !state.is_authenticated
+                || active != Some(account_id)
+                || state.server_url != server_url
+            {
+                return Task::none();
+            }
+            let Some(snapshot) = snapshot.filter(|s| {
+                s.account_id == account_id
+                    && s.is_current_at(chrono::Utc::now())
+            }) else {
+                if unreachable
+                    && state
+                        .content_access
+                        .as_ref()
+                        .is_some_and(|s| s.is_current_at(chrono::Utc::now()))
+                {
+                    return Task::none();
+                }
+                state.content_access = None;
+                clear_cached_content(state);
+                state.domains.ui.state.error_message = Some("Content access could not be verified. Reconnect to refresh your libraries.".into());
+                return Task::done(DomainMessage::Player(
+                    player::messages::PlayerMessage::Stop,
+                ));
+            };
+            if state.content_access.as_ref().is_some_and(|current| {
+                current.account_id == snapshot.account_id
+                    && current.server_id == snapshot.server_id
+                    && (snapshot.policy_revision < current.policy_revision
+                        || snapshot.corpus_revision < current.corpus_revision)
+            }) || state
+                .disk_media_repo_cache
+                .as_ref()
+                .is_some_and(|cache| !cache.observe(&snapshot))
+            {
+                return Task::none();
+            }
+            let initial_verification = state.content_access.is_none();
+            if initial_verification
+                && matches!(
+                    state.domains.library.state.load_state,
+                    library::LibrariesLoadState::InProgress
+                )
+            {
+                // Initial tasks had no revision stamp. The dispatcher drops
+                // their late results after verification; start a scoped load.
+                state.domains.library.state.load_state =
+                    library::LibrariesLoadState::NotStarted;
+            }
+            let changed = state.content_access.as_ref().is_some_and(|old| {
+                old.server_id != snapshot.server_id
+                    || old.account_id != snapshot.account_id
+                    || old.policy_revision != snapshot.policy_revision
+                    || old.corpus_revision != snapshot.corpus_revision
+                    || old.permitted_library_ids
+                        != snapshot.permitted_library_ids
+            });
+            if !changed
+                && let Some(cache) = state.disk_media_repo_cache.as_ref()
+            {
+                cache.renew(snapshot.clone());
+            }
+            state.content_access = Some(snapshot);
+            if changed {
+                clear_cached_content(state);
+                return Task::batch([
+                    Task::done(DomainMessage::Player(
+                        player::messages::PlayerMessage::Stop,
+                    )),
+                    Task::done(DomainMessage::Library(
+                        library::messages::LibraryMessage::LoadLibraries,
+                    )),
+                ]);
+            }
+            if state.domains.library.state.libraries.is_empty()
+                && matches!(
+                    state.domains.library.state.load_state,
+                    library::LibrariesLoadState::NotStarted
+                        | library::LibrariesLoadState::Failed { .. }
+                )
+            {
+                return Task::done(DomainMessage::Library(
+                    library::messages::LibraryMessage::LoadLibraries,
+                ));
+            }
+            Task::none()
+        }
+        CrossDomainEvent::ContentAccessExpiryCheck => {
+            if state
+                .content_access
+                .as_ref()
+                .is_some_and(|s| !s.is_current_at(chrono::Utc::now()))
+            {
+                state.content_access = None;
+                clear_cached_content(state);
+                state.domains.ui.state.error_message = Some("Content access verification expired. Reconnect to refresh your libraries.".into());
+                return Task::done(DomainMessage::Player(
+                    player::messages::PlayerMessage::Stop,
+                ));
+            }
+            Task::none()
+        }
         // Authentication flow completion
         CrossDomainEvent::AuthenticationComplete => {
             handle_authentication_complete(state)
@@ -135,6 +246,11 @@ pub fn handle_event(
 
         // User logged out - clear state
         CrossDomainEvent::UserLoggedOut => {
+            state.content_access = None;
+            clear_cached_content(state);
+            if let Some(cache) = state.disk_media_repo_cache.as_ref() {
+                cache.revoke();
+            }
             state.domains.ui.state.channels =
                 crate::domains::ui::channels::ChannelsState {
                     epoch: uuid::Uuid::new_v4(),
@@ -659,4 +775,49 @@ fn handle_library_refresh_request(state: &State) -> Task<DomainMessage> {
 /// trying to send messages to other domains directly.
 pub fn emit_event(event: CrossDomainEvent) -> Task<DomainMessage> {
     Task::done(DomainMessage::Event(event))
+}
+
+/// Drop every resident catalog projection synchronously when authority is lost.
+fn clear_cached_content(state: &mut State) {
+    if let Some(cache) = state.disk_media_repo_cache.as_ref() {
+        cache.revoke();
+    }
+    state.image_service.revoke_content_access();
+    *state.media_repo.write() = None;
+    state.domains.library.state.libraries.clear();
+    state.domains.library.state.library_media_cache.clear();
+    state.domains.library.state.clear_scan_tracking();
+    state.domains.library.state.load_state =
+        library::LibrariesLoadState::NotStarted;
+    state.domains.media.state.current_season_details = None;
+    state.domains.media.state.current_media_id = None;
+    state.domains.search.state.clear();
+    state.domains.search.state.cache.clear();
+    let ui = &mut state.domains.ui.state;
+    ui.collection_save = Default::default();
+    ui.channels = crate::domains::ui::channels::ChannelsState {
+        epoch: uuid::Uuid::new_v4(),
+        ..Default::default()
+    };
+    ui.view = crate::domains::ui::types::ViewState::Library;
+    ui.scope = Scope::Home;
+    ui.current_library_id = None;
+    ui.movie_yoke_cache.clear();
+    ui.series_yoke_cache.clear();
+    ui.season_yoke_cache.clear();
+    ui.episode_yoke_cache.clear();
+    ui.navigation_history.clear();
+    ui.expanded_shows.clear();
+    ui.poster_menu_states.clear();
+    ui.poster_menu_open = None;
+    ui.show_seasons_carousel = None;
+    ui.season_episodes_carousel = None;
+    ui.movies_carousel = Default::default();
+    ui.tv_carousel = Default::default();
+    ui.background_shader_state = Default::default();
+    ui.tenfoot_home = Default::default();
+    ui.tenfoot_detail = Default::default();
+    state.tab_manager = crate::domains::ui::tabs::manager::TabManager::new(
+        ui.repo_accessor.clone(),
+    );
 }

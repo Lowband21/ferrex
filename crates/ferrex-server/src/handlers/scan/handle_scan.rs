@@ -1,3 +1,4 @@
+use axum::Extension;
 use axum::response::sse::{Event, KeepAlive};
 use axum::{
     extract::{Path, Query, State},
@@ -13,6 +14,7 @@ use ferrex_core::api::types::{
     ScanCommandAcceptedResponse, ScanCommandRequest, ScanSnapshotDto,
     ScanStartDisposition, StartScanRequest,
 };
+use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::error::MediaError;
 use ferrex_core::types::{
     EpisodeID, LibraryId, MediaEvent, MediaID, MovieID, ScanProgressEvent,
@@ -313,6 +315,7 @@ pub async fn scan_events_handler(
 
 pub async fn scan_progress_sse_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(scan_id): Path<Uuid>,
     headers: HeaderMap,
 ) -> Result<
@@ -330,6 +333,21 @@ pub async fn scan_progress_sse_handler(
     )
     .await?;
 
+    let snapshot = corpus.verification_snapshot(chrono::Utc::now());
+    let stream = futures::StreamExt::take_while(stream, move |_| {
+        let state = state.clone();
+        let snapshot = snapshot.clone();
+        async move {
+            state
+                .unit_of_work()
+                .content_access
+                .resolve_corpus(snapshot.account_id)
+                .await
+                .is_ok_and(|current| {
+                    current.verifies_snapshot(&snapshot, chrono::Utc::now())
+                })
+        }
+    });
     Ok(Sse::new(stream).keep_alive(default_keep_alive()))
 }
 
@@ -880,6 +898,7 @@ fn scan_progress_history_events(
 
 pub async fn media_events_sse_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Query(query): Query<MediaEventsQuery>,
     headers: HeaderMap,
 ) -> Sse<impl tokio_stream::Stream<Item = Result<Event, Infallible>>> {
@@ -905,43 +924,31 @@ pub async fn media_events_sse_handler(
         }
     };
 
-    let mut history_last_sequence = resume_from.unwrap_or(0);
-    let history_events = history
-        .into_iter()
-        .filter_map(|frame| {
-            history_last_sequence = history_last_sequence.max(frame.sequence);
-            media_frame_to_sse(frame)
-        })
-        .map(Ok::<Event, Infallible>)
-        .collect::<Vec<_>>();
-    let history_stream = tokio_stream::iter(history_events);
-
-    // Stream media events, but ensure primary poster availability for new movies/series
     let stream = async_stream::stream! {
+        let mut last_seen_sequence = resume_from.unwrap_or(0);
+        for frame in history {
+            last_seen_sequence = last_seen_sequence.max(frame.sequence);
+            let Ok(current) = state.unit_of_work().content_access.resolve_corpus(corpus.account_id()).await else { return; };
+            if media_event_permitted(&current, &frame.event) {
+                if let Some(event) = media_frame_to_sse(frame) { yield Ok::<Event, Infallible>(event); }
+            }
+        }
         let mut live = BroadcastStream::new(receiver);
-        use tokio_stream::StreamExt;
-
-        let mut last_seen_sequence = history_last_sequence;
         while let Some(item) = live.next().await {
             match item {
                 Ok(frame) => {
-                    if frame.sequence <= last_seen_sequence {
-                        continue;
-                    }
+                    if frame.sequence <= last_seen_sequence { continue; }
                     last_seen_sequence = frame.sequence;
-                    //let event = maybe_prepare_and_refresh(&state, event).await;
-                    if let Some(sse) = media_frame_to_sse(frame) {
-                        yield Ok::<Event, Infallible>(sse);
+                    let Ok(current) = state.unit_of_work().content_access.resolve_corpus(corpus.account_id()).await else { break; };
+                    if media_event_permitted(&current, &frame.event) {
+                        if let Some(event) = media_frame_to_sse(frame) { yield Ok::<Event, Infallible>(event); }
                     }
                 }
-                Err(err) => {
-                    warn!("media event broadcast error: {err}");
-                }
+                Err(err) => warn!("media event broadcast error: {err}"),
             }
         }
     };
 
-    let stream = history_stream.chain(stream);
     Sse::new(stream).keep_alive(default_keep_alive())
 }
 
@@ -1135,4 +1142,26 @@ mod sse_tests {
         );
         assert_eq!(scan_progress_history_events(history, Some(3)).len(), 0);
     }
+}
+
+fn media_event_permitted(
+    corpus: &AuthorizedCorpus,
+    event: &MediaEvent,
+) -> bool {
+    let library_id = match event {
+        MediaEvent::MovieAdded { movie }
+        | MediaEvent::MovieUpdated { movie } => movie.library_id,
+        MediaEvent::SeriesAdded { series }
+        | MediaEvent::SeriesUpdated { series } => series.library_id,
+        MediaEvent::MovieBatchFinalized { library_id, .. }
+        | MediaEvent::SeriesBundleFinalized { library_id, .. } => *library_id,
+        MediaEvent::ScanStarted { metadata, .. }
+        | MediaEvent::ScanCompleted { metadata, .. }
+        | MediaEvent::ScanFailed { metadata, .. } => metadata.library_id,
+        MediaEvent::ScanProgress { progress, .. } => progress.library_id,
+        // Deleted IDs have no surviving library association. Do not turn a
+        // broadcast deletion into an enumeration path for another account.
+        MediaEvent::MediaDeleted { .. } => return false,
+    };
+    corpus.permits_library(library_id)
 }

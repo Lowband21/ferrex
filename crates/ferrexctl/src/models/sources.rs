@@ -196,6 +196,9 @@ pub struct EnvConfig {
     pub auth_password_pepper: Option<String>,
     pub auth_token_key: Option<String>,
     pub setup_token: Option<String>,
+    pub discovery_enabled: Option<bool>,
+    pub discovery_api_key: Option<String>,
+    pub discovery_api_key_file: Option<PathBuf>,
     pub intelligence_enabled: Option<bool>,
     pub intelligence_base_url: Option<String>,
     pub intelligence_api_key: Option<String>,
@@ -272,6 +275,12 @@ impl EnvConfig {
             auth_token_key: std::env::var("AUTH_TOKEN_KEY").ok(),
             setup_token: std::env::var("FERREX_SETUP_TOKEN").ok(),
 
+            discovery_enabled: parse_bool_var("FERREX_DISCOVERY_ENABLED"),
+            discovery_api_key: non_empty_var("FERREX_DISCOVERY_API_KEY"),
+            discovery_api_key_file: non_empty_var(
+                "FERREX_DISCOVERY_API_KEY_FILE",
+            )
+            .map(PathBuf::from),
             intelligence_enabled: parse_bool_var("FERREX_INTELLIGENCE_ENABLED"),
             intelligence_base_url: non_empty_var(
                 "FERREX_INTELLIGENCE_BASE_URL",

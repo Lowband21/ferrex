@@ -1,0 +1,43 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                    SELECT c.movie_id AS \"id!\",'movie'::text AS \"kind!\",false AS \"crew!\",c.person_id AS \"person_id!\" FROM movie_cast c JOIN movie_references m ON m.id=c.movie_id WHERE $3 AND c.person_id=ANY($2) AND m.library_id=ANY($1)\n                    UNION ALL SELECT c.movie_id,'movie',true,c.person_id FROM movie_crew c JOIN movie_references m ON m.id=c.movie_id WHERE $4 AND c.person_id=ANY($2) AND m.library_id=ANY($1)\n                    UNION ALL SELECT c.series_id,'series',false,c.person_id FROM series_cast c JOIN series s ON s.id=c.series_id WHERE $3 AND c.person_id=ANY($2) AND s.library_id=ANY($1)\n                    UNION ALL SELECT c.series_id,'series',true,c.person_id FROM series_crew c JOIN series s ON s.id=c.series_id WHERE $4 AND c.person_id=ANY($2) AND s.library_id=ANY($1)\n                    UNION ALL SELECT c.episode_id,'episode',false,c.person_id FROM episode_cast c JOIN episode_references e ON e.id=c.episode_id JOIN series s ON s.id=e.series_id WHERE $3 AND c.person_id=ANY($2) AND s.library_id=ANY($1)\n                    UNION ALL SELECT c.episode_id,'episode',true,c.person_id FROM episode_crew c JOIN episode_references e ON e.id=c.episode_id JOIN series s ON s.id=e.series_id WHERE $4 AND c.person_id=ANY($2) AND s.library_id=ANY($1)\n                ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "crew!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "person_id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "02e818d1d4d876948ee77f0f120a5f8dc3dc888c21771e973c6292d67c25dc2b"
+}

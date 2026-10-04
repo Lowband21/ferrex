@@ -5,6 +5,7 @@ use axum::{
     http::header,
     response::{IntoResponse, Json, Response},
 };
+use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::domain::users::{rbac, user::User};
 use ferrex_core::error::MediaError;
 use ferrex_core::query::{
@@ -199,6 +200,8 @@ async fn reset_library_data(
         return Ok(false);
     }
 
+    let retained_grants = sqlx::query_scalar!(r#"SELECT account_id FROM account_library_grants WHERE library_id = $1"#, library_id.0).fetch_all(&mut *tx).await.map_err(|err| format!("Failed to preserve content grants: {err}"))?;
+
     let restored_library_id = sqlx::query_scalar!(
         r#"
         WITH deleted AS (
@@ -256,6 +259,8 @@ async fn reset_library_data(
     .await
     .map_err(|err| format!("Failed to reset library-owned data: {err}"))?
     .ok_or_else(|| "Library not found".to_string())?;
+
+    sqlx::query!(r#"INSERT INTO account_library_grants (account_id, library_id) SELECT unnest($1::uuid[]), $2 ON CONFLICT DO NOTHING"#, &retained_grants, library_id.0).execute(&mut *tx).await.map_err(|err| format!("Failed to restore content grants: {err}"))?;
 
     sqlx::query!(
         r#"
@@ -426,8 +431,13 @@ pub async fn get_library_media_util(
 /// Get all references for a library (lightweight, no TMDB metadata)
 pub async fn get_library_media_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(library_id): Path<Uuid>,
 ) -> impl IntoResponse {
+    if !corpus.permits_library(LibraryId(library_id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     if demo_mode::is_demo_mode(&state)
         && !demo_mode::is_demo_library(&LibraryId(library_id))
     {
@@ -470,19 +480,22 @@ pub async fn get_library_media_handler(
 
 pub async fn get_libraries_with_media_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     AcceptedFormat(response_format): AcceptedFormat,
 ) -> Result<Response, StatusCode> {
     let request_started = Instant::now();
     let uow = state.unit_of_work();
 
     let refs_started = Instant::now();
-    let libraries = match uow.libraries.list_library_references().await {
-        Ok(libraries) => libraries,
-        Err(e) => {
-            error!("Failed to get libraries: {}", e);
-            return Err(StatusCode::INTERNAL_SERVER_ERROR);
-        }
-    };
+    let mut libraries = Vec::with_capacity(corpus.library_ids().len());
+    for id in corpus.library_ids() {
+        libraries.push(
+            uow.libraries
+                .get_library_reference(id.0)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        );
+    }
     let libraries = demo_mode::filter_library_references(&state, libraries);
     let refs_elapsed = refs_started.elapsed();
 
@@ -658,10 +671,15 @@ fn parse_sort_order(s: &str) -> Option<SortOrder> {
 /// Get presorted media indices for a library (movie libraries supported)
 pub async fn get_library_sorted_indices_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(_user): Extension<User>,
     Path(library_id): Path<Uuid>,
     Query(params): Query<SortedIdsQuery>,
 ) -> impl IntoResponse {
+    if !corpus.permits_library(LibraryId(library_id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     info!("Getting presorted IDs for library: {}", library_id);
 
     // Lookup library reference to get library type
@@ -730,10 +748,15 @@ pub async fn get_library_sorted_indices_handler(
 
 pub async fn post_library_filtered_indices_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Extension(user): Extension<User>,
     Path(library_id): Path<Uuid>,
     Json(spec): Json<FilterIndicesRequest>,
 ) -> impl IntoResponse {
+    if !corpus.permits_library(LibraryId(library_id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     info!("Getting filtered indices for library: {}", library_id);
 
     let library_ref = match state
@@ -863,8 +886,20 @@ pub fn invalidate_filter_cache_for(library_id: Uuid) {
 /// If metadata is missing (MediaDetailsOption::Endpoint), fetches from TMDB on-demand
 pub async fn fetch_media_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Json(request): Json<FetchMediaRequest>,
 ) -> Result<Json<ApiResponse<Media>>, StatusCode> {
+    if !corpus.permits_library(request.library_id)
+        || !state
+            .unit_of_work()
+            .content_access
+            .ensure_media_access(&corpus, request.media_id)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
+    {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     info!(
         "Fetching media: {:?} from library {}",
         request.media_id, request.library_id
@@ -1009,33 +1044,36 @@ pub async fn manual_match_media_handler(
 /// Get all libraries (without media references)
 pub async fn list_libraries_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
 ) -> Result<Json<ApiResponse<Vec<LibraryReference>>>, StatusCode> {
     info!("Listing all libraries");
 
-    match state
-        .unit_of_work()
-        .libraries
-        .list_library_references()
-        .await
-    {
-        Ok(libraries) => {
-            let libraries =
-                demo_mode::filter_library_references(&state, libraries);
-            info!("Found {} libraries", libraries.len());
-            Ok(Json(ApiResponse::success(libraries)))
-        }
-        Err(e) => {
-            error!("Failed to list libraries: {}", e);
-            Ok(Json(ApiResponse::error(e.to_string())))
-        }
+    let mut libraries = Vec::with_capacity(corpus.library_ids().len());
+    for id in corpus.library_ids() {
+        libraries.push(
+            state
+                .unit_of_work()
+                .libraries
+                .get_library_reference(id.0)
+                .await
+                .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?,
+        );
     }
+    Ok(Json(ApiResponse::success(
+        demo_mode::filter_library_references(&state, libraries),
+    )))
 }
 
 /// Get a specific library (without media references)
 pub async fn get_library_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ApiResponse<LibraryReference>>, StatusCode> {
+    if !corpus.permits_library(LibraryId(id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     info!("Getting library: {}", id);
 
     if demo_mode::is_demo_mode(&state)

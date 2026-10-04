@@ -14,6 +14,7 @@ import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.library.LibraryRepositoryState
 import com.ferrex.android.core.library.RetryClassification
 import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.core.contentaccess.verifiedTestScope
 import com.ferrex.android.core.playback.PlaybackDiagnosticLog
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -156,7 +157,7 @@ class DiagnosticsCoreTest {
             localDeviceId = "local-device-secret"
             requiresPinSetup = true
         }
-        val scope = ServerCacheScope.from(storage.serverUrl!!, storage.userId)
+        val scope = verifiedTestScope(storage.serverUrl!!, storage.userId!!, listOf(UUID(0, 1).toString()))
         val libraryCache = LibraryDiskCache(temporaryFolder.newFolder("library-cache"))
         val imageCache = ImageDiskCache(temporaryFolder.newFolder("image-cache"))
         val library = LibraryInfo(UUID(0, 1).toString(), "Movies", LibraryKind.Movies)
@@ -245,7 +246,7 @@ class DiagnosticsCoreTest {
             accessToken = "access-secret"
             refreshToken = "refresh-secret"
         }
-        val scope = ServerCacheScope.from(storage.serverUrl!!, "user-1")
+        val scope = verifiedTestScope(storage.serverUrl!!, "user-1", listOf(UUID(0, 5).toString()))
         val libraryCache = LibraryDiskCache(temporaryFolder.newFolder("library-cache"))
         libraryCache.writeMovieBatch(scope, UUID(0, 5).toString(), 1, 1L, byteArrayOf(1, 2, 3, 4))
         val watchState = temporaryFolder.newFile("watch-state.txt").apply { writeText("keep") }

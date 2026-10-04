@@ -4,6 +4,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -13,6 +14,7 @@ import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
 import androidx.navigation.compose.rememberNavController
 import com.ferrex.android.core.auth.AuthManager
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.browse.LibraryIndexTransport
 import com.ferrex.android.core.diagnostics.AndroidDiagnosticsCore
@@ -30,6 +32,7 @@ import com.ferrex.android.core.watch.WatchStateInvalidationBus
 import com.ferrex.android.ui.diagnostics.PhoneDiagnosticsScreen
 import com.ferrex.android.ui.home.PhoneHomeScreen
 import com.ferrex.android.ui.recovery.PhoneLoadingScreen
+import com.ferrex.android.ui.recovery.ContentAccessScreen
 import com.ferrex.android.ui.recovery.PhoneLoginScreen
 import com.ferrex.android.ui.recovery.PhoneRecoverableScreen
 import com.ferrex.android.ui.recovery.PhoneServerConnectScreen
@@ -64,6 +67,7 @@ fun FerrexNavGraph(
     navController: NavHostController = rememberNavController(),
 ) {
     val sessionState by authManager.sessionState.collectAsState()
+    val contentAuthority by ContentAccessAuthority.state.collectAsState()
     val retryScope = rememberCoroutineScope()
     var diagnosticsOpen by remember { mutableStateOf(false) }
     LaunchedEffect(Unit) {
@@ -122,29 +126,33 @@ fun FerrexNavGraph(
             val state = sessionState as? SessionState.Authenticated
             if (state == null) {
                 PhoneLoadingScreen()
+            } else if (ContentAccessAuthority.snapshot(state.serverUrl, state.user.id) == null) {
+                ContentAccessScreen(authManager::signOut)
             } else {
-                PhoneHomeScreen(
-                    state = state,
-                    libraryRepository = libraryRepository,
-                    libraryIndexTransport = libraryIndexTransport,
-                    imageRepository = imageRepository,
-                    imagePipeline = imagePipeline,
-                    searchRepository = searchRepository,
-                    continueWatchingRepository = continueWatchingRepository,
-                    watchRepository = watchRepository,
-                    watchStateInvalidationBus = watchStateInvalidationBus,
-                    playbackTicketTransport = playbackTicketTransport,
-                    playbackStreamUrlFactory = playbackStreamUrlFactory,
-                    playbackProgressReporter = playbackProgressReporter,
-                    playbackResumeProgressProvider = playbackResumeProgressProvider,
-                    streamingHttpClient = streamingHttpClient,
-                    onSignOut = authManager::signOut,
-                    onChangeServer = authManager::changeServer,
-                    onResetConnection = authManager::resetConnection,
-                    onRetryConnection = authManager::retryAuthenticatedConnection,
-                    onPlaybackSessionInvalidated = authManager::invalidateSessionFromPlayback,
-                    onOpenDiagnostics = { diagnosticsOpen = true },
-                )
+                key(contentAuthority.snapshot?.cacheKey, contentAuthority.epoch) {
+                    PhoneHomeScreen(
+                        state = state,
+                        libraryRepository = libraryRepository,
+                        libraryIndexTransport = libraryIndexTransport,
+                        imageRepository = imageRepository,
+                        imagePipeline = imagePipeline,
+                        searchRepository = searchRepository,
+                        continueWatchingRepository = continueWatchingRepository,
+                        watchRepository = watchRepository,
+                        watchStateInvalidationBus = watchStateInvalidationBus,
+                        playbackTicketTransport = playbackTicketTransport,
+                        playbackStreamUrlFactory = playbackStreamUrlFactory,
+                        playbackProgressReporter = playbackProgressReporter,
+                        playbackResumeProgressProvider = playbackResumeProgressProvider,
+                        streamingHttpClient = streamingHttpClient,
+                        onSignOut = authManager::signOut,
+                        onChangeServer = authManager::changeServer,
+                        onResetConnection = authManager::resetConnection,
+                        onRetryConnection = authManager::retryAuthenticatedConnection,
+                        onPlaybackSessionInvalidated = authManager::invalidateSessionFromPlayback,
+                        onOpenDiagnostics = { diagnosticsOpen = true },
+                    )
+                }
             }
         }
     }

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE(SUM(CASE WHEN status IN ('queued','running') OR NOT usage_known THEN GREATEST(reserved_tokens,accounted_tokens) ELSE accounted_tokens END),0)::bigint AS \"tokens!\", COALESCE(SUM(CASE WHEN status IN ('queued','running') THEN 9 ELSE charged_requests END),0)::bigint AS \"requests!\" FROM semantic_discovery_runs WHERE background AND created_at>=date_trunc('month',now())",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "tokens!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "requests!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "85f6c14b625b58f27f1bbe5d0599a27644080f640ce7ac61d0627506fc581f6d"
+}

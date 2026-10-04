@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE semantic_discovery_runs SET status='running' WHERE id=$1 AND status='queued'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f2b16f996c967b94489ba614a7941e922b23db5e6afe79f56ed374af94bc9d66"
+}

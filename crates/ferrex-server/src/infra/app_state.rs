@@ -28,7 +28,9 @@ use ferrex_core::domain::users::auth::{
         value_objects::SessionScope,
     },
 };
-use ferrex_core::infra::media::image_service::ImageService;
+use ferrex_core::infra::media::{
+    image_service::ImageService, providers::TmdbApiProvider,
+};
 
 #[cfg(feature = "demo")]
 use crate::demo::DemoCoordinator;
@@ -36,6 +38,8 @@ use crate::demo::DemoCoordinator;
 #[derive(Clone)]
 pub struct AppState {
     context: Arc<AppContext>,
+    discovery_runtime: Option<Arc<IntelligenceRunManager>>,
+    discovery_tmdb: Option<Arc<TmdbApiProvider>>,
     /// Track admin sessions per device for PIN authentication eligibility
     pub admin_sessions: Arc<Mutex<HashMap<Uuid, AdminSessionInfo>>>,
     pub series_bundles_cache: Arc<SeriesBundlesCache>,
@@ -83,10 +87,33 @@ impl AppState {
     ) -> Self {
         Self {
             context,
+            discovery_runtime: None,
+            discovery_tmdb: None,
             admin_sessions,
             series_bundles_cache,
             movie_batches_cache,
         }
+    }
+
+    pub fn with_discovery_runtime(
+        mut self,
+        runtime: Option<Arc<IntelligenceRunManager>>,
+    ) -> Self {
+        self.discovery_runtime = runtime;
+        self
+    }
+    pub fn with_discovery_tmdb(
+        mut self,
+        provider: Arc<TmdbApiProvider>,
+    ) -> Self {
+        self.discovery_tmdb = provider.is_configured().then_some(provider);
+        self
+    }
+    pub fn discovery_runtime(&self) -> Option<Arc<IntelligenceRunManager>> {
+        self.discovery_runtime.clone()
+    }
+    pub fn discovery_tmdb(&self) -> Option<Arc<TmdbApiProvider>> {
+        self.discovery_tmdb.clone()
     }
 
     pub fn context(&self) -> &AppContext {

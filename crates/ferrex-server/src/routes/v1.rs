@@ -20,7 +20,9 @@ use crate::handlers::users::{
     },
     user_handlers, user_management, watch_status_handlers,
 };
-use crate::handlers::{channels, collections};
+use crate::handlers::{
+    channels, collections, live_collections, semantic_discovery,
+};
 use crate::{
     handlers::{
         admin::{dev_handlers, media_root},
@@ -44,7 +46,7 @@ use crate::{
                 post_movie_reference_batch_fetch_handler,
                 post_movie_reference_batch_sync_handler,
             },
-            handle_search::query_media_handler,
+            handle_search::{global_search_handler, query_media_handler},
             handle_series_bundles::{
                 get_series_bundle_bundle_handler, get_series_bundle_handler,
                 post_series_bundle_fetch_handler,
@@ -160,6 +162,8 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
             v1::auth::device::EXTEND_TRUST,
             post(auth::device_validation::extend_device_trust),
         )
+        .route("/api/v1/users/me/content-access", get(crate::handlers::users::content_access::current_snapshot))
+        .route("/api/v1/users/me/content-access/verify", post(crate::handlers::users::content_access::verify_snapshot))
         // User endpoints
         //
         .route(v1::users::CURRENT, get(auth::handlers::get_current_user))
@@ -202,11 +206,21 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .route("/api/v1/channels/{id}/session", get(channels::session))
         .route("/api/v1/channel-mode", get(channels::mode))
         .route("/api/v1/channel-mode/commands", post(channels::command))
+        .route("/api/v1/collections/{collection_id}/live",get(live_collections::get_live))
+        .route("/api/v1/collections/{collection_id}/live/policy",put(live_collections::accept_policy))
+        .route("/api/v1/collections/{collection_id}/live/overlays",post(live_collections::overlay))
+        .route("/api/v1/collections/{collection_id}/live/history",get(live_collections::history))
+        .route("/api/v1/collections/{collection_id}/live/refresh",post(live_collections::refresh))
+        .route("/api/v1/collections/{collection_id}/live/refresh/{request}",get(live_collections::job))
         // Collection endpoints
         .route(
             v1::collections::COLLECTION,
             get(collections::list_collections_handler)
                 .post(collection_media_handlers::create_collection_handler),
+        )
+        .route(
+            v1::collections::MANUAL_CREATE_ONCE,
+            post(collection_media_handlers::create_manual_collection_once_handler),
         )
         .route(
             v1::collections::ITEM,
@@ -403,6 +417,10 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         )
         // Query system
         .route(v1::media::QUERY, post(query_media_handler))
+        .route(v1::media::SEARCH, post(global_search_handler))
+        .route(v1::discovery::RUNS, post(semantic_discovery::start))
+        .route(v1::discovery::PROPOSAL, get(semantic_discovery::read))
+        .route(v1::discovery::CANCEL, post(semantic_discovery::cancel))
         // Scanning: pending-based triggers and counts
         //.route(
         //    "/libraries/{id}/scan/pending",
@@ -563,6 +581,16 @@ fn create_image_routes(state: AppState) -> Router<AppState> {
 /// Create admin routes that require admin role
 fn create_admin_routes(state: AppState) -> Router<AppState> {
     let router = Router::new()
+        .route(
+            v1::discovery::BUDGET,
+            get(semantic_discovery::budget)
+                .put(semantic_discovery::update_budget),
+        )
+        .route(
+            "/api/v1/admin/users/{id}/content-access",
+            get(crate::handlers::users::content_access::get_policy)
+                .put(crate::handlers::users::content_access::update_policy),
+        )
         .route(v1::admin::USERS, get(admin_handlers::list_all_users))
         .route(
             v1::admin::USERS,

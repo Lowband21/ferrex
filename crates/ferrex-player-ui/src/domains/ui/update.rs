@@ -20,6 +20,7 @@ use iced::Task;
 use std::time::Instant;
 
 pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
+    super::collection_save::sync_account(state);
     match message {
         UiMessage::FrameTick(now) => update_frame_tick(state, now),
         UiMessage::Shell(shell_msg) => update_shell_ui(state, shell_msg),
@@ -33,6 +34,9 @@ pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
             update_feedback_ui(state, feedback_msg)
         }
         UiMessage::Channels(msg) => super::channels::update(state, msg),
+        UiMessage::CollectionSave(msg) => {
+            super::collection_save::update(state, msg)
+        }
         UiMessage::Collections(collections_msg) => {
             crate::domains::ui::collections::update_collections_ui(
                 state,

@@ -1,0 +1,111 @@
+//! Accepted live policy, durable overlays and immutable membership revisions.
+use super::{collections::CollectionId, semantic_discovery::DiscoveryRequest};
+use chrono::{DateTime, Utc};
+use ferrex_model::MediaID;
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LiveCollectionPolicy {
+    pub discovery: DiscoveryRequest,
+    pub refresh_interval_minutes: u32,
+    pub automatic: bool,
+}
+
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+pub struct LiveCollectionVersion {
+    pub policy: i64,
+    pub membership: i64,
+    pub overlay: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AcceptLivePolicyRequest {
+    pub request_id: Uuid,
+    pub expected: LiveCollectionVersion,
+    pub expected_collection_revision: i64,
+    pub policy: LiveCollectionPolicy,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum LiveOverlayAction {
+    Pin,
+    Exclude,
+    Clear,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UpdateLiveOverlayRequest {
+    pub request_id: Uuid,
+    pub expected: LiveCollectionVersion,
+    pub media_id: MediaID,
+    pub action: LiveOverlayAction,
+    #[serde(default)]
+    pub expected_collection_revision: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveCollectionState {
+    pub collection_id: CollectionId,
+    pub version: LiveCollectionVersion,
+    pub policy: LiveCollectionPolicy,
+    pub pinned: Vec<MediaID>,
+    pub excluded: Vec<MediaID>,
+    pub members: Vec<MediaID>,
+    pub archived: bool,
+    pub next_refresh_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveCollectionReceipt {
+    pub request_id: Uuid,
+    pub collection_id: CollectionId,
+    pub version: LiveCollectionVersion,
+    pub added: Vec<MediaID>,
+    pub removed: Vec<MediaID>,
+    pub withheld_pins: usize,
+    pub reason: String,
+    pub replayed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveCollectionHistoryEntry {
+    pub at: DateTime<Utc>,
+    pub receipt: LiveCollectionReceipt,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RefreshLiveCollectionRequest {
+    pub request_id: Uuid,
+    pub expected: LiveCollectionVersion,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveRefreshJob {
+    pub request_id: Uuid,
+    pub collection_id: CollectionId,
+    pub expected: LiveCollectionVersion,
+    pub proposal_id: Uuid,
+    pub run_id: Uuid,
+    pub lease_id: Option<Uuid>,
+    pub status: String,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveHistoryCursor {
+    pub at: DateTime<Utc>,
+    pub request_id: Uuid,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LiveCollectionHistoryPage {
+    pub entries: Vec<LiveCollectionHistoryEntry>,
+    pub next_cursor: Option<LiveHistoryCursor>,
+}

@@ -661,6 +661,20 @@ async fn wire_app_resources(
         );
     }
 
+    let discovery_repository = ferrex_core::database::repositories::semantic_discovery::SemanticDiscoveryRepository::new(postgres_backend.pool().clone());
+    discovery_repository
+        .recover_stale()
+        .await
+        .context("failed to recover interrupted discovery proposals")?;
+    let discovery_runtime = if config.intelligence.discovery.enabled {
+        Some(Arc::new(build_discovery_run_manager(
+            &config,
+            unit_of_work.clone(),
+        )?))
+    } else {
+        None
+    };
+
     let admin_sessions = Arc::new(Mutex::new(HashMap::new()));
     let app_context = Arc::new(AppContext::new(
         Arc::clone(&config),
@@ -684,6 +698,12 @@ async fn wire_app_resources(
         admin_sessions,
         Arc::new(SeriesBundlesCache::new()),
         Arc::new(MovieBatchesCache::new()),
+    )
+    .with_discovery_runtime(discovery_runtime)
+    .with_discovery_tmdb(tmdb_provider.clone());
+
+    ferrex_server::handlers::live_collections::spawn_live_refresh_worker(
+        state.clone(),
     );
 
     Ok(ResourceBootstrap {
@@ -727,6 +747,49 @@ fn build_intelligence_run_manager(
             .context("failed to initialize OpenAI-compatible provider")?,
     );
 
+    Ok(IntelligenceRunManager::from_repositories(
+        manager_config,
+        unit_of_work.intelligence.clone(),
+        unit_of_work.query.clone(),
+        provider,
+    ))
+}
+
+/// Explicit opt-in; these settings never replace the existing local runtime.
+fn build_discovery_run_manager(
+    config: &Config,
+    unit_of_work: Arc<AppUnitOfWork>,
+) -> anyhow::Result<IntelligenceRunManager> {
+    use ferrex_core::api::types::semantic_discovery::NEMOTRON_MODEL;
+    let key = config.intelligence.discovery.api_key.clone().filter(|key| !key.trim().is_empty()).context("FERREX_DISCOVERY_ENABLED requires FERREX_DISCOVERY_API_KEY or FERREX_DISCOVERY_API_KEY_FILE")?;
+    let provider_config = OpenAiCompatibleProviderConfig {
+        base_url: "https://openrouter.ai/api/v1".into(),
+        api_key: Some(key),
+        default_model: Some(NEMOTRON_MODEL.into()),
+        provider_name: "openrouter".into(),
+        request_timeout: Duration::from_secs(60),
+        max_retries: 0,
+        max_output_bytes: 32 * 1024,
+        ..Default::default()
+    };
+    let provider: Arc<dyn IntelligenceModelProvider> = Arc::new(
+        OpenAiCompatibleProvider::new(provider_config)
+            .context("failed to initialize Discovery provider")?,
+    );
+    let manager_config = IntelligenceRunManagerConfig {
+        enabled: true,
+        provider_name: "openrouter".into(),
+        default_model: Some(NEMOTRON_MODEL.into()),
+        model_timeout: Duration::from_secs(60),
+        total_timeout: Duration::from_secs(180),
+        tool_timeout: Duration::from_secs(5),
+        max_steps: 2,
+        max_tool_calls: 0,
+        per_user_concurrency: 1,
+        max_malformed_retries: 1,
+        max_output_bytes: 32 * 1024,
+        max_tool_result_bytes: 64 * 1024,
+    };
     Ok(IntelligenceRunManager::from_repositories(
         manager_config,
         unit_of_work.intelligence.clone(),

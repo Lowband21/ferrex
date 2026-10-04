@@ -165,6 +165,7 @@ fn successful_load_seeds_repo_with_libraries_index() {
     );
 
     let payload = LibrariesBootstrapPayload {
+        content_access: None,
         libraries: vec![movies.clone(), series.clone()],
         movie_batches: Vec::new(),
         series_bundles: Vec::new(),

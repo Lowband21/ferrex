@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO collection_creation_requests (owner_id, request_id, payload_hash, collection_id) VALUES ($1, $2, $3, $4) ON CONFLICT (owner_id, request_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c56b7915d6c512e0cbbfa4119e287953b0a8a6c3414201a8fb2ecbcf554cb147"
+}

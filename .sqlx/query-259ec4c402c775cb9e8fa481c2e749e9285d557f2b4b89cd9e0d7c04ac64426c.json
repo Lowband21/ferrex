@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT document FROM channels WHERE owner_id=$1 AND content_account_can_read_channel_preview($1, document->'definition'->'preview') AND content_account_can_read_entries($1, document->'session'->'lineup'->'entries') ORDER BY created_at,id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "document",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "259ec4c402c775cb9e8fa481c2e749e9285d557f2b4b89cd9e0d7c04ac64426c"
+}

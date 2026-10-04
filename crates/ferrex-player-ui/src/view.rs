@@ -9,6 +9,7 @@ use crate::domains::ui::views::admin::{
     view_library_maintenance_confirmation, view_library_management,
 };
 use crate::domains::ui::views::auth::view_auth;
+use crate::domains::ui::views::collection_save::view_collection_save;
 use crate::domains::ui::views::collections::view_collection_detail;
 #[cfg(test)]
 use crate::domains::ui::views::detail::DetailTheaterPlateRect;
@@ -43,7 +44,7 @@ use ferrex_core::player_prelude::{
     EpisodeSize, ImageRequest, ImageSize, Media, MediaID, TheaterPlateColor,
     TheaterPlateViewport, theater_plate_backdrop_size_for_viewport,
 };
-use iced::widget::{Space, Stack, column, container, scrollable};
+use iced::widget::{Space, Stack, button, column, container, scrollable, text};
 use iced::{Element, Font, Length, Theme};
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
@@ -60,6 +61,27 @@ pub fn view(
     state: &State,
     window_id: iced::window::Id,
 ) -> Element<'_, DomainMessage, Theme, iced::Renderer> {
+    // Rendering also checks the deadline; queued timer cleanup cannot extend
+    // the offline browsing allowance or expose a previous account's content.
+    if state.is_authenticated
+        && state.content_access.as_ref().is_none_or(|snapshot| {
+            !snapshot.is_current_at(ferrex_model::chrono::Utc::now())
+                || !matches!(&state.domains.auth.state.auth_flow,
+                    ferrex_player_auth::types::AuthenticationFlow::Authenticated { user, .. }
+                    if user.id == snapshot.account_id)
+        })
+    {
+        return container(column![
+            text("Reconnecting to your library…"),
+            button(text("Sign out"))
+                .on_press(DomainMessage::Auth(ferrex_player_auth::messages::AuthMessage::Logout))
+                .style(theme::Button::Secondary.style()),
+        ].spacing(16).align_x(iced::Alignment::Center))
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .into();
+    }
+
     // Dedicated Search window content
     if state
         .windows
@@ -410,18 +432,30 @@ pub fn view(
             with_search_overlay
         };
 
+    let with_collection_save =
+        if let Some(overlay) = view_collection_save(state) {
+            Stack::new()
+                .push(with_maintenance_confirmation)
+                .push(overlay.map(DomainMessage::from))
+                .width(Length::Fill)
+                .height(Length::Fill)
+                .into()
+        } else {
+            with_maintenance_confirmation
+        };
+
     // Overlay toast notifications if any are active
     if state.domains.ui.state.toast_manager.has_toasts() {
         let toast_overlay =
             crate::domains::ui::views::toast_overlay::view_toast_overlay(state);
         Stack::new()
-            .push(with_maintenance_confirmation)
+            .push(with_collection_save)
             .push(toast_overlay.map(DomainMessage::from))
             .width(Length::Fill)
             .height(Length::Fill)
             .into()
     } else {
-        with_maintenance_confirmation
+        with_collection_save
     }
 }
 

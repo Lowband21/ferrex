@@ -12,3 +12,5 @@ pub mod watch_status_handlers;
 
 pub use user_management::*;
 pub use user_service::{CreateUserParams, UpdateUserParams, UserService};
+
+pub mod content_access;

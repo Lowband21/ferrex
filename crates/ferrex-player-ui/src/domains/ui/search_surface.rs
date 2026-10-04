@@ -24,6 +24,7 @@ pub fn open_overlay(
     }
 
     state.domains.search.state.presentation = SearchPresentation::Overlay;
+    state.domains.search.state.save_focused = false;
 
     if state.interface_mode.is_tenfoot() {
         state.domains.search.state.set_mode(SearchMode::FullScreen);
@@ -60,6 +61,7 @@ pub fn pop_out(state: &mut State) -> DomainUpdateResult {
 pub fn close(state: &mut State) -> DomainUpdateResult {
     state.domains.search.state.presentation = SearchPresentation::Hidden;
     state.domains.search.state.escape_pending = false;
+    state.domains.search.state.save_focused = false;
     state.domains.search.state.tenfoot_keyboard.close();
 
     if state.search_window_id.is_some() {

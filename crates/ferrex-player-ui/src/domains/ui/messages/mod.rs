@@ -4,6 +4,7 @@ use std::time::Instant;
 
 use crate::domains::ui::{
     background_ui::BackgroundMessage,
+    collection_save::CollectionSaveMessage,
     collections::CollectionsMessage,
     feedback_ui::FeedbackMessage,
     header_ui::HeaderMessage,
@@ -38,6 +39,7 @@ pub enum UiMessage {
     Playback(PlaybackMessage),
     Feedback(FeedbackMessage),
     Collections(CollectionsMessage),
+    CollectionSave(CollectionSaveMessage),
     Channels(super::channels::ChannelsMessage),
 
     // Virtual carousel events (new module)
@@ -76,6 +78,7 @@ impl UiMessage {
             Self::Playback(msg) => msg.name(),
             Self::Feedback(msg) => msg.name(),
             Self::Collections(msg) => msg.name(),
+            Self::CollectionSave(_) => "UI::CollectionSave",
             Self::Channels(_) => "UI::Channels",
 
             Self::VirtualCarousel(_) => "UI::VirtualCarousel",
@@ -107,6 +110,9 @@ impl std::fmt::Debug for UiMessage {
             Self::Playback(msg) => write!(f, "UI::Playback({:?})", msg),
             Self::Feedback(msg) => write!(f, "UI::Feedback({:?})", msg),
             Self::Channels(msg) => write!(f, "UI::Channels({:?})", msg),
+            Self::CollectionSave(msg) => {
+                write!(f, "UI::CollectionSave({:?})", msg)
+            }
             Self::Collections(msg) => {
                 write!(f, "UI::Collections({:?})", msg)
             }

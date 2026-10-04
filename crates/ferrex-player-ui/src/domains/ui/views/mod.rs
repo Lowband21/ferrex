@@ -21,6 +21,7 @@ pub use error::*;
 pub use loading::*;
 
 pub mod carousel;
+pub mod collection_save;
 pub mod collections;
 pub mod components;
 pub mod detail;

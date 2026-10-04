@@ -69,7 +69,13 @@ where
             request,
             handle,
             estimated_bytes,
+            authority_epoch,
         ) => {
+            if MetadataUpdateContext::image_service(context).authority_epoch()
+                != authority_epoch
+            {
+                return FoundationUpdateResult::task(Task::none());
+            }
             let task = handle_unified_image_loaded(
                 context,
                 request,

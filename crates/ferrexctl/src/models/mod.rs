@@ -185,6 +185,7 @@ pub struct IntelligenceRuntimeConfig {
     pub provider: IntelligenceProviderConfig,
     pub limits: IntelligenceRuntimeLimits,
     pub retry: IntelligenceRetryConfig,
+    pub discovery: IntelligenceDiscoveryConfig,
 }
 
 impl Default for IntelligenceRuntimeConfig {
@@ -194,7 +195,22 @@ impl Default for IntelligenceRuntimeConfig {
             provider: IntelligenceProviderConfig::default(),
             limits: IntelligenceRuntimeLimits::default(),
             retry: IntelligenceRetryConfig::default(),
+            discovery: IntelligenceDiscoveryConfig::default(),
         }
+    }
+}
+
+#[derive(Clone, Default)]
+pub struct IntelligenceDiscoveryConfig {
+    pub enabled: bool,
+    pub api_key: Option<String>,
+}
+impl fmt::Debug for IntelligenceDiscoveryConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("IntelligenceDiscoveryConfig")
+            .field("enabled", &self.enabled)
+            .field("api_key_configured", &self.api_key.is_some())
+            .finish()
     }
 }
 

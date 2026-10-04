@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.request, CASE WHEN r.content_policy_revision = p.revision AND r.content_corpus_revision = s.corpus_revision THEN r.response END AS response FROM channel_receipts r JOIN account_content_policies p ON p.account_id = r.owner_id CROSS JOIN content_access_server s WHERE r.owner_id=$1 AND r.command_id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "request",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "response",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "9ac0899c7f8870a2c4a6ec77fd1f5ed320d310d0d26d5f2efc34e0f4d4f324c0"
+}

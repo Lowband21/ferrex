@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS (SELECT 1 FROM season_references r JOIN series s ON s.id = r.series_id WHERE r.id = $1 AND r.library_id = ANY($2) AND s.library_id = r.library_id) AS \"allowed!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "allowed!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "6b8b144ee639e07d28b257929645423418322d53ef3d241752d231f3335dfd6b"
+}

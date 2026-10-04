@@ -406,3 +406,31 @@ async fn build_test_app_internal<H: StartupHooks>(
         _tempdir: tempdir,
     })
 }
+
+/// Provision a synthetic account through the administration service, then use
+/// the real login route. Public registration is intentionally never exercised
+/// as a successful account-creation path by regression fixtures.
+#[allow(unused)]
+pub async fn create_test_account(
+    server: &axum_test::TestServer,
+    state: &AppState,
+    username: &str,
+) -> Result<(uuid::Uuid, String)> {
+    let user = UserService::new(state)
+        .create_user(ferrex_server::handlers::users::CreateUserParams {
+            username: username.into(),
+            display_name: username.into(),
+            password: "Password#123".into(),
+            is_active: true,
+            ..Default::default()
+        })
+        .await?;
+    let response = server.post(ferrex_core::api::routes::v1::auth::LOGIN)
+        .json(&serde_json::json!({"username": username, "password": "Password#123"})).await;
+    response.assert_status_ok();
+    let body: serde_json::Value = response.json();
+    let token = body["data"]["access_token"]
+        .as_str()
+        .ok_or_else(|| anyhow!("test login token missing"))?;
+    Ok((user.id, token.into()))
+}

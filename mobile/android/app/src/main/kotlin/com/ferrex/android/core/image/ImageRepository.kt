@@ -1,5 +1,7 @@
 package com.ferrex.android.core.image
 
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+
 import com.ferrex.android.core.library.LibrarySyncFailure
 import com.ferrex.android.core.library.LibrarySyncResult
 import com.ferrex.android.core.library.RetryClassification
@@ -36,6 +38,7 @@ class ImageRepository(
         scope: ServerCacheScope,
         requestedKeys: Collection<ImageRequestKey>,
     ): Map<ImageRequestKey, ImageResolution> = withContext(ioDispatcher) {
+        if (!ContentAccessAuthority.isCurrent(scope)) return@withContext denied(requestedKeys)
         val keys = requestedKeys.distinct()
         val invalid = keys.filter { it.iid.toJavaUuidOrNull() == null }
             .associateWith { key -> ImageResolution.Placeholder(key, "Image iid is not a valid UUID") as ImageResolution }
@@ -52,6 +55,7 @@ class ImageRepository(
         scope: ServerCacheScope,
         visibleKeys: Collection<ImageRequestKey>,
     ): Map<ImageRequestKey, ImageResolution> = withContext(ioDispatcher) {
+        if (!ContentAccessAuthority.isCurrent(scope)) return@withContext denied(visibleKeys)
         val distinct = visibleKeys.distinct()
         val retryKeys = distinct.filter { key ->
             if (key.iid.toJavaUuidOrNull() == null) return@filter false
@@ -86,7 +90,9 @@ class ImageRepository(
     ): Map<ImageRequestKey, ImageResolution> {
         val distinct = keys.distinct()
         if (distinct.isEmpty()) return emptyMap()
-        return when (val manifest = transport.fetchManifest(distinct)) {
+        val manifest = transport.fetchManifest(distinct)
+        if (!ContentAccessAuthority.isCurrent(scope)) return denied(distinct)
+        return when (manifest) {
             is LibrarySyncResult.Success -> {
                 cache.recordManifestBatchSuccess(scope, batchKind, distinct.size, manifest.value)
                 mergeManifest(scope, distinct, manifest.value)
@@ -117,11 +123,19 @@ class ImageRepository(
         }
     }
 
+    private fun denied(keys: Collection<ImageRequestKey>): Map<ImageRequestKey, ImageResolution> =
+        keys.associateWith { ImageResolution.Placeholder(it, "Library access verification required") }
+
     private fun staleOrFailure(
         scope: ServerCacheScope,
         keys: Collection<ImageRequestKey>,
         failure: LibrarySyncFailure,
     ): Map<ImageRequestKey, ImageResolution> {
+        if (!ContentAccessAuthority.isCurrent(scope)) return denied(keys)
+        if (failure is LibrarySyncFailure.Http && failure.code in listOf(401, 403, 404)) {
+            cache.clearManifestEntries(scope, keys)
+            return keys.associateWith { ImageResolution.Failed(it, "Image access is unavailable", retryable = false) }
+        }
         cache.markStaleOffline(scope, failure.message)
         return keys.associateWith { key ->
             when (val cached = cache.readManifestEntry(scope, key)) {

@@ -19,3 +19,6 @@ pub mod unit_of_work;
 /// Deterministic private channel playback transitions.
 pub mod channels;
 pub mod lab_selection;
+
+/// Idempotent private collection creation request policy.
+pub mod collection_creation;

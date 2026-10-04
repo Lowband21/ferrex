@@ -1,0 +1,46 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            SELECT kind::text AS \"kind!\", duplicate_policy::text AS \"duplicate_policy!\",\n                   contract_version, revision, etag\n            FROM collection_definitions\n            WHERE id = $1 AND deleted_at IS NULL\n            FOR UPDATE\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "duplicate_policy!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "contract_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "etag",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "ca6626293868bd22302f0a2ce52128b55214786cedc4d0b089d5bdde28256558"
+}

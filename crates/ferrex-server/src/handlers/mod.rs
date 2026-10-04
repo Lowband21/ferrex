@@ -26,3 +26,8 @@ pub mod users;
 
 /// Private recommendation authoring and immutable checkpoints.
 pub mod lab;
+
+pub mod live_collections;
+
+/// Explicit, server-grounded semantic discovery proposals.
+pub mod semantic_discovery;

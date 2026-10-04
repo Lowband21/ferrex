@@ -95,6 +95,54 @@ pub async fn fetch_libraries_bootstrap(
     libraries: Vec<Library>,
 ) -> anyhow::Result<LibrariesBootstrapPayload> {
     let now = Instant::now();
+    let identity = api_service.content_cache_identity().await;
+    let retained = media_repo_cache
+        .as_ref()
+        .filter(|cache| {
+            identity.as_ref().is_some_and(|(account, server)| {
+                cache.matches_identity(*account, server)
+            })
+        })
+        .and_then(|cache| cache.snapshot());
+    let verification_result = api_service.fetch_content_access_snapshot().await;
+    if api_service.content_cache_identity().await != identity {
+        anyhow::bail!("Account changed during content access verification");
+    }
+    let (content_access, online) = match verification_result {
+        Ok(snapshot)
+            if snapshot.is_current_at(chrono::Utc::now())
+                && identity.as_ref().is_none_or(|(account, _)| {
+                    *account == snapshot.account_id
+                }) =>
+        {
+            (snapshot, true)
+        }
+        Err(RepositoryError::StorageError(_)) if retained.is_some() => {
+            (retained.unwrap(), false)
+        }
+        result => {
+            if let Some(cache) = media_repo_cache.as_ref() {
+                cache.revoke();
+            }
+            anyhow::bail!(
+                "Content access verification unavailable: {result:?}"
+            );
+        }
+    };
+    let media_repo_cache = if let Some(cache) = media_repo_cache {
+        if online {
+            cache.authorize(content_access.clone()).await?;
+        }
+        Some(Arc::new(cache.for_current_authority(&content_access)?))
+    } else {
+        None
+    };
+    let libraries: Vec<_> = libraries
+        .into_iter()
+        .filter(|library| {
+            content_access.permitted_library_ids.contains(&library.id)
+        })
+        .collect();
 
     let movie_library_ids = libraries
         .iter()
@@ -111,6 +159,24 @@ pub async fn fetch_libraries_bootstrap(
         })
         .map(|library| library.id)
         .collect::<Vec<_>>();
+
+    if !online {
+        let cache = media_repo_cache.as_ref().ok_or_else(|| {
+            anyhow::anyhow!("Verified cache unavailable while offline")
+        })?;
+        let (movie_batches, series_bundles) = load_verified_offline_overlays(
+            cache,
+            &movie_library_ids,
+            &series_library_ids,
+        )
+        .await?;
+        return Ok(LibrariesBootstrapPayload {
+            content_access: Some(content_access),
+            libraries,
+            movie_batches,
+            series_bundles,
+        });
+    }
 
     let parallelism: usize = 4;
 
@@ -311,10 +377,62 @@ pub async fn fetch_libraries_bootstrap(
     }
 
     Ok(LibrariesBootstrapPayload {
+        content_access: Some(content_access),
         libraries,
         movie_batches,
         series_bundles,
     })
+}
+
+/// Offline reads use the retained server verification and never initiate a
+/// network sync that could prevent already authorized browsing during an outage.
+async fn load_verified_offline_overlays(
+    cache: &Arc<PlayerDiskMediaRepoCache>,
+    movie_libraries: &[LibraryId],
+    series_libraries: &[LibraryId],
+) -> anyhow::Result<(Vec<MovieBatchInstallCart>, Vec<SeriesBundleInstallCart>)>
+{
+    if let Some(bytes) = cache.read_repo_snapshot().await
+        && let Ok(mut snapshot) = decode_repo_snapshot(&bytes)
+    {
+        snapshot
+            .movie_batches
+            .retain(|batch| movie_libraries.contains(&batch.library_id));
+        snapshot
+            .series_bundles
+            .retain(|bundle| series_libraries.contains(&bundle.library_id));
+        return Ok((snapshot.movie_batches, snapshot.series_bundles));
+    }
+    let mut movies = Vec::new();
+    let mut series = Vec::new();
+    for &library_id in movie_libraries {
+        for entry in cache.list_movie_batches_for_library(library_id).await {
+            if let Ok(bytes) = cache.read_hash(&entry.integrity).await {
+                movies.push(MovieBatchInstallCart {
+                    library_id,
+                    batch_id: entry.batch_id,
+                    version: entry.version,
+                    cart: aligned_from_slice(&bytes),
+                });
+            }
+        }
+    }
+    for &library_id in series_libraries {
+        for entry in cache.list_series_bundles_for_library(library_id).await {
+            if let Ok(bytes) = cache.read_hash(&entry.integrity).await {
+                series.push(SeriesBundleInstallCart {
+                    library_id,
+                    series_id: entry.series_id,
+                    version: entry.version,
+                    cart: aligned_from_slice(&bytes),
+                });
+            }
+        }
+    }
+    if cache.snapshot().is_none() {
+        anyhow::bail!("Content access changed during offline cache load");
+    }
+    Ok((movies, series))
 }
 
 /// Handles LibrariesLoaded message
@@ -331,10 +449,69 @@ pub fn install_libraries_bootstrap_payload(
     payload: LibrariesBootstrapPayload,
 ) -> RepositoryResult<()> {
     let LibrariesBootstrapPayload {
-        libraries,
-        movie_batches,
-        series_bundles,
+        content_access,
+        mut libraries,
+        mut movie_batches,
+        mut series_bundles,
     } = payload;
+    let authority = content_access.ok_or_else(|| {
+        RepositoryError::QueryFailed(
+            "Content access verification required".into(),
+        )
+    })?;
+    let account = match &state.domains.auth.state.auth_flow {
+        AuthenticationFlow::Authenticated { user, .. }
+            if state.is_authenticated =>
+        {
+            Some(user.id)
+        }
+        _ => None,
+    };
+    if account != Some(authority.account_id)
+        || !authority.is_current_at(chrono::Utc::now())
+    {
+        return Err(RepositoryError::QueryFailed(
+            "Catalog belongs to a different or expired session".into(),
+        ));
+    }
+    if let Some(current) = state.content_access.as_ref() {
+        if current.server_id != authority.server_id
+            || current.policy_revision != authority.policy_revision
+            || current.corpus_revision != authority.corpus_revision
+            || current.permitted_library_ids != authority.permitted_library_ids
+        {
+            return Err(RepositoryError::QueryFailed(
+                "Content access changed during catalog loading".into(),
+            ));
+        }
+    } else {
+        let verified_cache = state
+            .disk_media_repo_cache
+            .as_ref()
+            .filter(|cache| {
+                cache.matches_identity(authority.account_id, &state.server_url)
+            })
+            .and_then(|cache| cache.snapshot());
+        if verified_cache.as_ref().is_none_or(|snapshot| {
+            snapshot.server_id != authority.server_id
+                || snapshot.policy_revision != authority.policy_revision
+                || snapshot.corpus_revision != authority.corpus_revision
+        }) {
+            return Err(RepositoryError::QueryFailed(
+                "Current session content verification required".into(),
+            ));
+        }
+        state.content_access = Some(authority.clone());
+    }
+    libraries.retain(|library| {
+        authority.permitted_library_ids.contains(&library.id)
+    });
+    movie_batches.retain(|batch| {
+        authority.permitted_library_ids.contains(&batch.library_id)
+    });
+    series_bundles.retain(|bundle| {
+        authority.permitted_library_ids.contains(&bundle.library_id)
+    });
 
     state.domains.library.state.libraries = libraries.clone();
     state.tab_manager.set_libraries(&libraries);

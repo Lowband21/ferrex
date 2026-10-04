@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE collection_definitions SET revision=revision+1,etag='collection:'||id::text||':v'||(revision+1)::text,updated_at=now() WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "93723fe39e35db5bb1da5c0e84d9bf4bb862d8116b90d609fd8c451bdcfd3ed1"
+}

@@ -3,17 +3,20 @@
 use anyhow::Result;
 use ferrex_core::api::types::collections::{
     ArchiveCollectionRequest, CollectionDuplicatePolicy, CollectionId,
-    CollectionKind, CollectionLimitPolicy, CollectionMaterializationState,
+    CollectionKind, CollectionLimitPolicy, CollectionManualAddItem,
+    CollectionManualAddStatus, CollectionMaterializationState,
     CollectionMediaKind, CollectionMediaScope,
-    CollectionMemberAvailabilityStatus, CollectionOwner, CollectionPersonRole,
-    CollectionPersonRuleValue, CollectionPresentationMode, CollectionRuleField,
-    CollectionRuleOperator, CollectionRulePredicate, CollectionRuleValue,
-    CollectionScope, CollectionSortDirection, CollectionSortField,
-    CollectionSortKey, CollectionSortNulls, CollectionSortPolicy,
-    CollectionSource, CollectionVisibility, CollectionWatchStatus,
+    CollectionMemberAvailabilityStatus, CollectionMemberKey, CollectionOwner,
+    CollectionPersonRole, CollectionPersonRuleValue,
+    CollectionPresentationMode, CollectionRuleField, CollectionRuleOperator,
+    CollectionRulePredicate, CollectionRuleValue, CollectionScope,
+    CollectionSortDirection, CollectionSortField, CollectionSortKey,
+    CollectionSortNulls, CollectionSortPolicy, CollectionSource,
+    CollectionVisibility, CollectionWatchStatus,
     CollectionWatchStatusRuleValue, CreateCollectionRequest,
     DynamicCollectionRule, GetCollectionDetailRequest,
     ListCollectionItemsRequest, ListCollectionsRequest,
+    ManualAddCollectionItemsRequest, ManualRemoveCollectionItemsRequest,
     PreviewCollectionRuleRequest, RefreshCollectionRuleRequest,
     UpdateCollectionRequest,
 };
@@ -61,6 +64,544 @@ fn create_request(title: &str) -> CreateCollectionRequest {
         provenance: None,
         rule: None,
     }
+}
+
+fn manual_add_request(
+    items: &[(MediaID, Option<u32>)],
+    expected_revision: Option<u64>,
+    duplicate_policy: Option<CollectionDuplicatePolicy>,
+) -> ManualAddCollectionItemsRequest {
+    ManualAddCollectionItemsRequest {
+        items: items
+            .iter()
+            .map(|&(media_id, position)| CollectionManualAddItem {
+                media_id,
+                title_override: None,
+                position,
+            })
+            .collect(),
+        expected_revision,
+        duplicate_policy,
+    }
+}
+
+async fn manual_members_and_revision(
+    pool: &PgPool,
+    id: CollectionId,
+) -> Result<(Vec<(Uuid, i64)>, i64)> {
+    let members = sqlx::query_as::<_, (Uuid, i64)>(
+        "SELECT media_id, position_key::bigint FROM collection_manual_memberships WHERE collection_id = $1 ORDER BY position_key, media_id",
+    )
+    .bind(id.to_uuid())
+    .fetch_all(pool)
+    .await?;
+    let revision = sqlx::query_scalar::<_, i64>(
+        "SELECT revision FROM collection_definitions WHERE id = $1",
+    )
+    .bind(id.to_uuid())
+    .fetch_one(pool)
+    .await?;
+    Ok((members, revision))
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn manual_add_atomic_rollback_on_late_conflict(
+    pool: PgPool,
+) -> Result<()> {
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let first = Uuid::now_v7();
+    let second = Uuid::now_v7();
+    seed_movie(&pool, first, Uuid::now_v7(), "First", true).await?;
+    seed_movie(&pool, second, Uuid::now_v7(), "Second", true).await?;
+
+    for duplicate in [true, false] {
+        let collection = repo
+            .create_collection(create_request("Atomic batch"))
+            .await?;
+        let id = collection.summary.identity.id;
+        let items = if duplicate {
+            vec![
+                (MediaID::Movie(MovieID(first)), None),
+                (MediaID::Movie(MovieID(first)), None),
+            ]
+        } else {
+            vec![
+                (MediaID::Movie(MovieID(first)), Some(1)),
+                (MediaID::Movie(MovieID(second)), Some(1)),
+            ]
+        };
+        let error = repo
+            .manual_add_collection_items(
+                id,
+                manual_add_request(
+                    &items,
+                    Some(0),
+                    Some(CollectionDuplicatePolicy::RejectDuplicates),
+                ),
+                None,
+            )
+            .await
+            .expect_err("the second item must conflict after the first insert");
+        assert!(matches!(error, MediaError::Conflict(_)));
+        assert_eq!(manual_members_and_revision(&pool, id).await?, (vec![], 0));
+        let detail = repo
+            .get_collection_detail(
+                id,
+                GetCollectionDetailRequest::default(),
+                CollectionReadMode::Admin,
+            )
+            .await?
+            .expect("collection remains");
+        assert_eq!(detail.summary.version, collection.summary.version);
+    }
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn manual_add_atomic_stale_and_noop_outcomes(pool: PgPool) -> Result<()> {
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let first = Uuid::now_v7();
+    let second = Uuid::now_v7();
+    seed_movie(&pool, first, Uuid::now_v7(), "First", true).await?;
+    seed_movie(&pool, second, Uuid::now_v7(), "Second", true).await?;
+    let collection = repo
+        .create_collection(create_request("Revision outcomes"))
+        .await?;
+    let id = collection.summary.identity.id;
+    let first_item = (MediaID::Movie(MovieID(first)), None);
+    let second_item = (MediaID::Movie(MovieID(second)), None);
+    let added = repo
+        .manual_add_collection_items(
+            id,
+            manual_add_request(&[first_item], Some(0), None),
+            None,
+        )
+        .await?;
+    assert_eq!(added.results[0].status, CollectionManualAddStatus::Added);
+    assert_eq!(added.version.revision, 1);
+    let stale = repo
+        .manual_add_collection_items(
+            id,
+            manual_add_request(&[second_item], Some(0), None),
+            None,
+        )
+        .await
+        .expect_err("stale writer must not insert its item");
+    assert!(matches!(stale, MediaError::Conflict(_)));
+    assert_eq!(
+        manual_members_and_revision(&pool, id).await?,
+        (vec![(first, 1)], 1)
+    );
+
+    for (policy, status) in [
+        (
+            CollectionDuplicatePolicy::KeepAll,
+            CollectionManualAddStatus::AlreadyPresent,
+        ),
+        (
+            CollectionDuplicatePolicy::DeduplicateMedia,
+            CollectionManualAddStatus::DuplicateSkipped,
+        ),
+    ] {
+        let duplicate = repo
+            .manual_add_collection_items(
+                id,
+                manual_add_request(&[first_item], Some(1), Some(policy)),
+                None,
+            )
+            .await?;
+        assert_eq!(duplicate.results[0].status, status);
+        assert_eq!(duplicate.version, added.version);
+    }
+    let unavailable = repo
+        .manual_add_collection_items(
+            id,
+            manual_add_request(
+                &[(MediaID::Movie(MovieID(Uuid::now_v7())), None)],
+                Some(1),
+                None,
+            ),
+            None,
+        )
+        .await?;
+    assert_eq!(
+        unavailable.results[0].status,
+        CollectionManualAddStatus::Unavailable
+    );
+    assert_eq!(unavailable.version, added.version);
+    let empty = repo
+        .manual_add_collection_items(
+            id,
+            manual_add_request(&[], Some(1), None),
+            None,
+        )
+        .await?;
+    assert!(empty.results.is_empty());
+    assert_eq!(empty.version, added.version);
+
+    // Archiving has never made a manual definition unwritable; retain that
+    // behavior while checking the post-archive revision under the row lock.
+    let archived = repo
+        .archive_collection(
+            id,
+            ArchiveCollectionRequest {
+                expected_revision: Some(1),
+                ..Default::default()
+            },
+            None,
+        )
+        .await?;
+    assert_eq!(archived.version.revision, 2);
+    let after_archive = repo
+        .manual_add_collection_items(
+            id,
+            manual_add_request(&[second_item], Some(2), None),
+            None,
+        )
+        .await?;
+    assert_eq!(after_archive.version.revision, 3);
+    assert_eq!(
+        manual_members_and_revision(&pool, id).await?,
+        (vec![(first, 1), (second, 2)], 3)
+    );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn manual_add_atomic_concurrent_writers(pool: PgPool) -> Result<()> {
+    use std::time::Duration;
+
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let first = Uuid::now_v7();
+    let second = Uuid::now_v7();
+    seed_movie(&pool, first, Uuid::now_v7(), "First", true).await?;
+    seed_movie(&pool, second, Uuid::now_v7(), "Second", true).await?;
+
+    for expected_revision in [Some(0), None] {
+        let id = repo
+            .create_collection(create_request("Concurrent adds"))
+            .await?
+            .summary
+            .identity
+            .id;
+        let mut blocker = pool.begin().await?;
+        // NO KEY UPDATE permits membership foreign-key checks. Old pool-based
+        // inserts could commit before blocking at the later revision bump.
+        sqlx::query(
+            "SELECT id FROM collection_definitions WHERE id = $1 FOR NO KEY UPDATE",
+        )
+        .bind(id.to_uuid())
+        .fetch_one(&mut *blocker)
+        .await?;
+        let spawn_writer = |media_id, position| {
+            let repo = repo.clone();
+            tokio::spawn(async move {
+                repo.manual_add_collection_items(
+                    id,
+                    manual_add_request(
+                        &[(MediaID::Movie(MovieID(media_id)), position)],
+                        expected_revision,
+                        None,
+                    ),
+                    None,
+                )
+                .await
+            })
+        };
+        let first_writer = spawn_writer(first, expected_revision.map(|_| 10));
+        let second_writer = spawn_writer(second, expected_revision.map(|_| 20));
+        // Wait for both real queries to reach the lock; no scheduling sleep is
+        // used to guess that the race happened. Each sqlx::test has its own DB.
+        let waiting = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let blocked = sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                )
+                .fetch_one(&pool)
+                .await?;
+                if blocked >= 2 {
+                    break Ok::<_, sqlx::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        let before_release = manual_members_and_revision(&pool, id).await?;
+        blocker.commit().await?;
+        let first_result = first_writer.await?;
+        let second_result = second_writer.await?;
+        waiting??;
+        assert_eq!(before_release, (vec![], 0));
+
+        let (members, revision) =
+            manual_members_and_revision(&pool, id).await?;
+        if expected_revision.is_some() {
+            let (winner, loser, winner_id, position) = match (
+                first_result,
+                second_result,
+            ) {
+                (Ok(winner), Err(loser)) => (winner, loser, first, 10),
+                (Err(loser), Ok(winner)) => (winner, loser, second, 20),
+                results => panic!(
+                    "expected one success and one revision conflict: {results:?}"
+                ),
+            };
+            assert!(matches!(loser, MediaError::Conflict(_)));
+            assert_eq!(
+                winner.results[0].status,
+                CollectionManualAddStatus::Added
+            );
+            assert_eq!(winner.version.revision, 1);
+            assert_eq!(members, vec![(winner_id, position)]);
+            assert_eq!(revision, 1);
+        } else {
+            let first_result = first_result?;
+            let second_result = second_result?;
+            assert_eq!(
+                first_result.results[0].status,
+                CollectionManualAddStatus::Added
+            );
+            assert_eq!(
+                second_result.results[0].status,
+                CollectionManualAddStatus::Added
+            );
+            let mut revisions = [
+                first_result.version.revision,
+                second_result.version.revision,
+            ];
+            revisions.sort_unstable();
+            assert_eq!(revisions, [1, 2]);
+            assert_eq!(
+                members
+                    .iter()
+                    .map(|(_, position)| *position)
+                    .collect::<Vec<_>>(),
+                vec![1, 2]
+            );
+            assert_eq!(
+                members
+                    .iter()
+                    .map(|(media_id, _)| *media_id)
+                    .collect::<std::collections::HashSet<_>>(),
+                [first, second].into_iter().collect()
+            );
+            assert_eq!(revision, 2);
+        }
+    }
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn manual_remove_atomic_conflict_preserves_membership(
+    pool: PgPool,
+) -> Result<()> {
+    use std::time::Duration;
+
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let movie = Uuid::now_v7();
+    let media = MediaID::Movie(MovieID(movie));
+    let key = CollectionMemberKey::for_media(&media);
+    seed_movie(&pool, movie, Uuid::now_v7(), "Saved title", true).await?;
+
+    for replace_member in [false, true] {
+        let id = repo
+            .create_collection(create_request("Guarded undo"))
+            .await?
+            .summary
+            .identity
+            .id;
+        repo.manual_add_collection_items(
+            id,
+            manual_add_request(&[(media, None)], Some(0), None),
+            None,
+        )
+        .await?;
+        let mut blocker = pool.begin().await?;
+        sqlx::query(
+            "SELECT id FROM collection_definitions WHERE id = $1 FOR NO KEY UPDATE",
+        )
+        .bind(id.to_uuid())
+        .fetch_one(&mut *blocker)
+        .await?;
+        if replace_member {
+            // Hold a legacy pool-based DELETE before its mutation too, so a
+            // competing remove/re-add can complete while its check is stale.
+            sqlx::query(
+                "LOCK TABLE collection_manual_memberships IN SHARE MODE",
+            )
+            .execute(&mut *blocker)
+            .await?;
+        }
+        let writer_repo = repo.clone();
+        let writer_key = key.clone();
+        let writer = tokio::spawn(async move {
+            writer_repo
+                .manual_remove_collection_items(
+                    id,
+                    ManualRemoveCollectionItemsRequest {
+                        item_keys: vec![writer_key],
+                        expected_revision: Some(1),
+                    },
+                )
+                .await
+        });
+        let waiting = tokio::time::timeout(Duration::from_secs(10), async {
+            loop {
+                let blocked = sqlx::query_scalar::<_, i64>(
+                    "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'",
+                )
+                .fetch_one(&pool)
+                .await?;
+                if blocked >= 1 {
+                    break Ok::<_, sqlx::Error>(());
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await;
+        let before_release = manual_members_and_revision(&pool, id).await?;
+        let replacement_id = Uuid::now_v7();
+        if replace_member {
+            sqlx::query(
+                "DELETE FROM collection_manual_memberships WHERE collection_id = $1 AND item_key = $2",
+            )
+            .bind(id.to_uuid())
+            .bind(key.as_str())
+            .execute(&mut *blocker)
+            .await?;
+            sqlx::query(
+                "INSERT INTO collection_manual_memberships (id, collection_id, item_key, media_type, media_id, title_snapshot, position_key) VALUES ($1, $2, $3, 'movie', $4, 'Saved again by another action', 1)",
+            )
+            .bind(replacement_id)
+            .bind(id.to_uuid())
+            .bind(key.as_str())
+            .bind(movie)
+            .execute(&mut *blocker)
+            .await?;
+        }
+        let concurrent_revision = if replace_member { 3_i64 } else { 2_i64 };
+        sqlx::query(
+            "UPDATE collection_definitions SET revision = $2, etag = concat('collection:', id::text, ':v', $2), updated_at = NOW() WHERE id = $1",
+        )
+        .bind(id.to_uuid())
+        .bind(concurrent_revision)
+        .execute(&mut *blocker)
+        .await?;
+        blocker.commit().await?;
+        let result = writer.await?;
+        waiting??;
+        assert_eq!(before_release, (vec![(movie, 1)], 1));
+        assert!(matches!(result, Err(MediaError::Conflict(_))), "{result:?}");
+        assert_eq!(
+            manual_members_and_revision(&pool, id).await?,
+            (vec![(movie, 1)], concurrent_revision)
+        );
+        if replace_member {
+            let actual_id = sqlx::query_scalar::<_, Uuid>(
+                "SELECT id FROM collection_manual_memberships WHERE collection_id = $1 AND item_key = $2",
+            )
+            .bind(id.to_uuid())
+            .bind(key.as_str())
+            .fetch_one(&pool)
+            .await?;
+            assert_eq!(actual_id, replacement_id);
+        }
+    }
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn manual_remove_atomic_receipts_and_noops(pool: PgPool) -> Result<()> {
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let movie = Uuid::now_v7();
+    let media = MediaID::Movie(MovieID(movie));
+    let key = CollectionMemberKey::for_media(&media);
+    let missing = CollectionMemberKey::for_media(&MediaID::Movie(MovieID(
+        Uuid::now_v7(),
+    )));
+    seed_movie(&pool, movie, Uuid::now_v7(), "Saved title", true).await?;
+    let id = repo
+        .create_collection(create_request("Remove outcomes"))
+        .await?
+        .summary
+        .identity
+        .id;
+    let added = repo
+        .manual_add_collection_items(
+            id,
+            manual_add_request(&[(media, None)], Some(0), None),
+            None,
+        )
+        .await?;
+    for item_keys in [vec![], vec![missing.clone()]] {
+        let response = repo
+            .manual_remove_collection_items(
+                id,
+                ManualRemoveCollectionItemsRequest {
+                    item_keys: item_keys.clone(),
+                    expected_revision: Some(1),
+                },
+            )
+            .await?;
+        assert!(response.removed_item_keys.is_empty());
+        assert_eq!(response.missing_item_keys, item_keys);
+        assert_eq!(response.version, added.version);
+    }
+    let stale = repo
+        .manual_remove_collection_items(
+            id,
+            ManualRemoveCollectionItemsRequest {
+                item_keys: vec![key.clone()],
+                expected_revision: Some(0),
+            },
+        )
+        .await;
+    assert!(matches!(stale, Err(MediaError::Conflict(_))));
+    assert_eq!(
+        manual_members_and_revision(&pool, id).await?,
+        (vec![(movie, 1)], 1)
+    );
+    let response = repo
+        .manual_remove_collection_items(
+            id,
+            ManualRemoveCollectionItemsRequest {
+                item_keys: vec![key.clone(), missing.clone()],
+                expected_revision: Some(1),
+            },
+        )
+        .await?;
+    assert_eq!(response.removed_item_keys, vec![key.clone()]);
+    assert_eq!(response.missing_item_keys, vec![missing]);
+    assert_eq!(response.version.revision, 2);
+    assert_eq!(manual_members_and_revision(&pool, id).await?, (vec![], 2));
+    let retry = repo
+        .manual_remove_collection_items(
+            id,
+            ManualRemoveCollectionItemsRequest {
+                item_keys: vec![key.clone()],
+                expected_revision: Some(2),
+            },
+        )
+        .await?;
+    assert!(retry.removed_item_keys.is_empty());
+    assert_eq!(retry.missing_item_keys, vec![key]);
+    assert_eq!(retry.version, response.version);
+    Ok(())
 }
 
 fn dynamic_request(

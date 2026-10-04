@@ -1,5 +1,7 @@
 package com.ferrex.android.core.library
 
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+
 import com.ferrex.android.core.image.ImageCacheClearer
 import com.ferrex.android.core.image.ImageRequestKey
 import kotlinx.coroutines.CoroutineDispatcher
@@ -35,10 +37,13 @@ class LibraryRepository(
     private val libraryJobLock = Any()
     private val activeLibraryJobs = mutableMapOf<LibrarySyncJobKey, Deferred<LibraryRepositoryState>>()
 
+    fun clearResidentAuthority() { _state.value = LibraryRepositoryState() }
+
     fun searchFreshness(scope: ServerCacheScope): LibraryFreshness =
-        if (_state.value.scope?.directoryName == scope.directoryName) _state.value.freshness else LibraryFreshness.Empty
+        if (ContentAccessAuthority.isCurrent(scope) && _state.value.scope?.directoryName == scope.directoryName) _state.value.freshness else LibraryFreshness.Empty
 
     fun resolveCachedMedia(scope: ServerCacheScope, key: CachedMediaLookupKey): CachedMediaReference? {
+        if (!ContentAccessAuthority.isCurrent(scope)) return null
         resolveCachedMediaFromState(scope, key)?.let { return it }
         val libraries = knownLibrariesForSearch(scope).filter { it.supports(key) }
         for (library in libraries) {
@@ -80,6 +85,7 @@ class LibraryRepository(
 
     suspend fun refreshLibraries(scope: ServerCacheScope, selectedLibraryId: String? = null): LibraryRepositoryState =
         withContext(ioDispatcher) {
+            if (!ContentAccessAuthority.isCurrent(scope)) return@withContext LibraryRepositoryState()
             publish(
                 _state.value.copy(
                     scope = scope,
@@ -169,6 +175,7 @@ class LibraryRepository(
         library: LibraryInfo,
         knownLibraries: List<LibraryInfo>,
     ): LibraryRepositoryState = withContext(ioDispatcher) {
+        if (!ContentAccessAuthority.permits(scope, library.id)) return@withContext LibraryRepositoryState()
         val cachedVersions = cache.cachedMovieBatchVersions(scope, library.id)
         val initialLoad = loadCachedMovieAccessor(scope, library.id)
         val existingAccessor = when (initialLoad) {
@@ -239,6 +246,7 @@ class LibraryRepository(
         library: LibraryInfo,
         knownLibraries: List<LibraryInfo>,
     ): LibraryRepositoryState = withContext(ioDispatcher) {
+        if (!ContentAccessAuthority.permits(scope, library.id)) return@withContext LibraryRepositoryState()
         val cachedVersions = cache.cachedSeriesBundleVersions(scope, library.id)
         val initialLoad = loadCachedSeriesAccessor(scope, library.id)
         val existingAccessor = when (initialLoad) {
@@ -764,7 +772,8 @@ class LibraryRepository(
     private suspend fun loadLibraries(scope: ServerCacheScope): LibraryLoad {
         return when (val result = transport.fetchLibraries()) {
             is LibrarySyncResult.Success -> runCatching {
-                val libraries = LibraryFlatBuffers.parseLibraryList(result.value)
+                check(ContentAccessAuthority.isCurrent(scope)) { "Content access changed during library retrieval" }
+                val libraries = LibraryFlatBuffers.parseLibraryList(result.value).filter { ContentAccessAuthority.permits(scope, it.id) }
                 cache.writeLibraryList(scope, result.value)
                 LibraryLoad.Online(libraries)
             }.getOrElse { error ->
@@ -775,10 +784,15 @@ class LibraryRepository(
     }
 
     private fun loadCachedLibraries(scope: ServerCacheScope, failure: LibrarySyncFailure): LibraryLoad {
+        if (failure is LibrarySyncFailure.Http && failure.code in listOf(401, 403, 404)) {
+            ContentAccessAuthority.revoke()
+            clearResidentAuthority()
+            return LibraryLoad.Failed(failure)
+        }
         val payload = runCatching { cache.readLibraryList(scope) }.getOrNull()
             ?: return LibraryLoad.Failed(failure)
         return runCatching {
-            LibraryLoad.Cached(LibraryFlatBuffers.parseLibraryList(payload.bytes), failure)
+            LibraryLoad.Cached(LibraryFlatBuffers.parseLibraryList(payload.bytes).filter { ContentAccessAuthority.permits(scope, it.id) }, failure)
         }.getOrElse { error ->
             val quarantined = if (cache.quarantineLibraryList(scope, error.message ?: "Invalid cached library list") != null) 1 else 0
             LibraryLoad.Corrupt("Cached library metadata was quarantined and can be rebuilt with Retry.", quarantined)
@@ -848,6 +862,7 @@ class LibraryRepository(
     }
 
     private fun publish(state: LibraryRepositoryState): LibraryRepositoryState {
+        if (state.scope != null && !ContentAccessAuthority.isCurrent(state.scope)) return _state.value
         val enriched = if (state.scope != null && state.freshness != LibraryFreshness.Syncing) {
             state.withCachedDatasets()
         } else {

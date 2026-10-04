@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO live_collection_overlay_versions(collection_id,revision,pinned,excluded) VALUES($1,0,$2,'[]')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8f22b5ca0479c4c161916df3d0c31cd1785188ab53e4ac7ebe2d53fdcb1d8714"
+}

@@ -11,6 +11,9 @@ use iced::keyboard::{self, Key, Modifiers};
 
 /// Subscribe to top-level keyboard events and seed dropdown search when appropriate.
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
+    if state.domains.ui.state.collection_save.visible {
+        return Subscription::none();
+    }
     // Only enable search keyboard listening after libraries have successfully loaded
     // and the current UI route can open search. This prevents the search window
     // from popping up during login while keeping the lower search crate free of

@@ -43,6 +43,18 @@ pub async fn auth_middleware(
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?
         .ok_or(StatusCode::UNAUTHORIZED)?;
 
+    let corpus = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(user.id)
+        .await
+        .map_err(|err| match err {
+            ferrex_core::error::MediaError::NotFound(_) => {
+                StatusCode::UNAUTHORIZED
+            }
+            _ => StatusCode::INTERNAL_SERVER_ERROR,
+        })?;
+
     let permissions = state
         .unit_of_work()
         .rbac
@@ -50,6 +62,69 @@ pub async fn auth_middleware(
         .await
         .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
 
+    // Scanning is an administrative operation. Global monitoring contains
+    // paths/counts for the full server and is unavailable to restricted accounts.
+    let path = request.uri().path();
+    if path.starts_with("/api/v1/intelligence")
+        || path.starts_with("/api/v1/lab")
+    {
+        let policy = state
+            .unit_of_work()
+            .content_access
+            .get_policy(user.id)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !policy.all_libraries {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    if path == ferrex_core::api::routes::v1::admin::STATS
+        || path == ferrex_core::api::routes::v1::admin::MEDIA_ROOT_BROWSER
+        || path.starts_with("/api/v1/admin/dev/")
+        || path.starts_with("/api/v1/admin/demo/")
+    {
+        let policy = state
+            .unit_of_work()
+            .content_access
+            .get_policy(user.id)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !policy.all_libraries {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    if path.starts_with("/api/v1/scan/") {
+        if !permissions.has_permission("libraries:scan") {
+            return Err(StatusCode::FORBIDDEN);
+        }
+        let policy = state
+            .unit_of_work()
+            .content_access
+            .get_policy(user.id)
+            .await
+            .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+        if !policy.all_libraries {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
+    if let Some(rest) = path.strip_prefix("/api/v1/libraries/") {
+        let id = rest
+            .split('/')
+            .next()
+            .and_then(|id| uuid::Uuid::parse_str(id).ok());
+        if let Some(id) = id {
+            if !corpus.permits_library(ferrex_core::types::LibraryId(id)) {
+                return Err(StatusCode::NOT_FOUND);
+            }
+            if rest.contains("/scans:")
+                && !permissions.has_permission("libraries:scan")
+            {
+                return Err(StatusCode::FORBIDDEN);
+            }
+        }
+    }
+
+    request.extensions_mut().insert(corpus);
     request.extensions_mut().insert(user);
     request.extensions_mut().insert(permissions);
     request.extensions_mut().insert(session.device_session_id);

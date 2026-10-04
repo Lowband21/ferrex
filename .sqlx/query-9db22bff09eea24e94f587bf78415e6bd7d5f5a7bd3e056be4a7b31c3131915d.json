@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n                WITH credited AS (\n                    SELECT c.person_id FROM movie_cast c JOIN movie_references m ON m.id=c.movie_id JOIN media_files f ON f.id=m.file_id AND f.library_id=m.library_id WHERE $2 AND m.library_id=ANY($1) AND f.is_available AND f.tombstoned_at IS NULL\n                    UNION SELECT c.person_id FROM movie_crew c JOIN movie_references m ON m.id=c.movie_id JOIN media_files f ON f.id=m.file_id AND f.library_id=m.library_id WHERE $3 AND m.library_id=ANY($1) AND f.is_available AND f.tombstoned_at IS NULL\n                    UNION SELECT c.person_id FROM series_cast c JOIN series s ON s.id=c.series_id WHERE $2 AND s.library_id=ANY($1) AND EXISTS(SELECT 1 FROM episode_references e JOIN media_files f ON f.id=e.file_id AND f.library_id=s.library_id WHERE e.series_id=s.id AND f.is_available AND f.tombstoned_at IS NULL)\n                    UNION SELECT c.person_id FROM series_crew c JOIN series s ON s.id=c.series_id WHERE $3 AND s.library_id=ANY($1) AND EXISTS(SELECT 1 FROM episode_references e JOIN media_files f ON f.id=e.file_id AND f.library_id=s.library_id WHERE e.series_id=s.id AND f.is_available AND f.tombstoned_at IS NULL)\n                    UNION SELECT c.person_id FROM episode_cast c JOIN episode_references e ON e.id=c.episode_id JOIN series s ON s.id=e.series_id JOIN media_files f ON f.id=e.file_id AND f.library_id=s.library_id WHERE $2 AND s.library_id=ANY($1) AND f.is_available AND f.tombstoned_at IS NULL\n                    UNION SELECT c.person_id FROM episode_crew c JOIN episode_references e ON e.id=c.episode_id JOIN series s ON s.id=e.series_id JOIN media_files f ON f.id=e.file_id AND f.library_id=s.library_id WHERE $3 AND s.library_id=ANY($1) AND f.is_available AND f.tombstoned_at IS NULL\n                ) SELECT p.id,p.name FROM persons p JOIN credited c ON c.person_id=p.id\n            ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "name",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "9db22bff09eea24e94f587bf78415e6bd7d5f5a7bd3e056be4a7b31c3131915d"
+}

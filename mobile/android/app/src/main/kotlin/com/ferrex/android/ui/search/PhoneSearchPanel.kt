@@ -73,13 +73,17 @@ fun PhoneSearchPanel(
     initialQuery: String = "",
     searchDebounceMillis: Long = SEARCH_DEBOUNCE_MILLIS,
     density: FerrexStageDensityFamily = FerrexStageDensityFamily.Standard,
+    searchFilters: com.ferrex.android.core.search.SearchMediaFilters = com.ferrex.android.core.search.SearchMediaFilters(),
 ) {
     var query by remember(scope.directoryName, initialQuery) { mutableStateOf(initialQuery) }
+    var pageCursor by remember(scope.directoryName, query, selectedLibraryId, searchFilters) { mutableStateOf<String?>(null) }
+    var accumulated by remember(scope.directoryName, query, selectedLibraryId, searchFilters) { mutableStateOf<MediaSearchOutcome.Results?>(null) }
+    var discoveryRequested by remember(scope.directoryName, query, selectedLibraryId, searchFilters) { mutableStateOf(false) }
     var retryNonce by remember(scope.directoryName) { mutableStateOf(0) }
     var uiState by remember(scope.directoryName) { mutableStateOf<PhoneSearchUiState>(PhoneSearchUiState.Idle) }
     val typographyDensity = density.toSearchTypographyDensity()
 
-    LaunchedEffect(searchRepository, scope.directoryName, query, retryNonce, searchDebounceMillis) {
+    LaunchedEffect(searchRepository, scope.directoryName, query, retryNonce, searchDebounceMillis, pageCursor, discoveryRequested, selectedLibraryId, searchFilters) {
         val trimmed = query.trim()
         if (searchRepository == null) {
             uiState = PhoneSearchUiState.Unavailable
@@ -93,11 +97,21 @@ fun PhoneSearchPanel(
             uiState = PhoneSearchUiState.KeepTyping
             return@LaunchedEffect
         }
-        if (searchDebounceMillis > 0L) {
+        if (!discoveryRequested && searchDebounceMillis > 0L) {
             delay(searchDebounceMillis)
         }
-        uiState = PhoneSearchUiState.Loading(trimmed)
-        uiState = PhoneSearchUiState.Loaded(searchRepository.search(scope, trimmed))
+        if (pageCursor == null) uiState = PhoneSearchUiState.Loading(trimmed)
+        if (selectedLibraryId != null && searchFilters.libraryIds.isNotEmpty() && selectedLibraryId !in searchFilters.libraryIds) {
+            uiState = PhoneSearchUiState.Loaded(MediaSearchOutcome.Failure(trimmed, com.ferrex.android.core.search.SearchFailureKind.InvalidResponse, "The selected library does not match the active library filter. Adjust the filters and retry.", false))
+            return@LaunchedEffect
+        }
+        val activeFilters = searchFilters.copy(libraryIds = selectedLibraryId?.let { listOf(it) } ?: searchFilters.libraryIds)
+        val outcome = if (discoveryRequested) searchRepository.discover(scope, trimmed, activeFilters) else searchRepository.search(scope, trimmed, cursor = pageCursor, filters = activeFilters)
+        val combined = if (outcome is MediaSearchOutcome.Results && pageCursor != null && accumulated != null) {
+            outcome.copy(rows = accumulated!!.rows + outcome.rows)
+        } else outcome
+        if (combined is MediaSearchOutcome.Results) accumulated = combined
+        uiState = PhoneSearchUiState.Loaded(combined)
     }
 
     val rows = ((uiState as? PhoneSearchUiState.Loaded)?.outcome as? MediaSearchOutcome.Results)?.rows.orEmpty()
@@ -114,6 +128,7 @@ fun PhoneSearchPanel(
     ).resolutions
 
     fun retrySearch() {
+        discoveryRequested = false
         retryNonce += 1
     }
 
@@ -131,13 +146,13 @@ fun PhoneSearchPanel(
             verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
         ) {
             TheaterPlateText(
-                text = "Search cached media",
+                text = "Search available media",
                 role = TheaterPlateTypographyRole.SectionTitle,
                 densityRole = typographyDensity,
                 maxLines = 2,
             )
             TheaterPlateText(
-                text = "Query the server and resolve rows through cached library data. Retry keeps cache misses repairable.",
+                text = "Search titles, matching episodes, and credited people across your available libraries.",
                 role = TheaterPlateTypographyRole.StatusCopy,
                 densityRole = typographyDensity,
                 maxLines = 3,
@@ -152,6 +167,15 @@ fun PhoneSearchPanel(
                 label = { Text("Movies, shows, seasons, episodes…") },
                 singleLine = true,
                 enabled = searchRepository != null,
+            )
+            FerrexActionButton(
+                label = if (discoveryRequested && uiState is PhoneSearchUiState.Loading) "Cancel Discover" else "Discover",
+                role = FerrexActionRole.Secondary,
+                onClick = { pageCursor = null; if (discoveryRequested && uiState is PhoneSearchUiState.Loading) discoveryRequested = false else { discoveryRequested = true; retryNonce += 1 } },
+                enabled = searchRepository != null && query.trim().length >= 2,
+                modifier = Modifier.fillMaxWidth(),
+                testTag = FerrexQaTags.Phone.searchAction("discover"),
+                contentDescription = "Explicitly discover themes and similar works; watch history is off",
             )
             if (query.isNotEmpty()) {
                 FerrexActionButton(
@@ -178,7 +202,8 @@ fun PhoneSearchPanel(
                 scope = scope,
                 density = density,
                 onOpenResult = onOpenResult,
-                onRetry = { retrySearch() },
+                onRetry = { pageCursor = null; retrySearch() },
+                onLoadMore = { pageCursor = it },
                 onClear = {
                     query = ""
                     uiState = PhoneSearchUiState.Idle
@@ -203,6 +228,7 @@ private fun SearchOutcomeContent(
     density: FerrexStageDensityFamily,
     onOpenResult: (SearchDetailTarget) -> Unit,
     onRetry: () -> Unit,
+    onLoadMore: (String) -> Unit,
     onClear: () -> Unit,
     resolveImage: (ImageRequestKey) -> ImageResolution?,
     onOpenDiagnostics: (() -> Unit)?,
@@ -217,7 +243,7 @@ private fun SearchOutcomeContent(
         is MediaSearchOutcome.NoResults -> {
             SearchStatusCard(
                 title = "No results",
-                body = "No cached media matched “${outcome.query}”. Try a shorter title or alternate spelling, then retry sync if the item should be cached.",
+                body = "No available media matched “${outcome.query}”. Try a title, episode number, or person name.",
                 density = density,
             )
             SearchActionRow(
@@ -254,6 +280,8 @@ private fun SearchOutcomeContent(
             )
         }
         is MediaSearchOutcome.Results -> {
+            outcome.discoveryCoverage?.let { SearchCopy("Discovery: $it", density) }
+            outcome.discoveryNotices.forEach { SearchCopy(it, density) }
             if (outcome.staleCache) {
                 SearchStatusCard(
                     title = "Cache needs retry",
@@ -274,7 +302,7 @@ private fun SearchOutcomeContent(
                 modifier = Modifier
                     .fillMaxWidth()
                     .testTag(FerrexQaTags.Phone.SearchResults)
-                    .semantics { contentDescription = "Flat search results section with ${outcome.rows.size} row${if (outcome.rows.size == 1) "" else "s"}" },
+                    .semantics { contentDescription = "Grouped search results section with ${outcome.rows.size} row${if (outcome.rows.size == 1) "" else "s"}" },
                 verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
             ) {
                 TheaterPlateText(
@@ -282,7 +310,7 @@ private fun SearchOutcomeContent(
                     role = TheaterPlateTypographyRole.SectionTitle,
                     densityRole = density.toSearchTypographyDensity(),
                 )
-                outcome.rows.take(12).forEach { row ->
+                outcome.rows.forEach { row ->
                     when (row) {
                         is SearchResultRow.Resolved -> ResolvedSearchRow(
                             row = row,
@@ -306,13 +334,8 @@ private fun SearchOutcomeContent(
                         )
                     }
                 }
-                if (outcome.rows.size > 12) {
-                    TheaterPlateText(
-                        text = "Showing 12 of ${outcome.rows.size} results. Narrow the query for more focused rows.",
-                        role = TheaterPlateTypographyRole.StatusCopy,
-                        densityRole = density.toSearchTypographyDensity(),
-                        maxLines = 3,
-                    )
+                outcome.nextCursor?.let { cursor ->
+                    FerrexActionButton(label = "Load more results", role = FerrexActionRole.Secondary, onClick = { onLoadMore(cursor) }, modifier = Modifier.fillMaxWidth())
                 }
             }
         }
@@ -383,6 +406,10 @@ private fun ResolvedSearchRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
+            if (row.discoveryInterpretation != null) {
+                TheaterPlateText(text = "Catalog facts: ${row.discoveryFacts.joinToString(" • ")}", role = TheaterPlateTypographyRole.RailSubtitle, densityRole = typographyDensity, maxLines = 8)
+                TheaterPlateText(text = row.discoveryInterpretation, role = TheaterPlateTypographyRole.RailSubtitle, densityRole = typographyDensity, maxLines = 8)
+            }
             TheaterPlateText(
                 text = "Image ${resolution?.label ?: "queued"}",
                 role = TheaterPlateTypographyRole.Metadata,

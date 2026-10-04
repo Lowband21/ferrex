@@ -1,0 +1,40 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.server_id, p.revision, s.corpus_revision, ARRAY(SELECT l.id FROM libraries l WHERE p.all_libraries OR EXISTS (SELECT 1 FROM account_library_grants g WHERE g.account_id = p.account_id AND g.library_id = l.id) ORDER BY l.id) AS \"library_ids!\" FROM account_content_policies p JOIN users u ON u.id = p.account_id CROSS JOIN content_access_server s WHERE p.account_id = $1 AND u.is_active",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "server_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "corpus_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "library_ids!",
+        "type_info": "UuidArray"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "b5a6fa105dc44572b509314ad2e9318ab3b8a3cafe214aa45e0e568f11b74c4c"
+}

@@ -11,6 +11,33 @@ use crate::error::Result;
 
 #[async_trait]
 pub trait WatchStatusRepository: Send + Sync {
+    async fn get_user_watch_state_authorized(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+    ) -> Result<UserWatchState> {
+        Err(crate::error::MediaError::Internal(
+            "Authorized watch reads are not configured".into(),
+        ))
+    }
+    async fn get_continue_watching_authorized(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+        _limit: usize,
+    ) -> Result<Vec<ContinueWatchingItem>> {
+        Err(crate::error::MediaError::Internal(
+            "Authorized watch reads are not configured".into(),
+        ))
+    }
+    async fn get_series_watch_status_authorized(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+        _tmdb_series_id: u64,
+    ) -> Result<SeriesWatchStatus> {
+        Err(crate::error::MediaError::Internal(
+            "Authorized watch reads are not configured".into(),
+        ))
+    }
+
     async fn update_watch_progress(
         &self,
         user_id: Uuid,

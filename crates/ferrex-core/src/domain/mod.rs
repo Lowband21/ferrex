@@ -18,3 +18,5 @@ pub mod setup;
 pub mod theater_plate;
 pub mod users;
 pub mod watch;
+
+pub mod content_access;

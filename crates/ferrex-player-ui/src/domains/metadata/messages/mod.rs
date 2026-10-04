@@ -18,7 +18,7 @@ pub enum MetadataMessage {
     ForceRescan,
 
     // Image loading
-    UnifiedImageLoaded(ImageRequest, iced::widget::image::Handle, u64),
+    UnifiedImageLoaded(ImageRequest, iced::widget::image::Handle, u64, u64),
     UnifiedImageLoadFailed(ImageRequest, String),
     UnifiedImageCancelled(ImageRequest),
     ImageBlobReady(ImageRequest, String),
@@ -33,7 +33,7 @@ impl MetadataMessage {
             MetadataMessage::MediaDetailsLoaded(_) => {
                 "Metadata::MediaDetailsLoaded"
             }
-            MetadataMessage::UnifiedImageLoaded(_, _, _) => {
+            MetadataMessage::UnifiedImageLoaded(_, _, _, _) => {
                 "Metadata::UnifiedImageLoaded"
             }
             MetadataMessage::UnifiedImageLoadFailed(_, _) => {
@@ -64,7 +64,7 @@ impl std::fmt::Debug for MetadataMessage {
                 ),
                 Err(e) => write!(f, "Metadata::MediaDetailsLoaded(Err: {})", e),
             },
-            Self::UnifiedImageLoaded(req, _, estimated_bytes) => write!(
+            Self::UnifiedImageLoaded(req, _, estimated_bytes, _) => write!(
                 f,
                 "Metadata::UnifiedImageLoaded({:?}, <handle>, {} bytes est.)",
                 req, estimated_bytes

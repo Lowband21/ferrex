@@ -94,8 +94,18 @@ impl LibraryUpdateContext for State {
     }
 
     fn set_libraries_for_navigation(&mut self, libraries: &[Library]) {
-        self.domains.library.state.libraries = libraries.to_vec();
-        self.tab_manager.set_libraries(libraries);
+        let libraries: Vec<_> = libraries
+            .iter()
+            .filter(|library| {
+                self.content_access.as_ref().is_some_and(|snapshot| {
+                    snapshot.is_current_at(chrono::Utc::now())
+                        && snapshot.permitted_library_ids.contains(&library.id)
+                })
+            })
+            .cloned()
+            .collect();
+        self.domains.library.state.libraries = libraries.clone();
+        self.tab_manager.set_libraries(&libraries);
     }
 
     fn fetch_libraries_bootstrap_task(

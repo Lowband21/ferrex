@@ -25,6 +25,7 @@ use crate::api::types::collections::{
     CollectionPageInfo, CollectionPresentationMode, CollectionProvenance,
     CollectionScope, CollectionSource, CollectionSummary, CollectionTheme,
     CollectionTimestamps, CollectionVersion, CreateCollectionRequest,
+    CreateManualCollectionOnceRequest, CreateManualCollectionOnceResponse,
     DeleteCollectionRequest, DeleteCollectionResponse, DynamicCollectionRule,
     GetCollectionDetailRequest, ListCollectionItemsRequest,
     ListCollectionItemsResponse, ListCollectionsRequest,
@@ -47,6 +48,9 @@ use crate::api::types::system_collections::{
     MarkSystemCollectionsStaleRequest, SystemCollectionDefinition,
     SystemCollectionSeedReport, SystemCollectionsStaleResponse,
 };
+use crate::application::collection_creation::{
+    manual_collection_create_payload_hash, normalize_manual_collection_create,
+};
 use crate::database::repository_ports::collections::{
     CollectionItemIdentity, CollectionReadMode, CollectionRepository,
     CollectionResolvedItem, clamp_collection_page_limit,
@@ -58,6 +62,7 @@ use crate::error::{MediaError, Result};
 #[derive(Clone, Debug)]
 pub struct PostgresCollectionRepository {
     pool: PgPool,
+    corpus: Option<crate::domain::content_access::AuthorizedCorpus>,
 }
 
 #[derive(Debug)]
@@ -149,6 +154,15 @@ struct ManualMembershipRow {
 }
 
 #[derive(Debug)]
+struct ManualCollectionWriteRow {
+    kind: String,
+    duplicate_policy: String,
+    contract_version: i32,
+    revision: i64,
+    etag: Option<String>,
+}
+
+#[derive(Debug)]
 struct MaterializedMembershipRow {
     item_key: String,
     media_type: String,
@@ -223,7 +237,197 @@ struct TmdbCollectionListRow {
 
 impl PostgresCollectionRepository {
     pub fn new(pool: PgPool) -> Self {
-        Self { pool }
+        Self { pool, corpus: None }
+    }
+
+    fn authorized_libraries(&self) -> Option<Vec<Uuid>> {
+        self.corpus
+            .as_ref()
+            .map(|corpus| corpus.library_ids().iter().map(|id| id.0).collect())
+    }
+
+    async fn protect_summary(
+        &self,
+        summary: &mut CollectionSummary,
+    ) -> Result<()> {
+        let Some(corpus) = &self.corpus else {
+            return Ok(());
+        };
+        use crate::database::repository_ports::content_access::ContentAccessRepository;
+        let access =
+            super::content_access::PostgresContentAccessRepository::new(
+                self.pool.clone(),
+            );
+        let projection = self
+            .list_collection_items(
+                summary.identity.id,
+                ListCollectionItemsRequest {
+                    page:
+                        crate::api::types::collections::CollectionPagination {
+                            cursor: None,
+                            limit: 1,
+                        },
+                    availability: None,
+                },
+                CollectionReadMode::Normal,
+            )
+            .await?;
+        summary.item_count = projection.page.total as u32;
+        summary.materialization.item_count = summary.item_count;
+        summary.materialization.total_count = summary.item_count;
+        summary.materialization.visible_count = summary.item_count;
+        // Legacy provider paths have no authenticated mapping to content.
+        summary.artwork.provider_image_path = None;
+        for iid in [
+            &mut summary.artwork.poster_iid,
+            &mut summary.artwork.backdrop_iid,
+            &mut summary.artwork.thumbnail_iid,
+        ] {
+            if let Some(id) = *iid {
+                if !access.ensure_image_access(corpus, id).await? {
+                    *iid = None;
+                }
+            }
+        }
+        if let CollectionMediaScope::ExplicitItems { item_keys } =
+            &mut summary.media_scope
+        {
+            let ids: Vec<Uuid> = item_keys
+                .iter()
+                .filter_map(|key| {
+                    key.as_str()
+                        .split_once(':')
+                        .and_then(|(_, id)| Uuid::parse_str(id).ok())
+                })
+                .collect();
+            let libraries = self.authorized_libraries().unwrap_or_default();
+            let rows=sqlx::query!("SELECT kind,id FROM content_media_libraries WHERE id=ANY($1) AND library_id=ANY($2)",&ids,&libraries).fetch_all(&self.pool).await?;
+            let allowed: HashSet<String> = rows
+                .into_iter()
+                .map(|row| {
+                    format!(
+                        "{}:{}",
+                        row.kind.unwrap_or_default(),
+                        row.id.unwrap_or_default()
+                    )
+                })
+                .collect();
+            item_keys.retain(|key| allowed.contains(key.as_str()));
+        }
+        Ok(())
+    }
+
+    async fn insert_collection_definition(
+        connection: &mut sqlx::PgConnection,
+        id: CollectionId,
+        request: &CreateCollectionRequest,
+    ) -> Result<()> {
+        let title = Self::validate_title(&request.title)?;
+        Self::validate_owner(&request.owner)?;
+        let library_id =
+            Self::library_id_for_scope(request.scope, &request.media_scope)?;
+        let stable_key = id.stable_key();
+        let external_key: Option<String> = None;
+        let kind = Self::encode_kind(request.kind);
+        let source = Self::encode_source(request.source);
+        let owner_type = Self::encode_owner_type(request.owner.owner_type);
+        let owner_device_id = request
+            .owner
+            .device_id
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        let owner_display_name = request
+            .owner
+            .display_name
+            .as_deref()
+            .map(str::trim)
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned);
+        let scope = Self::encode_scope(request.scope);
+        let visibility = Self::encode_visibility(request.visibility);
+        let presentation = Self::encode_presentation(request.presentation);
+        let duplicate_policy =
+            Self::encode_duplicate_policy(request.duplicate_policy);
+        let media_scope = Self::to_json(&request.media_scope, "media scope")?;
+        let artwork = Self::to_json(&request.artwork, "collection artwork")?;
+        let theme = Self::to_json(&request.theme, "collection theme")?;
+        let provenance = Self::provenance_for_request(
+            request.source,
+            request.provenance.clone(),
+        );
+        let provenance = Self::to_json(&provenance, "collection provenance")?;
+        let contract_version = i32::from(COLLECTION_CONTRACT_VERSION);
+        let revision = 0_i64;
+        let etag = Self::etag_for(id, 0);
+
+        sqlx::query!(
+            r#"
+            INSERT INTO collection_definitions (
+                id,
+                stable_key,
+                external_key,
+                title,
+                description,
+                kind,
+                source,
+                owner_type,
+                owner_user_id,
+                owner_device_id,
+                owner_display_name,
+                scope,
+                library_id,
+                visibility,
+                presentation,
+                media_scope,
+                duplicate_policy,
+                artwork,
+                theme,
+                provenance,
+                contract_version,
+                revision,
+                etag
+            ) VALUES (
+                $1, $2, $3, $4, $5, $6::varchar, $7::varchar,
+                $8::varchar, $9, $10, $11, $12::varchar, $13,
+                $14::varchar, $15::varchar, $16, $17::varchar,
+                $18, $19, $20, $21, $22, $23
+            )
+            "#,
+            id.to_uuid(),
+            stable_key,
+            external_key,
+            title,
+            request.description,
+            kind,
+            source,
+            owner_type,
+            request.owner.user_id,
+            owner_device_id,
+            owner_display_name,
+            scope,
+            library_id,
+            visibility,
+            presentation,
+            media_scope,
+            duplicate_policy,
+            artwork,
+            theme,
+            provenance,
+            contract_version,
+            revision,
+            etag,
+        )
+        .execute(connection)
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!(
+                "failed to create collection {id}: {e}"
+            ))
+        })?;
+
+        Ok(())
     }
 
     fn pool(&self) -> &PgPool {
@@ -868,6 +1072,7 @@ impl PostgresCollectionRepository {
         &self,
         id: CollectionId,
     ) -> Result<Option<CollectionDefinitionRow>> {
+        let scope_library_ids = self.authorized_libraries();
         let row = sqlx::query_as!(
             CollectionDefinitionRow,
             r#"
@@ -920,8 +1125,12 @@ impl PostgresCollectionRepository {
             ) cm ON TRUE
             WHERE cd.id = $1
               AND cd.deleted_at IS NULL
+              AND ($2::uuid IS NULL OR cd.owner_user_id=$2 OR cd.visibility<>'private')
+              AND ($3::uuid[] IS NULL OR cd.library_id IS NULL OR cd.library_id=ANY($3))
             "#,
             id.to_uuid(),
+            self.corpus.as_ref().map(|c|c.account_id()),
+            scope_library_ids.as_deref(),
         )
         .fetch_optional(self.pool())
         .await
@@ -1483,6 +1692,7 @@ impl PostgresCollectionRepository {
         mode: CollectionReadMode,
         version: CollectionVersion,
     ) -> Result<ListCollectionItemsResponse> {
+        let scope_library_ids = self.authorized_libraries();
         let offset = parse_collection_cursor(request.page.cursor.as_deref())?;
         let limit = clamp_collection_page_limit(request.page.limit);
         let status_row = sqlx::query_as!(
@@ -1522,7 +1732,7 @@ impl PostgresCollectionRepository {
             });
         };
         let materialization_id = status_row.id;
-        let materialization =
+        let mut materialization =
             Self::materialization_status_from_row(status_row)?;
 
         let rows = sqlx::query_as!(
@@ -1539,9 +1749,13 @@ impl PostgresCollectionRepository {
                 evaluated_at
             FROM collection_materialized_items
             WHERE materialization_id = $1
+              AND ($2::uuid[] IS NULL OR EXISTS(SELECT 1 FROM content_media_libraries a
+                WHERE a.kind=collection_materialized_items.media_type::text AND a.id=collection_materialized_items.media_id
+                AND a.library_id=ANY($2)))
             ORDER BY position, id
             "#,
             materialization_id,
+            scope_library_ids.as_deref(),
         )
         .fetch_all(self.pool())
         .await
@@ -1615,7 +1829,17 @@ impl PostgresCollectionRepository {
             });
         }
 
+        if self.corpus.is_some() {
+            for (position, item) in items.iter_mut().enumerate() {
+                item.position = position as u32;
+            }
+        }
         let total = items.len();
+        if self.corpus.is_some() {
+            materialization.item_count = total as u32;
+            materialization.total_count = total as u32;
+            materialization.visible_count = total as u32;
+        }
         let page_items = items
             .into_iter()
             .skip(offset)
@@ -2153,7 +2377,8 @@ impl PostgresCollectionRepository {
                 "collection {id} not found"
             )));
         };
-        let summary = Self::map_definition_row(row)?;
+        let mut summary = Self::map_definition_row(row)?;
+        self.protect_summary(&mut summary).await?;
         if summary.kind != CollectionKind::Manual {
             return Err(MediaError::InvalidMedia(format!(
                 "collection {id} is not a manual collection"
@@ -2234,113 +2459,26 @@ impl PostgresCollectionRepository {
 
 #[async_trait]
 impl CollectionRepository for PostgresCollectionRepository {
+    fn authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+    ) -> Result<std::sync::Arc<dyn CollectionRepository>> {
+        Ok(std::sync::Arc::new(Self {
+            pool: self.pool.clone(),
+            corpus: Some(corpus.clone()),
+        }))
+    }
+
     async fn create_collection(
         &self,
         request: CreateCollectionRequest,
     ) -> Result<CollectionDetail> {
-        let title = Self::validate_title(&request.title)?;
-        Self::validate_owner(&request.owner)?;
-        let library_id =
-            Self::library_id_for_scope(request.scope, &request.media_scope)?;
         let id = CollectionId::new();
-        let stable_key = id.stable_key();
-        let external_key: Option<String> = None;
-        let kind = Self::encode_kind(request.kind);
-        let source = Self::encode_source(request.source);
-        let owner_type = Self::encode_owner_type(request.owner.owner_type);
-        let owner_device_id = request
-            .owner
-            .device_id
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(ToOwned::to_owned);
-        let owner_display_name = request
-            .owner
-            .display_name
-            .as_deref()
-            .map(str::trim)
-            .filter(|value| !value.is_empty())
-            .map(ToOwned::to_owned);
-        let scope = Self::encode_scope(request.scope);
-        let visibility = Self::encode_visibility(request.visibility);
-        let presentation = Self::encode_presentation(request.presentation);
-        let duplicate_policy =
-            Self::encode_duplicate_policy(request.duplicate_policy);
-        let media_scope = Self::to_json(&request.media_scope, "media scope")?;
-        let artwork = Self::to_json(&request.artwork, "collection artwork")?;
-        let theme = Self::to_json(&request.theme, "collection theme")?;
-        let provenance =
-            Self::provenance_for_request(request.source, request.provenance);
-        let provenance = Self::to_json(&provenance, "collection provenance")?;
-        let contract_version = i32::from(COLLECTION_CONTRACT_VERSION);
-        let revision = 0_i64;
-        let etag = Self::etag_for(id, 0);
-
-        sqlx::query!(
-            r#"
-            INSERT INTO collection_definitions (
-                id,
-                stable_key,
-                external_key,
-                title,
-                description,
-                kind,
-                source,
-                owner_type,
-                owner_user_id,
-                owner_device_id,
-                owner_display_name,
-                scope,
-                library_id,
-                visibility,
-                presentation,
-                media_scope,
-                duplicate_policy,
-                artwork,
-                theme,
-                provenance,
-                contract_version,
-                revision,
-                etag
-            ) VALUES (
-                $1, $2, $3, $4, $5, $6::varchar, $7::varchar,
-                $8::varchar, $9, $10, $11, $12::varchar, $13,
-                $14::varchar, $15::varchar, $16, $17::varchar,
-                $18, $19, $20, $21, $22, $23
-            )
-            "#,
-            id.to_uuid(),
-            stable_key,
-            external_key,
-            title,
-            request.description,
-            kind,
-            source,
-            owner_type,
-            request.owner.user_id,
-            owner_device_id,
-            owner_display_name,
-            scope,
-            library_id,
-            visibility,
-            presentation,
-            media_scope,
-            duplicate_policy,
-            artwork,
-            theme,
-            provenance,
-            contract_version,
-            revision,
-            etag,
-        )
-        .execute(self.pool())
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "failed to create collection {id}: {e}"
-            ))
-        })?;
+        {
+            let mut connection = self.pool().acquire().await?;
+            Self::insert_collection_definition(&mut connection, id, &request)
+                .await?;
+        }
 
         if let Some(rule) = &request.rule {
             self.upsert_rule(id, rule).await?;
@@ -2360,6 +2498,68 @@ impl CollectionRepository for PostgresCollectionRepository {
             MediaError::Internal(format!(
                 "created collection {id} could not be reloaded"
             ))
+        })
+    }
+
+    async fn create_manual_collection_once(
+        &self,
+        owner_id: Uuid,
+        request: CreateManualCollectionOnceRequest,
+    ) -> Result<CreateManualCollectionOnceResponse> {
+        let request = normalize_manual_collection_create(owner_id, request)?;
+        let payload_hash =
+            manual_collection_create_payload_hash(&request.collection)?;
+        let proposed_id = CollectionId::new();
+        let mut tx = self.pool().begin().await?;
+        // The unique key serializes concurrent same-operation requests. The
+        // receipt cannot commit unless its collection definition also commits.
+        let inserted = sqlx::query!(
+            "INSERT INTO collection_creation_requests (owner_id, request_id, payload_hash, collection_id) VALUES ($1, $2, $3, $4) ON CONFLICT (owner_id, request_id) DO NOTHING",
+            owner_id, request.request_id, payload_hash, proposed_id.to_uuid(),
+        )
+        .execute(&mut *tx).await?.rows_affected() == 1;
+        let id = if inserted {
+            Self::insert_collection_definition(
+                &mut tx,
+                proposed_id,
+                &request.collection,
+            )
+            .await?;
+            proposed_id
+        } else {
+            let receipt = sqlx::query!(
+                "SELECT payload_hash, collection_id FROM collection_creation_requests WHERE owner_id = $1 AND request_id = $2",
+                owner_id, request.request_id,
+            ).fetch_one(&mut *tx).await?;
+            if receipt.payload_hash != payload_hash {
+                return Err(MediaError::Conflict("Creation request identity was already used with a different payload".into()));
+            }
+            CollectionId(receipt.collection_id)
+        };
+        tx.commit().await?;
+        // Return current authoritative detail (possibly renamed/archived), not
+        // a stale initial response. A missing result never recreates the ID.
+        let collection = self
+            .get_collection_detail(
+                id,
+                GetCollectionDetailRequest::default(),
+                CollectionReadMode::Edit,
+            )
+            .await?
+            .filter(|detail| {
+                detail.summary.owner.owner_type == CollectionOwnerType::User
+                    && detail.summary.owner.user_id == Some(owner_id)
+            })
+            .ok_or_else(|| {
+                MediaError::NotFound(
+                    "Previously created collection is no longer available"
+                        .into(),
+                )
+            })?;
+        Ok(CreateManualCollectionOnceResponse {
+            request_id: request.request_id,
+            collection,
+            replayed: !inserted,
         })
     }
 
@@ -2420,6 +2620,10 @@ impl CollectionRepository for PostgresCollectionRepository {
             WHERE id = $1
               AND deleted_at IS NULL
               AND ($10::bigint IS NULL OR revision = $10)
+              AND NOT EXISTS(SELECT 1 FROM live_collection_heads h WHERE h.collection_id=$1
+                  AND (($4::varchar IS NOT NULL AND $4<>visibility)
+                    OR ($6::jsonb IS NOT NULL AND $6<>media_scope)
+                    OR $11::boolean))
             "#,
             id.to_uuid(),
             title,
@@ -2431,6 +2635,7 @@ impl CollectionRepository for PostgresCollectionRepository {
             artwork,
             theme,
             expected_revision,
+            request.rule.is_some(),
         )
         .execute(self.pool())
         .await
@@ -2616,12 +2821,54 @@ impl CollectionRepository for PostgresCollectionRepository {
         let Some(row) = self.load_definition_row(id).await? else {
             return Ok(None);
         };
-        let summary = Self::map_definition_row(row)?;
-        let rule = if request.include_rule {
+        let mut summary = Self::map_definition_row(row)?;
+        self.protect_summary(&mut summary).await?;
+        let mut rule = if request.include_rule {
             self.load_rule(id).await?
         } else {
             None
         };
+        if let (Some(corpus), Some(value)) = (&self.corpus, &rule) {
+            use crate::api::types::collections::{
+                CollectionRuleField as F, CollectionRulePredicate as P,
+                CollectionRuleValue as V,
+            };
+            fn visible(
+                predicate: &P,
+                corpus: &crate::domain::content_access::AuthorizedCorpus,
+            ) -> bool {
+                match predicate {
+                    P::All { clauses } | P::Any { clauses } => {
+                        clauses.iter().all(|p| visible(p, corpus))
+                    }
+                    P::Not { clause } => visible(clause, corpus),
+                    P::Field {
+                        field: F::LibraryId,
+                        value: V::Uuid(id),
+                        ..
+                    } => corpus.permits_library(ferrex_model::LibraryId(*id)),
+                    P::Field {
+                        field: F::LibraryId,
+                        value: V::Uuids(ids),
+                        ..
+                    } => ids.iter().all(|id| {
+                        corpus.permits_library(ferrex_model::LibraryId(*id))
+                    }),
+                    P::Field {
+                        value: V::WatchStatus(v),
+                        ..
+                    } => v.user_id == corpus.account_id(),
+                    P::Field {
+                        value: V::WatchProgress(v),
+                        ..
+                    } => v.user_id == corpus.account_id(),
+                    _ => true,
+                }
+            }
+            if !visible(&value.predicate, corpus) {
+                rule = None;
+            }
+        }
         let items_preview = if request.include_items_preview {
             self.list_collection_items(
                 id,
@@ -2655,6 +2902,7 @@ impl CollectionRepository for PostgresCollectionRepository {
         request: ListCollectionsRequest,
         _mode: CollectionReadMode,
     ) -> Result<ListCollectionsResponse> {
+        let scope_library_ids = self.authorized_libraries();
         let offset = parse_collection_cursor(request.page.cursor.as_deref())?;
         let limit = clamp_collection_page_limit(request.page.limit);
         let fetch_limit = i64::from(limit) + 1;
@@ -2720,6 +2968,8 @@ impl CollectionRepository for PostgresCollectionRepository {
                 LIMIT 1
             ) cm ON TRUE
             WHERE cd.deleted_at IS NULL
+              AND ($8::uuid IS NULL OR cd.owner_user_id=$8 OR cd.visibility<>'private')
+              AND ($9::uuid[] IS NULL OR cd.library_id IS NULL OR cd.library_id=ANY($9))
               AND ($1::text IS NULL OR cd.kind = $1::varchar)
               AND ($2::text IS NULL OR cd.scope = $2::varchar)
               AND ($3::text IS NULL OR cd.visibility = $3::varchar)
@@ -2740,6 +2990,8 @@ impl CollectionRepository for PostgresCollectionRepository {
             media_type,
             fetch_limit,
             offset_i64,
+            self.corpus.as_ref().map(|c|c.account_id()),
+            scope_library_ids.as_deref(),
         )
         .fetch_all(self.pool())
         .await
@@ -2757,7 +3009,9 @@ impl CollectionRepository for PostgresCollectionRepository {
         let mut collections =
             Vec::with_capacity(rows.len().min(limit as usize));
         for row in rows.into_iter().take(limit as usize) {
-            collections.push(Self::map_list_row(&row)?);
+            let mut summary = Self::map_list_row(&row)?;
+            self.protect_summary(&mut summary).await?;
+            collections.push(summary);
         }
         let page = CollectionPageInfo {
             next_cursor: has_next
@@ -2775,6 +3029,7 @@ impl CollectionRepository for PostgresCollectionRepository {
         request: ListCollectionItemsRequest,
         mode: CollectionReadMode,
     ) -> Result<ListCollectionItemsResponse> {
+        let scope_library_ids = self.authorized_libraries();
         let summary = self
             .load_definition_row(id)
             .await?
@@ -2807,9 +3062,13 @@ impl CollectionRepository for PostgresCollectionRepository {
                 added_by
             FROM collection_manual_memberships
             WHERE collection_id = $1
+              AND ($2::uuid[] IS NULL OR EXISTS(SELECT 1 FROM content_media_libraries a
+                WHERE a.kind=collection_manual_memberships.media_type::text AND a.id=collection_manual_memberships.media_id
+                AND a.library_id=ANY($2)))
             ORDER BY position_key, id
             "#,
             id.to_uuid(),
+            scope_library_ids.as_deref(),
         )
         .fetch_all(self.pool())
         .await
@@ -2884,6 +3143,11 @@ impl CollectionRepository for PostgresCollectionRepository {
             });
         }
 
+        if self.corpus.is_some() {
+            for (position, item) in items.iter_mut().enumerate() {
+                item.position = position as u32;
+            }
+        }
         let total = items.len();
         let page_items = items
             .into_iter()
@@ -2906,9 +3170,68 @@ impl CollectionRepository for PostgresCollectionRepository {
         request: ManualAddCollectionItemsRequest,
         added_by: Option<Uuid>,
     ) -> Result<ManualAddCollectionItemsResponse> {
-        let summary = self
-            .ensure_manual_collection_for_write(id, request.expected_revision)
-            .await?;
+        // Resolve through the pool before holding a transaction connection. The
+        // collection revision and membership are read together under the lock
+        // below; metadata resolution must not require a second pool connection.
+        let identities = request
+            .items
+            .iter()
+            .map(|item| CollectionItemIdentity::new(item.media_id))
+            .collect::<Vec<_>>();
+        let resolved = self.resolve_collection_items(&identities).await?;
+        let resolved_by_key: HashMap<_, _> = resolved
+            .into_iter()
+            .map(|item| (item.item_key.clone(), item))
+            .collect();
+
+        let mut tx = self.pool().begin().await.map_err(|e| {
+            MediaError::Internal(format!(
+                "failed to start collection {id} manual-add transaction: {e}"
+            ))
+        })?;
+        let row = sqlx::query_as!(
+            ManualCollectionWriteRow,
+            r#"
+            SELECT kind::text AS "kind!", duplicate_policy::text AS "duplicate_policy!",
+                   contract_version, revision, etag
+            FROM collection_definitions
+            WHERE id = $1 AND deleted_at IS NULL
+            FOR UPDATE
+            "#,
+            id.to_uuid(),
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!(
+                "failed to lock collection {id} for manual add: {e}"
+            ))
+        })?
+        .ok_or_else(|| {
+            MediaError::NotFound(format!("collection {id} not found"))
+        })?;
+        if Self::decode_kind(&row.kind)? != CollectionKind::Manual {
+            return Err(MediaError::InvalidMedia(format!(
+                "collection {id} is not a manual collection"
+            )));
+        }
+        let current_version = Self::version_from_parts(
+            row.contract_version,
+            row.revision,
+            row.etag,
+        )?;
+        if let Some(expected) = request.expected_revision
+            && expected != current_version.revision
+        {
+            return Err(MediaError::Conflict(format!(
+                "collection {id} revision conflict: expected {expected}, current {}",
+                current_version.revision
+            )));
+        }
+        let policy = request
+            .duplicate_policy
+            .unwrap_or(Self::decode_duplicate_policy(&row.duplicate_policy)?);
+
         let existing_rows = sqlx::query!(
             r#"
             SELECT
@@ -2921,7 +3244,7 @@ impl CollectionRepository for PostgresCollectionRepository {
             "#,
             id.to_uuid(),
         )
-        .fetch_all(self.pool())
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
@@ -2942,18 +3265,6 @@ impl CollectionRepository for PostgresCollectionRepository {
             }
         }
 
-        let identities = request
-            .items
-            .iter()
-            .map(|item| CollectionItemIdentity::new(item.media_id))
-            .collect::<Vec<_>>();
-        let resolved = self.resolve_collection_items(&identities).await?;
-        let resolved_by_key: HashMap<_, _> = resolved
-            .into_iter()
-            .map(|item| (item.item_key.clone(), item))
-            .collect();
-        let policy =
-            request.duplicate_policy.unwrap_or(summary.duplicate_policy);
         let mut results = Vec::with_capacity(request.items.len());
         let mut changed = false;
 
@@ -3063,7 +3374,7 @@ impl CollectionRepository for PostgresCollectionRepository {
                 availability_reason,
                 added_by,
             )
-            .execute(self.pool())
+            .execute(&mut *tx)
             .await
             .map_err(|e| {
                 MediaError::Internal(format!(
@@ -3082,11 +3393,39 @@ impl CollectionRepository for PostgresCollectionRepository {
         }
 
         let version = if changed {
-            self.bump_collection_revision(id, request.expected_revision)
-                .await?
+            let version = sqlx::query!(
+                r#"
+                UPDATE collection_definitions
+                SET revision = revision + 1,
+                    etag = concat('collection:', id::text, ':v', revision + 1),
+                    updated_at = NOW()
+                WHERE id = $1 AND deleted_at IS NULL AND revision = $2
+                RETURNING contract_version, revision, etag
+                "#,
+                id.to_uuid(),
+                row.revision,
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| {
+                MediaError::Internal(format!(
+                    "failed to bump collection {id} revision: {e}"
+                ))
+            })?;
+            Self::version_from_parts(
+                version.contract_version,
+                version.revision,
+                version.etag,
+            )?
         } else {
-            summary.version
+            current_version
         };
+
+        tx.commit().await.map_err(|e| {
+            MediaError::Internal(format!(
+                "failed to commit collection {id} manual add: {e}"
+            ))
+        })?;
 
         Ok(ManualAddCollectionItemsResponse {
             collection_id: id,
@@ -3100,16 +3439,51 @@ impl CollectionRepository for PostgresCollectionRepository {
         id: CollectionId,
         request: ManualRemoveCollectionItemsRequest,
     ) -> Result<ManualRemoveCollectionItemsResponse> {
-        let summary = self
-            .ensure_manual_collection_for_write(id, request.expected_revision)
-            .await?;
-        if request.item_keys.is_empty() {
-            return Ok(ManualRemoveCollectionItemsResponse {
-                collection_id: id,
-                removed_item_keys: Vec::new(),
-                missing_item_keys: Vec::new(),
-                version: summary.version,
-            });
+        let mut tx = self.pool().begin().await.map_err(|e| {
+            MediaError::Internal(format!(
+                "failed to start collection {id} manual-remove transaction: {e}"
+            ))
+        })?;
+        // The revision guard must protect the deletion itself, including when
+        // a previously added canonical member has since been removed/re-added.
+        let row = sqlx::query_as!(
+            ManualCollectionWriteRow,
+            r#"
+            SELECT kind::text AS "kind!", duplicate_policy::text AS "duplicate_policy!",
+                   contract_version, revision, etag
+            FROM collection_definitions
+            WHERE id = $1 AND deleted_at IS NULL
+            FOR UPDATE
+            "#,
+            id.to_uuid(),
+        )
+        .fetch_optional(&mut *tx)
+        .await
+        .map_err(|e| {
+            MediaError::Internal(format!(
+                "failed to lock collection {id} for manual remove: {e}"
+            ))
+        })?
+        .ok_or_else(|| {
+            MediaError::NotFound(format!("collection {id} not found"))
+        })?;
+        if Self::decode_kind(&row.kind)? != CollectionKind::Manual {
+            return Err(MediaError::InvalidMedia(format!(
+                "collection {id} is not a manual collection"
+            )));
+        }
+        let current_version = Self::version_from_parts(
+            row.contract_version,
+            row.revision,
+            row.etag,
+        )?;
+        if let Some(expected) = request.expected_revision
+            && expected != current_version.revision
+        {
+            return Err(MediaError::Conflict(format!(
+                "collection {id} revision conflict: expected {expected}, current {}",
+                current_version.revision
+            )));
         }
 
         let requested = request
@@ -3127,7 +3501,7 @@ impl CollectionRepository for PostgresCollectionRepository {
             id.to_uuid(),
             &requested,
         )
-        .fetch_all(self.pool())
+        .fetch_all(&mut *tx)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
@@ -3149,11 +3523,39 @@ impl CollectionRepository for PostgresCollectionRepository {
             .filter(|key| !removed_set.contains(key.as_str()))
             .collect::<Vec<_>>();
         let version = if removed_item_keys.is_empty() {
-            summary.version
+            current_version
         } else {
-            self.bump_collection_revision(id, request.expected_revision)
-                .await?
+            let version = sqlx::query!(
+                r#"
+                UPDATE collection_definitions
+                SET revision = revision + 1,
+                    etag = concat('collection:', id::text, ':v', revision + 1),
+                    updated_at = NOW()
+                WHERE id = $1 AND deleted_at IS NULL AND revision = $2
+                RETURNING contract_version, revision, etag
+                "#,
+                id.to_uuid(),
+                row.revision,
+            )
+            .fetch_one(&mut *tx)
+            .await
+            .map_err(|e| {
+                MediaError::Internal(format!(
+                    "failed to bump collection {id} revision: {e}"
+                ))
+            })?;
+            Self::version_from_parts(
+                version.contract_version,
+                version.revision,
+                version.etag,
+            )?
         };
+
+        tx.commit().await.map_err(|e| {
+            MediaError::Internal(format!(
+                "failed to commit collection {id} manual remove: {e}"
+            ))
+        })?;
 
         Ok(ManualRemoveCollectionItemsResponse {
             collection_id: id,
@@ -4027,6 +4429,7 @@ impl CollectionRepository for PostgresCollectionRepository {
     ) -> Result<TmdbListCollectionsResponse> {
         let offset = parse_collection_cursor(request.page.cursor.as_deref())?;
         let limit = clamp_collection_page_limit(request.page.limit);
+        let scope_library_ids = self.authorized_libraries();
         let rows = sqlx::query_as!(
             TmdbCollectionListRow,
             r#"
@@ -4036,9 +4439,11 @@ impl CollectionRepository for PostgresCollectionRepository {
                 MIN(poster_path) AS "poster_path?",
                 COUNT(*)::bigint AS "item_count!"
             FROM movie_collection_membership
+            WHERE ($1::uuid[] IS NULL OR library_id=ANY($1))
             GROUP BY collection_id, name
             ORDER BY name, collection_id
             "#,
+            scope_library_ids.as_deref(),
         )
         .fetch_all(self.pool())
         .await

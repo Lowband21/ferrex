@@ -15,6 +15,7 @@ pub mod media;
 pub mod media_repo_sync;
 pub mod responses;
 pub mod scan;
+pub mod search;
 pub mod setup;
 pub mod system_collections;
 pub mod users_admin;
@@ -66,6 +67,7 @@ pub use scan::{
     ScanCommandRequest, ScanLifecycleStatus, ScanRunMode, ScanSnapshotDto,
     ScanStartDisposition, StartScanRequest,
 };
+pub use search::*;
 pub use system_collections::*;
 pub use users_admin::{AdminUserInfo, CreateUserRequest, UpdateUserRequest};
 
@@ -115,6 +117,7 @@ pub mod player {
         ScanRunMode, ScanSnapshotDto, ScanStartDisposition, StartScanRequest,
         events::*,
     };
+    pub use super::search::*;
     pub use super::setup::{
         ConfirmClaimRequest, ConfirmClaimResponse, StartClaimRequest,
         StartClaimResponse,
@@ -130,3 +133,8 @@ pub mod player {
 }
 
 pub mod lab;
+
+pub mod content_access;
+
+pub mod live_collections;
+pub mod semantic_discovery;

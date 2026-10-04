@@ -1,3 +1,5 @@
+use axum::Extension;
+use ferrex_core::domain::content_access::AuthorizedCorpus;
 use std::{collections::HashMap, sync::Arc, time::Instant};
 
 use axum::{
@@ -43,9 +45,14 @@ fn stable_hash_u64(bytes: &[u8]) -> u64 {
 
 pub async fn get_series_bundle_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     AcceptedFormat(response_format): AcceptedFormat,
     Path((library_id, series_id)): Path<(Uuid, Uuid)>,
 ) -> Result<Response, StatusCode> {
+    if !corpus.permits_library(LibraryId(library_id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     if demo_mode::is_demo_mode(&state)
         && !demo_mode::is_demo_library(&LibraryId(library_id))
     {
@@ -134,9 +141,14 @@ pub async fn get_series_bundle_handler(
 
 pub async fn get_series_bundle_bundle_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     AcceptedFormat(response_format): AcceptedFormat,
     Path(library_id): Path<Uuid>,
 ) -> Result<Response, StatusCode> {
+    if !corpus.permits_library(LibraryId(library_id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     if demo_mode::is_demo_mode(&state)
         && !demo_mode::is_demo_library(&LibraryId(library_id))
     {
@@ -199,11 +211,16 @@ pub async fn get_series_bundle_bundle_handler(
 
 pub async fn post_series_bundle_sync_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     AcceptedFormat(response_format): AcceptedFormat,
     Path(library_id): Path<Uuid>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, StatusCode> {
+    if !corpus.permits_library(LibraryId(library_id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     if demo_mode::is_demo_mode(&state)
         && !demo_mode::is_demo_library(&LibraryId(library_id))
     {
@@ -331,11 +348,16 @@ pub async fn post_series_bundle_sync_handler(
 
 pub async fn post_series_bundle_fetch_handler(
     State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
     AcceptedFormat(response_format): AcceptedFormat,
     Path(library_id): Path<Uuid>,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, StatusCode> {
+    if !corpus.permits_library(LibraryId(library_id)) {
+        return Err(StatusCode::NOT_FOUND);
+    }
+
     if demo_mode::is_demo_mode(&state)
         && !demo_mode::is_demo_library(&LibraryId(library_id))
     {

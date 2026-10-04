@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE semantic_discovery_runs SET accounted_tokens=accounted_tokens+COALESCE($2::bigint,0),usage_known=$3 WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6c6a8068ed61883f4218064eb8cf7e79e9d62ba0eff2950f7de9c4f93dec889c"
+}

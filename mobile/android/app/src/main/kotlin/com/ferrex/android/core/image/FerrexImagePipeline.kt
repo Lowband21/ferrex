@@ -1,5 +1,7 @@
 package com.ferrex.android.core.image
 
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+
 import android.content.Context
 import coil.ImageLoader
 import coil.disk.DiskCache
@@ -25,7 +27,9 @@ class FerrexImagePipeline(
     private val loaders = ConcurrentHashMap<String, ImageLoader>()
     val imageLoaderGenerations: StateFlow<Map<String, Long>> = loaderInvalidations.generations
 
-    fun imageLoader(scope: ServerCacheScope): ImageLoader = loaders.getOrPut(scope.directoryName) {
+    fun imageLoader(scope: ServerCacheScope): ImageLoader {
+        check(ContentAccessAuthority.isCurrent(scope)) { "Content access verification required" }
+        return loaders.getOrPut(scope.directoryName) {
         ImageLoader.Builder(context.applicationContext)
             .okHttpClient(authenticatedHttpClient)
             .memoryCache {
@@ -41,6 +45,7 @@ class FerrexImagePipeline(
             }
             .crossfade(true)
             .build()
+        }
     }
 
     override fun clearImageLoaderState(scope: ServerCacheScope) {
