@@ -91,7 +91,8 @@ struct InnerApiState {
     discovery_cancellations: Vec<Uuid>,
     global_search_response:
         Option<ferrex_core::api::types::search::GlobalSearchResponse>,
-    global_search_fixture: Vec<ferrex_core::api::types::search::GlobalSearchCard>,
+    global_search_fixture:
+        Vec<ferrex_core::api::types::search::GlobalSearchCard>,
     global_search_error: Option<String>,
     global_search_requests:
         Vec<ferrex_core::api::types::search::GlobalSearchRequest>,
@@ -405,13 +406,6 @@ impl TestApiService {
             guard.next_collection_write_error = Some(message.into());
         }
     }
-
-    /// Simulate a committed fixture addition whose transport response was lost.
-
-    /// Simulate creation committed successfully but its transport response lost.
-
-
-    /// Count submissions, including failed attempts, to detect blind retries.
 }
 
 impl InnerApiState {
@@ -1371,12 +1365,18 @@ impl ApiService for TestApiService {
             return Ok(response.clone());
         }
         let needle = request.text.to_lowercase();
-        let groups: Vec<_> = state.global_search_fixture.iter()
+        let groups: Vec<_> = state
+            .global_search_fixture
+            .iter()
             .filter(|card| {
-                request.fields.contains(&SearchField::Title)
+                (request.fields.contains(&SearchField::Title)
+                    || request.fields.contains(&SearchField::All))
                     && card.title.to_lowercase().contains(&needle)
                     && (request.filters.library_ids.is_empty()
-                        || request.filters.library_ids.contains(&card.library_id.0))
+                        || request
+                            .filters
+                            .library_ids
+                            .contains(&card.library_id.0))
             })
             .map(|card| GlobalSearchGroup {
                 id: card.id.clone(),
@@ -1394,20 +1394,27 @@ impl ApiService for TestApiService {
                 }),
                 episodes: Vec::new(),
                 total_matching_episodes: 0,
-            }).collect();
+            })
+            .collect();
         let total_groups = groups.len();
         let offset = match request.cursor.as_deref() {
             None => 0,
-            Some(cursor) => cursor.strip_prefix("fixture:")
+            Some(cursor) => cursor
+                .strip_prefix("fixture:")
                 .and_then(|value| value.parse::<usize>().ok())
-                .ok_or_else(|| RepositoryError::QueryFailed("Invalid fixture cursor".into()))?,
+                .ok_or_else(|| {
+                    RepositoryError::QueryFailed(
+                        "Invalid fixture cursor".into(),
+                    )
+                })?,
         };
         let page_size = request.page_size.clamp(1, 100);
         let next = offset.saturating_add(page_size);
         Ok(GlobalSearchResponse {
             groups: groups.into_iter().skip(offset).take(page_size).collect(),
             total_groups,
-            next_cursor: (next < total_groups).then(|| format!("fixture:{next}")),
+            next_cursor: (next < total_groups)
+                .then(|| format!("fixture:{next}")),
             policy_revision: 1,
         })
     }
@@ -1566,10 +1573,9 @@ impl ApiService for TestApiService {
             .items
             .iter()
             .filter(|item| {
-                item.availability.status
-                    == request.availability.unwrap_or(
-                        CollectionMemberAvailabilityStatus::Available,
-                    )
+                request
+                    .availability
+                    .is_none_or(|status| item.availability.status == status)
             })
             .cloned()
             .collect();
@@ -1582,8 +1588,6 @@ impl ApiService for TestApiService {
             version: record.detail.summary.version.clone(),
         })
     }
-
-
 
     async fn create_manual_collection_once(
         &self,
@@ -1662,7 +1666,6 @@ impl ApiService for TestApiService {
         );
         Ok(CreateCollectionResponse { collection: detail })
     }
-
 
     async fn update_collection(
         &self,
@@ -2846,6 +2849,86 @@ mod tests {
                 .is_empty()
         );
         assert!(service.fetch_current_user().await.is_err());
+    }
+
+    #[tokio::test]
+    async fn edit_membership_preserves_unavailable_titles_while_browse_filters_them()
+     {
+        let service = TestApiService::default();
+        let created = service
+            .create_collection(create_request("Preserved members"))
+            .await
+            .unwrap();
+        let id = created.collection.summary.identity.id;
+        use CollectionMemberAvailabilityStatus::{
+            Available, Missing, Tombstoned,
+        };
+        for (position, status) in
+            [Available, Missing, Tombstoned].into_iter().enumerate()
+        {
+            let mut item = CollectionMember::new(
+                MediaID::Movie(MovieID(Uuid::now_v7())),
+                format!("Member {position}"),
+                position as u32,
+            );
+            item.availability.status = status;
+            service.push_collection_item(id, item);
+        }
+        let browse = service
+            .list_collection_items(id, ListCollectionItemsRequest::default())
+            .await
+            .unwrap();
+        assert_eq!(browse.page.total, 1);
+        assert_eq!(browse.items[0].availability.status, Available);
+        let first = service
+            .list_collection_items_for_edit(
+                id,
+                ListCollectionItemsRequest {
+                    page: CollectionPagination {
+                        cursor: None,
+                        limit: 2,
+                    },
+                    availability: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(first.page.total, 3);
+        assert_eq!(
+            first
+                .items
+                .iter()
+                .map(|item| item.availability.status)
+                .collect::<Vec<_>>(),
+            vec![Available, Missing]
+        );
+        let rest = service
+            .list_collection_items_for_edit(
+                id,
+                ListCollectionItemsRequest {
+                    page: CollectionPagination {
+                        cursor: first.page.next_cursor,
+                        limit: 2,
+                    },
+                    availability: None,
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(rest.items.len(), 1);
+        assert_eq!(rest.items[0].availability.status, Tombstoned);
+        let missing = service
+            .list_collection_items_for_edit(
+                id,
+                ListCollectionItemsRequest {
+                    availability: Some(Missing),
+                    ..ListCollectionItemsRequest::default()
+                },
+            )
+            .await
+            .unwrap();
+        assert_eq!(missing.page.total, 1);
+        assert_eq!(missing.items[0].availability.status, Missing);
     }
 
     #[tokio::test]

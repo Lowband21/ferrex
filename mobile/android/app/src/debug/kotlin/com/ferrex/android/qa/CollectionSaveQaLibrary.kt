@@ -1,6 +1,8 @@
 package com.ferrex.android.qa
 
 import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+import com.ferrex.android.core.contentaccess.ContentAccessSnapshot
 import com.ferrex.android.core.library.*
 import com.google.flatbuffers.FlatBufferBuilder
 import ferrex.common.LibraryType
@@ -11,6 +13,24 @@ import ferrex.library.*
 import ferrex.media.*
 import kotlinx.serialization.json.*
 import java.util.UUID
+import java.time.Instant
+
+/** Explicit short-lived grant for the isolated debug process and its two authored libraries. */
+internal fun collectionSaveQaScope(serverUrl: String, userId: String, libraries: List<LibraryInfo>): ServerCacheScope {
+    require(java.net.URI(serverUrl).host?.endsWith(".invalid") == true)
+    ContentAccessAuthority.beginSession(serverUrl, userId)
+    val now = Instant.now()
+    check(ContentAccessAuthority.observe(serverUrl, userId, ContentAccessSnapshot(
+        accountId = userId,
+        serverId = "636f6c6c-7361-7000-8000-000000000998",
+        policyRevision = 1,
+        corpusRevision = 1,
+        permittedLibraryIds = libraries.map { it.id },
+        verifiedAt = now.toString(),
+        expiresAt = now.plusSeconds(3600).toString(),
+    )))
+    return ServerCacheScope.from(serverUrl, userId)
+}
 
 @OptIn(ExperimentalUnsignedTypes::class)
 internal class CollectionSaveQaLibrary(private val rows: List<JsonObject>, private val libraries: List<LibraryInfo>) : LibrarySyncTransport {

@@ -444,7 +444,11 @@ fn native_accumulated_collection_scope_reference_and_exact_resume() {
         .unwrap();
     assert_eq!(membership.items.len(), 5);
     assert_eq!(api.collection_add_attempts(), 3);
-    assert!(api.global_search_requests().iter().any(|q| q.text == "Castle"));
+    assert!(
+        api.global_search_requests()
+            .iter()
+            .any(|q| q.text == "Castle")
+    );
     let projection = serde_json::to_value(session(&s)).unwrap();
     fs::write(evidence.join("journey-proof.json"),serde_json::to_vec_pretty(&serde_json::json!({"status":"bounded-native-journey-passed","viewport":[1440,1000],"membership":membership.items.iter().map(|m|m.media_id).collect::<Vec<_>>(),"collection_add_attempts":3,"focused_control":bounds,"session":projection,"native_input":["pointer Find more entry and detail Use as reference / Back to Search / Resume","Tab/Enter scoped selection, replacement, Undo, append and production Save destination/submit","Escape dismisses each Save"],"explicit_seams":["isolated API fixture replaces service before Begin","production SearchService issues a grouped global-search request to the isolated canonical-card fixture","real FrameTick delivered because Emulator does not broadcast subscriptions","renderer recreated between retained-state captures"],"not_verified":["model recommendation quality","live collection writes","durable sessions","mobile","playback"]})).unwrap()).unwrap();
 }
@@ -628,4 +632,44 @@ fn native_collection_continuation_checkpoint_keyboard_reveal_and_no_alternative(
         "checkpoint membership is explicitly seeded, not replayed writes"
     );
     fs::write(evidence.join("tail-proof.json"),serde_json::to_vec_pretty(&serde_json::json!({"status":"bounded-checkpoint-tail-passed","checkpoint":"authored-12-candidate-5-member-tail","checkpoint_seeded":true,"continuous_main_journey":false,"native_input":"full physical Tab cycle then Enter; production scoped request with Frames20","membership":membership.items.iter().map(|m|m.media_id).collect::<Vec<_>>(),"checkpoint_add_attempts":0,"actual_model_scroll":session(&s).scroll,"fresh_simulator_bounds_diagnostic_only":diagnostic,"actual_pixels_require_independent_review":["24-keyboard-reveal.png","25-no-alternative.png"],"session":serde_json::to_value(session(&s)).unwrap()})).unwrap()).unwrap();
+}
+
+/// Integration guard: authored previews have no exemption from the production
+/// access screen. A missing, expired or mismatched grant must hide the content.
+#[test]
+#[ignore = "requires native WGPU renderer and isolated XDG directories"]
+fn native_preview_authority_blocks_missing_expired_and_wrong_account() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let mut state = PlayerScenario::DesktopMovieDetail.build(&config);
+    let window = iced::window::Id::unique();
+    state
+        .windows
+        .set(crate::domains::ui::windows::WindowKind::Main, window);
+    let original = state.content_access.clone().unwrap();
+    for invalid in 0..4 {
+        state.content_access = Some(original.clone());
+        match invalid {
+            1 => state.content_access = None,
+            2 => {
+                state.content_access.as_mut().unwrap().expires_at =
+                    chrono::Utc::now() - chrono::Duration::seconds(1)
+            }
+            3 => {
+                state.content_access.as_mut().unwrap().account_id =
+                    Uuid::new_v4()
+            }
+            _ => {}
+        }
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            Size::new(1280., 900.),
+            crate::view::view(&state, window),
+        );
+        assert_eq!(
+            ui.find("Reconnecting to your library…").is_ok(),
+            invalid != 0
+        );
+    }
 }

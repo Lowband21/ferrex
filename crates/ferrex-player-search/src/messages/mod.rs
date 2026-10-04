@@ -59,7 +59,9 @@ pub enum SearchMessage {
     /// Select current highlighted result
     SelectCurrent,
     /// Focus the adjacent Save action, or return to the query input.
-    ToggleSaveFocus { backward: bool },
+    ToggleSaveFocus {
+        backward: bool,
+    },
     /// Actual result-list scroll, retained across a Save modal.
     ResultsScrolled(f32),
     /// Handle escape press inside search window

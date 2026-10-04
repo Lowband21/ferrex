@@ -54,6 +54,11 @@ pub(crate) fn acceptance_fixture(
     let user =
         iced::futures::executor::block_on(api.fetch_current_user()).unwrap();
     let owner = user.id;
+    state
+        .content_access
+        .as_mut()
+        .expect("isolated fixture grant")
+        .account_id = owner;
     state.domains.auth.state.auth_flow = AuthenticationFlow::Authenticated {
         user,
         mode: AuthenticationMode::Online,

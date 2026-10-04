@@ -963,26 +963,27 @@ fn view_search_panel(
     .spacing(12)
     .align_y(Alignment::Center);
 
-    let input_panel = container(column![input_row, discovery_status(state)].spacing(6))
-        .padding(Padding::from([12.0, 16.0]))
-        .width(Length::Fill)
-        .style(move |_theme: &Theme| container::Style {
-            background: Some(iced::Background::Color(
-                surfaces.surface(MediaServerTheme::SOFT_GREY_MEDIUM),
-            )),
-            border: iced::Border {
-                color: surfaces.focus(accent()),
-                width: 1.0,
-                radius: surfaces.card_radius(10.0).into(),
-            },
-            shadow: iced::Shadow {
-                color: accent_glow(),
-                offset: iced::Vector::default(),
-                blur_radius: 8.0,
-            },
-            text_color: surfaces.primary_override(),
-            ..Default::default()
-        });
+    let input_panel =
+        container(column![input_row, discovery_status(state)].spacing(6))
+            .padding(Padding::from([12.0, 16.0]))
+            .width(Length::Fill)
+            .style(move |_theme: &Theme| container::Style {
+                background: Some(iced::Background::Color(
+                    surfaces.surface(MediaServerTheme::SOFT_GREY_MEDIUM),
+                )),
+                border: iced::Border {
+                    color: surfaces.focus(accent()),
+                    width: 1.0,
+                    radius: surfaces.card_radius(10.0).into(),
+                },
+                shadow: iced::Shadow {
+                    color: accent_glow(),
+                    offset: iced::Vector::default(),
+                    blur_radius: 8.0,
+                },
+                text_color: surfaces.primary_override(),
+                ..Default::default()
+            });
 
     let results = build_results_content(state).unwrap_or_else(|| {
         container(
@@ -1329,7 +1330,6 @@ fn search_save_row<'a>(
     .align_y(Alignment::Center)
     .into()
 }
-
 
 /// Get an icon for the media type
 fn get_media_icon(media_ref: &Media) -> &'static str {

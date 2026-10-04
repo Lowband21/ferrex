@@ -229,16 +229,33 @@ pub(crate) fn fixture(config: &AppConfig) -> (State, Arc<TestApiService>) {
     }
     // Feed the production grouped-search service canonical hydrated media. The
     // preview fixture must not rely on the retired query_media search route.
-    let search_cards = movies.iter().map(|movie| Media::Movie(Box::new(movie.clone())))
-        .chain(series.iter().map(|series| Media::Series(Box::new(series.clone()))))
+    let search_cards = movies
+        .iter()
+        .map(|movie| Media::Movie(Box::new(movie.clone())))
+        .chain(
+            series
+                .iter()
+                .map(|series| Media::Series(Box::new(series.clone()))),
+        )
         .map(|media| {
-            let (media_id, library_id, poster_iid, poster_path, kind) = match &media {
-                Media::Movie(movie) => (MediaID::Movie(movie.id), movie.library_id,
-                    movie.details.primary_poster_iid, movie.details.poster_path.clone(), "movie"),
-                Media::Series(series) => (MediaID::Series(series.id), series.library_id,
-                    series.details.primary_poster_iid, series.details.poster_path.clone(), "series"),
-                _ => unreachable!(),
-            };
+            let (media_id, library_id, poster_iid, poster_path, kind) =
+                match &media {
+                    Media::Movie(movie) => (
+                        MediaID::Movie(movie.id),
+                        movie.library_id,
+                        movie.details.primary_poster_iid,
+                        movie.details.poster_path.clone(),
+                        "movie",
+                    ),
+                    Media::Series(series) => (
+                        MediaID::Series(series.id),
+                        series.library_id,
+                        series.details.primary_poster_iid,
+                        series.details.poster_path.clone(),
+                        "series",
+                    ),
+                    _ => unreachable!(),
+                };
             let work = catalog.work(media_id).unwrap();
             ferrex_core::api::types::search::GlobalSearchCard {
                 id: format!("{kind}:{}", media_id.as_uuid()),
@@ -251,7 +268,8 @@ pub(crate) fn fixture(config: &AppConfig) -> (State, Arc<TestApiService>) {
                 poster_path,
                 media,
             }
-        }).collect();
+        })
+        .collect();
     let seed = seed_library_state_from(
         &mut state,
         SeededLibraryState {

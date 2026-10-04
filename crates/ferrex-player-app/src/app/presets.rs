@@ -308,7 +308,9 @@ impl PlayerScenario {
             Self::UserSelection => {
                 "User picker populated with deterministic admin and guest users"
             }
-            Self::DesktopAtmosphereLibrary => "Real curated local artwork, production posters and native atmosphere materials",
+            Self::DesktopAtmosphereLibrary => {
+                "Real curated local artwork, production posters and native atmosphere materials"
+            }
             Self::DesktopLibraryHome => {
                 "Desktop home/library surface with seeded movie and series rails"
             }
@@ -2052,8 +2054,22 @@ fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
     state.domains.auth.state.is_authenticated = true;
     state.domains.auth.state.user_permissions =
         Some(sample_admin_permissions());
+    let user = sample_user("demo_admin");
+    // This base always uses isolated test stubs. Give authored native previews
+    // an explicit bounded fixture grant so production access checks stay intact.
+    let verified_at = chrono::Utc::now();
+    state.content_access =
+        Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+            account_id: user.id,
+            server_id: Uuid::from_u128(0x66697874_7572_7000_8000_000000000001),
+            policy_revision: 1,
+            corpus_revision: 1,
+            permitted_library_ids: vec![seed_library_id(0), seed_library_id(1)],
+            verified_at,
+            expires_at: verified_at + chrono::Duration::hours(1),
+        });
     state.domains.auth.state.auth_flow = AuthenticationFlow::Authenticated {
-        user: sample_user("demo_admin"),
+        user,
         mode: AuthenticationMode::Online,
     };
     state.loading = false;
@@ -2911,6 +2927,34 @@ mod tests {
 
     fn test_config() -> AppConfig {
         AppConfig::new("http://example.invalid").with_test_stubs(true)
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn authenticated_preview_grants_match_final_fixture_identity() {
+        for scenario in [
+            PlayerScenario::DesktopLibraryHome,
+            PlayerScenario::DesktopAtmosphereLibrary,
+            PlayerScenario::DesktopCollectionContinuation,
+            PlayerScenario::DesktopChannelAcceptance,
+        ] {
+            let state = scenario.build(&test_config());
+            let AuthenticationFlow::Authenticated { user, .. } =
+                &state.domains.auth.state.auth_flow
+            else {
+                panic!("authenticated preview identity");
+            };
+            let grant = state
+                .content_access
+                .as_ref()
+                .expect("explicit fixture grant");
+            assert_eq!(grant.account_id, user.id, "{scenario:?}");
+            assert!(grant.is_current_at(chrono::Utc::now()), "{scenario:?}");
+            assert_eq!(
+                grant.permitted_library_ids,
+                vec![seed_library_id(0), seed_library_id(1)]
+            );
+            assert_ne!(grant.server_id, Uuid::nil());
+        }
     }
 
     #[test]

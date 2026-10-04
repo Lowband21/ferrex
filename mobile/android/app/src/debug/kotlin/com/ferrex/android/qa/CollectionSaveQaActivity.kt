@@ -50,11 +50,11 @@ class CollectionSaveQaActivity : ComponentActivity() {
 
 internal class CollectionSaveQaFixture(private val activity: ComponentActivity, loseFirstSave: Boolean, title: String = "Strange company") {
     val session = SessionState.Authenticated("https://collection-save-preview.invalid", CurrentUser("636f6c6c-7361-7000-8000-000000000999", "isolated-preview"), false, sessionKey = "collection-save-debug-001")
-    val authority = CollectionAuthority(session.serverUrl, session.user.id, session.sessionKey)
-    val cacheScope = ServerCacheScope.from(session.serverUrl, session.user.id)
     val movieLibrary = LibraryInfo("636f6c6c-6c69-7000-8000-000000000001", "Movies", LibraryKind.Movies)
     val seriesLibrary = LibraryInfo("636f6c6c-6c69-7000-8000-000000000002", "Series", LibraryKind.Series)
     val libraries = listOf(movieLibrary, seriesLibrary)
+    val cacheScope = collectionSaveQaScope(session.serverUrl, session.user.id, libraries)
+    val authority = checkNotNull(CollectionAuthority.fromVerifiedSession(session.serverUrl, session.user.id, session.sessionKey))
     val rows = Json.parseToJsonElement(activity.assets.open("collection-save-001/catalog.json").bufferedReader().readText()).jsonObject.getValue("media").jsonArray.map { it.jsonObject }
     private val libraryFixture = CollectionSaveQaLibrary(rows, libraries)
     val repository = LibraryRepository(libraryFixture, LibraryDiskCache(File(activity.cacheDir, "collection-save-001/metadata")))

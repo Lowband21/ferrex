@@ -3,6 +3,7 @@ package com.ferrex.android.qa
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.detail.*
 import com.ferrex.android.core.library.*
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.*
 import org.junit.Assert.*
@@ -17,7 +18,8 @@ class CollectionSaveQaFixtureTest {
         val directory = Files.createTempDirectory("collection-detail-fixture").toFile()
         try {
             val repository = LibraryRepository(CollectionSaveQaLibrary(rows, libraries), LibraryDiskCache(directory))
-            val scope = ServerCacheScope.from("https://fixture.invalid", "fixture-user")
+            val scope = collectionSaveQaScope("https://fixture.invalid", "fixture-user", libraries)
+            assertTrue(ContentAccessAuthority.isCurrent(scope))
             repository.refreshLibraries(scope)
             repository.syncMovieLibrary(scope, libraries.first(), libraries)
             repository.syncSeriesLibrary(scope, libraries.last(), libraries)
@@ -33,6 +35,6 @@ class CollectionSaveQaFixtureTest {
                     else -> fail("Grounded fixture failed production detail: $media $detail")
                 }
             }
-        } finally { directory.deleteRecursively() }
+        } finally { ContentAccessAuthority.revoke(); directory.deleteRecursively() }
     }
 }

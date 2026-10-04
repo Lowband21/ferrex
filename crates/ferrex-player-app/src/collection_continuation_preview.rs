@@ -1024,7 +1024,11 @@ mod tests {
             subtitle: None,
             year: Some(2009),
             poster_url: None,
-            match_score: 1.,
+            match_label: "Fixture title match".into(),
+            group_id: format!("series:{}", id.as_uuid()),
+            is_episode_match: false,
+            discovery_facts: Vec::new(),
+            discovery_interpretation: None,
             match_field: ferrex_core::query::types::SearchField::All,
             library_id: None,
         }];
