@@ -251,6 +251,10 @@ impl ApiClientAdapter {
 
 #[async_trait]
 impl ApiService for ApiClientAdapter {
+    fn supports_private_discovery_capture(&self) -> bool {
+        true
+    }
+
     async fn get_rkyv(
         &self,
         path: &str,
@@ -667,6 +671,18 @@ impl ApiService for ApiClientAdapter {
     > {
         self.client
             .read_discovery_operation(request_id)
+            .await
+            .map_err(map_collection_query_error)
+    }
+
+    async fn read_discovery_events(
+        &self,
+        run_id: Uuid,
+        after_sequence: Option<i32>,
+        limit: u16,
+    ) -> RepositoryResult<crate::discovery_events::DiscoveryEventReplay> {
+        self.client
+            .read_discovery_events(run_id, after_sequence, limit)
             .await
             .map_err(map_collection_query_error)
     }

@@ -43,6 +43,11 @@ pub enum ImageFetchResult {
 /// Generic API service trait for server communication
 #[async_trait]
 pub trait ApiService: Send + Sync + Debug {
+    /// Only the real shared authenticated adapter permits the opt-in capture driver.
+    fn supports_private_discovery_capture(&self) -> bool {
+        false
+    }
+
     async fn get_rkyv(
         &self,
         path: &str,
@@ -320,6 +325,20 @@ pub trait ApiService: Send + Sync + Debug {
             ferrex_player_foundation::repository::RepositoryError::QueryFailed(
                 "Reviewed discovery operations are unavailable on this server"
                     .into(),
+            ),
+        )
+    }
+
+    /// Bounded owner-scoped audit replay; never starts or retries inference.
+    async fn read_discovery_events(
+        &self,
+        _run_id: Uuid,
+        _after_sequence: Option<i32>,
+        _limit: u16,
+    ) -> RepositoryResult<crate::discovery_events::DiscoveryEventReplay> {
+        Err(
+            ferrex_player_foundation::repository::RepositoryError::QueryFailed(
+                "Discovery event replay is unavailable".into(),
             ),
         )
     }

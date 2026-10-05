@@ -1261,6 +1261,65 @@ impl ApiClient {
         .await
     }
 
+    /// Read at most one bounded replay from the existing authenticated SSE route.
+    /// Session replacement fails closed, including during stream decoding.
+    pub async fn read_discovery_events(
+        &self,
+        run_id: uuid::Uuid,
+        after_sequence: Option<i32>,
+        limit: u16,
+    ) -> Result<crate::discovery_events::DiscoveryEventReplay> {
+        use crate::discovery_events::{Decoder, ReplayEnd};
+        let mut decoder =
+            Decoder::new(run_id, after_sequence, usize::from(limit))?;
+        let generation = self.session_generation.load(Ordering::SeqCst);
+        let path = v1::intelligence::RUN_EVENTS
+            .replace("{run_id}", &run_id.to_string());
+        let query = ferrex_core::api::types::intelligence::IntelligenceRunEventsRequest { run_id, after_sequence, limit };
+        let request = self
+            .build_request(
+                self.client
+                    .get(self.build_url(path))
+                    .query(&query)
+                    .header(reqwest::header::ACCEPT, "text/event-stream"),
+            )
+            .await;
+        let mut response = self.send_authenticated(request).await?;
+        if !response.status().is_success() {
+            return Err(Self::response_error(response).await);
+        }
+        anyhow::ensure!(
+            response
+                .headers()
+                .get(reqwest::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok())
+                .is_some_and(|v| v.starts_with("text/event-stream")),
+            "Expected an event stream"
+        );
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            self.ensure_session_generation(generation)?;
+            match tokio::time::timeout_at(deadline, response.chunk()).await {
+                Ok(Ok(Some(chunk))) => {
+                    if decoder.push(&chunk)? {
+                        self.ensure_session_generation(generation)?;
+                        return Ok(decoder.replay);
+                    }
+                }
+                Ok(Ok(None)) => {
+                    self.ensure_session_generation(generation)?;
+                    return decoder.finish();
+                }
+                Ok(Err(error)) => return Err(error.into()),
+                Err(_) => {
+                    self.ensure_session_generation(generation)?;
+                    decoder.replay.end = ReplayEnd::TimeLimit;
+                    return Ok(decoder.replay);
+                }
+            }
+        }
+    }
+
     pub async fn create_live_collection_from_proposal(
         &self,
         request: ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest,

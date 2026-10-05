@@ -10,12 +10,15 @@
 
 /// Iced application boot/runtime composition.
 pub mod app;
+mod atmosphere_preview;
 mod collection_continuation_preview;
 mod curation_preview;
 /// Opt-in native design preview session and validated reload bridge.
 pub mod design_preview;
+/// Private opt-in transport through the signed-in player's existing API service.
+#[cfg(target_os = "linux")]
+pub mod evaluation_transport;
 mod pair_preview;
-mod atmosphere_preview;
 /// Screenshot capture helpers used by QA and tooling.
 pub mod screenshot;
 /// App-shell subscription composition.

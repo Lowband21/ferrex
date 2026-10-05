@@ -27,3 +27,4 @@ pub use api_types::*;
 pub use auth::SetupStatus;
 
 pub mod channels;
+pub mod discovery_events;

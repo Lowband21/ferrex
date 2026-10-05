@@ -22,5 +22,11 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                 .map(|_| DomainMessage::Tick),
         ]);
     }
+    #[cfg(target_os = "linux")]
+    return Subscription::batch([
+        ferrex_player_ui::subscriptions::subscription(state),
+        crate::evaluation_transport::subscription(state),
+    ]);
+    #[cfg(not(target_os = "linux"))]
     ferrex_player_ui::subscriptions::subscription(state)
 }
