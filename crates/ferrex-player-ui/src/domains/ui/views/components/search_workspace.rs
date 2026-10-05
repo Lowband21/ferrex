@@ -298,6 +298,7 @@ fn workspace(
                 state,
                 result,
                 index,
+                end,
                 discovery,
                 sideways,
                 card_width,
@@ -305,40 +306,11 @@ fn workspace(
                 scale,
                 surfaces,
             );
-            let mut group = column![
+            cards = cards.push(
                 container(card)
                     .width(card_width)
-                    .id(super::search_input_scope::result_id(index))
-            ];
-            if end > index + 1 {
-                let mut episodes = column![].spacing(3.0 * scale);
-                for episode_index in index + 1..end {
-                    episodes = episodes.push(
-                        container(episode_card(
-                            state,
-                            &search.results[episode_index],
-                            episode_index,
-                            scale,
-                            surfaces,
-                        ))
-                        .id(
-                            super::search_input_scope::result_id(episode_index),
-                        ),
-                    );
-                }
-                group = group.push(container(episodes).padding(8.0 * scale));
-            }
-            cards = cards.push(container(group).width(card_width).style(
-                move |_| container::Style {
-                    background: Some(surfaces.surface(PLANE).into()),
-                    border: Border {
-                        color: surfaces.border(LINE),
-                        width: 1.0,
-                        radius: 5.0.into(),
-                    },
-                    ..Default::default()
-                },
-            ));
+                    .id(super::search_input_scope::result_id(index)),
+            );
         }
         body = body.push(cards);
     }
@@ -450,95 +422,83 @@ fn episode_card<'a>(
     surfaces: SurfaceTokens,
 ) -> Element<'a, Message> {
     let selected = state.domains.search.state.selected_index == Some(index);
-    let metadata = [result.subtitle.clone(), Some(metadata(result))]
-        .into_iter()
-        .flatten()
-        .filter(|part| !part.is_empty())
-        .collect::<Vec<_>>()
-        .join(" · ");
+    let number = match result.media_ref.as_ref() {
+        Some(Media::Episode(episode)) => format!(
+            "S{:02} E{:02}",
+            episode.details.season_number, episode.details.episode_number,
+        ),
+        _ => result.subtitle.clone().unwrap_or_default(),
+    };
     let mut copy = column![
-        text(&result.title).size(18.0 * scale),
-        text(metadata)
-            .size(13.0 * scale)
+        text(number).size(12.0 * scale).color(surfaces.focus(FOCUS)),
+        text(&result.title).size(17.0 * scale),
+        text(metadata(result))
+            .size(12.0 * scale)
             .color(surfaces.secondary(MUTED)),
     ]
-    .spacing(4.0 * scale)
+    .spacing(3.0 * scale)
     .width(Length::Fill);
     if !matches!(
         result.match_field,
         ferrex_core::query::types::SearchField::Title
     ) && !result.match_label.is_empty()
     {
-        // Show a useful cast/crew/genre match without ranking implementation labels.
         let label = result
             .match_label
             .split_once(" · ")
             .map_or(result.match_label.as_str(), |(_, label)| label);
         copy = copy.push(
             text(label)
-                .size(13.0 * scale)
+                .size(12.0 * scale)
                 .color(surfaces.secondary(MUTED)),
         );
     }
-    let mut line = row![].spacing(12.0 * scale).align_y(Alignment::Center);
-    line = line.push(copy);
     let details =
-        button(text("Details").size(13.0 * scale))
-            .padding([6.0 * scale, 8.0 * scale])
+        container(tooltip(
+            button(crate::common::ui_utils::icon_text_with_size(
+                Icon::ChevronRight,
+                18.0 * scale,
+            ))
+            .padding([12.0 * scale, 7.0 * scale])
             .on_press_maybe(result.media_ref.clone().map(|media| {
                 Message::Search(SearchMessage::SelectResult(media))
             }))
-            .style(workspace_button_style(surfaces, ButtonStyle::Secondary));
-    let mut actions = row![details]
-        .spacing(6.0 * scale)
-        .align_y(Alignment::Center);
-    if let Some(media) = result
-        .media_ref
-        .as_ref()
-        .and_then(search_media_id)
-        .filter(|_| state.is_authenticated)
-    {
-        actions = actions.push(
-            container(
-                button(text("Save").size(13.0 * scale))
-                    .padding([6.0 * scale, 8.0 * scale])
-                    .on_press(Message::Ui(
-                        CollectionSaveMessage::OpenFromSearch(media).into(),
-                    ))
-                    .style(workspace_button_style(
-                        surfaces,
-                        if selected && state.domains.search.state.save_focused {
-                            ButtonStyle::Primary
-                        } else {
-                            ButtonStyle::Secondary
-                        },
-                    )),
-            )
-            .id(iced::widget::Id::from(format!(
-                "search-save:{}",
-                media.as_uuid()
-            ))),
-        );
-    }
-    line = line.push(actions);
+            .style(workspace_button_style(surfaces, ButtonStyle::Secondary)),
+            text("Episode details").size(13.0 * scale),
+            tooltip::Position::Left,
+        ))
+        .id(iced::widget::Id::from(format!(
+            "search-episode-details:{index}"
+        )));
+    // The still is another sharp production artwork draw. It has no derived
+    // image or private cache, and missing/revoked stills keep the same geometry.
+    let line = row![
+        art(state, result, 112.0 * scale, 63.0 * scale, true),
+        copy,
+        details,
+    ]
+    .spacing(10.0 * scale)
+    .align_y(Alignment::Center);
     container(line)
-        .padding(Padding {
-            top: 8.0 * scale,
-            right: 12.0 * scale,
-            bottom: 8.0 * scale,
-            left: 12.0 * scale,
-        })
+        .padding(8.0 * scale)
         .width(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(surfaces.surface(PLANE).into()),
+            background: Some(
+                if selected {
+                    surfaces.surface(TEAL).scale_alpha(0.82)
+                } else {
+                    surfaces.background(INK).scale_alpha(0.46)
+                }
+                .into(),
+            ),
             border: Border {
                 color: if selected {
                     surfaces.focus(FOCUS)
                 } else {
-                    surfaces.border(LINE)
+                    surfaces.border(LINE).scale_alpha(0.5)
                 },
                 width: if selected { 2.0 } else { 1.0 },
-                radius: surfaces.card_radius(5.0).into(),
+                radius: 3.0.into(),
             },
             text_color: Some(surfaces.primary(WHITE)),
             ..Default::default()
@@ -546,10 +506,35 @@ fn episode_card<'a>(
         .into()
 }
 
+fn card_scroll<'a>(
+    content: impl Into<Element<'a, Message>>,
+    key: String,
+    scale: f32,
+) -> iced::widget::Scrollable<'a, Message> {
+    scrollable(container(content).padding(Padding {
+        right: 10.0 * scale,
+        ..Padding::ZERO
+    }))
+    .id(iced::widget::Id::from(key.clone()))
+    .on_scroll(move |viewport| {
+        Message::Search(SearchMessage::CardScrolled(
+            key.clone(),
+            viewport.absolute_offset().y,
+        ))
+    })
+    .direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::new()
+            .width(5.0 * scale)
+            .scroller_width(5.0 * scale),
+    ))
+    .width(Length::Fill)
+}
+
 fn result_card<'a>(
     state: &'a State,
     result: &'a SearchResponse,
     index: usize,
+    end: usize,
     discovery: bool,
     sideways: bool,
     width: f32,
@@ -561,6 +546,12 @@ fn result_card<'a>(
         return episode_card(state, result, index, scale, surfaces);
     }
     let selected = state.domains.search.state.selected_index == Some(index);
+    let has_episodes = end > index + 1;
+    let episode_count = result
+        .subtitle
+        .as_deref()
+        .filter(|s| s.contains("matching episode"));
+    let has_episode_section = has_episodes || episode_count.is_some();
     let hydrated = result.media_ref.is_some();
     let poster_width = 76.0 * scale;
     let poster_height = 114.0 * scale;
@@ -601,16 +592,6 @@ fn result_card<'a>(
     let mut copy = column![heading].spacing(12.0 * scale);
     if let Some(credits) = credits(result) {
         copy = copy.push(text(credits).size(14.0 * scale).color(MUTED));
-    }
-    if let Some(subtitle) = result
-        .subtitle
-        .as_deref()
-        .filter(|s| s.contains("matching episode"))
-    {
-        let count = subtitle
-            .split_once(" · ")
-            .map_or(subtitle, |(_, count)| count);
-        copy = copy.push(text(count).size(13.0 * scale).color(MUTED));
     }
     if !discovery
         && !matches!(
@@ -691,7 +672,7 @@ fn result_card<'a>(
             .style(workspace_button_style(surfaces, ButtonStyle::Secondary)),
         );
     }
-    copy = copy.push(actions.wrap());
+    let actions = actions.wrap();
     // Plot descriptions and model explanations can reveal surprises. Keep the
     // default card about media identity; explanation is an explicit inspection.
     if expanded {
@@ -707,26 +688,88 @@ fn result_card<'a>(
         }
     }
     let art_width = if sideways { width * 0.45 } else { width };
-    let art_height = if sideways {
-        230.0 * scale
+    let art_height =
+        (width * 0.41).min((height * 0.34).clamp(130.0 * scale, 300.0 * scale));
+    // Every group shares one height for this layout and user scale. Content
+    // can scroll inside its reading surface instead of stretching the grid.
+    let reading_height = 420.0 * scale;
+    let card_height = if sideways {
+        450.0 * scale
     } else {
-        (width * 0.41).min((height * 0.34).clamp(130.0 * scale, 300.0 * scale))
+        art_height + reading_height
     };
-    let reading = container(row![
-        Space::new().height(if sideways && hydrated {
-            art_height - 32.0 * scale
+    let mut reading_content = column![
+        container(
+            card_scroll(
+                copy,
+                format!("search-reading:{}", result.group_id),
+                scale
+            )
+            .height(Length::Shrink)
+        )
+        .max_height(if has_episode_section {
+            172.0 * scale
         } else {
-            0.0
+            reading_height - 84.0 * scale
         }),
-        copy.width(Length::Fill)
-    ])
-    .padding(16.0 * scale)
-    .width(Length::Fill);
+        actions,
+    ]
+    .spacing(10.0 * scale)
+    .height(Length::Fill);
+    if has_episode_section {
+        let loaded = end - index - 1;
+        let count = episode_count
+            .map(|s| {
+                s.split_once(" · ").map_or(s, |(_, count)| count).to_owned()
+            })
+            .unwrap_or_else(|| {
+                format!(
+                    "{loaded} matching episode{}",
+                    if loaded == 1 { "" } else { "s" }
+                )
+            });
+        let mut episodes = column![].spacing(6.0 * scale);
+        for episode_index in index + 1..end {
+            episodes = episodes.push(
+                container(episode_card(
+                    state,
+                    &state.domains.search.state.results[episode_index],
+                    episode_index,
+                    scale,
+                    surfaces,
+                ))
+                .id(super::search_input_scope::result_id(episode_index)),
+            );
+        }
+        reading_content = reading_content.push(
+            text(count)
+                .size(12.0 * scale)
+                .color(surfaces.secondary(MUTED)),
+        );
+        if has_episodes {
+            reading_content = reading_content.push(
+                card_scroll(
+                    episodes,
+                    format!("search-episodes:{}", result.group_id),
+                    scale,
+                )
+                .height(Length::Fill),
+            );
+        }
+    }
+    let reading = container(reading_content)
+        .padding(16.0 * scale)
+        .height(if sideways || !hydrated {
+            card_height
+        } else {
+            reading_height
+        })
+        .width(Length::Fill);
     let content: Element<'a, Message> = if !hydrated {
         reading.into()
     } else {
         let layout: Element<'a, Message> = if sideways {
-            row![Space::new().width(art_width).height(art_height), reading]
+            row![Space::new().width(art_width).height(card_height), reading]
                 .into()
         } else {
             column![
@@ -820,7 +863,15 @@ fn metadata(result: &SearchResponse) -> String {
             );
         }
     }
-    if let Some(year) = result.year {
+    if let Some(Media::Episode(episode)) = result.media_ref.as_ref()
+        && let Some(date) = episode
+            .details
+            .air_date
+            .as_deref()
+            .filter(|s| !s.is_empty())
+    {
+        parts.push(date.to_owned());
+    } else if let Some(year) = result.year {
         parts.push(year.to_string());
     }
     let duration = |minutes: u32| {

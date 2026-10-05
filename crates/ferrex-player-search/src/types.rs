@@ -147,6 +147,8 @@ pub struct SearchState {
     pub selected_index: Option<usize>,
     /// Current scroll offset of the search window results list (in pixels)
     pub window_scroll_offset: f32,
+    /// Per-card reading and episode offsets within this result set.
+    pub card_scroll_offsets: HashMap<String, f32>,
     /// Indicates that escape was pressed once and next press should close
     pub escape_pending: bool,
     pub save_focused: bool,
@@ -200,6 +202,7 @@ impl Default for SearchState {
             page_size: 10, // Show 10 results in dropdown
             selected_index: None,
             window_scroll_offset: 0.0,
+            card_scroll_offsets: HashMap::new(),
             escape_pending: false,
             save_focused: false,
             cache: HashMap::new(),
@@ -291,6 +294,7 @@ impl SearchState {
         self.selected_index = None;
         self.save_focused = false;
         self.window_scroll_offset = 0.0;
+        self.card_scroll_offsets.clear();
         self.error = None;
         self.total_results = 0;
         self.displayed_results = 0;

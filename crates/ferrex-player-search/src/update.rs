@@ -72,6 +72,7 @@ where
             state.selected_index = None;
             state.next_cursor = None;
             state.results.clear();
+            state.card_scroll_offsets.clear();
             state.total_results = 0;
             state.loaded_groups = 0;
             state.is_searching = false;
@@ -122,6 +123,7 @@ where
             state.discovery_started = Some(Instant::now());
             state.is_searching = true;
             state.results.clear();
+            state.card_scroll_offsets.clear();
             state.next_cursor = None;
             state.total_results = 0;
             state.loaded_groups = 0;
@@ -311,6 +313,19 @@ where
             }
             DomainUpdateResult::task(DomainTask::none())
         }
+        SearchMessage::CardScrolled(key, y) => {
+            let state = context.search_state_mut();
+            if y.is_finite()
+                && y >= 0.0
+                && state.results.iter().any(|result| {
+                    key == format!("search-reading:{}", result.group_id)
+                        || key == format!("search-episodes:{}", result.group_id)
+                })
+            {
+                state.card_scroll_offsets.insert(key, y);
+            }
+            DomainUpdateResult::task(DomainTask::none())
+        }
         SearchMessage::QueryFocused => {
             let search = context.search_state_mut();
             search.escape_pending = false;
@@ -352,6 +367,7 @@ where
                     state.loaded_groups += group_count;
                 } else {
                     state.results = results;
+                    state.card_scroll_offsets.clear();
                     state.loaded_groups = group_count;
                     state.selected_index = None;
                     state.escape_pending = false;

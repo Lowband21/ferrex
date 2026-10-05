@@ -222,6 +222,228 @@ fn native_search_material_poster() {
     assert_eq!(state.domains.search.state.selected_index, Some(0));
 }
 
+/// A mixed, authorized production-view fixture. Episode identities/metadata and
+/// stills are authored test data, not claimed to be real catalogue matches.
+fn grouped_fixture() -> State {
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let seeded = PlayerScenario::DesktopSeriesDetail.build(&config);
+    let repo = &seeded.domains.library.state.repo_accessor;
+    let ViewState::SeriesDetail { series_id, .. } =
+        seeded.domains.ui.state.view
+    else {
+        panic!("expected seeded series");
+    };
+    let season = repo.get_series_seasons(&series_id).unwrap().remove(0);
+    let templates = repo.get_season_episodes(&season.id).unwrap();
+    assert!(!templates.is_empty());
+    // Install this state's production image context last, after the donor fixture.
+    let mut state = fixture();
+    let Media::Series(series) = repo.get(&MediaID::Series(series_id)).unwrap()
+    else {
+        panic!("expected seeded series");
+    };
+    for (iid, size) in [
+        (
+            series.details.primary_poster_iid,
+            ferrex_model::ImageSize::poster(),
+        ),
+        (
+            series.details.primary_backdrop_iid,
+            ferrex_model::ImageSize::Backdrop(
+                ferrex_model::BackdropSize::W1280,
+            ),
+        ),
+    ] {
+        if let Some(iid) = iid {
+            let request = ferrex_model::ImageRequest::new(iid, size);
+            if let Some(handle) = seeded.image_service.get(&request) {
+                state.image_service.mark_loaded(&request, handle, 0);
+            }
+        }
+    }
+    let group = series.id.to_string();
+    let mut rows = vec![state.domains.search.state.results[0].clone()];
+    rows.push(SearchResponse {
+        title: series.title.to_string(),
+        group_id: group.clone(),
+        year: Some(2023),
+        subtitle: Some("8 matching episodes".into()),
+        media_ref: Some(Media::Series(series.clone())),
+        poster_url: None,
+        match_label: String::new(),
+        is_episode_match: false,
+        discovery_facts: vec![],
+        discovery_interpretation: None,
+        match_field: SearchField::Title,
+        library_id: Some(series.library_id),
+    });
+    for i in 0..8 {
+        let mut episode = templates[i % templates.len()].clone();
+        episode.id = ferrex_model::EpisodeID(uuid::Uuid::from_u128(
+            0xabc000 + i as u128,
+        ));
+        episode.series_id = series.id;
+        episode.library_id = series.library_id;
+        episode.details.episode_number = i as u16 + 1;
+        episode.episode_number =
+            ferrex_model::numbers::EpisodeNumber::from(i as u16 + 1);
+        episode.details.name = if i == 7 {
+            "The Broadcast Cipher — A Very Long Finale Title to Inspect".into()
+        } else {
+            format!("The Broadcast Cipher, Part {}", i + 1)
+        };
+        if let Some(iid) = episode.details.primary_still_iid {
+            let request = ferrex_model::ImageRequest::new(
+                iid,
+                ferrex_model::ImageSize::thumbnail(),
+            );
+            if let Some(handle) = seeded.image_service.get(&request) {
+                state.image_service.mark_loaded(
+                    &request,
+                    handle,
+                    256 * 144 * 4,
+                );
+            }
+        }
+        // Also cover missing artwork without changing the row's geometry.
+        if i == 1 {
+            episode.details.primary_still_iid = None;
+        }
+        rows.push(SearchResponse {
+            title: episode.details.name.clone(),
+            group_id: group.clone(),
+            year: Some(2023),
+            subtitle: None,
+            media_ref: Some(Media::Episode(Box::new(episode))),
+            poster_url: None,
+            match_label: String::new(),
+            is_episode_match: true,
+            discovery_facts: vec![],
+            discovery_interpretation: None,
+            match_field: SearchField::Title,
+            library_id: Some(series.library_id),
+        });
+    }
+    rows.push(state.domains.search.state.results[1].clone());
+    state.domains.search.state.results = rows;
+    state.domains.search.state.loaded_groups = 3;
+    state.domains.search.state.total_results = 3;
+    state.domains.search.state.query = "cipher".into();
+    state.domains.ui.state.search_query = "cipher".into();
+    state
+}
+
+#[test]
+#[ignore = "native mixed cards, bounded episode scroll input and captured visual review"]
+fn native_search_grouped_cards() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    let mut state = grouped_fixture();
+    let size = Size::new(1620., 1080.);
+    state = stage(
+        state,
+        &[Step::Frames(4)],
+        &evidence.join("grouped-cards.png"),
+        size,
+    );
+    // Actual wheel input belongs to the episode viewport, not the outer grid.
+    let mut simulator = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    let episode = simulator
+        .find(iced_test::selector::id("search-result:2"))
+        .unwrap()
+        .visible_bounds()
+        .unwrap();
+    simulator.point_at(episode.center());
+    simulator.simulate([iced::Event::Mouse(
+        iced::mouse::Event::WheelScrolled {
+            delta: iced::mouse::ScrollDelta::Lines { x: 0., y: -4. },
+        },
+    )]);
+    let messages: Vec<_> = simulator.into_messages().collect();
+    assert!(messages.iter().any(|m| matches!(m, DomainMessage::Search(SearchMessage::CardScrolled(key, y)) if key.starts_with("search-episodes:") && *y > 0.)));
+    assert!(!messages.iter().any(|m| matches!(m, DomainMessage::Search(SearchMessage::ResultsScrolled(y)) if *y > 0.)));
+    for message in messages {
+        if let DomainMessage::Search(message) = message {
+            let _ = crate::domains::search::update::update(&mut state, message);
+        }
+    }
+    // Selection must reveal the last episode inside both nested viewports.
+    state.domains.search.state.selected_index = Some(8);
+    state.domains.search.state.escape_pending = true;
+    let mut keyboard = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    keyboard.tap_key(iced::keyboard::key::Named::ArrowDown);
+    let messages: Vec<_> = keyboard.into_messages().collect();
+    assert!(messages.iter().any(|message| matches!(
+        message,
+        DomainMessage::Search(SearchMessage::SelectNext)
+    )));
+    for message in messages {
+        if let DomainMessage::Search(message) = message {
+            let _ = crate::domains::search::update::update(&mut state, message);
+        }
+    }
+    assert_eq!(state.domains.search.state.selected_index, Some(9));
+    state = stage(
+        state,
+        &[Step::Frames(4)],
+        &evidence.join("grouped-last-episode.png"),
+        size,
+    );
+    let mut simulator = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    let last = simulator
+        .find(iced_test::selector::id("search-result:9"))
+        .unwrap();
+    assert!(
+        last.visible_bounds()
+            .is_some_and(|bounds| bounds.height >= last.bounds().height - 1.)
+    );
+    drop(simulator);
+    assert!(
+        state
+            .domains
+            .search
+            .state
+            .card_scroll_offsets
+            .iter()
+            .any(|(key, y)| key.starts_with("search-episodes:") && *y > 0.)
+    );
+    // These are card-only native captures, not live window/navigation retests.
+    for (name, size, scale) in [
+        ("narrow", Size::new(640., 1000.), 1.),
+        ("large-text", Size::new(1100., 1600.), 1.5),
+        ("horizontal", Size::new(1280., 700.), 1.),
+    ] {
+        state.domains.ui.state.scaling_context.set_user_scale(scale);
+        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        state.domains.search.state.selected_index = Some(1);
+        state.domains.search.state.card_scroll_offsets.clear();
+        state = stage(
+            state,
+            &[Step::Frames(4)],
+            &evidence.join(format!("grouped-{name}.png")),
+            size,
+        );
+    }
+}
+
 #[test]
 fn search_detail_hydrates_only_a_current_authorized_card() {
     let runtime = tokio::runtime::Runtime::new().unwrap();

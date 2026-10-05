@@ -9,19 +9,23 @@ use iced::{
     mouse,
 };
 
-pub(super) fn scope(
-    content: Element<'_, DomainMessage>,
+pub(super) fn scope<'a>(
+    content: Element<'a, DomainMessage>,
     result_mode: bool,
     result_count: usize,
     scroll_offset: f32,
     selected: Option<usize>,
-) -> Element<'_, DomainMessage> {
+    card_offsets: &'a std::collections::HashMap<String, f32>,
+    card_keys: Vec<String>,
+) -> Element<'a, DomainMessage> {
     Element::new(SearchInputScope {
         content,
         result_mode,
         result_count,
         scroll_offset,
         selected,
+        card_offsets,
+        card_keys,
     })
 }
 struct SearchInputScope<'a> {
@@ -30,6 +34,8 @@ struct SearchInputScope<'a> {
     result_count: usize,
     scroll_offset: f32,
     selected: Option<usize>,
+    card_offsets: &'a std::collections::HashMap<String, f32>,
+    card_keys: Vec<String>,
 }
 #[derive(Default)]
 struct InputState {
@@ -40,6 +46,8 @@ struct InputState {
     last_size: Option<Size>,
     row_sizes: Vec<Size>,
     anchor: Option<(usize, f32)>,
+    measured_cards: Vec<(String, f32)>,
+    synchronized_cards: std::collections::HashMap<String, f32>,
 }
 #[derive(Default)]
 struct QueryFocus(bool);
@@ -65,25 +73,47 @@ impl Operation for QueryFocus {
 pub(super) fn result_id(index: usize) -> Id {
     Id::from(format!("search-result:{index}"))
 }
+#[derive(Clone)]
+struct ScrollRegion {
+    id: Id,
+    bounds: Rectangle,
+    content: Rectangle,
+    translation: Vector,
+}
 struct MeasureResult {
     target: Id,
     row: Option<Rectangle>,
     targets: Vec<Id>,
     rows: Vec<(usize, Rectangle)>,
     scroll: Option<(Rectangle, Rectangle, Vector)>,
+    pending_scroll: Option<ScrollRegion>,
+    ancestors: Vec<ScrollRegion>,
+    row_ancestors: Vec<ScrollRegion>,
 }
 impl Operation for MeasureResult {
     fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        let nested = self.pending_scroll.take();
+        if let Some(region) = nested.as_ref() {
+            self.ancestors.push(region.clone());
+        }
         operate(self);
+        if nested.is_some() {
+            self.ancestors.pop();
+        }
     }
     fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
         if id == Some(&self.target) {
             self.row = Some(bounds);
+            self.row_ancestors = self.ancestors.clone();
         }
         if let Some(index) =
             self.targets.iter().position(|target| Some(target) == id)
         {
-            self.rows.push((index, bounds));
+            // Only outer cards anchor the results grid. Episode positions are
+            // local to a bounded scroller and must not stretch its scroll range.
+            if self.ancestors.len() <= 1 {
+                self.rows.push((index, bounds));
+            }
         }
     }
     fn scrollable(
@@ -101,6 +131,12 @@ impl Operation for MeasureResult {
         {
             self.scroll = Some((bounds, content, translation));
         }
+        self.pending_scroll = id.cloned().map(|id| ScrollRegion {
+            id,
+            bounds,
+            content,
+            translation,
+        });
     }
 }
 fn set_scroll(
@@ -110,12 +146,29 @@ fn set_scroll(
     renderer: &Renderer,
     offset: f32,
 ) {
+    set_scroll_id(
+        content,
+        tree,
+        layout,
+        renderer,
+        Id::from(crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID),
+        offset,
+    );
+}
+fn set_scroll_id(
+    content: &mut Element<'_, DomainMessage>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+    id: Id,
+    offset: f32,
+) {
     content.as_widget_mut().operate(
         tree,
         layout,
         renderer,
         &mut operation::scrollable::scroll_to::<()>(
-            Id::from(crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID),
+            id,
             operation::scrollable::AbsoluteOffset {
                 x: Some(0.0),
                 y: Some(offset),
@@ -166,12 +219,37 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
             );
             local.synchronized_offset = Some(self.scroll_offset);
         }
+        // Retain per-card offsets when the native tree is recreated or a
+        // responsive grid moves a card to another row. These are view offsets,
+        // not independent artwork lifetime or synchronization state.
+        for key in &self.card_keys {
+            let offset = self.card_offsets.get(key).copied().unwrap_or(0.0);
+            if local.synchronized_cards.get(key) != Some(&offset)
+                || local.last_size != Some(node.size())
+            {
+                set_scroll_id(
+                    &mut self.content,
+                    &mut tree.children[0],
+                    Layout::new(&node),
+                    renderer,
+                    Id::from(key.clone()),
+                    offset,
+                );
+                local.synchronized_cards.insert(key.clone(), offset);
+            }
+        }
+        local
+            .synchronized_cards
+            .retain(|key, _| self.card_keys.contains(key));
         let mut measured = MeasureResult {
             target: result_id(usize::MAX),
             row: None,
             targets: (0..self.result_count).map(result_id).collect(),
             rows: Vec::new(),
             scroll: None,
+            pending_scroll: None,
+            ancestors: Vec::new(),
+            row_ancestors: Vec::new(),
         };
         self.content.as_widget_mut().operate(
             &mut tree.children[0],
@@ -219,10 +297,11 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                 })
                 .map(|(index, bounds)| (*index, bounds.y - content.y - offset));
         }
+        let resized = local.last_size.is_some_and(|size| size != node.size());
         local.last_size = Some(node.size());
         // Reveal actual laid-out geometry, including wrapped title/metadata
         // heights. A pointer scroll does not reset an unchanged selection.
-        if self.result_mode && local.revealed != self.selected {
+        if self.result_mode && (local.revealed != self.selected || resized) {
             if let Some(selected) = self.selected {
                 let mut measure = MeasureResult {
                     target: result_id(selected),
@@ -230,6 +309,9 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                     targets: Vec::new(),
                     rows: Vec::new(),
                     scroll: None,
+                    pending_scroll: None,
+                    ancestors: Vec::new(),
+                    row_ancestors: Vec::new(),
                 };
                 self.content.as_widget_mut().operate(
                     &mut tree.children[0],
@@ -237,29 +319,43 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                     renderer,
                     &mut measure,
                 );
-                if let (Some(row), Some((viewport, content, translation))) =
-                    (measure.row, measure.scroll)
-                {
-                    let maximum = (content.height - viewport.height).max(0.0);
-                    let old = translation.y.clamp(0.0, maximum);
-                    let top = (row.y - content.y).max(0.0);
-                    let offset = if row.height > viewport.height || top < old {
-                        top
-                    } else if top + row.height > old + viewport.height {
-                        top + row.height - viewport.height
-                    } else {
-                        old
+                if let Some(mut row) = measure.row {
+                    // Reveal from the innermost episode list outwards. Widget
+                    // operation bounds are unscrolled; subtract each applied
+                    // translation before revealing its enclosing viewport.
+                    for region in measure.row_ancestors.iter().rev() {
+                        let maximum = (region.content.height
+                            - region.bounds.height)
+                            .max(0.0);
+                        let old = region.translation.y.clamp(0.0, maximum);
+                        let top = (row.y - region.content.y).max(0.0);
+                        let offset = if row.height > region.bounds.height
+                            || top < old
+                        {
+                            top
+                        } else if top + row.height > old + region.bounds.height
+                        {
+                            top + row.height - region.bounds.height
+                        } else {
+                            old
+                        }
+                        .clamp(0.0, maximum);
+                        set_scroll_id(
+                            &mut self.content,
+                            &mut tree.children[0],
+                            Layout::new(&node),
+                            renderer,
+                            region.id.clone(),
+                            offset,
+                        );
+                        if region.id == Id::from(crate::domains::search::types::SEARCH_RESULTS_SCROLL_ID) {
+                            local.synchronized_offset = Some(offset);
+                            local.measured_offset = Some(offset);
+                        } else if let Some(key) = self.card_keys.iter().find(|key| region.id == Id::from((*key).clone())) {
+                            local.measured_cards.push((key.clone(), offset));
+                        }
+                        row.y -= offset;
                     }
-                    .clamp(0.0, maximum);
-                    set_scroll(
-                        &mut self.content,
-                        &mut tree.children[0],
-                        Layout::new(&node),
-                        renderer,
-                        offset,
-                    );
-                    local.synchronized_offset = Some(offset);
-                    local.measured_offset = Some(offset);
                 }
             }
             local.revealed = self.selected;
@@ -318,6 +414,13 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
             if (offset - self.scroll_offset).abs() > 0.5 {
                 shell.publish(DomainMessage::Search(crate::domains::search::messages::SearchMessage::ResultsScrolled(offset)));
             }
+        }
+        for (key, offset) in local.measured_cards.drain(..) {
+            shell.publish(DomainMessage::Search(
+                crate::domains::search::SearchMessage::CardScrolled(
+                    key, offset,
+                ),
+            ));
         }
         match event {
             Event::InputMethod(

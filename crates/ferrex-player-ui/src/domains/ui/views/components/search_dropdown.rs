@@ -62,6 +62,18 @@ fn desktop_scope<'a>(
         search.results.len(),
         search.window_scroll_offset,
         search.selected_index,
+        &search.card_scroll_offsets,
+        search
+            .results
+            .iter()
+            .filter(|result| !result.is_episode_match)
+            .flat_map(|result| {
+                [
+                    format!("search-reading:{}", result.group_id),
+                    format!("search-episodes:{}", result.group_id),
+                ]
+            })
+            .collect(),
     )
 }
 
