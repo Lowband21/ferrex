@@ -764,6 +764,145 @@ fn native_reviewed_discovery_controls() {
     let _ = exploration::view::is_showing(&state);
 }
 
+/// Compatibility for backend84: no inference, citation parsing, or client
+/// rewriting. These are the exact bounded server-rendered attribution forms.
+#[test]
+#[ignore = "native advisory citation provenance in the explicit explanation surface"]
+fn native_advisory_citation_compatibility() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    let mut state = discovery_fixture();
+    let original = state
+        .domains
+        .search
+        .state
+        .discovery
+        .as_ref()
+        .unwrap()
+        .clone();
+    let size = Size::new(1620., 1080.);
+    for mode in ["cited", "catalog-fallback", "limited-metadata"] {
+        let mut proposal = original.clone();
+        proposal.coverage = DiscoveryCoverage {
+            scanned_works: 3210,
+            eligible_works: 440,
+            candidate_works: 98,
+            complete: true,
+        };
+        proposal.notices.clear();
+        let choice = &mut proposal.choices[0];
+        let card = choice.card.as_mut().unwrap();
+        let year = card.year.unwrap();
+        choice.facts = vec![format!("Year: {year}")];
+        choice.interpretation = match mode {
+            "cited" => format!("Catalog evidence used. Release year: {year}"),
+            "catalog-fallback" => format!(
+                "Catalog details (model citations unavailable; thematic fit unverified). Release year: {year}"
+            ),
+            _ => {
+                card.year = None;
+                let Media::Movie(movie) = &mut card.media else {
+                    unreachable!()
+                };
+                movie.details.release_date = None;
+                movie.details.genres.clear();
+                movie.details.runtime = None;
+                movie.details.overview = None;
+                choice.facts.clear();
+                "Catalog identity verified. No usable catalog details or citations were supplied; thematic fit is unverified.".into()
+            }
+        };
+        if mode != "cited" {
+            proposal.notices.push("1 suggestions retained with catalog details or limited metadata because usable model citations were unavailable; thematic fit remains unverified".into());
+        }
+        let expected = choice.interpretation.clone();
+        let group = card.id.clone();
+        let retained = serde_json::to_vec(&proposal).unwrap();
+        let identities: Vec<_> =
+            proposal.choices.iter().map(|c| c.media_id).collect();
+        state.domains.search.state.results =
+            crate::domains::search::SearchService::discovery_results(&proposal);
+        state.domains.search.state.discovery = Some(proposal);
+        state.domains.search.state.total_results = 2;
+        state.domains.search.state.loaded_groups = 2;
+        state.domains.search.state.explanation_id = None;
+        state.domains.search.state.reset_result_positions();
+        assert_eq!(state.domains.search.state.results.len(), identities.len());
+        assert_eq!(
+            state.domains.search.state.results[0]
+                .discovery_interpretation
+                .as_deref(),
+            Some(expected.as_str())
+        );
+        {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                size,
+                crate::domains::ui::views::components::view_search_overlay(
+                    &state,
+                )
+                .unwrap(),
+            );
+            assert!(
+                ui.find(iced_test::selector::id(format!(
+                    "search-explanation:{group}"
+                )))
+                .is_err(),
+                "prose must stay behind explicit disclosure"
+            );
+        }
+        state = stage(
+            state,
+            &[
+                Step::Message(DomainMessage::Search(
+                    SearchMessage::ToggleExplanation(group.clone()),
+                )),
+                Step::Frames(4),
+            ],
+            &evidence.join(format!("{mode}.png")),
+            size,
+        );
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::domains::ui::views::components::view_search_overlay(&state)
+                .unwrap(),
+        );
+        assert!(
+            ui.find(iced_test::selector::id(format!(
+                "search-explanation:{group}"
+            )))
+            .unwrap()
+            .visible_bounds()
+            .is_some()
+        );
+        assert_eq!(
+            serde_json::to_vec(
+                state.domains.search.state.discovery.as_ref().unwrap()
+            )
+            .unwrap(),
+            retained
+        );
+        assert_eq!(
+            state
+                .domains
+                .search
+                .state
+                .discovery
+                .as_ref()
+                .unwrap()
+                .choices
+                .iter()
+                .map(|c| c.media_id)
+                .collect::<Vec<_>>(),
+            identities
+        );
+    }
+}
+
 /// A validated server subset with one rejected selection notice. The renderer
 /// must show only its catalog evidence, then suppress it for retained legacy
 /// and unknown-version outcomes without dropping cards or facts.
