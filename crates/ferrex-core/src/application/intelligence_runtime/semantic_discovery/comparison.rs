@@ -81,6 +81,7 @@ impl IntelligenceRunManager {
         self.check_discovery_authority(run).await?;
         let mut notices = vec!["Explicit local comparison using the original authorized evidence and constraints; no new retrieval or enrichment".into()];
         notices.extend(selected.notices);
+        notices.push("Comparison uses current advisory citation handling: missing or unusable citations do not discard identity-valid, eligible choices".into());
         if parent.selection_contract_version
             != Some(DISCOVERY_SELECTION_CONTRACT_VERSION)
         {

@@ -47,6 +47,8 @@ enum Step {
     BadIntent,
     Pick,
     PickAll,
+    BadCitations,
+    BadCitationsWrongIdentity,
     BadPick,
     WrongIdentity,
     MixedIdentity,
@@ -132,6 +134,8 @@ impl IntelligenceModelProvider for ScriptedProvider {
             &step,
             Step::BadPick | Step::WrongIdentity | Step::MixedIdentity
         );
+        let revoke_after_selection =
+            invalid_selection || matches!(&step, Step::BadCitations);
         let malformed = matches!(&step, Step::BadIntent) || invalid_selection;
         let content = match step {
             Step::Intent => {
@@ -143,6 +147,50 @@ impl IntelligenceModelProvider for ScriptedProvider {
             Step::BadIntent => json!({"invented_constraint":"drop all pins"}),
             Step::Pick => selection_from_packet(&request, 1),
             Step::PickAll => selection_from_packet(&request, usize::MAX),
+            Step::BadCitations | Step::BadCitationsWrongIdentity => {
+                let wrong_identity =
+                    matches!(step, Step::BadCitationsWrongIdentity);
+                let mut selection = selection_from_packet(&request, 8);
+                let annotations = [
+                    None,
+                    Some(Value::Null),
+                    Some(json!([])),
+                    Some(json!(["UNKNOWN ANNOTATION"])),
+                    Some(json!(["runtime_minutes"])),
+                    Some(json!(["year", "year"])),
+                    Some(json!({"prose":"MODEL INVENTION"})),
+                    Some(json!([
+                        "genres",
+                        true,
+                        "genres",
+                        "UNKNOWN ANNOTATION"
+                    ])),
+                ];
+                for (item, annotation) in selection["items"]
+                    .as_array_mut()
+                    .unwrap()
+                    .iter_mut()
+                    .zip(annotations)
+                {
+                    match annotation {
+                        Some(value) => {
+                            item["evidence_fields"] = value;
+                        }
+                        None => {
+                            item.as_object_mut()
+                                .unwrap()
+                                .remove("evidence_fields");
+                        }
+                    }
+                }
+                if wrong_identity {
+                    selection["items"][1]["identity"]["year"] = json!(1951);
+                }
+                request.response_schema.validate(&selection).expect(
+                    "Advisory annotations must pass the provider schema too",
+                );
+                selection
+            }
             Step::PickSecond => {
                 let mut selection = selection_from_packet(&request, 2);
                 selection["items"].as_array_mut().unwrap().remove(0);
@@ -175,7 +223,7 @@ impl IntelligenceModelProvider for ScriptedProvider {
                 sqlx::query("UPDATE movie_metadata SET overview='Changed during malformed provider response' WHERE movie_id=$1").bind(media_id.as_uuid()).execute(&pool).await.unwrap();
             }
         }
-        if invalid_selection {
+        if revoke_after_selection {
             let revoke = self.revoke_on_bad_pick.lock().unwrap().take();
             if let Some((pool, owner)) = revoke {
                 sqlx::query("UPDATE account_content_policies SET revision=revision+1 WHERE account_id=$1").bind(owner).execute(&pool).await.unwrap();
@@ -1197,3 +1245,6 @@ async fn local_comparison_reuses_exact_packet_and_never_falls_back(
 
 #[path = "semantic_discovery/eligible_coverage.rs"]
 mod eligible_coverage;
+
+#[path = "semantic_discovery/citation_annotations.rs"]
+mod citation_annotations;

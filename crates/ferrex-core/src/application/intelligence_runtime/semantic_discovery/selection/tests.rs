@@ -56,7 +56,7 @@ fn choice(evidence: &DiscoveryEvidence) -> ModelChoice {
     ModelChoice {
         reference: evidence.reference.clone(),
         identity: SelectionIdentity::for_evidence(evidence),
-        evidence_fields: vec![EvidenceField::Genres],
+        evidence_fields: json!(["genres"]),
     }
 }
 
@@ -196,11 +196,7 @@ fn explanation_only_uses_cited_projected_fields_with_source_and_bounds() {
         )),
     });
     let mut picked = choice(&entry);
-    picked.evidence_fields = vec![
-        EvidenceField::Summary,
-        EvidenceField::Year,
-        EvidenceField::Genres,
-    ];
+    picked.evidence_fields = json!(["summary", "year", "genres"]);
     let output = validate_legacy_selection(
         ModelSelection {
             items: vec![picked],
@@ -223,55 +219,6 @@ fn explanation_only_uses_cited_projected_fields_with_source_and_bounds() {
         "Only projected evidence reaches rendering"
     );
     assert!(text.chars().count() <= 400);
-}
-
-#[test]
-fn rejects_missing_repeated_or_empty_evidence_without_discarding_valid_choice()
-{
-    let valid = evidence(1, "Valid", Some(1927));
-    let mut sparse = evidence(2, "Sparse", None);
-    sparse.metadata.summary = Some("  ".into());
-    sparse.metadata.genres.clear();
-    sparse.metadata.runtime_minutes = Some(0);
-    for fields in [
-        vec![],
-        vec![EvidenceField::Year],
-        vec![EvidenceField::Summary],
-        vec![EvidenceField::RuntimeMinutes],
-        vec![EvidenceField::Genres],
-        vec![EvidenceField::Year, EvidenceField::Year],
-    ] {
-        let mut bad = choice(&sparse);
-        bad.evidence_fields = fields;
-        let output = validate_legacy_selection(
-            ModelSelection {
-                items: vec![bad, choice(&valid)],
-            },
-            &request(),
-            &[sparse.clone(), valid.clone()],
-        )
-        .unwrap()
-        .finish()
-        .unwrap();
-        assert_eq!(output.choices.len(), 1);
-        assert_eq!(output.choices[0].media_id, valid.metadata.media_id);
-        assert_eq!(output.notices.len(), 1);
-    }
-    let mut duplicate = choice(&valid);
-    duplicate.evidence_fields =
-        vec![EvidenceField::Genres, EvidenceField::Genres];
-    assert!(
-        validate_legacy_selection(
-            ModelSelection {
-                items: vec![duplicate]
-            },
-            &request(),
-            &[valid]
-        )
-        .unwrap()
-        .choices
-        .is_empty()
-    );
 }
 
 #[test]
@@ -437,7 +384,7 @@ fn compact_packet_identity_evidence_schema_and_rendering_agree_without_extra_pro
     .unwrap();
     assert_eq!(result.choices.len(), 1);
     assert!(!result.choices[0].interpretation.contains("UNSUPPLIED"));
-    let rejected = json!({"rejections":(0..24).map(|n|json!({"reference":format!("C{}.{}",Uuid::nil(),n),"reasons":["identity_mismatch","unusable_or_repeated_evidence_field","hard_filter_violation","duplicate_reference"]})).collect::<Vec<_>>(),"missing_pinned_references":(0..24).map(|n|format!("C{}.{}",Uuid::nil(),n)).collect::<Vec<_>>()});
+    let rejected = json!({"rejections":(0..24).map(|n|json!({"reference":format!("C{}.{}",Uuid::nil(),n),"reasons":["identity_mismatch","hard_filter_violation","duplicate_reference"]})).collect::<Vec<_>>(),"missing_pinned_references":(0..24).map(|n|format!("C{}.{}",Uuid::nil(),n)).collect::<Vec<_>>()});
     let correction = correction_message(&rejected.to_string()).unwrap();
     assert!(
         serde_json::to_vec(&correction).unwrap().len()
@@ -446,4 +393,200 @@ fn compact_packet_identity_evidence_schema_and_rendering_agree_without_extra_pro
     let mut corrected = messages;
     corrected.push(correction);
     assert_eq!(corrected.len(), 3);
+}
+
+#[test]
+fn all_eight_annotation_failures_keep_identity_valid_selections_and_their_keep()
+{
+    let mut candidates: Vec<_> = (1..=8)
+        .map(|n| evidence(n, &format!("Valid {n}"), Some(1927)))
+        .collect();
+    for row in &mut candidates {
+        row.metadata.runtime_minutes = Some(0);
+    }
+    let annotations = [
+        None,
+        Some(Value::Null),
+        Some(json!([])),
+        Some(json!(["UNKNOWN MODEL PROSE"])),
+        Some(json!(["runtime_minutes"])),
+        Some(json!(["year", "year"])),
+        Some(json!({"interpretation":"UNKNOWN MODEL PROSE"})),
+        Some(json!(["genres", true, "genres", "UNKNOWN MODEL PROSE"])),
+    ];
+    let mut req = request();
+    req.pinned_media_ids = vec![candidates[0].metadata.media_id];
+    let items:Vec<_>=candidates.iter().zip(annotations).map(|(row,annotation)|{
+        let mut item=json!({"reference":row.reference,"identity":SelectionIdentity::for_evidence(row)});
+        if let Some(annotation)=annotation {item["evidence_fields"]=annotation;}
+        item
+    }).collect();
+    let value = json!({"items":items});
+    let (schema, _) = selection_input(
+        &req,
+        &candidates,
+        &[],
+        &DiscoveryCoverage::default(),
+        true,
+    )
+    .unwrap();
+    assert_eq!(schema.name, "ferrex_discovery_choices_v3");
+    schema.validate(&value).unwrap();
+    let assessment = validate_selection(
+        serde_json::from_value(value).unwrap(),
+        &req,
+        &candidates,
+        true,
+    )
+    .unwrap();
+    assert!(assessment.rejections.is_empty());
+    assert!(assessment.missing_pins.is_empty());
+    assert_eq!(assessment.citation_adjustments.len(), 8);
+    assert!(
+        !serde_json::to_string(&assessment.citation_adjustments)
+            .unwrap()
+            .contains("UNKNOWN MODEL PROSE")
+    );
+    let output = assessment.finish().unwrap();
+    assert_eq!(output.choices.len(), 8);
+    assert!(output.choices[0].interpretation.starts_with("Catalog details (model citations unavailable; thematic fit unverified)."));
+    assert_eq!(
+        output.choices[5].interpretation,
+        "Catalog evidence used. Release year: 1927"
+    );
+    assert_eq!(
+        output.choices[7].interpretation,
+        "Catalog evidence used. Catalog genres: Science Fiction"
+    );
+    assert!(
+        output
+            .notices
+            .iter()
+            .any(|n| n.contains("6 suggestions retained"))
+    );
+    assert!(!output.notices.iter().any(|n| n.contains("omitted")));
+    assert!(
+        output
+            .choices
+            .iter()
+            .all(|c| !c.interpretation.contains("UNKNOWN MODEL PROSE")
+                && c.interpretation.chars().count() <= 400)
+    );
+}
+
+#[test]
+fn no_usable_metadata_keeps_the_choice_with_an_honest_limited_status() {
+    let mut row = evidence(1, "Sparse", None);
+    row.metadata.genres.clear();
+    row.metadata.summary = None;
+    row.metadata.runtime_minutes = Some(0);
+    for annotation in [
+        Value::Null,
+        json!([]),
+        json!(42),
+        json!("year"),
+        json!(["year", "summary", "genres", "runtime_minutes"]),
+    ] {
+        let mut item = choice(&row);
+        item.evidence_fields = annotation;
+        let assessment = validate_selection(
+            ModelSelection { items: vec![item] },
+            &request(),
+            &[row.clone()],
+            true,
+        )
+        .unwrap();
+        assert!(assessment.rejections.is_empty());
+        assert_eq!(
+            assessment.citation_adjustments[0]["mode"],
+            "limited_metadata"
+        );
+        let output = assessment.finish().unwrap();
+        assert_eq!(output.choices.len(), 1);
+        assert_eq!(
+            output.choices[0].interpretation,
+            "Catalog identity verified. No usable catalog details or citations were supplied; thematic fit is unverified."
+        );
+    }
+}
+
+#[test]
+fn annotation_tolerance_never_rescues_wrong_unknown_or_excluded_identities() {
+    let valid = evidence(1, "Valid", Some(1927));
+    let wrong = evidence(2, "The Day the Earth Stood Still", Some(2008));
+    let excluded = evidence(3, "Excluded", Some(1927));
+    let outside =
+        evidence(4, "Outside the supplied authorized pool", Some(1927));
+    let mut req = request();
+    req.pinned_media_ids = vec![valid.metadata.media_id];
+    req.filters.exclude_media_ids = vec![excluded.metadata.media_id];
+    let mut picks: Vec<_> = [&valid, &wrong, &excluded, &outside]
+        .into_iter()
+        .map(|e| {
+            let mut c = choice(e);
+            c.evidence_fields = Value::Null;
+            c
+        })
+        .collect();
+    picks[1].identity.year = Some(1951);
+    let assessment = validate_selection(
+        ModelSelection { items: picks },
+        &req,
+        &[valid.clone(), wrong, excluded],
+        true,
+    )
+    .unwrap();
+    assert_eq!(assessment.rejections.len(), 3);
+    assert!(assessment.rejections.iter().any(|r| {
+        r["reasons"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("unknown_reference"))
+    }));
+    let output = assessment.finish().unwrap();
+    assert_eq!(output.choices.len(), 1);
+    assert_eq!(output.choices[0].media_id, valid.metadata.media_id);
+    let (schema, _) = selection_input(
+        &req,
+        &[valid],
+        &[],
+        &DiscoveryCoverage::default(),
+        true,
+    )
+    .unwrap();
+    assert!(schema.validate(&json!({"items":[{"reference":outside.reference,"identity":SelectionIdentity::for_evidence(&outside)}]})).is_err());
+}
+
+#[test]
+fn fallback_uses_only_supplied_projected_catalog_fields_with_supplement_attribution()
+ {
+    let mut row = evidence(1, "Catalog identity", Some(1982));
+    row.metadata.summary = None;
+    row.metadata.genres.clear();
+    row.supplement = Some(DiscoverySupplement {
+        source: "tmdb:movie:123".into(),
+        genres: vec!["Science Fiction".into()],
+        summary: Some(format!("{}UNSUPPLIED TAIL", "a".repeat(160))),
+    });
+    let mut picked = choice(&row);
+    picked.evidence_fields = json!({"prose":"MODEL INVENTION"});
+    let output = validate_selection(
+        ModelSelection {
+            items: vec![picked],
+        },
+        &request(),
+        &[row],
+        true,
+    )
+    .unwrap()
+    .finish()
+    .unwrap();
+    let rendered = &output.choices[0].interpretation;
+    assert!(rendered.starts_with("Catalog details (model citations unavailable; thematic fit unverified)."));
+    assert!(rendered.contains("Supplement (tmdb:movie:123)"));
+    assert!(
+        !rendered.contains("UNSUPPLIED TAIL")
+            && !rendered.contains("MODEL INVENTION")
+    );
+    assert!(rendered.chars().count() <= 400);
 }
