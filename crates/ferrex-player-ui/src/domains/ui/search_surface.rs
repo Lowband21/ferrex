@@ -227,6 +227,7 @@ pub fn pop_out(state: &mut State) -> DomainUpdateResult {
 }
 
 pub fn close(state: &mut State) -> DomainUpdateResult {
+    let retained = super::exploration::remember_view(state);
     state.domains.ui.state.search_detail_return = None;
     state.domains.search.state.presentation = SearchPresentation::Hidden;
     state.domains.search.state.escape_pending = false;
@@ -234,9 +235,14 @@ pub fn close(state: &mut State) -> DomainUpdateResult {
     state.domains.search.state.tenfoot_keyboard.close();
 
     if state.search_window_id.is_some() {
-        crate::domains::ui::windows::controller::close_search(state)
+        let closed =
+            crate::domains::ui::windows::controller::close_search(state);
+        DomainUpdateResult::with_events(
+            Task::batch([retained, closed.task]),
+            closed.events,
+        )
     } else {
-        let mut tasks: Vec<Task<DomainMessage>> = Vec::new();
+        let mut tasks: Vec<Task<DomainMessage>> = vec![retained];
         if let Some(main_id) = state.windows.get(WindowKind::Main) {
             tasks.push(window::gain_focus(main_id));
         }

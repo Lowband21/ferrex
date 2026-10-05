@@ -43,6 +43,7 @@ mod identity_selection;
 #[derive(Clone)]
 enum Step {
     Intent,
+    AnimationIntent,
     BadIntent,
     Pick,
     PickAll,
@@ -135,6 +136,9 @@ impl IntelligenceModelProvider for ScriptedProvider {
         let content = match step {
             Step::Intent => {
                 json!({"themes":["drama"],"reference_titles":["Known Reference"]})
+            }
+            Step::AnimationIntent => {
+                json!({"themes":["animated comedy date night"],"reference_titles":[]})
             }
             Step::BadIntent => json!({"invented_constraint":"drop all pins"}),
             Step::Pick => selection_from_packet(&request, 1),
@@ -356,7 +360,8 @@ async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corr
     assert!(proposal.coverage.complete);
     assert_eq!(proposal.coverage.scanned_works, 2005);
     assert_eq!(proposal.coverage.eligible_works, 2004);
-    assert_eq!(proposal.candidates.len(), 48);
+    assert!(proposal.candidates.len() > 48);
+    assert!(proposal.candidates.len() <= DISCOVERY_CANDIDATE_LIMIT);
     assert_eq!(proposal.choices[0].media_id, f.request.pinned_media_ids[0]);
     assert!(
         proposal.choices[0]
@@ -660,7 +665,11 @@ async fn corpus_windows_have_no_1999_2000_2001_boundary(pool: PgPool) {
         let proposal = runtime.execute_discovery(prepared).await.unwrap();
         assert!(proposal.coverage.complete);
         assert_eq!(proposal.coverage.scanned_works, count as u64);
-        assert_eq!(proposal.coverage.candidate_works, 48);
+        assert!(proposal.coverage.candidate_works > 48);
+        assert_eq!(
+            proposal.coverage.candidate_works,
+            proposal.candidates.len()
+        );
     }
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -1185,3 +1194,6 @@ async fn local_comparison_reuses_exact_packet_and_never_falls_back(
     ));
     assert_eq!(local_provider.calls.lock().unwrap().len(), 2);
 }
+
+#[path = "semantic_discovery/eligible_coverage.rs"]
+mod eligible_coverage;

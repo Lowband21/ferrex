@@ -199,6 +199,7 @@ async fn legacy_comparison_uses_the_same_partial_identity_validator(
         execute_fixture(&pool, vec![Step::Intent, Step::PickAll], true).await;
     let mut parent = result.unwrap();
     parent.selection_contract_version = None;
+    parent.eligibility = None;
     sqlx::query("UPDATE semantic_discovery_runs SET proposal=$2 WHERE id=$1")
         .bind(parent.id)
         .bind(serde_json::to_value(&parent).unwrap())
@@ -246,6 +247,16 @@ async fn legacy_comparison_uses_the_same_partial_identity_validator(
     assert_eq!(compared.choices.len(), 1);
     assert_eq!(compared.choices[0].media_id, f.request.pinned_media_ids[0]);
     assert_eq!(compared.selection_contract_version, Some(2));
+    assert!(compared.eligibility.is_none());
+    let packet: Value = serde_json::from_str(
+        &provider.calls.lock().unwrap()[0].messages[1].content,
+    )
+    .unwrap();
+    assert!(packet["candidates"][0].get("title").is_some());
+    assert_eq!(
+        packet["candidates"][0]["summary"].as_str().unwrap().len(),
+        360
+    );
     assert_eq!(provider.calls.lock().unwrap().len(), 2);
     assert_dispatch_accounting(&pool, compared.run_id, 2, 2, 2).await;
     assert!(

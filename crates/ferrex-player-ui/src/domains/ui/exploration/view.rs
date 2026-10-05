@@ -1,0 +1,731 @@
+use super::{Message, journal::Command, message};
+use crate::{
+    common::messages::DomainMessage,
+    domains::ui::{messages::UiMessage, shell_ui::UiShellMessage},
+    state::State,
+};
+use ferrex_core::api::types::semantic_discovery::{
+    DiscoveryRefinementScope, DiscoveryRefinementTarget,
+};
+use ferrex_model::MediaID;
+use iced::{
+    Alignment, Border, Color, Element, Length,
+    widget::{
+        button, checkbox, column, container, row, scrollable, text_input,
+    },
+};
+
+pub const REFINEMENT_INPUT: &str = "exploration-refinement-input";
+pub const SAVE_TITLE_INPUT: &str = "exploration-save-title-input";
+pub const QUALITY_INPUT: &str = "exploration-quality-input";
+const INK: Color = Color::from_rgb8(10, 17, 23);
+const TEAL: Color = Color::from_rgb8(19, 44, 50);
+const PLUM: Color = Color::from_rgb8(48, 43, 55);
+const WHITE: Color = Color::from_rgb8(242, 242, 235);
+const MUTED: Color = Color::from_rgb8(179, 192, 194);
+const COPPER: Color = Color::from_rgb8(183, 122, 83);
+const FOCUS: Color = Color::from_rgb8(133, 198, 200);
+fn input_style(
+    theme: &iced::Theme,
+    status: text_input::Status,
+) -> text_input::Style {
+    let mut style = text_input::default(theme, status);
+    style.background = INK.into();
+    style.value = WHITE;
+    style.placeholder = MUTED;
+    style.selection = FOCUS.scale_alpha(0.45);
+    style.border = Border {
+        color: if matches!(status, text_input::Status::Focused { .. }) {
+            FOCUS
+        } else {
+            MUTED.scale_alpha(0.45)
+        },
+        width: if matches!(status, text_input::Status::Focused { .. }) {
+            2.0
+        } else {
+            1.0
+        },
+        radius: 4.0.into(),
+    };
+    style
+}
+fn check<'a>(checked: bool) -> iced::widget::Checkbox<'a, DomainMessage> {
+    checkbox(checked)
+        .font(iced::Font::with_name("Inter"))
+        .style(|_, status| {
+            let (checked, hovered, disabled) = match status {
+                checkbox::Status::Active { is_checked } => {
+                    (is_checked, false, false)
+                }
+                checkbox::Status::Hovered { is_checked } => {
+                    (is_checked, true, false)
+                }
+                checkbox::Status::Disabled { is_checked } => {
+                    (is_checked, false, true)
+                }
+            };
+            checkbox::Style {
+                background: if checked { FOCUS } else { INK }.into(),
+                icon_color: INK,
+                border: Border {
+                    color: if hovered { WHITE } else { MUTED },
+                    width: 1.0,
+                    radius: 3.0.into(),
+                },
+                text_color: Some(if disabled {
+                    MUTED.scale_alpha(0.6)
+                } else {
+                    WHITE
+                }),
+            }
+        })
+}
+fn text<'a>(
+    label: impl iced::widget::text::IntoFragment<'a>,
+) -> iced::widget::Text<'a> {
+    iced::widget::text(label).font(iced::Font::with_name("Inter"))
+}
+fn action<'a>(
+    label: impl Into<String>,
+    msg: Message,
+    enabled: bool,
+    primary: bool,
+    scale: f32,
+) -> Element<'a, DomainMessage> {
+    button(text(label.into()).size(14.0 * scale))
+        .padding([7.0 * scale, 10.0 * scale])
+        .on_press_maybe(enabled.then(|| message(msg)))
+        .style(move |_, status| {
+            let hot = matches!(
+                status,
+                button::Status::Hovered | button::Status::Pressed
+            );
+            button::Style {
+                background: Some(if primary { COPPER } else { TEAL }.into()),
+                text_color: if !enabled {
+                    MUTED.scale_alpha(0.45)
+                } else if primary {
+                    INK
+                } else {
+                    WHITE
+                },
+                border: Border {
+                    color: if hot {
+                        FOCUS
+                    } else {
+                        Color::from_rgb8(56, 80, 90)
+                    },
+                    width: if hot { 2.0 } else { 1.0 },
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            }
+        })
+        .into()
+}
+fn choice_title(state: &State, id: MediaID) -> String {
+    state
+        .domains
+        .ui
+        .state
+        .exploration
+        .current
+        .as_ref()
+        .and_then(|op| op.record.proposal.as_ref())
+        .and_then(|p| p.choices.iter().find(|c| c.media_id == id))
+        .map(|c| c.title.clone())
+        .unwrap_or_else(|| "Title unavailable".into())
+}
+pub fn is_showing(state: &State) -> bool {
+    let e = &state.domains.ui.state.exploration;
+    state.domains.search.state.discovery.as_ref().map(|p| p.id)
+        == e.displayed().map(|op| op.record.proposal_id)
+        && e.displayed().is_some()
+}
+
+pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
+    let e = &state.domains.ui.state.exploration;
+    if e.current.is_none() && e.pending().is_none() && e.error.is_none() {
+        return None;
+    }
+    let mut content = column![].spacing(8.0 * scale);
+    if let Some(error) = &e.error {
+        content = content.push(
+            text(error)
+                .size(14.0 * scale)
+                .color(Color::from_rgb8(239, 174, 162)),
+        );
+    }
+    if e.blocked {
+        content = content.push(
+            row![
+                action(
+                    "Try restoring again",
+                    Message::RetryRestore,
+                    true,
+                    false,
+                    scale
+                ),
+                action(
+                    "Start fresh",
+                    Message::DiscardSaved,
+                    true,
+                    false,
+                    scale
+                )
+            ]
+            .spacing(8.0 * scale)
+            .wrap(),
+        );
+    } else if let Some(pending) = e.pending() {
+        let label = if pending.cancel_requested {
+            "Cancelling…"
+        } else {
+            match &pending.command {
+                Command::Discover(_) => "Finding suggestions…",
+                Command::Refine(_) => "Refining…",
+                Command::Compare(_) => "Comparing Local…",
+                Command::Create(_) => "Saving collection…",
+            }
+        };
+        let mut line = row![
+            text(if e.busy {
+                label
+            } else {
+                "Request needs attention"
+            })
+            .size(14.0 * scale)
+            .color(MUTED)
+        ]
+        .spacing(10.0 * scale)
+        .align_y(Alignment::Center);
+        if !e.busy {
+            line = line.push(action(
+                "Check status",
+                Message::CheckStatus,
+                true,
+                false,
+                scale,
+            ));
+            if !pending.cancel_requested {
+                line = line.push(action(
+                    "Retry request",
+                    Message::Retry,
+                    true,
+                    false,
+                    scale,
+                ));
+            }
+        }
+        if !matches!(pending.command, Command::Create(_))
+            && !pending.cancel_requested
+        {
+            line = line.push(action(
+                "Cancel",
+                Message::Cancel,
+                true,
+                false,
+                scale,
+            ));
+        }
+        content = content.push(line.wrap());
+    } else if e.preview.is_some() && is_showing(state) {
+        content = content.push(
+            row![
+                text("Review changes").size(16.0 * scale),
+                action("Apply", Message::Apply, true, true, scale),
+                action("Cancel", Message::Cancel, true, false, scale)
+            ]
+            .spacing(10.0 * scale)
+            .align_y(Alignment::Center),
+        );
+    } else if e.current.is_some() && !is_showing(state) {
+        content = content.push(action(
+            if e.preview.is_some() {
+                "Review refinement"
+            } else {
+                "Resume Discover"
+            },
+            Message::Resume,
+            true,
+            false,
+            scale,
+        ));
+    }
+    if let Some(receipt) = &e.receipt {
+        let mut saved = row![
+            text(if receipt.collection_available {
+                "Live collection saved"
+            } else {
+                "Collection was saved and is no longer available"
+            })
+            .size(14.0 * scale)
+            .color(FOCUS)
+        ]
+        .spacing(12.0 * scale)
+        .align_y(Alignment::Center);
+        if receipt.collection_available {
+            saved = saved.push(
+                button(text("Open collection").size(14.0 * scale)).on_press(
+                    DomainMessage::Ui(UiMessage::Shell(
+                        UiShellMessage::ViewCollection(receipt.collection_id),
+                    )),
+                ),
+            );
+        }
+        content = content.push(saved);
+    }
+    Some(content.into())
+}
+
+pub fn card_actions(
+    state: &State,
+    id: MediaID,
+    scale: f32,
+) -> Element<'_, DomainMessage> {
+    let e = &state.domains.ui.state.exploration;
+    let enabled = e.can_edit();
+    let mut actions = row![
+        container(action(
+            if e.is_kept(id) { "✓ Kept" } else { "Keep" },
+            Message::Keep(id),
+            enabled,
+            e.is_kept(id),
+            scale
+        ))
+        .id(iced::widget::Id::from(format!("exploration-keep:{id}"))),
+        action("Refine", Message::Refine(Some(id)), enabled, false, scale),
+        action(
+            "Exclude",
+            Message::Exclude(id),
+            enabled && !e.is_kept(id),
+            false,
+            scale
+        ),
+    ]
+    .spacing(8.0 * scale);
+    if e.journal
+        .as_ref()
+        .and_then(|j| j.draft.as_ref())
+        .is_some_and(|d| {
+            matches!(d.scope, DiscoveryRefinementScope::Selection { .. })
+        })
+    {
+        actions = actions.push(action(
+            if e.is_selected(id) {
+                "✓ Selected"
+            } else {
+                "Select"
+            },
+            Message::Select(id),
+            enabled,
+            e.is_selected(id),
+            scale,
+        ));
+    }
+    actions.wrap().into()
+}
+
+pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
+    if !is_showing(state) {
+        return None;
+    }
+    let e = &state.domains.ui.state.exploration;
+    let journal = e.journal.as_ref()?;
+    let mut content = column![].spacing(8.0 * scale);
+    let mut kept = row![
+        text(format!("Kept · {}", journal.keeps.len()))
+            .size(15.0 * scale)
+            .color(WHITE)
+    ]
+    .spacing(8.0 * scale)
+    .align_y(Alignment::Center);
+    for id in &journal.keeps {
+        kept = kept.push(action(
+            format!("{} ×", choice_title(state, *id)),
+            Message::Keep(*id),
+            e.can_edit(),
+            false,
+            scale,
+        ));
+    }
+    if !journal.keeps.is_empty() {
+        content = content.push(kept.wrap());
+    }
+    let mut actions = row![
+        action(
+            "Refine remaining",
+            Message::Refine(None),
+            e.can_edit(),
+            false,
+            scale
+        ),
+        action(
+            "Review & save",
+            Message::ReviewSave,
+            e.can_edit(),
+            true,
+            scale
+        )
+    ]
+    .spacing(10.0 * scale);
+    if e.profiles.iter().any(|p| p.id == "local") {
+        actions = actions.push(action(
+            "Compare Local",
+            Message::CompareLocal,
+            e.can_edit(),
+            false,
+            scale,
+        ));
+    }
+    content = content.push(actions.wrap());
+    let current = e
+        .current
+        .as_ref()
+        .and_then(|op| op.record.proposal.as_ref());
+    let undoable: Vec<_> = journal
+        .excluded
+        .iter()
+        .filter(|id| {
+            current
+                .is_some_and(|p| p.choices.iter().any(|c| c.media_id == **id))
+        })
+        .collect();
+    if !undoable.is_empty() {
+        let mut excluded =
+            row![text("Excluded").size(13.0 * scale).color(MUTED)]
+                .spacing(8.0 * scale)
+                .align_y(Alignment::Center);
+        for id in undoable {
+            excluded = excluded.push(action(
+                format!("Undo · {}", choice_title(state, *id)),
+                Message::Exclude(*id),
+                e.can_edit(),
+                false,
+                scale,
+            ));
+        }
+        content = content.push(excluded.wrap());
+    }
+    Some(
+        container(scrollable(content).height(Length::Shrink))
+            .max_height(144.0 * scale)
+            .padding(12.0 * scale)
+            .width(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(TEAL.into()),
+                ..Default::default()
+            })
+            .into(),
+    )
+}
+
+/// The quiet H inspector keeps scope and the target beside the actual media.
+pub fn inspector(
+    state: &State,
+    scale: f32,
+) -> Option<Element<'_, DomainMessage>> {
+    if !is_showing(state) {
+        return None;
+    }
+    let e = &state.domains.ui.state.exploration;
+    let journal = e.journal.as_ref()?;
+    let enabled = e.can_edit();
+    let current = e.current.as_ref()?;
+    let choices = &current.record.proposal.as_ref()?.choices;
+    let mut content = column![].spacing(12.0 * scale);
+    if let Some(save) = &journal.save {
+        content = content
+            .push(text("New live collection").size(20.0 * scale).color(WHITE));
+        content = content.push(
+            text_input("Collection name", &save.title)
+                .id(SAVE_TITLE_INPUT)
+                .style(input_style)
+                .size(16.0 * scale)
+                .font(iced::Font::with_name("Inter"))
+                .padding(9.0 * scale)
+                .on_input(|v| message(Message::SaveTitle(v))),
+        );
+        content = content.push(
+            text(format!("{} titles", save.reviewed.len()))
+                .size(14.0 * scale)
+                .color(MUTED),
+        );
+        for choice in choices
+            .iter()
+            .filter(|c| !journal.excluded.contains(&c.media_id))
+        {
+            let id = choice.media_id;
+            let reviewed = save.reviewed.contains(&id);
+            content =
+                content.push(
+                    column![
+                        check(reviewed)
+                            .label(choice.title.clone())
+                            .text_size(14.0 * scale)
+                            .on_toggle_maybe(enabled.then_some(move |_| {
+                                message(Message::SaveMember(id))
+                            })),
+                        check(save.pinned.contains(&id))
+                            .label("Pin through refreshes")
+                            .text_size(13.0 * scale)
+                            .on_toggle_maybe((enabled && reviewed).then_some(
+                                move |_| message(Message::SavePin(id))
+                            )),
+                    ]
+                    .spacing(5.0 * scale),
+                );
+        }
+        content = content.push(text("Rule").size(15.0 * scale).color(WHITE));
+        content = content
+            .push(text(&current.rule.prompt).size(14.0 * scale).color(MUTED));
+        for label in ferrex_player_search::types::describe_discovery_filters(
+            &current.rule.filters,
+        ) {
+            content = content.push(text(label).size(14.0 * scale).color(FOCUS));
+        }
+        for steering in &current.rule.steering {
+            content = content.push(
+                text(&steering.instruction).size(14.0 * scale).color(MUTED),
+            );
+        }
+        content = content.push(
+            check(save.automatic)
+                .label("Refresh automatically")
+                .text_size(14.0 * scale)
+                .on_toggle_maybe(
+                    enabled.then_some(|v| message(Message::Automatic(v))),
+                ),
+        );
+        if save.automatic {
+            content = content.push(
+                row![
+                    action(
+                        "Daily",
+                        Message::Interval(1440),
+                        enabled,
+                        save.interval_minutes == 1440,
+                        scale
+                    ),
+                    action(
+                        "Weekly",
+                        Message::Interval(10080),
+                        enabled,
+                        save.interval_minutes == 10080,
+                        scale
+                    ),
+                ]
+                .spacing(8.0 * scale)
+                .wrap(),
+            );
+        }
+        if current.rule.use_watch_history {
+            content = content.push(text("A live collection needs a discovery made without watch history.").size(14.0 * scale).color(MUTED));
+        }
+        content = content.push(
+            row![
+                container(action(
+                    "Create collection",
+                    Message::Create,
+                    enabled
+                        && !save.title.trim().is_empty()
+                        && !save.reviewed.is_empty()
+                        && !current.rule.use_watch_history,
+                    true,
+                    scale
+                ))
+                .id("exploration-create"),
+                action("Cancel", Message::CloseSave, enabled, false, scale),
+            ]
+            .spacing(8.0 * scale)
+            .wrap(),
+        );
+    } else if let Some(draft) = &journal.draft {
+        content = content.push(text("Refine").size(20.0 * scale).color(WHITE));
+        let target_id = match &draft.target {
+            DiscoveryRefinementTarget::Results => None,
+            DiscoveryRefinementTarget::Title { media_id }
+            | DiscoveryRefinementTarget::Quality { media_id, .. } => {
+                Some(*media_id)
+            }
+        };
+        if let Some(id) = target_id {
+            content = content.push(
+                text(choice_title(state, id))
+                    .size(16.0 * scale)
+                    .color(WHITE),
+            );
+            content = content.push(
+                row![
+                    action(
+                        "This title",
+                        Message::Target(DiscoveryRefinementTarget::Title {
+                            media_id: id
+                        }),
+                        enabled,
+                        matches!(
+                            draft.target,
+                            DiscoveryRefinementTarget::Title { .. }
+                        ),
+                        scale
+                    ),
+                    action(
+                        "A quality",
+                        Message::Target(DiscoveryRefinementTarget::Quality {
+                            media_id: id,
+                            quality: String::new()
+                        }),
+                        enabled,
+                        matches!(
+                            draft.target,
+                            DiscoveryRefinementTarget::Quality { .. }
+                        ),
+                        scale
+                    ),
+                ]
+                .spacing(8.0 * scale)
+                .wrap(),
+            );
+            if let DiscoveryRefinementTarget::Quality { quality, .. } =
+                &draft.target
+            {
+                content = content.push(
+                    text_input("Which quality?", quality)
+                        .id(QUALITY_INPUT)
+                        .font(iced::Font::with_name("Inter"))
+                        .style(input_style)
+                        .size(15.0 * scale)
+                        .padding(9.0 * scale)
+                        .on_input(move |quality| {
+                            message(Message::Target(
+                                DiscoveryRefinementTarget::Quality {
+                                    media_id: id,
+                                    quality,
+                                },
+                            ))
+                        }),
+                );
+            }
+        } else {
+            content = content.push(
+                text("Current suggestions").size(16.0 * scale).color(WHITE),
+            );
+        }
+        content = content.push(
+            row![
+                action(
+                    "More like this",
+                    Message::Instruction("More like this".into()),
+                    enabled,
+                    draft.instruction == "More like this",
+                    scale
+                ),
+                action(
+                    "Less like this",
+                    Message::Instruction("Less like this".into()),
+                    enabled,
+                    draft.instruction == "Less like this",
+                    scale
+                ),
+            ]
+            .spacing(8.0 * scale)
+            .wrap(),
+        );
+        content = content.push(
+            text_input("Add a direction…", &draft.instruction)
+                .id(REFINEMENT_INPUT)
+                .style(input_style)
+                .size(15.0 * scale)
+                .padding(9.0 * scale)
+                .font(iced::Font::with_name("Inter"))
+                .on_input(|v| message(Message::Instruction(v)))
+                .on_submit(message(Message::SubmitRefinement)),
+        );
+        let selected =
+            matches!(draft.scope, DiscoveryRefinementScope::Selection { .. });
+        content = content.push(text("Change").size(14.0 * scale).color(MUTED));
+        content = content.push(
+            row![
+                action(
+                    "Remaining",
+                    Message::SelectionScope(false),
+                    enabled,
+                    !selected,
+                    scale
+                ),
+                action(
+                    "Selected",
+                    Message::SelectionScope(true),
+                    enabled,
+                    selected,
+                    scale
+                ),
+            ]
+            .spacing(8.0 * scale)
+            .wrap(),
+        );
+        if let DiscoveryRefinementScope::Selection { media_ids } = &draft.scope
+        {
+            for choice in choices {
+                let id = choice.media_id;
+                content = content.push(
+                    check(media_ids.contains(&id))
+                        .label(choice.title.clone())
+                        .text_size(14.0 * scale)
+                        .on_toggle_maybe(
+                            (enabled && !e.is_kept(id)).then_some(move |_| {
+                                message(Message::Select(id))
+                            }),
+                        ),
+                );
+            }
+        }
+        if !journal.keeps.is_empty() {
+            content = content.push(
+                text(format!("{} kept unchanged", journal.keeps.len()))
+                    .size(13.0 * scale)
+                    .color(FOCUS),
+            );
+        }
+        let has_scope = !matches!(&draft.scope, DiscoveryRefinementScope::Selection { media_ids } if media_ids.is_empty());
+        let has_target = !matches!(&draft.target, DiscoveryRefinementTarget::Quality { quality, .. } if quality.trim().is_empty());
+        content = content.push(
+            row![
+                container(action(
+                    "Preview",
+                    Message::SubmitRefinement,
+                    enabled
+                        && has_scope
+                        && has_target
+                        && !draft.instruction.trim().is_empty(),
+                    true,
+                    scale
+                ))
+                .id("exploration-preview"),
+                action("Cancel", Message::CloseRefine, enabled, false, scale),
+            ]
+            .spacing(8.0 * scale)
+            .wrap(),
+        );
+    } else {
+        return None;
+    }
+    Some(
+        container(scrollable(content).height(Length::Fill))
+            .id("exploration-inspector")
+            .padding(16.0 * scale)
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(PLUM.into()),
+                text_color: Some(WHITE),
+                border: Border {
+                    color: Color::from_rgb8(75, 70, 82),
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            })
+            .into(),
+    )
+}

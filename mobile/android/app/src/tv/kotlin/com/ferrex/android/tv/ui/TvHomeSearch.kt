@@ -265,6 +265,7 @@ internal fun TvSearchOutcome(
         }
         is MediaSearchOutcome.Results -> {
             outcome.discoveryCoverage?.let { Text("Discovery: $it", style = MaterialTheme.typography.bodyLarge) }
+            outcome.discoveryRequirements?.let { Text(it, style = MaterialTheme.typography.bodyLarge) }
             outcome.discoveryNotices.forEach { Text(it, style = MaterialTheme.typography.bodyLarge) }
             outcome.discoveryExplanationNotice?.let { notice ->
                 Text(notice, style = MaterialTheme.typography.bodyLarge)

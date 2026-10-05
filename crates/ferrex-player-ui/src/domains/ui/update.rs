@@ -34,6 +34,7 @@ pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
             update_feedback_ui(state, feedback_msg)
         }
         UiMessage::Channels(msg) => super::channels::update(state, msg),
+        UiMessage::Exploration(msg) => super::exploration::update(state, msg),
         UiMessage::CollectionSave(msg) => {
             super::collection_save::update(state, msg)
         }

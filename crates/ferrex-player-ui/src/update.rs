@@ -293,6 +293,10 @@ pub fn update(
         ));
     }
 
+    if !state.interface_mode.is_tenfoot() && state.design_preview.is_none() {
+        tasks.push(crate::domains::ui::exploration::initialize(state));
+    }
+
     // Bind content results through reducer application, including responses
     // queued before an account change or known policy revocation.
     let tasks = Task::batch(tasks);

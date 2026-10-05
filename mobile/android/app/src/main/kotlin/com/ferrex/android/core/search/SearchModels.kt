@@ -218,6 +218,7 @@ data class DiscoveryRequest(
 data class DiscoveryHardFilters(
     @SerialName("media_kinds") val mediaKinds: List<String> = emptyList(),
     @SerialName("genres_any") val genresAny: List<String> = emptyList(),
+    @SerialName("genres_all") val genresAll: List<String> = emptyList(),
     @SerialName("min_year") val minYear: Int? = null,
     @SerialName("max_year") val maxYear: Int? = null,
     @SerialName("max_runtime_minutes") val maxRuntimeMinutes: Int? = null,
@@ -229,13 +230,20 @@ data class DiscoveryStartResponse(@SerialName("proposal_id") val proposalId: Str
 @Serializable
 data class DiscoveryRunRecord(val status: String, val proposal: DiscoveryProposal? = null, val error: String? = null)
 @Serializable
+data class DiscoveryEligibility(
+    val version: Long,
+    val filters: DiscoveryHardFilters,
+    @SerialName("recognized_clauses") val recognizedClauses: List<String> = emptyList(),
+)
+@Serializable
 data class DiscoveryProposal(
     val choices: List<DiscoveryChoice>,
     val coverage: DiscoveryCoverage,
     val notices: List<String> = emptyList(),
     @SerialName("selection_contract_version") val selectionContractVersion: Long? = null,
+    val eligibility: DiscoveryEligibility? = null,
 )
 @Serializable
 data class DiscoveryChoice(@SerialName("media_id") val mediaId: SearchMediaId, val title: String, val card: GlobalSearchCard? = null, val facts: List<String>, val interpretation: String)
 @Serializable
-data class DiscoveryCoverage(@SerialName("scanned_works") val scannedWorks: Long, @SerialName("candidate_works") val candidateWorks: Int, val complete: Boolean)
+data class DiscoveryCoverage(@SerialName("scanned_works") val scannedWorks: Long, @SerialName("candidate_works") val candidateWorks: Int, val complete: Boolean, @SerialName("eligible_works") val eligibleWorks: Long? = null)

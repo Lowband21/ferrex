@@ -142,6 +142,45 @@ class GlobalSearchTest {
         }
     }
 
+    @Test fun eligibilityRetainsAndFiltersWithoutReinterpretingIntentOrCoverage() = runTest {
+        for (version in listOf<Long?>(null, 1L, 99L)) {
+            val source = DiscoveryProposal(
+                listOf(DiscoveryChoice(movie, "Signal", page().groups.first().card, emptyList(), "")),
+                DiscoveryCoverage(3210, 147, false, eligibleWorks = 438), selectionContractVersion = 2,
+                eligibility = version?.let { DiscoveryEligibility(it, DiscoveryHardFilters(
+                    genresAll = listOf("Science Fiction", "Mystery"), genresAny = listOf("Drama", "Adventure"),
+                    minYear = 1970, maxYear = 1999,
+                ), listOf("science fiction mysteries", "1970 through 1999")) },
+            )
+            val encoded = Json.encodeToString(DiscoveryProposal.serializer(), source)
+            val proposal = Json.decodeFromString(DiscoveryProposal.serializer(), encoded)
+            val requests = mutableListOf<DiscoveryRequest>()
+            val transport = object : MediaSearchTransport {
+                override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("legacy")
+                override suspend fun startDiscovery(request: DiscoveryRequest): ApiResult<DiscoveryStartResponse> {
+                    requests += request
+                    return ApiResult.Success(DiscoveryStartResponse("proposal", "run"))
+                }
+                override suspend fun readDiscovery(proposalId: String) = ApiResult.Success(DiscoveryRunRecord("succeeded", proposal))
+            }
+            val outcome = MediaSearchRepository(transport, noCache).discover(scope, "classic sci-fi from before CGI") as MediaSearchOutcome.Results
+            assertEquals(source.eligibility, outcome.discoveryEligibility)
+            assertEquals(version == 1L, outcome.discoveryRequirements != null)
+            if (version == 1L) {
+                assertTrue(outcome.discoveryRequirements!!.contains("Science Fiction + Mystery"))
+                assertTrue(outcome.discoveryRequirements!!.contains("Drama or Adventure"))
+            }
+            assertEquals("3210 scanned · 438 eligible · 147 considered · Partial scan", outcome.discoveryCoverage)
+            assertEquals("No client-invented year for semantic intent", null, requests.single().filters.maxYear)
+            assertEquals("classic sci-fi from before CGI", requests.single().prompt)
+            assertEquals(encoded, Json.encodeToString(DiscoveryProposal.serializer(), proposal))
+        }
+        val old = Json.decodeFromString(DiscoveryProposal.serializer(), """{"choices":[],"coverage":{"scanned_works":12,"candidate_works":7,"complete":true}}""")
+        assertNull(old.eligibility)
+        assertNull(old.coverage.eligibleWorks)
+        assertFalse(Json.encodeToString(DiscoveryHardFilters.serializer(), DiscoveryHardFilters()).contains("genres_all"))
+    }
+
     @Test fun cancelledDiscoveryCancelsALatePreparedRun() = runTest {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()

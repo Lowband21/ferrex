@@ -151,6 +151,7 @@ pub fn validate_recipe(recipe: &Recipe) -> Result<()> {
     bounded_text(&recipe.title, 512, "recipe title")?;
     bounded_text(&recipe.intent, 4096, "intent")?;
     if recipe.filters.genres_any.len() > 32
+        || recipe.filters.genres_all.len() > 32
         || recipe.filters.exclude_media_ids.len() > SNAPSHOT_LIMIT
     {
         return Err(invalid("filter bounds exceeded"));
@@ -205,6 +206,13 @@ fn exclusion(row: &SnapshotRow, f: &HardFilters) -> Option<&'static str> {
         })
     {
         return Some("genre not matched");
+    }
+    if !f
+        .genres_all
+        .iter()
+        .all(|g| row.genres.iter().any(|r| r.eq_ignore_ascii_case(g.trim())))
+    {
+        return Some("required genre not matched");
     }
     None
 }

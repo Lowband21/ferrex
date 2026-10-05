@@ -340,17 +340,7 @@ fn grouped_fixture() -> State {
     state
 }
 
-/// A validated server subset with one rejected selection notice. The renderer
-/// must show only its catalog evidence, then suppress it for retained legacy
-/// and unknown-version outcomes without dropping cards or facts.
-#[test]
-#[ignore = "native v2, legacy and unknown explanation presentation"]
-fn native_discovery_contract_versions() {
-    let runtime = tokio::runtime::Runtime::new().unwrap();
-    let _context = runtime.enter();
-    let evidence =
-        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
-    fs::create_dir_all(&evidence).unwrap();
+fn discovery_fixture() -> State {
     let mut state = fixture();
     state
         .domains
@@ -374,6 +364,7 @@ fn native_discovery_contract_versions() {
         }
     }).collect();
     let proposal = DiscoveryProposal {
+        eligibility: None,
         selection_contract_version: Some(2),
         id: uuid::Uuid::new_v4(),
         run_id: uuid::Uuid::new_v4(),
@@ -409,6 +400,382 @@ fn native_discovery_contract_versions() {
     state.domains.search.state.discovery = Some(proposal);
     state.domains.search.state.total_results = 2;
     state.domains.search.state.loaded_groups = 2;
+    state
+}
+
+/// Inspect the additive eligibility contract without replaying discovery or
+/// the already accepted Search window/navigation suite.
+#[test]
+#[ignore = "native effective requirements and empty Discover presentation"]
+fn native_discovery_eligibility() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    let mut state = discovery_fixture();
+    state.domains.search.state.query =
+        "science fiction from 1979 through 2024".into();
+    state.domains.ui.state.search_query =
+        state.domains.search.state.query.clone();
+    let proposal = state.domains.search.state.discovery.as_mut().unwrap();
+    proposal.request.prompt = state.domains.search.state.query.clone();
+    proposal.eligibility = Some(DiscoveryEligibility {
+        version: 1,
+        filters: ferrex_core::api::types::lab::HardFilters {
+            min_year: Some(1979),
+            max_year: Some(2024),
+            genres_all: vec!["Science Fiction".into()],
+            ..Default::default()
+        },
+        recognized_clauses: vec![
+            "1979 through 2024".into(),
+            "science fiction".into(),
+        ],
+    });
+    proposal.coverage.scanned_works = 3210;
+    proposal.coverage.eligible_works = 438;
+    proposal.coverage.candidate_works = 147;
+    proposal.coverage.complete = true;
+    proposal.notices.clear();
+    let original = serde_json::to_vec(&proposal).unwrap();
+    let generation = state.domains.search.state.generation;
+    let size = Size::new(1620., 1080.);
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::domains::ui::views::components::view_search_overlay(&state)
+                .unwrap(),
+        );
+        assert!(
+            ui.find(iced_test::selector::id("search-effective-requirements"))
+                .unwrap()
+                .visible_bounds()
+                .is_some()
+        );
+    }
+    state = stage(
+        state,
+        &[Step::Frames(4)],
+        &evidence.join("eligibility.png"),
+        size,
+    );
+    assert_eq!(
+        serde_json::to_vec(
+            state.domains.search.state.discovery.as_ref().unwrap()
+        )
+        .unwrap(),
+        original
+    );
+    assert_eq!(state.domains.search.state.generation, generation);
+    // Unknown eligibility is retained but is never interpreted as constraints.
+    state
+        .domains
+        .search
+        .state
+        .discovery
+        .as_mut()
+        .unwrap()
+        .eligibility
+        .as_mut()
+        .unwrap()
+        .version = 99;
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::domains::ui::views::components::view_search_overlay(&state)
+                .unwrap(),
+        );
+        assert!(
+            ui.find(iced_test::selector::id("search-effective-requirements"))
+                .is_err()
+        );
+    }
+    let proposal = state.domains.search.state.discovery.as_mut().unwrap();
+    proposal.eligibility = None;
+    proposal.choices.clear();
+    proposal.request.prompt = "classic sci-fi from before CGI".into();
+    proposal.notices = vec!["Two selections were omitted because their cited evidence could not be used.".into()];
+    state.domains.search.state.query = proposal.request.prompt.clone();
+    state.domains.ui.state.search_query = proposal.request.prompt.clone();
+    state.domains.search.state.results.clear();
+    state.domains.search.state.loaded_groups = 0;
+    state.domains.search.state.total_results = 0;
+    state = stage(
+        state,
+        &[Step::Frames(4)],
+        &evidence.join("empty-discover.png"),
+        size,
+    );
+    assert_eq!(state.domains.search.state.generation, generation);
+}
+
+fn reviewed_fixture() -> State {
+    use ferrex_player_ui::common::messages::ContentTaskAuthority;
+    let mut state = discovery_fixture();
+    let snapshot = ContentTaskAuthority::capture(&state)
+        .unwrap()
+        .snapshot
+        .unwrap();
+    let grant = DiscoveryAuthority {
+        owner_id: snapshot.account_id,
+        server_id: snapshot.server_id,
+        policy_revision: snapshot.policy_revision,
+        corpus_revision: snapshot.corpus_revision,
+    };
+    let proposal = state.domains.search.state.discovery.as_mut().unwrap();
+    proposal.owner_id = grant.owner_id;
+    proposal.server_id = grant.server_id;
+    proposal.policy_revision = grant.policy_revision;
+    proposal.corpus_revision = grant.corpus_revision;
+    proposal.notices.clear();
+    let request_id = proposal.request.request_id;
+    let rule = DiscoveryRule {
+        version: 1,
+        prompt: proposal.request.prompt.clone(),
+        library_ids: vec![],
+        filters: Default::default(),
+        reference_media_ids: vec![],
+        target_count: 3,
+        use_watch_history: false,
+        language: None,
+        steering: vec![],
+    };
+    let op = DiscoveryOperation {
+        request_id,
+        authority: grant.clone(),
+        record: DiscoveryRunRecord {
+            proposal_id: proposal.id,
+            run_id: proposal.run_id,
+            status: ferrex_core::api::types::lab::ProposalStatus::Succeeded,
+            proposal: Some(proposal.clone()),
+            error: None,
+        },
+        proposal_revision: Some("isolated-native-fixture-v1".into()),
+        rule,
+        refinement: None,
+        comparison: None,
+    };
+    state.domains.ui.state.exploration.current = Some(op);
+    // IDs and drafts only; never seeded cached artwork or credentials. All
+    // displayed cards/art are the existing authorized production fixture.
+    state.domains.ui.state.exploration.journal = Some(serde_json::from_value(serde_json::json!({
+        "version": 1, "server_url": state.server_url, "authority": grant,
+        "current_request": request_id, "preview_request": null, "created_request": null,
+        "keeps": [], "excluded": [], "draft": null, "save": null, "pending": null,
+        "selected": null, "scroll_y": 0.0
+    })).unwrap());
+    state
+}
+
+#[test]
+fn exploration_text_focus_keeps_query_editing_with_an_inspector_open() {
+    use crate::domains::ui::exploration::{self, Message as Explore};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let mut state = reviewed_fixture();
+    let _ = exploration::update(&mut state, Explore::Refine(None));
+    state.domains.search.state.escape_pending = true;
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(1620., 1080.),
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    ui.click(iced_test::selector::id(
+        crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
+    ))
+    .unwrap();
+    ui.typewrite("jk");
+    let messages = ui.into_messages().collect::<Vec<_>>();
+    assert!(messages.iter().any(|m| matches!(
+        m,
+        DomainMessage::Ui(UiMessage::Shell(
+            crate::domains::ui::shell_ui::UiShellMessage::UpdateSearchQuery(_)
+        ))
+    )));
+    assert!(!messages.iter().any(|m| matches!(
+        m,
+        DomainMessage::Search(
+            SearchMessage::SelectNext | SearchMessage::SelectPrevious
+        )
+    )));
+}
+
+/// Local interaction/rendering of the production exploration controls. Server
+/// submission, recovery and receipt behavior are exercised by controller tests.
+#[test]
+#[ignore = "native reviewed discovery inspector and Save composition"]
+fn native_reviewed_discovery_controls() {
+    use crate::domains::ui::exploration::{self, Message as Explore};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    let mut state = reviewed_fixture();
+    let first = state
+        .domains
+        .search
+        .state
+        .discovery
+        .as_ref()
+        .unwrap()
+        .choices[0]
+        .media_id;
+    let size = Size::new(1620., 1080.);
+    let messages = {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::domains::ui::views::components::view_search_overlay(&state)
+                .unwrap(),
+        );
+        ui.click(iced_test::selector::id(format!("exploration-keep:{first}")))
+            .unwrap();
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    assert_eq!(messages.len(), 1);
+    let mut steps: Vec<_> = messages.into_iter().map(Step::Message).collect();
+    steps.push(Step::Frames(4));
+    state = stage(state, &steps, &evidence.join("01-kept.png"), size);
+    assert!(state.domains.ui.state.exploration.is_kept(first));
+    state = stage(
+        state,
+        &[
+            Step::Input("click \"Refine remaining\""),
+            Step::Input("type \"A little more mysterious\""),
+            Step::Frames(4),
+        ],
+        &evidence.join("02-refine.png"),
+        size,
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .draft
+            .as_ref()
+            .unwrap()
+            .instruction,
+        "A little more mysterious"
+    );
+    // Explicit preview input must produce exactly its action, not another
+    // Search request. Do not execute it against a live or parallel client.
+    {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::domains::ui::views::components::view_search_overlay(&state)
+                .unwrap(),
+        );
+        ui.click(iced_test::selector::id("exploration-preview"))
+            .unwrap();
+        assert_eq!(
+            ui.into_messages()
+                .filter(|m| matches!(
+                    m,
+                    DomainMessage::Ui(UiMessage::Exploration(
+                        Explore::SubmitRefinement
+                    ))
+                ))
+                .count(),
+            1
+        );
+    }
+    state = stage(
+        state,
+        &[
+            Step::Input("type escape"),
+            Step::Input("click \"Review & save\""),
+            Step::Frames(4),
+        ],
+        &evidence.join("03-save.png"),
+        size,
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .draft
+            .is_none()
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .save
+            .as_ref()
+            .unwrap()
+            .reviewed
+            .len(),
+        2
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .save
+            .as_ref()
+            .unwrap()
+            .pinned
+            .is_empty()
+    );
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    ui.click(iced_test::selector::id("exploration-create"))
+        .unwrap();
+    assert_eq!(
+        ui.into_messages()
+            .filter(|m| matches!(
+                m,
+                DomainMessage::Ui(UiMessage::Exploration(Explore::Create))
+            ))
+            .count(),
+        1
+    );
+    assert!(state.domains.ui.state.exploration.pending().is_none());
+    let _ = exploration::view::is_showing(&state);
+}
+
+/// A validated server subset with one rejected selection notice. The renderer
+/// must show only its catalog evidence, then suppress it for retained legacy
+/// and unknown-version outcomes without dropping cards or facts.
+#[test]
+#[ignore = "native v2, legacy and unknown explanation presentation"]
+fn native_discovery_contract_versions() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    let mut state = discovery_fixture();
     let group = state.domains.search.state.results[0].group_id.clone();
     let identities: Vec<_> = state
         .domains
@@ -1099,6 +1466,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
     search.selected_index = Some(search.results.len() - 1);
     search.window_scroll_offset = 0.0;
     search.discovery = Some(DiscoveryProposal {
+        eligibility: None,
         selection_contract_version: Some(2),
         id: uuid::Uuid::new_v4(),
         run_id: uuid::Uuid::new_v4(),

@@ -78,7 +78,7 @@ fn assert_bound_target(
                 .as_array()
                 .unwrap()
                 .iter()
-                .any(|e| e["title"] == title),
+                .any(|e| e["identity"]["title"] == title),
             "An excluded steering reference cannot become a selectable candidate"
         );
     }

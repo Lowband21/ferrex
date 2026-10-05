@@ -12,6 +12,14 @@ fn invalid(message: &str) -> MediaError {
 }
 
 impl DiscoveryRule {
+    /// Apply only the persisted server record, never re-parse an old proposal.
+    pub fn with_eligibility(mut self, proposal: &DiscoveryProposal) -> Self {
+        if let Some(eligibility) = &proposal.eligibility {
+            self.filters = eligibility.filters.clone();
+        }
+        self
+    }
+
     pub fn from_request(request: &DiscoveryRequest) -> Self {
         Self {
             version: 1,

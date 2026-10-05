@@ -1,3 +1,18 @@
+fn validate_legacy_selection(
+    selection: ModelSelection,
+    request: &DiscoveryRequest,
+    candidates: &[DiscoveryEvidence],
+) -> Result<SelectionAssessment> {
+    validate_selection(selection, request, candidates, false)
+}
+fn legacy_selection_input(
+    request: &DiscoveryRequest,
+    evidence: &[DiscoveryEvidence],
+    references: &[DiscoveryEvidence],
+    coverage: &DiscoveryCoverage,
+) -> Result<(IntelligenceJsonSchema, Vec<IntelligenceChatMessage>)> {
+    selection_input(request, evidence, references, coverage, false)
+}
 use super::*;
 use crate::api::types::lab::SnapshotRow;
 use ferrex_model::{LibraryId, MovieID};
@@ -66,7 +81,7 @@ fn rejects_all_six_observed_film_and_release_mismatches() {
         let mut selected = choice(&packet);
         selected.identity.title = reported_title.into();
         selected.identity.year = Some(reported_year);
-        let assessment = validate_selection(
+        let assessment = validate_legacy_selection(
             ModelSelection {
                 items: vec![selected],
             },
@@ -94,7 +109,7 @@ fn preserves_same_title_release_identity_after_candidate_reordering() {
     let selection = ModelSelection {
         items: vec![choice(&original), choice(&remake)],
     };
-    let output = validate_selection(
+    let output = validate_legacy_selection(
         selection,
         &request(),
         &[remake.clone(), original.clone()],
@@ -113,7 +128,7 @@ fn preserves_same_title_release_identity_after_candidate_reordering() {
     let mut swapped = choice(&original);
     swapped.reference = remake.reference.clone();
     assert!(
-        validate_selection(
+        validate_legacy_selection(
             ModelSelection {
                 items: vec![swapped]
             },
@@ -133,7 +148,7 @@ fn requires_exact_supplied_unicode_identity_null_year_and_kind() {
     let valid = choice(&entry);
     assert!(valid.identity.title.len() <= 120);
     assert!(title.starts_with(&valid.identity.title));
-    let accepted = validate_selection(
+    let accepted = validate_legacy_selection(
         ModelSelection { items: vec![valid] },
         &request(),
         &[entry.clone()],
@@ -153,7 +168,7 @@ fn requires_exact_supplied_unicode_identity_null_year_and_kind() {
     normalized.identity.title.push(' ');
     for invalid in [guessed_year, changed_kind, normalized] {
         assert!(
-            validate_selection(
+            validate_legacy_selection(
                 ModelSelection {
                     items: vec![invalid]
                 },
@@ -186,7 +201,7 @@ fn explanation_only_uses_cited_projected_fields_with_source_and_bounds() {
         EvidenceField::Year,
         EvidenceField::Genres,
     ];
-    let output = validate_selection(
+    let output = validate_legacy_selection(
         ModelSelection {
             items: vec![picked],
         },
@@ -228,7 +243,7 @@ fn rejects_missing_repeated_or_empty_evidence_without_discarding_valid_choice()
     ] {
         let mut bad = choice(&sparse);
         bad.evidence_fields = fields;
-        let output = validate_selection(
+        let output = validate_legacy_selection(
             ModelSelection {
                 items: vec![bad, choice(&valid)],
             },
@@ -246,7 +261,7 @@ fn rejects_missing_repeated_or_empty_evidence_without_discarding_valid_choice()
     duplicate.evidence_fields =
         vec![EvidenceField::Genres, EvidenceField::Genres];
     assert!(
-        validate_selection(
+        validate_legacy_selection(
             ModelSelection {
                 items: vec![duplicate]
             },
@@ -262,7 +277,7 @@ fn rejects_missing_repeated_or_empty_evidence_without_discarding_valid_choice()
 #[test]
 fn free_prose_is_not_an_escape_hatch_and_identity_is_not_schema_forced() {
     let entry = evidence(1, "The Day the Earth Stood Still", Some(2008));
-    let (schema, _) = selection_input(
+    let (schema, _) = legacy_selection_input(
         &request(),
         &[entry.clone()],
         &[],
@@ -271,7 +286,7 @@ fn free_prose_is_not_an_escape_hatch_and_identity_is_not_schema_forced() {
     .unwrap();
     let mut value = json!({"items":[{"reference":entry.reference,"identity":{"title":"The Day the Earth Stood Still","year":1951,"media_kind":"movie"},"evidence_fields":["year"]}]});
     schema.validate(&value).unwrap(); // Cross-field identity must reach code validation.
-    let assessment = validate_selection(
+    let assessment = validate_legacy_selection(
         serde_json::from_value(value.clone()).unwrap(),
         &request(),
         &[entry.clone()],
@@ -301,7 +316,7 @@ fn an_invalid_entry_cannot_displace_a_valid_identity_for_the_same_reference() {
     let entry = evidence(1, "Iron Man 2", Some(2010));
     let mut invalid = choice(&entry);
     invalid.identity.title = "The Abyss".into();
-    let assessment = validate_selection(
+    let assessment = validate_legacy_selection(
         ModelSelection {
             items: vec![invalid, choice(&entry), choice(&entry)],
         },
@@ -356,7 +371,7 @@ fn mandatory_pins_cannot_disappear_into_a_partial_result() {
     req.pinned_media_ids.push(pinned.metadata.media_id);
     let mut bad = choice(&pinned);
     bad.identity.year = Some(1951);
-    let assessment = validate_selection(
+    let assessment = validate_legacy_selection(
         ModelSelection {
             items: vec![bad, choice(&valid)],
         },
@@ -389,4 +404,46 @@ fn legacy_proposal_roundtrip_keeps_original_revision_and_omits_new_marker() {
         proposal_revision(&proposal, &rule).unwrap(),
         canonical_hash(&(legacy, &rule)).unwrap()
     );
+}
+
+#[test]
+fn compact_packet_identity_evidence_schema_and_rendering_agree_without_extra_prose()
+ {
+    let mut row = evidence(1, "映画: A long title", Some(1982));
+    row.metadata.summary = Some(format!(
+        "{}DO NOT DISCLOSE THIS UNSUPPLIED TAIL",
+        "a".repeat(160)
+    ));
+    let req = request();
+    let (schema, messages) = selection_input(
+        &req,
+        &[row.clone()],
+        &[],
+        &DiscoveryCoverage::default(),
+        true,
+    )
+    .unwrap();
+    let packet: Value = serde_json::from_str(&messages[1].content).unwrap();
+    let selected = json!({"items":[{"reference":packet["candidates"][0]["reference"],"identity":packet["candidates"][0]["identity"],"evidence_fields":["year","summary"]}]});
+    schema.validate(&selected).unwrap();
+    let result = validate_selection(
+        serde_json::from_value(selected).unwrap(),
+        &req,
+        &[row],
+        true,
+    )
+    .unwrap()
+    .finish()
+    .unwrap();
+    assert_eq!(result.choices.len(), 1);
+    assert!(!result.choices[0].interpretation.contains("UNSUPPLIED"));
+    let rejected = json!({"rejections":(0..24).map(|n|json!({"reference":format!("C{}.{}",Uuid::nil(),n),"reasons":["identity_mismatch","unusable_or_repeated_evidence_field","hard_filter_violation","duplicate_reference"]})).collect::<Vec<_>>(),"missing_pinned_references":(0..24).map(|n|format!("C{}.{}",Uuid::nil(),n)).collect::<Vec<_>>()});
+    let correction = correction_message(&rejected.to_string()).unwrap();
+    assert!(
+        serde_json::to_vec(&correction).unwrap().len()
+            <= CORRECTION_MESSAGE_BYTES
+    );
+    let mut corrected = messages;
+    corrected.push(correction);
+    assert_eq!(corrected.len(), 3);
 }

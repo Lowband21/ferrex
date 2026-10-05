@@ -667,3 +667,36 @@ impl SearchDecisionEngine {
             || query.contains("\"")
     }
 }
+
+/// Display only server-returned hard requirements; never parse semantic intent here.
+pub fn describe_discovery_filters(
+    filters: &ferrex_core::api::types::lab::HardFilters,
+) -> Vec<String> {
+    let mut labels = Vec::new();
+    match (filters.min_year, filters.max_year) {
+        (Some(min), Some(max)) => labels.push(format!("Released {min}–{max}")),
+        (Some(min), None) => labels.push(format!("Released from {min}")),
+        (None, Some(max)) => labels.push(format!("Released through {max}")),
+        _ => {}
+    }
+    if !filters.genres_all.is_empty() {
+        labels.push(filters.genres_all.join(" + "));
+    }
+    if !filters.genres_any.is_empty() {
+        labels.push(filters.genres_any.join(" or "));
+    }
+    if let Some(minutes) = filters.max_runtime_minutes {
+        labels.push(format!("Up to {minutes} min"));
+    }
+    if !filters.media_kinds.is_empty() {
+        labels.push(
+            filters
+                .media_kinds
+                .iter()
+                .map(|kind| format!("{kind:?}"))
+                .collect::<Vec<_>>()
+                .join(" / "),
+        );
+    }
+    labels
+}

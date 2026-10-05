@@ -1,0 +1,471 @@
+use super::*;
+use crate::infra::services::api::ApiService;
+use ferrex_core::{
+    api::types::lab::HardFilters, domain::users::rbac::UserPermissions,
+};
+use ferrex_model::MovieID;
+use ferrex_player_api::testing::TestApiService;
+use ferrex_player_auth::types::{AuthenticationFlow, AuthenticationMode};
+use futures::StreamExt;
+use std::{path::Path, sync::Arc};
+
+async fn fixture(path: &Path) -> (State, Arc<TestApiService>) {
+    let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    let user = api.fetch_current_user().await.unwrap();
+    let mut state = State::new("http://127.0.0.1:9".into());
+    state.api_service = api.clone();
+    state.is_authenticated = true;
+    state.domains.auth.state.is_authenticated = true;
+    state.domains.auth.state.user_permissions = Some(UserPermissions {
+        user_id: user.id,
+        ..Default::default()
+    });
+    state.domains.auth.state.auth_flow = AuthenticationFlow::Authenticated {
+        user,
+        mode: AuthenticationMode::Online,
+    };
+    let now = chrono::Utc::now();
+    let snapshot = ferrex_core::domain::content_access::ContentAccessSnapshot {
+        account_id: ContentTaskAuthority::capture(&state).unwrap().account_id,
+        server_id: Uuid::new_v4(),
+        policy_revision: 1,
+        corpus_revision: 1,
+        permitted_library_ids: vec![],
+        verified_at: now,
+        expires_at: now + chrono::Duration::hours(24),
+    };
+    api.set_content_access_snapshot(Some(snapshot.clone()));
+    state.content_access = Some(snapshot);
+    let (scope, grant) = authority(&state).unwrap();
+    let task =
+        restore_from_store(&mut state, scope, grant, Store::at(path.into()));
+    drain(&mut state, task).await;
+    assert!(!state.domains.ui.state.exploration.blocked);
+    (state, api)
+}
+
+async fn outputs(task: Task<DomainMessage>) -> Vec<DomainMessage> {
+    let mut output = vec![];
+    if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                output.push(message);
+            }
+        }
+    }
+    output
+}
+async fn drain(state: &mut State, task: Task<DomainMessage>) {
+    let mut tasks = vec![task];
+    let mut count = 0;
+    while let Some(task) = tasks.pop() {
+        count += 1;
+        assert!(
+            count < 40,
+            "fixture must not enter an unbounded polling loop"
+        );
+        for message in outputs(task).await {
+            tasks.push(crate::update::update(state, message));
+        }
+    }
+}
+async fn act(state: &mut State, message: Message) {
+    let task = update_task(state, message);
+    drain(state, task).await;
+}
+fn ids() -> Vec<MediaID> {
+    (1..=4)
+        .map(|i| MediaID::Movie(MovieID(Uuid::from_u128(i))))
+        .collect()
+}
+fn operation(
+    state: &State,
+    request: DiscoveryRequest,
+    members: &[MediaID],
+) -> DiscoveryOperation {
+    let (_, grant) = authority(state).unwrap();
+    let filters = HardFilters {
+        genres_all: vec!["Science Fiction".into(), "Mystery".into()],
+        max_year: Some(1999),
+        ..Default::default()
+    };
+    let rule = DiscoveryRule {
+        version: 1,
+        prompt: request.prompt.clone(),
+        library_ids: request.library_ids.clone(),
+        filters: filters.clone(),
+        reference_media_ids: vec![],
+        target_count: request.target_count,
+        use_watch_history: false,
+        language: None,
+        steering: vec![],
+    };
+    let proposal = DiscoveryProposal {
+        id: Uuid::new_v4(),
+        run_id: Uuid::new_v4(),
+        owner_id: grant.owner_id,
+        server_id: grant.server_id,
+        policy_revision: grant.policy_revision,
+        corpus_revision: grant.corpus_revision,
+        request: request.clone(),
+        candidates: vec![],
+        reference_context: vec![],
+        coverage: DiscoveryCoverage {
+            scanned_works: 24,
+            eligible_works: 12,
+            candidate_works: 10,
+            complete: true,
+        },
+        choices: members
+            .iter()
+            .enumerate()
+            .map(|(i, id)| DiscoveryChoice {
+                media_id: *id,
+                title: format!("Catalog title {i}"),
+                evidence_reference: format!("m{i}"),
+                facts: vec![],
+                interpretation: String::new(),
+                card: None,
+            })
+            .collect(),
+        notices: vec![],
+        model: NEMOTRON_MODEL.into(),
+        selection_contract_version: Some(2),
+        eligibility: Some(DiscoveryEligibility {
+            version: 1,
+            filters,
+            recognized_clauses: vec![],
+        }),
+    };
+    DiscoveryOperation {
+        request_id: request.request_id,
+        authority: grant,
+        record: DiscoveryRunRecord {
+            proposal_id: proposal.id,
+            run_id: proposal.run_id,
+            status: ProposalStatus::Succeeded,
+            proposal: Some(proposal),
+            error: None,
+        },
+        proposal_revision: Some(Uuid::new_v4().to_string()),
+        rule,
+        refinement: None,
+        comparison: None,
+    }
+}
+async fn start(state: &mut State, api: &TestApiService) -> DiscoveryOperation {
+    state.domains.search.state.query =
+        "science-fiction mysteries through 1999".into();
+    let task = update_task(state, Message::Start);
+    let Command::Discover(request) = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .pending()
+        .unwrap()
+        .command
+        .clone()
+    else {
+        panic!()
+    };
+    let result = operation(state, request, &ids()[..3]);
+    api.set_reviewed_operation(result.clone());
+    drain(state, task).await;
+    assert!(state.domains.ui.state.exploration.current.is_some());
+    result
+}
+async fn restart(state: &mut State, path: &Path) {
+    clear(state);
+    state.domains.search.state = Default::default();
+    let (scope, grant) = authority(state).unwrap();
+    let task = restore_from_store(state, scope, grant, Store::at(path.into()));
+    drain(state, task).await;
+}
+
+#[tokio::test]
+async fn review_refine_apply_and_lost_save_ack_preserve_exact_rule_and_decisions()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("journey.json");
+    let (mut state, api) = fixture(&path).await;
+    let first = start(&mut state, &api).await;
+    let ids = ids();
+    act(&mut state, Message::Keep(ids[0])).await;
+    act(&mut state, Message::Exclude(ids[1])).await;
+    state.domains.search.state.selected_index = Some(1);
+    state.domains.search.state.window_scroll_offset = 80.0;
+    state.domains.search.state.tab_scroll_offsets = [80.0, 15.0];
+    let task = remember_view(&mut state);
+    drain(&mut state, task).await;
+    act(&mut state, Message::Refine(Some(ids[0]))).await;
+    act(
+        &mut state,
+        Message::Instruction("More like this title".into()),
+    )
+    .await;
+    restart(&mut state, &path).await;
+    assert_eq!(state.domains.search.state.selected_index, Some(1));
+    assert_eq!(state.domains.search.state.window_scroll_offset, 80.0);
+    assert_eq!(state.domains.search.state.tab_scroll_offsets, [80.0, 15.0]);
+    let journal = state.domains.ui.state.exploration.journal.as_ref().unwrap();
+    assert_eq!(journal.keeps, [ids[0]]);
+    assert_eq!(journal.excluded, [ids[1]]);
+    assert_eq!(
+        journal.draft.as_ref().unwrap().instruction,
+        "More like this title"
+    );
+    assert_eq!(
+        api.discovery_requests().len(),
+        1,
+        "restoration must only read"
+    );
+    let task = update_task(&mut state, Message::SubmitRefinement);
+    let Command::Refine(request) = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .pending()
+        .unwrap()
+        .command
+        .clone()
+    else {
+        panic!()
+    };
+    assert_eq!(request.keep_media_ids, [ids[0]]);
+    assert_eq!(request.exclude_media_ids, [ids[1]]);
+    let mut refined_request =
+        first.record.proposal.as_ref().unwrap().request.clone();
+    refined_request.request_id = request.request_id;
+    let mut refined =
+        operation(&state, refined_request, &[ids[0], ids[2], ids[3]]);
+    refined.rule.filters.exclude_media_ids = vec![ids[1]];
+    refined.rule.steering = vec![request.steering.clone()];
+    refined.refinement = Some(request.clone());
+    api.set_reviewed_operation(refined.clone());
+    drain(&mut state, task).await;
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .current
+            .as_ref()
+            .unwrap()
+            .request_id,
+        first.request_id
+    );
+    assert!(state.domains.ui.state.exploration.preview.is_some());
+    act(&mut state, Message::Cancel).await;
+    assert!(state.domains.ui.state.exploration.preview.is_none());
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .keeps,
+        [ids[0]]
+    );
+    // Re-present the same verified preview to test explicit Apply independently
+    // of another inference. Cancel did not mutate its immutable server result.
+    state.domains.ui.state.exploration.preview = Some(refined.clone());
+    state
+        .domains
+        .ui
+        .state
+        .exploration
+        .journal
+        .as_mut()
+        .unwrap()
+        .preview_request = Some(refined.request_id);
+    act(&mut state, Message::Apply).await;
+    act(&mut state, Message::ReviewSave).await;
+    act(&mut state, Message::SaveTitle("Evening mysteries".into())).await;
+    act(&mut state, Message::SaveMember(ids[3])).await;
+    act(&mut state, Message::SavePin(ids[2])).await;
+    api.lose_next_live_create_response();
+    act(&mut state, Message::Create).await;
+    assert!(state.domains.ui.state.exploration.pending().is_some());
+    let submitted = api.live_create_requests();
+    assert_eq!(submitted.len(), 1);
+    let saved = &submitted[0];
+    assert_eq!(saved.reviewed_media_ids, [ids[0], ids[2]]);
+    assert_eq!(
+        saved.pinned_media_ids,
+        [ids[2]],
+        "a Keep must not become a Pin"
+    );
+    assert_eq!(saved.excluded_media_ids, [ids[1]]);
+    assert_eq!(
+        serde_json::to_value(&saved.rule).unwrap(),
+        serde_json::to_value(&refined.rule).unwrap()
+    );
+    assert!(!saved.automatic);
+    restart(&mut state, &path).await;
+    assert_eq!(
+        api.live_create_requests().len(),
+        1,
+        "lost ack recovery must not submit again"
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .receipt
+            .as_ref()
+            .unwrap()
+            .request_id,
+        saved.request_id
+    );
+    assert!(state.domains.ui.state.exploration.pending().is_none());
+    assert_eq!(api.discovery_requests().len(), 1);
+    assert_eq!(api.refinement_requests().len(), 1);
+    assert!(
+        !std::fs::read_to_string(path)
+            .unwrap()
+            .contains("\"choices\""),
+        "journal must not cache content cards"
+    );
+}
+
+#[tokio::test]
+async fn uncertain_discover_is_read_only_on_restart_and_explicit_retry_reuses_payload()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("pending.json");
+    let (mut state, api) = fixture(&path).await;
+    state.domains.search.state.query = "a deliberate discovery".into();
+    act(&mut state, Message::Start).await; // Script has no acknowledgement.
+    let original = api.discovery_requests()[0].clone();
+    restart(&mut state, &path).await;
+    assert_eq!(api.discovery_requests().len(), 1);
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .pending()
+            .unwrap()
+            .command
+            .id(),
+        original.request_id
+    );
+    api.set_reviewed_operation(operation(
+        &state,
+        original.clone(),
+        &ids()[..2],
+    ));
+    act(&mut state, Message::Retry).await;
+    let calls = api.discovery_requests();
+    assert_eq!(calls.len(), 2);
+    assert_eq!(
+        serde_json::to_value(&calls[0]).unwrap(),
+        serde_json::to_value(&calls[1]).unwrap()
+    );
+    assert!(state.domains.ui.state.exploration.pending().is_none());
+}
+
+#[tokio::test]
+async fn selected_refinement_rejects_changed_outside_order_and_excluded_choices()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, api) = fixture(&dir.path().join("selection.json")).await;
+    let parent = start(&mut state, &api).await;
+    let ids = ids();
+    let request = DiscoveryRefinementRequest {
+        request_id: Uuid::new_v4(),
+        base_proposal_id: parent.record.proposal_id,
+        base_revision: parent.proposal_revision.clone().unwrap(),
+        scope: DiscoveryRefinementScope::Selection {
+            media_ids: vec![ids[0]],
+        },
+        steering: DiscoverySteering {
+            target: DiscoveryRefinementTarget::Title { media_id: ids[0] },
+            instruction: "Try another".into(),
+        },
+        keep_media_ids: vec![],
+        exclude_media_ids: vec![ids[0]],
+    };
+    let source = parent.record.proposal.as_ref().unwrap().request.clone();
+    let valid = operation(&state, source.clone(), &[ids[3], ids[1], ids[2]]);
+    assert!(validate_retention(Some(&parent), &valid, &request).is_ok());
+    for choices in [
+        vec![ids[3], ids[2], ids[1]],
+        vec![ids[3], ids[1]],
+        vec![ids[0], ids[1], ids[2]],
+    ] {
+        let changed = operation(&state, source.clone(), &choices);
+        assert!(validate_retention(Some(&parent), &changed, &request).is_err());
+    }
+}
+
+#[tokio::test]
+async fn cancel_before_dispatch_and_revoked_restore_never_publish_content() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cancel.json");
+    let (mut state, api) = fixture(&path).await;
+    state.domains.search.state.query = "cancel before dispatch".into();
+    let first = update_task(&mut state, Message::Start);
+    let cancel = update_task(&mut state, Message::Cancel);
+    drain(&mut state, Task::batch([first, cancel])).await;
+    assert!(api.discovery_requests().is_empty());
+    assert!(state.domains.ui.state.exploration.pending().is_none());
+    start(&mut state, &api).await;
+    let mut revoked = state.content_access.clone().unwrap();
+    revoked.policy_revision += 1;
+    api.set_content_access_snapshot(Some(revoked));
+    restart(&mut state, &path).await;
+    assert!(state.domains.ui.state.exploration.blocked);
+    assert!(state.domains.ui.state.exploration.current.is_none());
+    assert!(state.domains.search.state.results.is_empty());
+    assert_eq!(api.discovery_requests().len(), 1);
+}
+
+#[tokio::test]
+async fn late_scoped_completion_and_preview_that_drops_keep_cannot_replace_results()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("late.json");
+    let (mut state, api) = fixture(&path).await;
+    let first = start(&mut state, &api).await;
+    act(&mut state, Message::Keep(ids()[0])).await;
+    let request = first.record.proposal.as_ref().unwrap().request.clone();
+    let replacement = operation(&state, request, &ids()[1..]);
+    state.domains.ui.state.exploration.preview = Some(replacement);
+    act(&mut state, Message::Apply).await;
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .current
+            .as_ref()
+            .unwrap()
+            .request_id,
+        first.request_id
+    );
+    assert!(state.domains.ui.state.exploration.preview.is_some());
+    assert!(state.domains.ui.state.exploration.error.is_some());
+    clear(&mut state);
+    state.domains.search.state = Default::default();
+    let (scope, grant) = authority(&state).unwrap();
+    let task = restore_from_store(&mut state, scope, grant, Store::at(path));
+    let late = outputs(task).await;
+    state.content_access.as_mut().unwrap().corpus_revision += 1;
+    for message in late {
+        let task = crate::update::update(&mut state, message);
+        drain(&mut state, task).await;
+    }
+    assert!(state.domains.ui.state.exploration.current.is_none());
+    assert!(state.domains.search.state.results.is_empty());
+}

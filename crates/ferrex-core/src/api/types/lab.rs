@@ -47,6 +47,9 @@ pub struct HardFilters {
     pub media_kinds: Vec<MediaKind>,
     #[serde(default)]
     pub genres_any: Vec<String>,
+    /// Every named genre is required; independent of the existing OR list.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub genres_all: Vec<String>,
     pub min_year: Option<i32>,
     pub max_year: Option<i32>,
     pub max_runtime_minutes: Option<u32>,

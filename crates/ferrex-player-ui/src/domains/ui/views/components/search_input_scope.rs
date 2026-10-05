@@ -66,12 +66,16 @@ impl Operation for QueryFocus {
         _: Rectangle,
         focus: &mut dyn operation::focusable::Focusable,
     ) {
-        if id
-            == Some(&Id::from(
-                crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
-            ))
+        if [
+            crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
+            crate::domains::ui::exploration::view::REFINEMENT_INPUT,
+            crate::domains::ui::exploration::view::SAVE_TITLE_INPUT,
+            crate::domains::ui::exploration::view::QUALITY_INPUT,
+        ]
+        .iter()
+        .any(|name| id == Some(&Id::from(*name)))
         {
-            self.0 = focus.is_focused();
+            self.0 |= focus.is_focused();
         }
     }
 }

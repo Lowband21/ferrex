@@ -261,6 +261,11 @@ impl SemanticDiscoveryRepository {
             .map(|c| c.rule.clone())
             .or_else(|| comparison.as_ref().map(|c| c.rule.clone()))
             .unwrap_or_else(|| DiscoveryRule::from_request(&request));
+        let rule = record
+            .proposal
+            .as_ref()
+            .map(|p| rule.clone().with_eligibility(p))
+            .unwrap_or(rule);
         let proposal_revision = record
             .proposal
             .as_ref()
@@ -363,9 +368,11 @@ impl SemanticDiscoveryRepository {
             .map(serde_json::from_value)
             .transpose()?
             .or_else(|| parent_comparison.and_then(|c| c.retained_order));
-        let evidence_revision = canonical_hash(
-            &serde_json::json!({"intent":base.request.prompt,"filters":base.request.filters,"target_count":base.request.target_count,"retained":base.request.pinned_media_ids,"candidates":base.candidates,"references":base.reference_context,"coverage":base.coverage}),
-        )?;
+        let mut packet = serde_json::json!({"intent":base.request.prompt,"filters":base.request.filters,"target_count":base.request.target_count,"retained":base.request.pinned_media_ids,"candidates":base.candidates,"references":base.reference_context,"coverage":base.coverage});
+        if let Some(eligibility) = &base.eligibility {
+            packet["eligibility"] = serde_json::to_value(eligibility)?;
+        }
+        let evidence_revision = canonical_hash(&packet)?;
         self.revalidate_comparison_packet(corpus, &base).await?;
         Ok(DiscoveryComparisonContext {
             request,
@@ -640,6 +647,10 @@ impl SemanticDiscoveryRepository {
             if !current.iter().any(|item| {
                 item.evidence.metadata.media_id == id
                     && item.evidence.metadata_hash == original.metadata_hash
+                    && (!proposal.choices.iter().any(|choice| choice.media_id == id)
+                        || crate::application::intelligence_runtime::semantic_discovery::matches_hard_filters(
+                            proposal.eligibility.as_ref().map(|e| &e.filters).unwrap_or(&proposal.request.filters),
+                            &item.evidence.metadata))
             }) {
                 return Err(MediaError::Conflict(
                     "Selected metadata or availability changed; prepare again"
@@ -701,6 +712,10 @@ impl SemanticDiscoveryRepository {
             if !current.iter().any(|item| {
                 item.evidence.metadata.media_id == id
                     && item.evidence.metadata_hash == original.metadata_hash
+                    && (!proposal.choices.iter().any(|choice| choice.media_id == id)
+                        || crate::application::intelligence_runtime::semantic_discovery::matches_hard_filters(
+                            proposal.eligibility.as_ref().map(|e| &e.filters).unwrap_or(&proposal.request.filters),
+                            &item.evidence.metadata))
             }) {
                 return Err(MediaError::Conflict("Selected or reference metadata/availability changed; prepare again".into()));
             }

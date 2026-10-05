@@ -91,6 +91,12 @@ struct InnerApiState {
     discovery_requests:
         Vec<ferrex_core::api::types::semantic_discovery::DiscoveryRequest>,
     discovery_cancellations: Vec<Uuid>,
+    reviewed_operations: HashMap<Uuid, ferrex_core::api::types::semantic_discovery::DiscoveryOperation>,
+    reviewed_reads: Vec<Uuid>,
+    refinement_requests: Vec<ferrex_core::api::types::semantic_discovery::DiscoveryRefinementRequest>,
+    live_create_requests: Vec<ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest>,
+    live_receipts: HashMap<Uuid, (serde_json::Value, ferrex_core::api::types::live_collections::CreatedLiveCollectionReceipt)>,
+    lose_live_create_response: bool,
     global_search_response:
         Option<ferrex_core::api::types::search::GlobalSearchResponse>,
     global_search_fixture:
@@ -159,6 +165,12 @@ impl TestApiService {
                 discovery_record: None,
                 discovery_requests: Vec::new(),
                 discovery_cancellations: Vec::new(),
+                reviewed_operations: HashMap::new(),
+                reviewed_reads: vec![],
+                refinement_requests: vec![],
+                live_create_requests: vec![],
+                live_receipts: HashMap::new(),
+                lose_live_create_response: false,
                 global_search_response: None,
                 global_search_fixture: Vec::new(),
                 global_search_error: None,
@@ -194,6 +206,34 @@ impl TestApiService {
     {
         self.inner.read().unwrap().discovery_requests.clone()
     }
+    /// Scripted reviewed-operation responses for isolated native journey tests.
+    pub fn set_reviewed_operation(
+        &self,
+        operation: ferrex_core::api::types::semantic_discovery::DiscoveryOperation,
+    ) {
+        let mut state = self.inner.write().unwrap();
+        state.discovery_start = Some(ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse { proposal_id: operation.record.proposal_id, run_id: operation.record.run_id });
+        state
+            .reviewed_operations
+            .insert(operation.request_id, operation);
+    }
+    pub fn reviewed_reads(&self) -> Vec<Uuid> {
+        self.inner.read().unwrap().reviewed_reads.clone()
+    }
+    pub fn refinement_requests(
+        &self,
+    ) -> Vec<
+        ferrex_core::api::types::semantic_discovery::DiscoveryRefinementRequest,
+    > {
+        self.inner.read().unwrap().refinement_requests.clone()
+    }
+    pub fn live_create_requests(&self) -> Vec<ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest>{
+        self.inner.read().unwrap().live_create_requests.clone()
+    }
+    pub fn lose_next_live_create_response(&self) {
+        self.inner.write().unwrap().lose_live_create_response = true;
+    }
+
     pub fn discovery_cancellations(&self) -> Vec<Uuid> {
         self.inner.read().unwrap().discovery_cancellations.clone()
     }
@@ -1340,6 +1380,105 @@ impl ApiService for TestApiService {
             guard.devices.retain(|device| device.id != device_id);
         }
         Ok(())
+    }
+
+    async fn discovery_profiles(&self) -> RepositoryResult<Vec<ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile>>{
+        Ok(vec![ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile { id: "super".into(), model: ferrex_core::api::types::semantic_discovery::NEMOTRON_MODEL.into(), is_default: true, max_output_tokens: 2500 }])
+    }
+    async fn read_discovery_operation(
+        &self,
+        id: Uuid,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryOperation,
+    > {
+        let mut state = self.inner.write().unwrap();
+        state.reviewed_reads.push(id);
+        state.reviewed_operations.get(&id).cloned().ok_or_else(|| {
+            RepositoryError::QueryFailed("Fixture operation not found".into())
+        })
+    }
+    async fn refine_discovery(
+        &self,
+        request: ferrex_core::api::types::semantic_discovery::DiscoveryRefinementRequest,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+    > {
+        let mut state = self.inner.write().unwrap();
+        state.refinement_requests.push(request);
+        state.discovery_start.clone().ok_or_else(|| {
+            RepositoryError::QueryFailed(
+                "Fixture refinement unavailable".into(),
+            )
+        })
+    }
+    async fn create_live_collection_from_proposal(
+        &self,
+        request: ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::live_collections::CreatedLiveCollectionReceipt,
+    > {
+        use ferrex_core::api::types::live_collections::{
+            CreatedLiveCollectionReceipt, LiveCollectionVersion,
+        };
+        let mut state = self.inner.write().unwrap();
+        state.live_create_requests.push(request.clone());
+        let payload = serde_json::to_value(&request).unwrap();
+        if let Some((original, receipt)) =
+            state.live_receipts.get(&request.request_id)
+        {
+            if original != &payload {
+                return Err(RepositoryError::QueryFailed(
+                    "Fixture request conflict".into(),
+                ));
+            }
+            let mut receipt = receipt.clone();
+            receipt.replayed = true;
+            return Ok(receipt);
+        }
+        let receipt = CreatedLiveCollectionReceipt {
+            request_id: request.request_id,
+            authority: request.authority,
+            collection_id: CollectionId(Uuid::new_v4()),
+            collection_revision: 1,
+            version: LiveCollectionVersion {
+                policy: 1,
+                membership: 1,
+                overlay: 1,
+            },
+            proposal_id: request.proposal_id,
+            proposal_revision: request.proposal_revision,
+            rule: request.rule,
+            members: request.reviewed_media_ids,
+            pinned: request.pinned_media_ids,
+            excluded: request.excluded_media_ids,
+            replayed: false,
+            collection_available: true,
+        };
+        state
+            .live_receipts
+            .insert(request.request_id, (payload, receipt.clone()));
+        if std::mem::take(&mut state.lose_live_create_response) {
+            return Err(RepositoryError::QueryFailed(
+                "Fixture lost acknowledgement".into(),
+            ));
+        }
+        Ok(receipt)
+    }
+    async fn read_live_collection_creation(
+        &self,
+        id: Uuid,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::live_collections::CreatedLiveCollectionReceipt,
+    > {
+        self.inner
+            .read()
+            .unwrap()
+            .live_receipts
+            .get(&id)
+            .map(|(_, r)| r.clone())
+            .ok_or_else(|| {
+                RepositoryError::QueryFailed("Fixture receipt not found".into())
+            })
     }
 
     async fn start_discovery(

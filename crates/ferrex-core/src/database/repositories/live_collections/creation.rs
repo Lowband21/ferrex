@@ -140,7 +140,8 @@ impl LiveCollectionRepository {
         let rule = context
             .map(|c| c.rule)
             .or_else(|| comparison.map(|c| c.rule))
-            .unwrap_or_else(|| DiscoveryRule::from_request(&original));
+            .unwrap_or_else(|| DiscoveryRule::from_request(&original))
+            .with_eligibility(&proposal);
         if request.proposal_revision != proposal_revision(&proposal, &rule)?
             || serde_json::to_value(&request.rule)?
                 != serde_json::to_value(&rule)?

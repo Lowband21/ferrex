@@ -10,18 +10,14 @@ pub fn update(
     message: DomainMessage,
 ) -> Task<DomainMessage> {
     #[cfg(target_os = "linux")]
-    if crate::evaluation_transport::requested()
-        && matches!(
-            message,
-            DomainMessage::Search(
-                crate::domains::search::messages::SearchMessage::Discover
-            )
-        )
-    {
-        state.domains.search.state.error = Some(
-            "Discovery is controlled by the research inbox in this session."
-                .into(),
-        );
+    if crate::evaluation_transport::requested() && matches!(message,
+        DomainMessage::Search(crate::domains::search::messages::SearchMessage::Discover)
+        | DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Exploration(
+            crate::domains::ui::exploration::Message::Start
+            | crate::domains::ui::exploration::Message::SubmitRefinement
+            | crate::domains::ui::exploration::Message::CompareLocal
+            | crate::domains::ui::exploration::Message::Retry))) {
+        state.domains.search.state.error = Some("Discovery is controlled by the research inbox in this session.".into());
         return Task::none();
     }
     if let DomainMessage::DesignPreview(message) = message {

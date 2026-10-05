@@ -128,6 +128,7 @@ async fn proposal(
         e.reference = format!("E{i}");
     }
     let proposal = DiscoveryProposal {
+        eligibility: None,
         selection_contract_version: None,
         id: Uuid::new_v4(),
         run_id: Uuid::new_v4(),

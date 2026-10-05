@@ -199,18 +199,21 @@ fn workspace(
         scale,
         surfaces,
     ));
-    let status = if search.is_discovering {
+    let status = if state.domains.ui.state.exploration.pending().is_some() {
+        None
+    } else if search.is_discovering {
         Some("Finding suggestions…".to_owned())
     } else if search.is_searching {
         Some("Searching…".to_owned())
     } else if let Some(proposal) = &search.discovery {
         Some(format!(
-            "{} suggestions{}",
+            "{} suggestions · {} considered{}",
             proposal.choices.len(),
+            proposal.coverage.candidate_works,
             if proposal.coverage.complete {
                 ""
             } else {
-                " · Partial library"
+                " · Partial scan"
             }
         ))
     } else if search.total_results > 0 {
@@ -275,11 +278,24 @@ fn workspace(
         .align_y(Alignment::Center)
         .spacing(12.0 * scale);
     if let Some(status) = status {
-        summary = summary.push(
-            text(status)
-                .size(13.0 * scale)
-                .color(surfaces.secondary(MUTED)),
-        );
+        let label = text(status)
+            .size(13.0 * scale)
+            .color(surfaces.secondary(MUTED));
+        summary = if let Some(proposal) = &search.discovery {
+            summary.push(tooltip(
+                label,
+                text(format!(
+                    "{} scanned · {} eligible · {} considered",
+                    proposal.coverage.scanned_works,
+                    proposal.coverage.eligible_works,
+                    proposal.coverage.candidate_works,
+                ))
+                .size(13.0 * scale),
+                tooltip::Position::Bottom,
+            ))
+        } else {
+            summary.push(label)
+        };
     }
     let control_content = column![entry, summary].spacing(8.0 * scale);
     let controls = container(control_content)
@@ -290,7 +306,14 @@ fn workspace(
             ..Default::default()
         });
 
-    let available = (bounds.width - 2.0 * pad - 18.0).max(1.0);
+    let inspector =
+        crate::domains::ui::exploration::view::inspector(state, scale);
+    let aside_width = if inspector.is_some() && bounds.width >= 1280.0 * scale {
+        304.0 * scale + pad
+    } else {
+        0.0
+    };
+    let available = (bounds.width - 2.0 * pad - 18.0 - aside_width).max(1.0);
     let sideways = bounds.height < 750.0 * scale && available > 1000.0 * scale;
     // Each media type has its own readable card measure. Short work areas
     // put the artwork beside the copy; taller ones use the vertical reflection.
@@ -311,12 +334,38 @@ fn workspace(
         right: 18.0,
         ..Padding::ZERO
     });
+    if let Some(status) =
+        crate::domains::ui::exploration::view::status(state, scale)
+    {
+        body = body.push(status);
+    }
     if let Some(error) = &search.error {
         body = body.push(
             text(error)
                 .size(16.0 * scale)
                 .color(Color::from_rgb8(239, 174, 162)),
         );
+    }
+    if let Some(eligibility) = search
+        .discovery
+        .as_ref()
+        .and_then(|p| p.eligibility.as_ref())
+        .filter(|e| e.version == 1)
+    {
+        let labels = ferrex_player_search::types::describe_discovery_filters(
+            &eligibility.filters,
+        );
+        if !labels.is_empty() {
+            body = body.push(
+                container(tooltip(
+                    text(labels.join(" · ")).size(14.0 * scale).color(FOCUS),
+                    text(eligibility.recognized_clauses.join(" · "))
+                        .size(13.0 * scale),
+                    tooltip::Position::Bottom,
+                ))
+                .id("search-effective-requirements"),
+            );
+        }
     }
     if let Some(notice) = search.discovery_explanation_notice() {
         body = body.push(
@@ -349,7 +398,16 @@ fn workspace(
     {
         body = body.push(
             container(
-                text(if search.next_cursor.is_some() {
+                text(if search.discovery.is_some() {
+                    format!(
+                        "No {} suggestions returned",
+                        if search.media_tab == SearchMediaTab::Movies {
+                            "movie"
+                        } else {
+                            "series"
+                        }
+                    )
+                } else if search.next_cursor.is_some() {
                     format!(
                         "No {} in loaded matches",
                         search.media_tab.label().to_lowercase()
@@ -357,7 +415,11 @@ fn workspace(
                 } else {
                     format!(
                         "No {} matches",
-                        search.media_tab.label().to_lowercase()
+                        if search.media_tab == SearchMediaTab::Movies {
+                            "movie"
+                        } else {
+                            "series"
+                        }
                     )
                 })
                 .size(18.0 * scale)
@@ -439,23 +501,43 @@ fn workspace(
         })
         .width(Length::Fill)
         .height(Length::Fill);
-    container(
-        column![
-            controls,
-            container(results).padding(pad).height(Length::Fill)
+    let main: Element<'_, Message> = match inspector {
+        Some(inspector) if aside_width > 0.0 => row![
+            results,
+            container(inspector)
+                .width(304.0 * scale)
+                .height(Length::Fill)
         ]
+        .spacing(pad)
+        .height(Length::Fill)
+        .into(),
+        Some(inspector) => column![
+            container(inspector)
+                .height((bounds.height * 0.42).min(360.0 * scale)),
+            results
+        ]
+        .spacing(pad)
+        .height(Length::Fill)
+        .into(),
+        None => results.into(),
+    };
+    let mut workspace =
+        column![controls, container(main).padding(pad).height(Length::Fill)];
+    if let Some(shelf) =
+        crate::domains::ui::exploration::view::shelf(state, scale)
+    {
+        workspace = workspace.push(shelf);
+    }
+    container(workspace.width(Length::Fill).height(Length::Fill))
+        .id("search-desktop-panel")
         .width(Length::Fill)
-        .height(Length::Fill),
-    )
-    .id("search-desktop-panel")
-    .width(Length::Fill)
-    .height(Length::Fill)
-    .style(move |_| container::Style {
-        background: Some(surfaces.background(INK).into()),
-        text_color: Some(surfaces.primary(WHITE)),
-        ..Default::default()
-    })
-    .into()
+        .height(Length::Fill)
+        .style(move |_| container::Style {
+            background: Some(surfaces.background(INK).into()),
+            text_color: Some(surfaces.primary(WHITE)),
+            ..Default::default()
+        })
+        .into()
 }
 
 fn input_action(
@@ -834,6 +916,7 @@ fn result_card<'a>(
     } else {
         art_height + reading_height
     };
+    let reviewed = crate::domains::ui::exploration::view::is_showing(state);
     let mut reading_content = column![
         container(
             card_scroll(
@@ -846,12 +929,21 @@ fn result_card<'a>(
         .max_height(if has_episode_section {
             172.0 * scale
         } else {
-            reading_height - 84.0 * scale
+            reading_height - (if reviewed { 134.0 } else { 84.0 }) * scale
         }),
         actions,
     ]
     .spacing(10.0 * scale)
     .height(Length::Fill);
+    if reviewed
+        && let Some(id) = crate::domains::ui::exploration::row_id(state, result)
+    {
+        reading_content = reading_content.push(
+            crate::domains::ui::exploration::view::card_actions(
+                state, id, scale,
+            ),
+        );
+    }
     if has_episode_section {
         let loaded = end - index - 1;
         let count = episode_count

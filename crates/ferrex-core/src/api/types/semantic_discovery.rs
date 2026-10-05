@@ -6,7 +6,8 @@ use uuid::Uuid;
 
 pub const NEMOTRON_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b:free";
 pub const NEMOTRON_PROVIDER: &str = "nvidia";
-pub const DISCOVERY_CANDIDATE_LIMIT: usize = 48;
+/// Memory/validation ceiling; the serialized envelope determines actual exposure.
+pub const DISCOVERY_CANDIDATE_LIMIT: usize = 256;
 pub const DISCOVERY_SELECTION_CONTRACT_VERSION: u32 = 2;
 // Three bounded 64 KiB prompts plus three 2500-token generations, rounded up.
 // Conservatively allow one input token per byte; missing usage keeps this charge.
@@ -76,6 +77,10 @@ pub struct DiscoveryProposal {
     /// Absent on historical proposals: omission preserves their immutable digest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub selection_contract_version: Option<u32>,
+    /// Server-derived constraints, separate from the immutable original request.
+    /// Missing on older proposals and omitted to preserve their canonical hashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub eligibility: Option<DiscoveryEligibility>,
     pub id: Uuid,
     pub run_id: Uuid,
     pub owner_id: Uuid,
@@ -89,6 +94,15 @@ pub struct DiscoveryProposal {
     pub choices: Vec<DiscoveryChoice>,
     pub notices: Vec<String>,
     pub model: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryEligibility {
+    pub version: u32,
+    pub filters: HardFilters,
+    /// Recognized affirmative clauses. Ambiguous/soft wording is not a filter.
+    pub recognized_clauses: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

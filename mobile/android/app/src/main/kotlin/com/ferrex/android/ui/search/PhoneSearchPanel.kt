@@ -284,6 +284,7 @@ private fun SearchOutcomeContent(
         }
         is MediaSearchOutcome.Results -> {
             outcome.discoveryCoverage?.let { SearchCopy("Discovery: $it", density) }
+            outcome.discoveryRequirements?.let { SearchCopy(it, density) }
             outcome.discoveryNotices.forEach { SearchCopy(it, density) }
             outcome.discoveryExplanationNotice?.let { notice ->
                 SearchCopy(notice, density)

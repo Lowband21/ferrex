@@ -17,9 +17,9 @@ use crate::{
         IntelligenceActionCompletion, IntelligenceActionCompletionRequest,
         IntelligenceActionSpec, IntelligenceChatCompletion,
         IntelligenceChatCompletionRequest, IntelligenceChatMessage,
-        IntelligenceJsonSchema, IntelligenceModelProvider,
-        IntelligenceProviderError, IntelligenceProviderRequestOptions,
-        IntelligenceProviderResult,
+        IntelligenceGenerationPolicy, IntelligenceJsonSchema,
+        IntelligenceModelProvider, IntelligenceProviderError,
+        IntelligenceProviderRequestOptions, IntelligenceProviderResult,
     },
 };
 
@@ -319,9 +319,6 @@ impl IntelligenceModelProvider for OpenAiCompatibleProvider {
                         message: "invalid bounded generation policy".into(),
                     });
                 }
-                body["max_tokens"] = json!(policy.max_output_tokens);
-                body["reasoning"] =
-                    json!({"enabled": policy.reasoning_enabled});
                 let local = self.config.provider_name
                     == "local-discovery-comparison"
                     && policy.provider == "local";
@@ -333,19 +330,7 @@ impl IntelligenceModelProvider for OpenAiCompatibleProvider {
                                 .into(),
                     });
                 }
-                if local {
-                    body["chat_template_kwargs"] =
-                        json!({"enable_thinking":false});
-                } else {
-                    body["provider"] = json!({
-                        "order": [policy.provider], "only": [policy.provider],
-                        "allow_fallbacks": false, "require_parameters": true,
-                    });
-                    if policy.free_only {
-                        body["provider"]["max_price"] =
-                            json!({"prompt": 0, "completion": 0});
-                    }
-                }
+                apply_generation_policy(&mut body, policy, local);
             }
             if request.generation.is_some()
                 && serde_json::to_vec(&body)
@@ -939,6 +924,43 @@ fn validate_action_request(
         });
     }
     Ok(())
+}
+
+// Shared by preflight packing and the actual adapter. This includes schema,
+// routing and generation fields, not merely the message contents.
+pub(crate) fn bounded_chat_request_bytes(
+    request: &IntelligenceChatCompletionRequest,
+    local: bool,
+) -> std::result::Result<usize, serde_json::Error> {
+    let mut body = chat_completion_body(
+        request.model.as_deref().unwrap_or(""),
+        &request.messages,
+        request.temperature,
+        Some((&request.response_schema, JsonCompletionMode::JsonSchema)),
+        None,
+        None,
+    );
+    if let Some(policy) = &request.generation {
+        apply_generation_policy(&mut body, policy, local);
+    }
+    Ok(serde_json::to_vec(&body)?.len())
+}
+
+fn apply_generation_policy(
+    body: &mut Value,
+    policy: &IntelligenceGenerationPolicy,
+    local: bool,
+) {
+    body["max_tokens"] = json!(policy.max_output_tokens);
+    body["reasoning"] = json!({"enabled":policy.reasoning_enabled});
+    if local {
+        body["chat_template_kwargs"] = json!({"enable_thinking":false});
+    } else {
+        body["provider"] = json!({"order":[policy.provider],"only":[policy.provider],"allow_fallbacks":false,"require_parameters":true});
+        if policy.free_only {
+            body["provider"]["max_price"] = json!({"prompt":0,"completion":0});
+        }
+    }
 }
 
 fn chat_completion_body(
@@ -1770,6 +1792,8 @@ mod tests {
                 free_only: true,
                 reasoning_enabled: false,
             });
+        request.model = Some("gemma-4-12b".into());
+        let measured = bounded_chat_request_bytes(&request, false).unwrap();
         let completion = provider
             .complete_chat(
                 request,
@@ -1783,6 +1807,7 @@ mod tests {
         assert_eq!(completion.usage.total_tokens, Some(9));
         let calls = transport.requests();
         let body = calls[0].body.as_ref().unwrap();
+        assert_eq!(serde_json::to_vec(body).unwrap().len(), measured);
         assert_eq!(body["max_tokens"], 2500);
         assert_eq!(body["provider"]["only"], json!(["nvidia"]));
         assert_eq!(body["provider"]["allow_fallbacks"], false);
@@ -1824,6 +1849,7 @@ mod tests {
                 free_only: false,
                 reasoning_enabled: false,
             });
+        let measured = bounded_chat_request_bytes(&request, true).unwrap();
         let result = provider
             .complete_chat(
                 request.clone(),
@@ -1838,6 +1864,7 @@ mod tests {
         let sent = transport.requests();
         assert_eq!(sent.len(), 1);
         let body = sent[0].body.as_ref().unwrap();
+        assert_eq!(serde_json::to_vec(body).unwrap().len(), measured);
         assert_eq!(body["max_tokens"], 2500);
         assert!(body.get("provider").is_none());
         assert_eq!(body["chat_template_kwargs"]["enable_thinking"], false);

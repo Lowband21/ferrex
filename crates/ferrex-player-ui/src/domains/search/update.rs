@@ -99,6 +99,37 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
     ))]
     profiling::scope!("search_update");
 
+    if !state.interface_mode.is_tenfoot() {
+        use crate::domains::ui::exploration::{self, Message as Exploration};
+        match &message {
+            SearchMessage::Discover => {
+                return exploration::update(state, Exploration::Start);
+            }
+            SearchMessage::CancelDiscovery
+                if state.domains.ui.state.exploration.pending().is_some() =>
+            {
+                return exploration::update(state, Exploration::Cancel);
+            }
+            SearchMessage::HandleEscape
+                if exploration::view::is_showing(state) =>
+            {
+                let e = &state.domains.ui.state.exploration;
+                if e.preview.is_some() {
+                    return exploration::update(state, Exploration::Cancel);
+                }
+                if e.journal.as_ref().is_some_and(|j| j.save.is_some()) {
+                    return exploration::update(state, Exploration::CloseSave);
+                }
+                if e.journal.as_ref().is_some_and(|j| j.draft.is_some()) {
+                    return exploration::update(
+                        state,
+                        Exploration::CloseRefine,
+                    );
+                }
+            }
+            _ => {}
+        }
+    }
     match message {
         SearchMessage::SelectResult(media) => {
             crate::domains::ui::search_surface::inspect_result(state, media)
@@ -359,9 +390,32 @@ fn update_data_domain(
     state: &mut State,
     message: SearchMessage,
 ) -> DomainUpdateResult {
+    let leaving = matches!(
+        message,
+        SearchMessage::UpdateQuery(_)
+            | SearchMessage::ExecuteSearch
+            | SearchMessage::ClearSearch
+    );
+    let view_change = matches!(
+        message,
+        SearchMessage::ResultsScrolled(_)
+            | SearchMessage::SetMediaTab(_)
+            | SearchMessage::CardScrolled(..)
+    );
+    let before = if leaving {
+        crate::domains::ui::exploration::remember_view(state)
+    } else {
+        Task::none()
+    };
+    if leaving {
+        crate::domains::ui::exploration::leave_results(state);
+    }
     let should_focus = matches!(message, SearchMessage::UpdateQuery(_));
     let result = ferrex_player_search::update::update(state, message);
-    let mut tasks = vec![into_iced_task(result.task)];
+    let mut tasks = vec![before, into_iced_task(result.task)];
+    if view_change {
+        tasks.push(crate::domains::ui::exploration::remember_view(state));
+    }
 
     if should_focus && state.domains.search.state.presentation.is_open() {
         tasks.push(

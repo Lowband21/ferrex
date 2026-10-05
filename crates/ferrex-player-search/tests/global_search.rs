@@ -84,6 +84,7 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
     let missing =
         ferrex_model::MediaID::Movie(ferrex_model::MovieID(Uuid::new_v4()));
     let mut proposal = DiscoveryProposal {
+        eligibility: None,
         selection_contract_version: Some(2),
         id: Uuid::new_v4(),
         run_id: Uuid::new_v4(),

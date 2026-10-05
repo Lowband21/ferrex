@@ -96,6 +96,7 @@ impl IntelligenceRunManager {
             selection_contract_version: Some(
                 DISCOVERY_SELECTION_CONTRACT_VERSION,
             ),
+            eligibility: parent.eligibility.clone(),
             id: run.proposal_id,
             run_id: run.run_id,
             owner_id: run.corpus.account_id(),

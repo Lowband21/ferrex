@@ -7,6 +7,7 @@ pub mod channels;
 pub mod collection_save;
 pub mod collections;
 pub mod components;
+pub mod exploration;
 pub mod feedback_ui;
 pub mod header_ui;
 pub mod interaction_ui;
@@ -86,6 +87,7 @@ pub enum LibraryMaintenanceAction {
 pub struct UIDomainState {
     pub channels: channels::ChannelsState,
     pub collection_save: collection_save::CollectionSaveState,
+    pub exploration: exploration::ExplorationState,
     pub(crate) search_detail_return: Option<search_surface::SearchDetailReturn>,
     pub view: ViewState,
 

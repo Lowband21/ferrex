@@ -23,6 +23,8 @@ use crate::{
 
 mod comparison;
 mod dispatch;
+mod eligibility;
+mod retrieval;
 mod selection;
 use selection::model_evidence;
 mod target_binding;
@@ -32,6 +34,7 @@ pub struct PreparedDiscoveryRun {
     pub run_id: Uuid,
     corpus: AuthorizedCorpus,
     request: DiscoveryRequest,
+    eligibility: Option<DiscoveryEligibility>,
     refinement: Option<DiscoveryRefinementContext>,
     comparison: Option<DiscoveryComparisonContext>,
     model_dispatches: dispatch::ModelDispatchBudget,
@@ -40,6 +43,15 @@ pub struct PreparedDiscoveryRun {
     content_access: Arc<dyn ContentAccessRepository>,
     tmdb: Option<Arc<TmdbApiProvider>>,
     token: CancellationToken,
+}
+impl PreparedDiscoveryRun {
+    fn selection_request(&self) -> DiscoveryRequest {
+        let mut request = self.request.clone();
+        if let Some(eligibility) = &self.eligibility {
+            request.filters = eligibility.filters.clone();
+        }
+        request
+    }
 }
 impl std::fmt::Debug for PreparedDiscoveryRun {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -85,6 +97,10 @@ pub fn matches_hard_filters(
             || row.genres.iter().any(|g| {
                 filters.genres_any.iter().any(|want| norm(want) == norm(g))
             }))
+        && filters
+            .genres_all
+            .iter()
+            .all(|want| row.genres.iter().any(|g| norm(want) == norm(g)))
         && filters
             .min_year
             .is_none_or(|min| row.year.is_some_and(|year| year >= min))
@@ -172,11 +188,13 @@ pub fn validate_discovery_request(request: &DiscoveryRequest) -> Result<()> {
         || request.library_ids.len() > 1024
         || request.filters.exclude_media_ids.len() > 256
         || request.filters.genres_any.len() > 16
+        || request.filters.genres_all.len() > 16
         || request
             .filters
             .genres_any
             .iter()
-            .any(|genre| genre.len() > 80)
+            .chain(&request.filters.genres_all)
+            .any(|genre| genre.trim().is_empty() || genre.len() > 80)
         || request
             .filters
             .min_year
@@ -289,6 +307,10 @@ impl IntelligenceRunManager {
             ));
         }
         validate_discovery_request(&request)?;
+        let eligibility = match &comparison {
+            Some(context) => context.base_proposal.eligibility.clone(),
+            None => Some(eligibility::resolve(&request)?),
+        };
         let slot = if background {
             None
         } else {
@@ -360,6 +382,7 @@ impl IntelligenceRunManager {
             run_id,
             corpus,
             request,
+            eligibility,
             refinement,
             model_dispatches: dispatch::ModelDispatchBudget::new(
                 comparison.is_some(),
@@ -482,6 +505,28 @@ impl IntelligenceRunManager {
         event?;
         result
     }
+    fn discovery_model_request(
+        &self,
+        run: &PreparedDiscoveryRun,
+        messages: Vec<IntelligenceChatMessage>,
+        schema: IntelligenceJsonSchema,
+    ) -> IntelligenceChatCompletionRequest {
+        let mut request =
+            IntelligenceChatCompletionRequest::new(messages, schema);
+        request.model = self.config.default_model.clone();
+        request.generation = Some(IntelligenceGenerationPolicy {
+            max_output_tokens: 2500,
+            provider: if run.comparison.is_some() {
+                "local"
+            } else {
+                NEMOTRON_PROVIDER
+            }
+            .into(),
+            free_only: run.comparison.is_none(),
+            reasoning_enabled: false,
+        });
+        request
+    }
     async fn discovery_completion(
         &self,
         run: &PreparedDiscoveryRun,
@@ -499,20 +544,16 @@ impl IntelligenceRunManager {
         if remaining.is_zero() {
             return Err(invalid("Discovery reached its deadline"));
         }
-        let mut request =
-            IntelligenceChatCompletionRequest::new(messages, schema);
-        request.model = self.config.default_model.clone();
-        request.generation = Some(IntelligenceGenerationPolicy {
-            max_output_tokens: 2500,
-            provider: if run.comparison.is_some() {
-                "local"
-            } else {
-                NEMOTRON_PROVIDER
-            }
-            .into(),
-            free_only: run.comparison.is_none(),
-            reasoning_enabled: false,
-        });
+        let request = self.discovery_model_request(run, messages, schema);
+        if crate::infra::intelligence::bounded_chat_request_bytes(
+            &request,
+            run.comparison.is_some(),
+        )? > 64 * 1024
+        {
+            return Err(invalid(
+                "Discovery request envelope exceeds its input budget",
+            ));
+        }
         self.check_discovery_authority(run).await?;
         if let Some(context) = &run.refinement {
             run.repository
@@ -760,7 +801,8 @@ impl IntelligenceRunManager {
                 }
             }
         }
-        let mut candidates: Vec<(usize, CorpusWindowItem)> = Vec::new();
+        let effective_request = run.selection_request();
+        let mut candidates = retrieval::CandidatePool::default();
         let mut coverage = DiscoveryCoverage::default();
         let mut after = None;
         loop {
@@ -783,7 +825,7 @@ impl IntelligenceRunManager {
             after = window.last().map(|item| item.key.clone());
             for item in window {
                 coverage.scanned_works += 1;
-                if !eligible(&run.request, &item.evidence) {
+                if !eligible(&effective_request, &item.evidence) {
                     continue;
                 }
                 coverage.eligible_works += 1;
@@ -792,10 +834,7 @@ impl IntelligenceRunManager {
                 } else {
                     score(&item.evidence, &themes, &references)
                 };
-                candidates.push((rank, item));
-                candidates
-                    .sort_by(|a, b| b.0.cmp(&a.0).then(a.1.key.cmp(&b.1.key)));
-                candidates.truncate(DISCOVERY_CANDIDATE_LIMIT);
+                candidates.insert(rank, item);
             }
             if complete {
                 coverage.complete = true;
@@ -812,14 +851,8 @@ impl IntelligenceRunManager {
                 "A requested reference is unavailable or outside the authorized corpus",
             ));
         }
-        let mut candidates: Vec<_> =
-            candidates.into_iter().map(|(_, item)| item).collect();
-        let mut notices = vec![format!(
-            "Scanned {} available works; {} passed the hard filters; considered at most {} candidates",
-            coverage.scanned_works,
-            coverage.eligible_works,
-            DISCOVERY_CANDIDATE_LIMIT
-        )];
+        let mut candidates = candidates.finish();
+        let mut notices = Vec::new();
         if !coverage.complete {
             notices.push("Corpus coverage is partial because retrieval reached its deadline".into());
         }
@@ -888,7 +921,26 @@ impl IntelligenceRunManager {
         for (index, item) in references.iter_mut().enumerate() {
             item.reference = format!("R{}.{}", run.run_id, index + 1);
         }
-        coverage.candidate_works = evidence.len();
+        let packet_bytes = retrieval::fit_packet(
+            self,
+            run,
+            &mut evidence,
+            &references,
+            &mut coverage,
+        )?;
+        notices.push(format!("Scanned {} available works; {} passed the effective hard filters; {} distinct candidates supplied to the model", coverage.scanned_works, coverage.eligible_works, coverage.candidate_works));
+        if let Some(eligibility) = &run.eligibility {
+            if !eligibility.recognized_clauses.is_empty() {
+                notices.push(format!(
+                    "Enforced explicit clauses: {}",
+                    eligibility.recognized_clauses.join("; ")
+                ));
+            }
+        }
+        self.append_event(run.run_id, IntelligenceRunEventKind::StatusChanged,
+            Some(ApiRunStatus::Running), None, None,
+            Some("Discovery candidate coverage prepared".into()),
+            json!({"eligibility_version":run.eligibility.as_ref().map(|e|e.version),"recognized_clauses":run.eligibility.as_ref().map(|e|&e.recognized_clauses),"coverage":coverage,"request_envelope_bytes":packet_bytes,"correction_envelope_reserve_bytes":selection::CORRECTION_MESSAGE_BYTES + 1}), None).await?;
         self.check_discovery_authority(run).await?;
         let selected = self
             .select_discovery_packet(
@@ -932,6 +984,8 @@ impl IntelligenceRunManager {
             if !current.iter().any(|item| {
                 item.evidence.metadata.media_id == id
                     && item.evidence.metadata_hash == original.metadata_hash
+                    && (!choices.iter().any(|choice| choice.media_id == id)
+                        || eligible(&effective_request, &item.evidence))
             }) {
                 return Err(MediaError::Conflict(
                     "Selected metadata or availability changed; prepare again"
@@ -956,6 +1010,7 @@ impl IntelligenceRunManager {
             selection_contract_version: Some(
                 DISCOVERY_SELECTION_CONTRACT_VERSION,
             ),
+            eligibility: run.eligibility.clone(),
             id: run.proposal_id,
             run_id: run.run_id,
             owner_id: run.corpus.account_id(),
