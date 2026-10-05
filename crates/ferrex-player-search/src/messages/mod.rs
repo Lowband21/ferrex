@@ -5,7 +5,9 @@
 
 use super::keyboard::{TenFootKeyboardDirection, TenFootKeyboardKey};
 use super::metrics::SearchPerformanceMetrics;
-use super::types::{SearchMode, SearchRequestIdentity, SearchResponse};
+use super::types::{
+    SearchMediaTab, SearchMode, SearchRequestIdentity, SearchResponse,
+};
 use ferrex_player_api::api_types::Media;
 
 /// Search subscription payloads.
@@ -23,6 +25,8 @@ pub enum SearchMessage {
     Discover,
     CancelDiscovery,
     ToggleExplanation(String),
+    /// Select a result presentation tab without executing a request.
+    SetMediaTab(SearchMediaTab),
     DiscoveryStarted {
         identity: SearchRequestIdentity,
         result: Result<
@@ -148,6 +152,7 @@ impl std::fmt::Debug for SearchMessage {
             Self::ResultsScrolled(y) => write!(f, "ResultsScrolled({y})"),
             Self::CardScrolled(_, y) => write!(f, "CardScrolled({y})"),
             Self::QueryFocused => write!(f, "QueryFocused"),
+            Self::SetMediaTab(tab) => write!(f, "SetMediaTab({tab:?})"),
             Self::HandleEscape => write!(f, "HandleEscape"),
             Self::TenFootKeyboardMove(direction) => {
                 write!(f, "TenFootKeyboardMove({direction:?})")
@@ -245,6 +250,7 @@ impl SearchMessage {
             Self::ResultsScrolled(_) => "ResultsScrolled",
             Self::CardScrolled(..) => "CardScrolled",
             Self::QueryFocused => "QueryFocused",
+            Self::SetMediaTab(_) => "SetMediaTab",
             Self::HandleEscape => "HandleEscape",
             Self::TenFootKeyboardMove(_) => "TenFootKeyboardMove",
             Self::TenFootKeyboardActivate => "TenFootKeyboardActivate",

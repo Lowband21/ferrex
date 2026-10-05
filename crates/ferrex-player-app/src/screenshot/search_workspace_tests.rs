@@ -2,7 +2,7 @@
 use super::collection_save_tests::{Step, stage};
 use super::*;
 use crate::domains::search::{
-    SearchMessage, SearchPresentation, SearchResponse,
+    SearchMessage, SearchPresentation, SearchResponse, types::SearchMediaTab,
 };
 use crate::domains::ui::{messages::UiMessage, types::ViewState};
 use crate::infra::api_types::Media;
@@ -238,6 +238,12 @@ fn grouped_fixture() -> State {
     assert!(!templates.is_empty());
     // Install this state's production image context last, after the donor fixture.
     let mut state = fixture();
+    state
+        .domains
+        .search
+        .state
+        .results
+        .sort_by(|a, b| a.title.cmp(&b.title));
     let Media::Series(series) = repo.get(&MediaID::Series(series_id)).unwrap()
     else {
         panic!("expected seeded series");
@@ -324,13 +330,222 @@ fn grouped_fixture() -> State {
             library_id: Some(series.library_id),
         });
     }
-    rows.push(state.domains.search.state.results[1].clone());
+    rows.extend(state.domains.search.state.results.iter().skip(1).cloned());
+    let groups = rows.iter().filter(|row| !row.is_episode_match).count();
     state.domains.search.state.results = rows;
-    state.domains.search.state.loaded_groups = 3;
-    state.domains.search.state.total_results = 3;
+    state.domains.search.state.loaded_groups = groups;
+    state.domains.search.state.total_results = groups;
     state.domains.search.state.query = "cipher".into();
     state.domains.ui.state.search_query = "cipher".into();
     state
+}
+
+/// Real tab, keyboard and wheel events over the production view. Captures must
+/// also be inspected; assertions do not establish visual acceptance.
+#[test]
+#[ignore = "native media tabs, retained positions and synopsis visual review"]
+fn native_search_media_tabs() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    let mut state = grouped_fixture();
+    let size = Size::new(1620., 1080.);
+    let original: Vec<_> = state
+        .domains
+        .search
+        .state
+        .results
+        .iter()
+        .map(|row| (row.group_id.clone(), row.title.clone()))
+        .collect();
+    let generation = state.domains.search.state.generation;
+    state = stage(
+        state,
+        &[Step::Frames(4)],
+        &evidence.join("tabs-movies.png"),
+        size,
+    );
+
+    // A keyboard user must skip the hidden series parent and its eight episodes.
+    for expected in [0, 10] {
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::domains::ui::views::components::view_search_overlay(&state)
+                .unwrap(),
+        );
+        assert!(ui.find(iced_test::selector::id("search-result:1")).is_err());
+        ui.tap_key(iced::keyboard::key::Named::ArrowDown);
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(messages.iter().any(|m| matches!(
+            m,
+            DomainMessage::Search(SearchMessage::SelectNext)
+        )));
+        for message in messages {
+            if let DomainMessage::Search(message) = message {
+                let _ =
+                    crate::domains::search::update::update(&mut state, message);
+            }
+        }
+        assert_eq!(state.domains.search.state.selected_index, Some(expected));
+    }
+    // Point in the outer gutter, outside the bounded metadata scrollers.
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    ui.point_at(iced::Point::new(size.width - 26., size.height * 0.5));
+    ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+        delta: iced::mouse::ScrollDelta::Lines { x: 0., y: -5. },
+    })]);
+    // Keep the same widget tree from wheel through tab click. Recreating a
+    // keyboard-focused tree here would reveal its retained selection before
+    // clicking, which is not the pointer interaction being exercised.
+    ui.click(iced_test::selector::id("search-tab:Series"))
+        .unwrap();
+    let messages: Vec<_> = ui.into_messages().collect();
+    let movie_scroll = messages
+        .iter()
+        .filter_map(|message| match message {
+            DomainMessage::Search(SearchMessage::ResultsScrolled(y))
+                if *y > 0. =>
+            {
+                Some(*y)
+            }
+            _ => None,
+        })
+        .last()
+        .expect("wheel must move the movie grid");
+    assert!(messages.iter().any(|m| matches!(
+        m,
+        DomainMessage::Search(SearchMessage::SetMediaTab(
+            SearchMediaTab::Series
+        ))
+    )));
+    assert!(!messages.iter().any(|m| matches!(
+        m,
+        DomainMessage::Search(
+            SearchMessage::Discover
+                | SearchMessage::ExecuteSearch
+                | SearchMessage::LoadMore
+        ) | DomainMessage::Ui(UiMessage::Shell(UiShellMessage::ExecuteSearch))
+    )));
+    for message in messages {
+        if let DomainMessage::Search(message) = message {
+            let _ = crate::domains::search::update::update(&mut state, message);
+        }
+    }
+    assert_eq!(state.domains.search.state.window_scroll_offset, 0.);
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    assert!(ui.find(iced_test::selector::id("search-result:0")).is_err());
+    assert!(
+        ui.find(iced_test::selector::id("search-result:2"))
+            .unwrap()
+            .visible_bounds()
+            .is_some()
+    );
+    drop(ui);
+    state = stage(
+        state,
+        &[Step::Frames(4)],
+        &evidence.join("tabs-series.png"),
+        size,
+    );
+
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    let mut switch_tab =
+        iced_test::simulator::press_key(iced::keyboard::key::Named::Tab, None);
+    if let iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        modifiers,
+        ..
+    }) = &mut switch_tab
+    {
+        *modifiers = iced::keyboard::Modifiers::CTRL;
+    }
+    ui.simulate([switch_tab]);
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(messages.iter().any(|m| matches!(
+        m,
+        DomainMessage::Search(SearchMessage::SetMediaTab(
+            SearchMediaTab::Movies
+        ))
+    )));
+    assert!(!messages.iter().any(|m| matches!(
+        m,
+        DomainMessage::Search(
+            SearchMessage::Discover
+                | SearchMessage::ExecuteSearch
+                | SearchMessage::LoadMore
+        ) | DomainMessage::Ui(UiMessage::Shell(UiShellMessage::ExecuteSearch))
+    )));
+    for message in messages {
+        if let DomainMessage::Search(message) = message {
+            let _ = crate::domains::search::update::update(&mut state, message);
+        }
+    }
+    assert_eq!(state.domains.search.state.selected_index, Some(10));
+    assert_eq!(
+        state.domains.search.state.window_scroll_offset,
+        movie_scroll
+    );
+    assert_eq!(state.domains.search.state.generation, generation);
+    assert_eq!(
+        state
+            .domains
+            .search
+            .state
+            .results
+            .iter()
+            .map(|row| (row.group_id.clone(), row.title.clone()))
+            .collect::<Vec<_>>(),
+        original
+    );
+    state = stage(
+        state,
+        &[Step::Frames(4)],
+        &evidence.join("tabs-movies-restored.png"),
+        size,
+    );
+    assert!(
+        (state.domains.search.state.window_scroll_offset - movie_scroll).abs()
+            < 1.
+    );
+
+    // Authored long catalog copy exercises truncation and visible actions.
+    if let Some(Media::Movie(movie)) =
+        state.domains.search.state.results[0].media_ref.as_mut()
+    {
+        movie.details.overview = Some("A biologist joins a small expedition into a landscape where familiar life is changing into unsettling new forms. Cut off from ordinary communications, the team follows the traces of an earlier mission, compares conflicting observations, and searches for a way to understand the boundary around them. Each discovery tests their trust in one another and changes what they believe about the place they entered, while the journey home grows less certain.".into());
+    }
+    // Card content at larger text scale and beside-art layout; no live-window tests.
+    for (name, size, scale) in [
+        ("large-text", Size::new(1100., 1600.), 1.5),
+        ("horizontal", Size::new(1280., 700.), 1.),
+    ] {
+        state.domains.search.state.reset_result_positions();
+        state.domains.ui.state.scaling_context.set_user_scale(scale);
+        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        state = stage(
+            state,
+            &[Step::Frames(4)],
+            &evidence.join(format!("tabs-movies-{name}.png")),
+            size,
+        );
+    }
 }
 
 #[test]
@@ -342,6 +557,11 @@ fn native_search_grouped_cards() {
         PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
     fs::create_dir_all(&evidence).unwrap();
     let mut state = grouped_fixture();
+    state
+        .domains
+        .search
+        .state
+        .set_media_tab(SearchMediaTab::Series);
     let size = Size::new(1620., 1080.);
     state = stage(
         state,

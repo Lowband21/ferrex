@@ -45,6 +45,10 @@ where
     C: SearchUpdateContext + 'static,
 {
     match message {
+        SearchMessage::SetMediaTab(tab) => {
+            context.search_state_mut().set_media_tab(tab);
+            DomainUpdateResult::task(DomainTask::none())
+        }
         SearchMessage::ToggleExplanation(id) => {
             let state = context.search_state_mut();
             state.explanation_id = if state.explanation_id.as_ref() == Some(&id)
@@ -72,7 +76,7 @@ where
             state.selected_index = None;
             state.next_cursor = None;
             state.results.clear();
-            state.card_scroll_offsets.clear();
+            state.reset_result_positions();
             state.total_results = 0;
             state.loaded_groups = 0;
             state.is_searching = false;
@@ -123,7 +127,7 @@ where
             state.discovery_started = Some(Instant::now());
             state.is_searching = true;
             state.results.clear();
-            state.card_scroll_offsets.clear();
+            state.reset_result_positions();
             state.next_cursor = None;
             state.total_results = 0;
             state.loaded_groups = 0;
@@ -367,7 +371,7 @@ where
                     state.loaded_groups += group_count;
                 } else {
                     state.results = results;
-                    state.card_scroll_offsets.clear();
+                    state.reset_result_positions();
                     state.loaded_groups = group_count;
                     state.selected_index = None;
                     state.escape_pending = false;

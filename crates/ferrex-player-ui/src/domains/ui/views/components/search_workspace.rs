@@ -11,7 +11,7 @@ fn text<'a>(
     iced::widget::text(value).font(iced::Font::with_name("Inter"))
 }
 use crate::domains::{
-    search::{SearchMessage, SearchResponse},
+    search::{SearchMessage, SearchResponse, types::SearchMediaTab},
     ui::{
         collection_save::{CollectionSaveMessage, search_media_id},
         messages::UiMessage,
@@ -221,14 +221,67 @@ fn workspace(
     } else {
         None
     };
-    let mut control_content = column![entry].spacing(8.0 * scale);
+    let mut tabs = row![].spacing(6.0 * scale).align_y(Alignment::Center);
+    for tab in [SearchMediaTab::Movies, SearchMediaTab::Series] {
+        let count = search
+            .results
+            .iter()
+            .filter(|result| {
+                !result.is_episode_match && search.visible_in_tab(result, tab)
+            })
+            .count();
+        let active = search.media_tab == tab;
+        tabs = tabs.push(
+            container(tooltip(
+                button(
+                    text(format!("{} ({count})", tab.label()))
+                        .size(14.0 * scale),
+                )
+                .padding([6.0 * scale, 12.0 * scale])
+                .on_press(Message::Search(SearchMessage::SetMediaTab(tab)))
+                .style(move |_, status| button::Style {
+                    background: if active {
+                        Some(surfaces.background(INK).into())
+                    } else if matches!(
+                        status,
+                        button::Status::Hovered | button::Status::Pressed
+                    ) {
+                        Some(surfaces.surface(PLANE).into())
+                    } else {
+                        None
+                    },
+                    text_color: if active {
+                        surfaces.primary(WHITE)
+                    } else {
+                        surfaces.secondary(MUTED)
+                    },
+                    border: Border {
+                        color: surfaces.focus(FOCUS),
+                        width: if active { 1.0 } else { 0.0 },
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                }),
+                text("Switch media type · Ctrl+Tab").size(13.0 * scale),
+                tooltip::Position::Bottom,
+            ))
+            .id(iced::widget::Id::from(format!(
+                "search-tab:{}",
+                tab.label()
+            ))),
+        );
+    }
+    let mut summary = row![tabs, Space::new().width(Length::Fill)]
+        .align_y(Alignment::Center)
+        .spacing(12.0 * scale);
     if let Some(status) = status {
-        control_content = control_content.push(
+        summary = summary.push(
             text(status)
                 .size(13.0 * scale)
                 .color(surfaces.secondary(MUTED)),
         );
     }
+    let control_content = column![entry, summary].spacing(8.0 * scale);
     let controls = container(control_content)
         .padding(pad)
         .width(Length::Fill)
@@ -239,15 +292,17 @@ fn workspace(
 
     let available = (bounds.width - 2.0 * pad - 18.0).max(1.0);
     let sideways = bounds.height < 750.0 * scale && available > 1000.0 * scale;
-    // Minimum readable card measure, not a viewport/device lookup table.
-    // Preserve the approved broad media hierarchy: three cards at 1440p,
-    // four at 4K, and artwork beside copy in a wide, short work area.
+    // Each media type has its own readable card measure. Short work areas
+    // put the artwork beside the copy; taller ones use the vertical reflection.
     let minimum_card = if sideways {
         1000.0
-    } else if discovery {
-        800.0
     } else {
-        600.0
+        match (search.media_tab, discovery) {
+            (SearchMediaTab::Movies, false) => 480.0,
+            (SearchMediaTab::Movies, true)
+            | (SearchMediaTab::Series, false) => 600.0,
+            (SearchMediaTab::Series, true) => 800.0,
+        }
     } * scale;
     let columns =
         ((available + pad) / (minimum_card + pad)).floor().max(1.0) as usize;
@@ -263,15 +318,29 @@ fn workspace(
                 .color(Color::from_rgb8(239, 174, 162)),
         );
     }
-    if search.results.is_empty()
+    if search.visible_result_indices().is_empty()
         && !search.query.trim().is_empty()
         && !search.is_searching
         && !search.is_discovering
         && search.error.is_none()
     {
         body = body.push(
-            container(text("No matches").size(18.0 * scale).color(MUTED))
-                .padding(12.0 * scale),
+            container(
+                text(if search.next_cursor.is_some() {
+                    format!(
+                        "No {} in loaded matches",
+                        search.media_tab.label().to_lowercase()
+                    )
+                } else {
+                    format!(
+                        "No {} matches",
+                        search.media_tab.label().to_lowercase()
+                    )
+                })
+                .size(18.0 * scale)
+                .color(MUTED),
+            )
+            .padding(12.0 * scale),
         );
     }
     // Keep every returned episode attached to its series while retaining the
@@ -287,7 +356,9 @@ fn workspace(
         {
             end += 1;
         }
-        groups.push((start, end));
+        if search.visible_in_tab(&search.results[start], search.media_tab) {
+            groups.push((start, end));
+        }
         start = end;
     }
     for chunk in groups.chunks(columns) {
@@ -606,6 +677,23 @@ fn result_card<'a>(
             .map_or(result.match_label.as_str(), |(_, matched)| matched);
         copy = copy.push(text(matched).size(14.0 * scale).color(FOCUS));
     }
+    if let Some(Media::Movie(movie)) = result.media_ref.as_ref()
+        && let Some(overview) = movie
+            .details
+            .overview
+            .as_deref()
+            .filter(|text| !text.trim().is_empty())
+    {
+        let measure =
+            if sideways { width * 0.55 } else { width } - 42.0 * scale;
+        let limit =
+            ((measure / (7.5 * scale)) * 4.0).clamp(180.0, 360.0) as usize;
+        copy = copy.push(
+            text(synopsis_preview(overview, limit))
+                .size(15.0 * scale)
+                .color(surfaces.primary(WHITE)),
+        );
+    }
     let mut actions = row![
         button(
             text(if hydrated {
@@ -673,8 +761,8 @@ fn result_card<'a>(
         );
     }
     let actions = actions.wrap();
-    // Plot descriptions and model explanations can reveal surprises. Keep the
-    // default card about media identity; explanation is an explicit inspection.
+    // The requested synopsis preview uses catalog text. Model explanations
+    // remain a separate explicit inspection.
     if expanded {
         if !result.discovery_facts.is_empty() {
             copy = copy.push(
@@ -692,9 +780,11 @@ fn result_card<'a>(
         (width * 0.41).min((height * 0.34).clamp(130.0 * scale, 300.0 * scale));
     // Every group shares one height for this layout and user scale. Content
     // can scroll inside its reading surface instead of stretching the grid.
-    let reading_height = 420.0 * scale;
+    let is_series =
+        state.domains.search.state.media_tab == SearchMediaTab::Series;
+    let reading_height = if is_series { 420.0 } else { 320.0 } * scale;
     let card_height = if sideways {
-        450.0 * scale
+        (if is_series { 450.0 } else { 350.0 }) * scale
     } else {
         art_height + reading_height
     };
@@ -844,6 +934,18 @@ fn result_card<'a>(
             ..Default::default()
         },
     ))
+}
+
+fn synopsis_preview(overview: &str, limit: usize) -> String {
+    let text = overview.split_whitespace().collect::<Vec<_>>().join(" ");
+    if text.chars().count() <= limit {
+        return text;
+    }
+    let preview = text.chars().take(limit).collect::<String>();
+    let preview = preview
+        .rsplit_once(char::is_whitespace)
+        .map_or(preview.as_str(), |(body, _)| body);
+    format!("{}…", preview.trim_end())
 }
 
 fn metadata(result: &SearchResponse) -> String {

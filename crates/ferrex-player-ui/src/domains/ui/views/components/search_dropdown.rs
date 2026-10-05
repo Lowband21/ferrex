@@ -59,14 +59,17 @@ fn desktop_scope<'a>(
     super::search_input_scope::scope(
         content,
         search.escape_pending,
-        search.results.len(),
+        search.visible_result_indices(),
         search.window_scroll_offset,
         search.selected_index,
         &search.card_scroll_offsets,
         search
             .results
             .iter()
-            .filter(|result| !result.is_episode_match)
+            .filter(|result| {
+                !result.is_episode_match
+                    && search.visible_in_tab(result, search.media_tab)
+            })
             .flat_map(|result| {
                 [
                     format!("search-reading:{}", result.group_id),
@@ -74,6 +77,7 @@ fn desktop_scope<'a>(
                 ]
             })
             .collect(),
+        search.media_tab,
     )
 }
 

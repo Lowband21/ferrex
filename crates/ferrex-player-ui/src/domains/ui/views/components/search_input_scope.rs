@@ -1,5 +1,6 @@
 //! In-app desktop search owns navigation keys while its text input keeps editing/IME.
 use crate::common::messages::DomainMessage;
+use crate::domains::search::types::SearchMediaTab;
 use iced::advanced::{
     Clipboard, Layout, Shell, Widget, layout, overlay, renderer,
     widget::{Id, Operation, Tree, operation, tree},
@@ -12,34 +13,38 @@ use iced::{
 pub(super) fn scope<'a>(
     content: Element<'a, DomainMessage>,
     result_mode: bool,
-    result_count: usize,
+    result_indices: Vec<usize>,
     scroll_offset: f32,
     selected: Option<usize>,
     card_offsets: &'a std::collections::HashMap<String, f32>,
     card_keys: Vec<String>,
+    media_tab: SearchMediaTab,
 ) -> Element<'a, DomainMessage> {
     Element::new(SearchInputScope {
         content,
         result_mode,
-        result_count,
+        result_indices,
         scroll_offset,
         selected,
         card_offsets,
         card_keys,
+        media_tab,
     })
 }
 struct SearchInputScope<'a> {
     content: Element<'a, DomainMessage>,
     result_mode: bool,
-    result_count: usize,
+    result_indices: Vec<usize>,
     scroll_offset: f32,
     selected: Option<usize>,
     card_offsets: &'a std::collections::HashMap<String, f32>,
     card_keys: Vec<String>,
+    media_tab: SearchMediaTab,
 }
 #[derive(Default)]
 struct InputState {
     composing: bool,
+    last_tab: Option<SearchMediaTab>,
     synchronized_offset: Option<f32>,
     revealed: Option<usize>,
     measured_offset: Option<f32>,
@@ -209,6 +214,12 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
         // The overlay tree is removed while Save owns the screen. Rebuilding
         // it must display the retained absolute position, including on Back.
         let local = tree.state.downcast_mut::<InputState>();
+        if local.last_tab != Some(self.media_tab) {
+            *local = InputState {
+                last_tab: Some(self.media_tab),
+                ..InputState::default()
+            };
+        }
         if local.synchronized_offset != Some(self.scroll_offset) {
             set_scroll(
                 &mut self.content,
@@ -244,7 +255,12 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
         let mut measured = MeasureResult {
             target: result_id(usize::MAX),
             row: None,
-            targets: (0..self.result_count).map(result_id).collect(),
+            targets: self
+                .result_indices
+                .iter()
+                .copied()
+                .map(result_id)
+                .collect(),
             rows: Vec::new(),
             scroll: None,
             pending_scroll: None,
@@ -452,6 +468,25 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                     && !modifiers.logo()
                     && matches!(
                         key,
+                        keyboard::Key::Named(keyboard::key::Named::Tab)
+                    )
+                    && !repeat
+                {
+                    let tab = match self.media_tab {
+                        SearchMediaTab::Movies => SearchMediaTab::Series,
+                        SearchMediaTab::Series => SearchMediaTab::Movies,
+                    };
+                    shell.publish(DomainMessage::Search(
+                        crate::domains::search::SearchMessage::SetMediaTab(tab),
+                    ));
+                    shell.capture_event();
+                    return;
+                }
+                if modifiers.control()
+                    && !modifiers.alt()
+                    && !modifiers.logo()
+                    && matches!(
+                        key,
                         keyboard::Key::Named(keyboard::key::Named::Enter)
                     )
                     && !repeat
@@ -475,10 +510,12 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                     keyboard::Key::Named(Named::Enter) => {
                         self.result_mode && !query_focus.0 && !repeat
                     }
-                    keyboard::Key::Named(Named::Tab) => self.result_count > 0,
+                    keyboard::Key::Named(Named::Tab) => {
+                        !self.result_indices.is_empty()
+                    }
                     keyboard::Key::Named(Named::Escape) => !repeat,
                     keyboard::Key::Named(Named::ArrowUp | Named::ArrowDown) => {
-                        self.result_count > 0
+                        !self.result_indices.is_empty()
                     }
                     keyboard::Key::Character(value)
                         if value.eq_ignore_ascii_case("j")

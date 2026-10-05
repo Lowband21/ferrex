@@ -113,7 +113,11 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
                     && !state.interface_mode.is_tenfoot();
                 state.domains.search.state.escape_pending = true;
                 state.domains.search.state.save_focused = false;
-                state.domains.search.state.select_previous();
+                if state.interface_mode.is_tenfoot() {
+                    state.domains.search.state.select_previous();
+                } else {
+                    state.domains.search.state.select_in_media_tab(true);
+                }
                 let scroll_task = scroll_selected_into_view(state);
                 return DomainUpdateResult::task(if entered {
                     Task::batch([scroll_task, iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())])
@@ -131,9 +135,9 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
             if !state.interface_mode.is_tenfoot()
                 && search.presentation.is_open()
                 && search.next_cursor.is_some()
-                && search
-                    .selected_index
-                    .is_some_and(|index| index + 1 == search.results.len())
+                && search.selected_index.is_some_and(|index| {
+                    search.visible_result_indices().last() == Some(&index)
+                })
             {
                 return update_data_domain(state, SearchMessage::LoadMore);
             }
@@ -146,7 +150,11 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
                     && !state.interface_mode.is_tenfoot();
                 state.domains.search.state.escape_pending = true;
                 state.domains.search.state.save_focused = false;
-                state.domains.search.state.select_next();
+                if state.interface_mode.is_tenfoot() {
+                    state.domains.search.state.select_next();
+                } else {
+                    state.domains.search.state.select_in_media_tab(false);
+                }
                 let scroll_task = scroll_selected_into_view(state);
                 return DomainUpdateResult::task(if entered {
                     Task::batch([scroll_task, iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())])
@@ -165,7 +173,15 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
             {
                 return DomainUpdateResult::task(Task::none());
             }
-            search.selected_index.get_or_insert(0);
+            let first = if state.interface_mode.is_tenfoot() {
+                Some(0)
+            } else {
+                search.visible_result_indices().first().copied()
+            };
+            let Some(first) = first else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            search.selected_index.get_or_insert(first);
             let eligible = search.get_selected().is_some_and(|r| {
                 matches!(
                     r.media_ref.as_ref(),
@@ -204,18 +220,19 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
             let selected_media = {
                 let search_state = &mut state.domains.search.state;
 
-                let result = if let Some(selected) =
-                    search_state.get_selected().cloned()
-                {
-                    Some(selected)
-                } else if let Some(first) =
-                    search_state.results.first().cloned()
-                {
-                    search_state.selected_index = Some(0);
-                    Some(first)
+                let visible = if state.interface_mode.is_tenfoot() {
+                    (0..search_state.results.len()).collect()
                 } else {
-                    None
+                    search_state.visible_result_indices()
                 };
+                let index = search_state
+                    .selected_index
+                    .filter(|index| visible.contains(index))
+                    .or_else(|| visible.first().copied());
+                search_state.selected_index = index;
+                let result = index
+                    .and_then(|index| search_state.results.get(index))
+                    .cloned();
 
                 search_state.escape_pending = false;
 

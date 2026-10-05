@@ -41,6 +41,34 @@ pub enum SearchMode {
     FullScreen,
 }
 
+/// Presentation-only grouping of desktop results; never a retrieval/model filter.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum SearchMediaTab {
+    #[default]
+    Movies,
+    Series,
+}
+impl SearchMediaTab {
+    pub fn index(self) -> usize {
+        match self {
+            Self::Movies => 0,
+            Self::Series => 1,
+        }
+    }
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Movies => "Movies",
+            Self::Series => "Series",
+        }
+    }
+    pub fn for_id(id: ferrex_model::MediaID) -> Self {
+        match id {
+            ferrex_model::MediaID::Movie(_) => Self::Movies,
+            _ => Self::Series,
+        }
+    }
+}
+
 /// Search execution strategy
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SearchStrategy {
@@ -149,6 +177,9 @@ pub struct SearchState {
     pub window_scroll_offset: f32,
     /// Per-card reading and episode offsets within this result set.
     pub card_scroll_offsets: HashMap<String, f32>,
+    pub media_tab: SearchMediaTab,
+    pub tab_scroll_offsets: [f32; 2],
+    pub tab_selections: [Option<usize>; 2],
     /// Indicates that escape was pressed once and next press should close
     pub escape_pending: bool,
     pub save_focused: bool,
@@ -203,6 +234,9 @@ impl Default for SearchState {
             selected_index: None,
             window_scroll_offset: 0.0,
             card_scroll_offsets: HashMap::new(),
+            media_tab: SearchMediaTab::default(),
+            tab_scroll_offsets: [0.0; 2],
+            tab_selections: [None; 2],
             escape_pending: false,
             save_focused: false,
             cache: HashMap::new(),
@@ -231,6 +265,88 @@ impl Default for SearchState {
     profiling::all_functions
 )]
 impl SearchState {
+    /// Missing Discovery cards still have a typed proposal identity. If the
+    /// type itself is unavailable, keep the row reachable in either tab.
+    pub fn result_media_tab(
+        &self,
+        result: &SearchResponse,
+    ) -> Option<SearchMediaTab> {
+        if result.is_episode_match {
+            return Some(SearchMediaTab::Series);
+        }
+        match result.media_ref.as_ref() {
+            Some(Media::Movie(_)) => Some(SearchMediaTab::Movies),
+            Some(_) => Some(SearchMediaTab::Series),
+            None => self.discovery.as_ref().and_then(|proposal| {
+                proposal
+                    .choices
+                    .iter()
+                    .find(|choice| {
+                        choice.media_id.as_uuid().to_string() == result.group_id
+                    })
+                    .map(|choice| SearchMediaTab::for_id(choice.media_id))
+            }),
+        }
+    }
+    pub fn visible_in_tab(
+        &self,
+        result: &SearchResponse,
+        tab: SearchMediaTab,
+    ) -> bool {
+        self.result_media_tab(result).is_none_or(|kind| kind == tab)
+    }
+    pub fn visible_result_indices(&self) -> Vec<usize> {
+        self.results
+            .iter()
+            .enumerate()
+            .filter_map(|(index, result)| {
+                self.visible_in_tab(result, self.media_tab).then_some(index)
+            })
+            .collect()
+    }
+    pub fn select_in_media_tab(&mut self, backwards: bool) {
+        let visible = self.visible_result_indices();
+        if visible.is_empty() {
+            self.selected_index = None;
+            return;
+        }
+        let position = self
+            .selected_index
+            .and_then(|index| visible.iter().position(|i| *i == index));
+        let next = match (position, backwards) {
+            (None, false) => 0,
+            (None, true) => visible.len() - 1,
+            (Some(index), false) => (index + 1) % visible.len(),
+            (Some(index), true) => (index + visible.len() - 1) % visible.len(),
+        };
+        self.selected_index = Some(visible[next]);
+    }
+    pub fn set_media_tab(&mut self, tab: SearchMediaTab) {
+        if self.media_tab == tab {
+            return;
+        }
+        self.tab_scroll_offsets[self.media_tab.index()] =
+            self.window_scroll_offset;
+        self.tab_selections[self.media_tab.index()] = self.selected_index;
+        self.media_tab = tab;
+        self.window_scroll_offset = self.tab_scroll_offsets[tab.index()];
+        self.selected_index =
+            self.tab_selections[tab.index()].filter(|index| {
+                self.results
+                    .get(*index)
+                    .is_some_and(|result| self.visible_in_tab(result, tab))
+            });
+        self.escape_pending = false;
+        self.save_focused = false;
+    }
+    pub fn reset_result_positions(&mut self) {
+        self.window_scroll_offset = 0.0;
+        self.selected_index = None;
+        self.card_scroll_offsets.clear();
+        self.tab_scroll_offsets = [0.0; 2];
+        self.tab_selections = [None; 2];
+    }
+
     /// Check if we should execute a new search (debouncing)
     pub fn should_search(&self) -> bool {
         if self.query.is_empty() {
@@ -293,8 +409,7 @@ impl SearchState {
         self.is_searching = false;
         self.selected_index = None;
         self.save_focused = false;
-        self.window_scroll_offset = 0.0;
-        self.card_scroll_offsets.clear();
+        self.reset_result_positions();
         self.error = None;
         self.total_results = 0;
         self.displayed_results = 0;
