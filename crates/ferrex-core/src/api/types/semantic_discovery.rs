@@ -7,6 +7,7 @@ use uuid::Uuid;
 pub const NEMOTRON_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b:free";
 pub const NEMOTRON_PROVIDER: &str = "nvidia";
 pub const DISCOVERY_CANDIDATE_LIMIT: usize = 48;
+pub const DISCOVERY_SELECTION_CONTRACT_VERSION: u32 = 2;
 // Three bounded 64 KiB prompts plus three 2500-token generations, rounded up.
 // Conservatively allow one input token per byte; missing usage keeps this charge.
 pub const DISCOVERY_RESERVED_TOKENS: i64 = 205_000;
@@ -72,6 +73,9 @@ pub struct DiscoveryChoice {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveryProposal {
+    /// Absent on historical proposals: omission preserves their immutable digest.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub selection_contract_version: Option<u32>,
     pub id: Uuid,
     pub run_id: Uuid,
     pub owner_id: Uuid,

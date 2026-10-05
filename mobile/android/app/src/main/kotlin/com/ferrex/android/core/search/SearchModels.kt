@@ -229,7 +229,12 @@ data class DiscoveryStartResponse(@SerialName("proposal_id") val proposalId: Str
 @Serializable
 data class DiscoveryRunRecord(val status: String, val proposal: DiscoveryProposal? = null, val error: String? = null)
 @Serializable
-data class DiscoveryProposal(val choices: List<DiscoveryChoice>, val coverage: DiscoveryCoverage, val notices: List<String> = emptyList())
+data class DiscoveryProposal(
+    val choices: List<DiscoveryChoice>,
+    val coverage: DiscoveryCoverage,
+    val notices: List<String> = emptyList(),
+    @SerialName("selection_contract_version") val selectionContractVersion: Long? = null,
+)
 @Serializable
 data class DiscoveryChoice(@SerialName("media_id") val mediaId: SearchMediaId, val title: String, val card: GlobalSearchCard? = null, val facts: List<String>, val interpretation: String)
 @Serializable

@@ -340,6 +340,179 @@ fn grouped_fixture() -> State {
     state
 }
 
+/// A validated server subset with one rejected selection notice. The renderer
+/// must show only its catalog evidence, then suppress it for retained legacy
+/// and unknown-version outcomes without dropping cards or facts.
+#[test]
+#[ignore = "native v2, legacy and unknown explanation presentation"]
+fn native_discovery_contract_versions() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    let mut state = fixture();
+    state
+        .domains
+        .search
+        .state
+        .results
+        .sort_by(|a, b| a.title.cmp(&b.title));
+    state.domains.search.state.results.truncate(2);
+    let choices = state.domains.search.state.results.iter().map(|row| {
+        let Media::Movie(movie) = row.media_ref.as_ref().unwrap() else { unreachable!() };
+        DiscoveryChoice {
+            media_id: MediaID::Movie(movie.id), title: row.title.clone(),
+            evidence_reference: row.group_id.clone(),
+            facts: vec![format!("Year: {}", row.year.unwrap()), "Genre: Science Fiction".into()],
+            interpretation: format!("Catalog evidence used.\nYear: {}; genres: Science Fiction.", row.year.unwrap()),
+            card: Some(ferrex_core::api::types::search::GlobalSearchCard {
+                id: row.group_id.clone(), media_id: MediaID::Movie(movie.id), library_id: movie.library_id,
+                title: row.title.clone(), subtitle: Some("Movie".into()), year: row.year.map(|year| year as u16),
+                poster_iid: movie.details.primary_poster_iid, poster_path: None, media: row.media_ref.clone().unwrap(),
+            }),
+        }
+    }).collect();
+    let proposal = DiscoveryProposal {
+        selection_contract_version: Some(2),
+        id: uuid::Uuid::new_v4(),
+        run_id: uuid::Uuid::new_v4(),
+        owner_id: uuid::Uuid::new_v4(),
+        server_id: uuid::Uuid::new_v4(),
+        policy_revision: 1,
+        corpus_revision: 1,
+        request: DiscoveryRequest {
+            request_id: uuid::Uuid::new_v4(),
+            prompt: "An evening of science fiction".into(),
+            library_ids: vec![],
+            filters: Default::default(),
+            reference_media_ids: vec![],
+            pinned_media_ids: vec![],
+            target_count: 3,
+            use_watch_history: false,
+            language: None,
+        },
+        candidates: vec![],
+        reference_context: vec![],
+        coverage: DiscoveryCoverage {
+            candidate_works: 3,
+            ..Default::default()
+        },
+        choices,
+        notices: vec![
+            "One selection was omitted after identity validation.".into(),
+        ],
+        model: NEMOTRON_MODEL.into(),
+    };
+    state.domains.search.state.results =
+        crate::domains::search::SearchService::discovery_results(&proposal);
+    state.domains.search.state.discovery = Some(proposal);
+    state.domains.search.state.total_results = 2;
+    state.domains.search.state.loaded_groups = 2;
+    let group = state.domains.search.state.results[0].group_id.clone();
+    let identities: Vec<_> = state
+        .domains
+        .search
+        .state
+        .results
+        .iter()
+        .map(|row| row.group_id.clone())
+        .collect();
+    let generation = state.domains.search.state.generation;
+    let size = Size::new(1620., 1080.);
+    for (name, version) in
+        [("v2", Some(2)), ("legacy", None), ("unknown", Some(99))]
+    {
+        // Deliberately retain the old projected row bytes as a restored client
+        // can; the view must consult the current proposal version again.
+        state
+            .domains
+            .search
+            .state
+            .discovery
+            .as_mut()
+            .unwrap()
+            .selection_contract_version = version;
+        state.domains.search.state.explanation_id = Some(group.clone());
+        state.domains.search.state.reset_result_positions();
+        let original = serde_json::to_vec(
+            state.domains.search.state.discovery.as_ref().unwrap(),
+        )
+        .unwrap();
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::domains::ui::views::components::view_search_overlay(&state)
+                .unwrap(),
+        );
+        assert_eq!(
+            ui.find(iced_test::selector::id(format!(
+                "search-explanation:{group}"
+            )))
+            .is_ok(),
+            version == Some(2)
+        );
+        assert!(
+            ui.find(iced_test::selector::id(format!(
+                "search-catalog-facts:{group}"
+            )))
+            .unwrap()
+            .visible_bounds()
+            .is_some()
+        );
+        assert!(ui.find(iced_test::selector::id("search-result:1")).is_ok());
+        assert!(
+            ui.find(iced_test::selector::id("search-result:2")).is_err(),
+            "Rejected choice must not be padded back in"
+        );
+        if version != Some(2) {
+            ui.click(iced_test::selector::id("search-rerun-discovery"))
+                .unwrap();
+            assert_eq!(
+                ui.into_messages()
+                    .filter(|m| matches!(
+                        m,
+                        DomainMessage::Search(SearchMessage::Discover)
+                    ))
+                    .count(),
+                1
+            );
+            // Observe the explicit message without executing inference.
+        } else {
+            assert!(
+                ui.find(iced_test::selector::id("search-rerun-discovery"))
+                    .is_err()
+            );
+            drop(ui);
+        }
+        state = stage(
+            state,
+            &[Step::Frames(4)],
+            &evidence.join(format!("explanation-{name}.png")),
+            size,
+        );
+        assert_eq!(
+            serde_json::to_vec(
+                state.domains.search.state.discovery.as_ref().unwrap()
+            )
+            .unwrap(),
+            original
+        );
+        assert_eq!(state.domains.search.state.generation, generation);
+        assert_eq!(
+            state
+                .domains
+                .search
+                .state
+                .results
+                .iter()
+                .map(|row| row.group_id.clone())
+                .collect::<Vec<_>>(),
+            identities
+        );
+    }
+}
+
 /// Real tab, keyboard and wheel events over the production view. Captures must
 /// also be inspected; assertions do not establish visual acceptance.
 #[test]
@@ -926,6 +1099,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
     search.selected_index = Some(search.results.len() - 1);
     search.window_scroll_offset = 0.0;
     search.discovery = Some(DiscoveryProposal {
+        selection_contract_version: Some(2),
         id: uuid::Uuid::new_v4(),
         run_id: uuid::Uuid::new_v4(),
         owner_id: uuid::Uuid::new_v4(),

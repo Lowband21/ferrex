@@ -265,6 +265,23 @@ impl Default for SearchState {
     profiling::all_functions
 )]
 impl SearchState {
+    /// Guard at presentation time as well as conversion, including restored rows.
+    pub fn supports_discovery_explanations(&self) -> bool {
+        self.discovery.as_ref().is_some_and(|proposal| {
+            proposal.selection_contract_version == Some(2)
+        })
+    }
+
+    pub fn discovery_explanation_notice(&self) -> Option<&'static str> {
+        match self.discovery.as_ref()?.selection_contract_version {
+            Some(2) => None,
+            None => Some("Older result explanations are hidden."),
+            Some(_) => {
+                Some("This result uses an unsupported explanation format.")
+            }
+        }
+    }
+
     /// Missing Discovery cards still have a typed proposal identity. If the
     /// type itself is unavailable, keep the row reachable in either tab.
     pub fn result_media_tab(

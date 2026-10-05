@@ -204,6 +204,7 @@ fun PhoneSearchPanel(
                 density = density,
                 onOpenResult = onOpenResult,
                 onRetry = { pageCursor = null; retrySearch() },
+                onRerunDiscovery = { pageCursor = null; discoveryRequested = true; retryNonce += 1 },
                 onLoadMore = { pageCursor = it },
                 onClear = {
                     query = ""
@@ -229,6 +230,7 @@ private fun SearchOutcomeContent(
     density: FerrexStageDensityFamily,
     onOpenResult: (SearchDetailTarget) -> Unit,
     onRetry: () -> Unit,
+    onRerunDiscovery: () -> Unit,
     onLoadMore: (String) -> Unit,
     onClear: () -> Unit,
     resolveImage: (ImageRequestKey) -> ImageResolution?,
@@ -283,6 +285,16 @@ private fun SearchOutcomeContent(
         is MediaSearchOutcome.Results -> {
             outcome.discoveryCoverage?.let { SearchCopy("Discovery: $it", density) }
             outcome.discoveryNotices.forEach { SearchCopy(it, density) }
+            outcome.discoveryExplanationNotice?.let { notice ->
+                SearchCopy(notice, density)
+                FerrexActionButton(
+                    label = "Run Discover again",
+                    role = FerrexActionRole.Secondary,
+                    onClick = onRerunDiscovery,
+                    testTag = FerrexQaTags.Phone.searchAction("rerun-discovery"),
+                    contentDescription = "Start a new Discover request for current catalog evidence",
+                )
+            }
             if (outcome.staleCache) {
                 SearchStatusCard(
                     title = "Cache needs retry",
@@ -315,6 +327,7 @@ private fun SearchOutcomeContent(
                     when (row) {
                         is SearchResultRow.Resolved -> ResolvedSearchRow(
                             row = row,
+                            discoveryInterpretation = outcome.interpretationFor(row),
                             resolution = row.imageKey?.let(resolveImage),
                             scope = scope,
                             imageLoader = imageLoader,
@@ -346,6 +359,7 @@ private fun SearchOutcomeContent(
 @Composable
 private fun ResolvedSearchRow(
     row: SearchResultRow.Resolved,
+    discoveryInterpretation: String?,
     resolution: ImageResolution?,
     scope: ServerCacheScope,
     imageLoader: ImageLoader?,
@@ -407,9 +421,11 @@ private fun ResolvedSearchRow(
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
             )
-            if (row.discoveryInterpretation != null) {
+            if (row.discoveryFacts.isNotEmpty()) {
                 TheaterPlateText(text = "Catalog facts: ${row.discoveryFacts.joinToString(" • ")}", role = TheaterPlateTypographyRole.RailSubtitle, densityRole = typographyDensity, maxLines = 8)
-                TheaterPlateText(text = row.discoveryInterpretation, role = TheaterPlateTypographyRole.RailSubtitle, densityRole = typographyDensity, maxLines = 8)
+            }
+            if (discoveryInterpretation != null) {
+                TheaterPlateText(text = discoveryInterpretation, role = TheaterPlateTypographyRole.RailSubtitle, densityRole = typographyDensity, maxLines = 8)
             }
             TheaterPlateText(
                 text = "Image ${resolution?.label ?: "queued"}",

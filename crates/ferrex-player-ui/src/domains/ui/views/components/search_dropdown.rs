@@ -335,6 +335,7 @@ fn tenfoot_results_content(state: &State) -> Element<'_, Message> {
 
     for (index, result) in search_state.results.iter().enumerate() {
         results_column = results_column.push(view_tenfoot_search_result(
+            state,
             result,
             search_state.selected_index == Some(index),
             index,
@@ -595,17 +596,18 @@ fn tenfoot_status_card(
     .into()
 }
 
-fn view_tenfoot_search_result(
-    result: &SearchResponse,
+fn view_tenfoot_search_result<'a>(
+    state: &State,
+    result: &'a SearchResponse,
     is_selected: bool,
     index: usize,
-) -> Element<'_, Message> {
+) -> Element<'a, Message> {
     let Some(media) = result.media_ref.as_ref() else {
         return container(
             column![
                 text(&result.title).size(24),
                 text("Details unavailable").size(18),
-                discovery_annotation(result, 18.0)
+                discovery_annotation(state, result, 18.0)
             ]
             .spacing(12),
         )
@@ -647,8 +649,11 @@ fn view_tenfoot_search_result(
     ]
     .spacing(8)
     .width(Length::Fill);
-    if result.discovery_interpretation.is_some() {
-        info = info.push(discovery_annotation(result, 18.0));
+    if !result.discovery_facts.is_empty()
+        || (state.domains.search.state.supports_discovery_explanations()
+            && result.discovery_interpretation.is_some())
+    {
+        info = info.push(discovery_annotation(state, result, 18.0));
     }
     let row_content = row![
         tenfoot_result_art(media),
@@ -680,7 +685,14 @@ fn view_tenfoot_search_result(
             .padding(Padding::from([12.0, 18.0]))
             .width(Length::Fill)
             .height(Length::Fixed(
-                if result.discovery_interpretation.is_some() {
+                if !result.discovery_facts.is_empty()
+                    || (state
+                        .domains
+                        .search
+                        .state
+                        .supports_discovery_explanations()
+                        && result.discovery_interpretation.is_some())
+                {
                     420.0
                 } else {
                     128.0
@@ -916,26 +928,46 @@ fn discovery_status(state: &State) -> Element<'_, Message> {
         "Use Discover for themes and similar works. Watch history is off."
             .to_string()
     };
-    text(label)
-        .size(13)
-        .color(MediaServerTheme::TEXT_SECONDARY)
-        .into()
+    let mut content =
+        column![text(label).size(13).color(MediaServerTheme::TEXT_SECONDARY)]
+            .spacing(8);
+    if let Some(notice) = search.discovery_explanation_notice() {
+        content =
+            content.push(text(notice).size(16)).push(
+                button(text("Run Discover again"))
+                    .on_press_maybe((!search.is_discovering).then_some(
+                        DomainMessage::Search(SearchMessage::Discover),
+                    ))
+                    .style(ButtonStyle::Secondary.style()),
+            );
+    }
+    content.into()
 }
-fn discovery_annotation(
-    result: &SearchResponse,
+
+fn discovery_annotation<'a>(
+    state: &State,
+    result: &'a SearchResponse,
     size: f32,
-) -> Element<'_, Message> {
-    column![
-        text(format!(
-            "Catalog facts: {}",
-            result.discovery_facts.join(" • ")
-        ))
-        .size(size)
-        .color(MediaServerTheme::TEXT_SECONDARY),
-        text(result.discovery_interpretation.as_deref().unwrap_or(""))
+) -> Element<'a, Message> {
+    let mut content = column![].spacing(8);
+    if !result.discovery_facts.is_empty() {
+        content = content.push(
+            text(format!(
+                "Catalog facts: {}",
+                result.discovery_facts.join(" • ")
+            ))
             .size(size)
-            .color(MediaServerTheme::TEXT_PRIMARY),
-    ]
-    .spacing(8)
-    .into()
+            .color(MediaServerTheme::TEXT_SECONDARY),
+        );
+    }
+    if state.domains.search.state.supports_discovery_explanations()
+        && let Some(interpretation) = &result.discovery_interpretation
+    {
+        content = content.push(
+            text(interpretation)
+                .size(size)
+                .color(MediaServerTheme::TEXT_PRIMARY),
+        );
+    }
+    content.into()
 }

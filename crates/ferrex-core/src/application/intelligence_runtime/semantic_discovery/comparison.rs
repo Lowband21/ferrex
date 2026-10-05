@@ -55,56 +55,18 @@ impl IntelligenceRunManager {
         run.repository
             .revalidate_comparison_packet(&run.corpus, parent)
             .await?;
-        let (schema, mut messages) = selection_input(
-            &run.request,
-            &parent.candidates,
-            &parent.reference_context,
-            &parent.coverage,
-        )?;
         let mut corrections = 1;
-        let mut choices = if parent.candidates.is_empty() {
-            Vec::new()
-        } else {
-            loop {
-                let content = self
-                    .discovery_completion(
-                        run,
-                        messages.clone(),
-                        schema.clone(),
-                        &parent.reference_context,
-                        deadline,
-                    )
-                    .await;
-                let checked = match content {
-                    Ok(content) => schema
-                        .validate(&content)
-                        .map_err(|_| invalid("Choice schema violation"))
-                        .and_then(|_| {
-                            serde_json::from_value::<ModelSelection>(content)
-                                .map_err(Into::into)
-                        })
-                        .and_then(|selection| {
-                            validate_selection(
-                                selection,
-                                &run.request,
-                                &parent.candidates,
-                            )
-                        }),
-                    Err(error) if matches!(&error, MediaError::InvalidMedia(message) if message.starts_with("Correctable discovery output:")) => {
-                        Err(error)
-                    }
-                    Err(error) => return Err(error),
-                };
-                match checked {
-                    Ok(choices) => break choices,
-                    Err(error) if corrections > 0 => {
-                        corrections -= 1;
-                        messages.push(IntelligenceChatMessage::user(format!("Correct once with the same evidence and constraints: {error}")));
-                    }
-                    Err(error) => return Err(error),
-                }
-            }
-        };
+        let selected = self
+            .select_discovery_packet(
+                run,
+                &parent.candidates,
+                &parent.reference_context,
+                &parent.coverage,
+                &mut corrections,
+                deadline,
+            )
+            .await?;
+        let mut choices = selected.choices;
         if let Some(order) = &context.retained_order {
             crate::application::discovery_refinement::order_refinement_choices(
                 &mut choices,
@@ -114,15 +76,16 @@ impl IntelligenceRunManager {
         run.repository
             .revalidate_comparison_packet(&run.corpus, parent)
             .await?;
-        for choice in &mut choices {
-            choice.card = Some(
-                run.repository
-                    .card_for_id(&run.corpus, &choice.media_id)
-                    .await?,
-            );
-        }
+        selection::hydrate_choices(self, run, &mut choices, &parent.candidates)
+            .await?;
         self.check_discovery_authority(run).await?;
         let mut notices = vec!["Explicit local comparison using the original authorized evidence and constraints; no new retrieval or enrichment".into()];
+        notices.extend(selected.notices);
+        if parent.selection_contract_version
+            != Some(DISCOVERY_SELECTION_CONTRACT_VERSION)
+        {
+            notices.push("Catalog evidence was reused, but the earlier result used a different selection contract".into());
+        }
         if parent.candidates.is_empty() {
             notices.push("The reviewed packet has no eligible candidates; no model was called".into());
         }
@@ -130,6 +93,9 @@ impl IntelligenceRunManager {
             notices.push("The local model returned fewer supported choices than requested; this is not corpus exhaustion".into());
         }
         Ok(DiscoveryProposal {
+            selection_contract_version: Some(
+                DISCOVERY_SELECTION_CONTRACT_VERSION,
+            ),
             id: run.proposal_id,
             run_id: run.run_id,
             owner_id: run.corpus.account_id(),

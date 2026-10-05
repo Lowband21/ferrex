@@ -63,9 +63,9 @@ class MediaSearchRepository(
                             val proposal = result.data.proposal ?: return@withTimeoutOrNull MediaSearchOutcome.Failure(query, SearchFailureKind.InvalidResponse, "Discovery finished without a proposal. Retry explicitly.", true)
                             if (proposal.choices.any { it.card == null || it.card.mediaId != it.mediaId }) return@withTimeoutOrNull MediaSearchOutcome.Failure(query, SearchFailureKind.InvalidResponse, "Discovery returned incomplete cards. Retry explicitly.", true)
                             if (proposal.choices.any { !ContentAccessAuthority.permits(scope, it.card!!.libraryId) }) return@withTimeoutOrNull authorityFailure(query)
-                            val rows = proposal.choices.map { choice -> choice.card!!.toServerRow(choice.card.id, false, "Discovery suggestion", 0).copy(discoveryFacts = choice.facts, discoveryInterpretation = choice.interpretation) }
+                            val rows = proposal.choices.map { choice -> choice.card!!.toServerRow(choice.card.id, false, "Discovery suggestion", 0).copy(discoveryFacts = choice.facts, discoveryInterpretation = choice.interpretation.takeIf { proposal.selectionContractVersion == 2L }) }
                             return@withTimeoutOrNull MediaSearchOutcome.Results(query, rows, staleCache = false, totalGroups = rows.size,
-                                discoveryCoverage = "${proposal.coverage.scannedWorks} available works scanned; ${proposal.coverage.candidateWorks} candidates considered. ${if (proposal.coverage.complete) "Complete catalog coverage." else "Partial catalog coverage."}", discoveryNotices = proposal.notices)
+                                discoveryCoverage = "${proposal.coverage.scannedWorks} available works scanned; ${proposal.coverage.candidateWorks} candidates considered. ${if (proposal.coverage.complete) "Complete catalog coverage." else "Partial catalog coverage."}", discoveryNotices = proposal.notices, discoverySelectionContractVersion = proposal.selectionContractVersion)
                         }
                         "failed", "cancelled" -> { terminal = true; return@withTimeoutOrNull MediaSearchOutcome.Failure(query, SearchFailureKind.Server, result.data.error ?: "Discovery did not produce a proposal. Retry explicitly.", true) }
                         else -> return@withTimeoutOrNull MediaSearchOutcome.Failure(query, SearchFailureKind.InvalidResponse, "Unknown Discovery state", true)
@@ -316,7 +316,19 @@ sealed interface MediaSearchOutcome {
         val totalGroups: Int = rows.size,
         val discoveryCoverage: String? = null,
         val discoveryNotices: List<String> = emptyList(),
-    ) : MediaSearchOutcome
+        val discoverySelectionContractVersion: Long? = null,
+    ) : MediaSearchOutcome {
+        // Guard again when rendering retained/restored outcomes, not only at decode.
+        fun interpretationFor(row: SearchResultRow.Resolved): String? =
+            row.discoveryInterpretation.takeIf { discoverySelectionContractVersion == 2L }
+
+        val discoveryExplanationNotice: String?
+            get() = when {
+                discoveryCoverage == null || discoverySelectionContractVersion == 2L -> null
+                discoverySelectionContractVersion == null -> "Older result explanations are hidden."
+                else -> "This result uses an unsupported explanation format."
+            }
+    }
     data class Failure(
         val query: String,
         val kind: SearchFailureKind,

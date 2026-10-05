@@ -128,7 +128,12 @@ impl SemanticDiscoveryRepository {
     /// Mark a provider request before dispatch. A crash, timeout or missing usage
     /// retains the worst-case reservation rather than recording a zero charge.
     pub async fn start_provider_request(&self, id: Uuid) -> Result<()> {
-        sqlx::query!("UPDATE semantic_discovery_runs SET charged_requests=charged_requests+1,usage_known=false WHERE id=$1 AND status='running'",id).execute(&self.pool).await?;
+        let updated = sqlx::query!("UPDATE semantic_discovery_runs SET charged_requests=charged_requests+1,usage_known=false WHERE id=$1 AND status='running'",id).execute(&self.pool).await?;
+        if updated.rows_affected() != 1 {
+            return Err(MediaError::Conflict(
+                "Discovery is no longer running; model dispatch refused".into(),
+            ));
+        }
         Ok(())
     }
     pub async fn finish_provider_usage(

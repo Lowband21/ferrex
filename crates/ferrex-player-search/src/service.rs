@@ -120,7 +120,8 @@ impl SearchService {
                 result.match_label = "Discovery suggestion".into();
                 result.discovery_facts = choice.facts.clone();
                 result.discovery_interpretation =
-                    Some(choice.interpretation.clone());
+                    (proposal.selection_contract_version == Some(2))
+                        .then(|| choice.interpretation.clone());
                 result
             })
             .collect()

@@ -318,6 +318,29 @@ fn workspace(
                 .color(Color::from_rgb8(239, 174, 162)),
         );
     }
+    if let Some(notice) = search.discovery_explanation_notice() {
+        body = body.push(
+            row![
+                text(notice)
+                    .size(14.0 * scale)
+                    .color(surfaces.secondary(MUTED)),
+                container(
+                    button(text("Run Discover again").size(14.0 * scale))
+                        .on_press_maybe((!search.is_discovering).then_some(
+                            Message::Search(SearchMessage::Discover)
+                        ))
+                        .style(workspace_button_style(
+                            surfaces,
+                            ButtonStyle::Secondary
+                        ))
+                )
+                .id("search-rerun-discovery"),
+            ]
+            .spacing(12.0 * scale)
+            .align_y(Alignment::Center)
+            .wrap(),
+        );
+    }
     if search.visible_result_indices().is_empty()
         && !search.query.trim().is_empty()
         && !search.is_searching
@@ -741,13 +764,21 @@ fn result_card<'a>(
     let expanded = state.domains.search.state.explanation_id.as_ref()
         == Some(&result.group_id);
     if discovery
-        && (result.discovery_interpretation.is_some()
+        && ((state.domains.search.state.supports_discovery_explanations()
+            && result.discovery_interpretation.is_some())
             || !result.discovery_facts.is_empty())
     {
         actions = actions.push(
             button(
                 text(if expanded {
-                    "Hide explanation"
+                    "Hide evidence"
+                } else if !state
+                    .domains
+                    .search
+                    .state
+                    .supports_discovery_explanations()
+                {
+                    "Catalog facts"
                 } else {
                     "Why this?"
                 })
@@ -766,13 +797,28 @@ fn result_card<'a>(
     if expanded {
         if !result.discovery_facts.is_empty() {
             copy = copy.push(
-                text(result.discovery_facts.join(" · "))
-                    .size(14.0 * scale)
-                    .color(MUTED),
+                container(
+                    text(result.discovery_facts.join(" · "))
+                        .size(14.0 * scale)
+                        .color(MUTED),
+                )
+                .id(iced::widget::Id::from(format!(
+                    "search-catalog-facts:{}",
+                    result.group_id
+                ))),
             );
         }
-        if let Some(interpretation) = &result.discovery_interpretation {
-            copy = copy.push(text(interpretation).size(16.0 * scale));
+        if let Some(interpretation) = &result.discovery_interpretation
+            && state.domains.search.state.supports_discovery_explanations()
+        {
+            copy = copy.push(
+                container(text(interpretation).size(16.0 * scale)).id(
+                    iced::widget::Id::from(format!(
+                        "search-explanation:{}",
+                        result.group_id
+                    )),
+                ),
+            );
         }
     }
     let art_width = if sideways { width * 0.45 } else { width };

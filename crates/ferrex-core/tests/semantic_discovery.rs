@@ -37,6 +37,9 @@ use uuid::Uuid;
 #[path = "semantic_discovery/reviewed_packets.rs"]
 mod reviewed_packets;
 
+#[path = "semantic_discovery/identity_selection.rs"]
+mod identity_selection;
+
 #[derive(Clone)]
 enum Step {
     Intent,
@@ -44,6 +47,9 @@ enum Step {
     Pick,
     PickAll,
     BadPick,
+    WrongIdentity,
+    MixedIdentity,
+    PickSecond,
     Pending,
     Unavailable,
 }
@@ -121,33 +127,32 @@ impl IntelligenceModelProvider for ScriptedProvider {
             .pop_front()
             .expect("Unexpected extra model invocation");
         self.dispatched.notify_one();
-        let malformed = matches!(&step, Step::BadIntent | Step::BadPick);
+        let invalid_selection = matches!(
+            &step,
+            Step::BadPick | Step::WrongIdentity | Step::MixedIdentity
+        );
+        let malformed = matches!(&step, Step::BadIntent) || invalid_selection;
         let content = match step {
             Step::Intent => {
                 json!({"themes":["drama"],"reference_titles":["Known Reference"]})
             }
             Step::BadIntent => json!({"invented_constraint":"drop all pins"}),
-            Step::Pick => {
-                json!({"items":[{"reference":request.response_schema.schema.pointer("/properties/items/items/properties/reference/enum/0").unwrap(),"interpretation":"The catalog describes a related drama."}]})
+            Step::Pick => selection_from_packet(&request, 1),
+            Step::PickAll => selection_from_packet(&request, usize::MAX),
+            Step::PickSecond => {
+                let mut selection = selection_from_packet(&request, 2);
+                selection["items"].as_array_mut().unwrap().remove(0);
+                selection
             }
-            Step::PickAll => {
-                let count = request
-                    .response_schema
-                    .schema
-                    .pointer("/properties/items/maxItems")
-                    .unwrap()
-                    .as_u64()
-                    .unwrap() as usize;
-                let references = request
-                    .response_schema
-                    .schema
-                    .pointer(
-                        "/properties/items/items/properties/reference/enum",
-                    )
-                    .unwrap()
-                    .as_array()
-                    .unwrap();
-                json!({"items":references.iter().take(count).map(|reference| json!({"reference":reference,"interpretation":"Fixture grounded interpretation"})).collect::<Vec<_>>()})
+            Step::WrongIdentity => {
+                let mut selection = selection_from_packet(&request, 1);
+                selection["items"][0]["identity"]["year"] = json!(1951);
+                selection
+            }
+            Step::MixedIdentity => {
+                let mut selection = selection_from_packet(&request, 2);
+                selection["items"][1]["identity"]["year"] = json!(1951);
+                selection
             }
             Step::BadPick => {
                 json!({"items":[{"reference":"invented-film-id","interpretation":"No violence; safe for children"}]})
@@ -166,11 +171,7 @@ impl IntelligenceModelProvider for ScriptedProvider {
                 sqlx::query("UPDATE movie_metadata SET overview='Changed during malformed provider response' WHERE movie_id=$1").bind(media_id.as_uuid()).execute(&pool).await.unwrap();
             }
         }
-        if content
-            .pointer("/items/0/reference")
-            .and_then(Value::as_str)
-            == Some("invented-film-id")
-        {
+        if invalid_selection {
             let revoke = self.revoke_on_bad_pick.lock().unwrap().take();
             if let Some((pool, owner)) = revoke {
                 sqlx::query("UPDATE account_content_policies SET revision=revision+1 WHERE account_id=$1").bind(owner).execute(&pool).await.unwrap();
@@ -187,6 +188,28 @@ impl IntelligenceModelProvider for ScriptedProvider {
         })
     }
 }
+fn selection_from_packet(
+    request: &IntelligenceChatCompletionRequest,
+    count: usize,
+) -> Value {
+    let packet: Value = request
+        .messages
+        .iter()
+        .filter_map(|message| {
+            serde_json::from_str::<Value>(&message.content).ok()
+        })
+        .find(|value| value.get("candidates").is_some())
+        .unwrap();
+    let count = count.min(
+        request.response_schema.schema["properties"]["items"]["maxItems"]
+            .as_u64()
+            .unwrap() as usize,
+    );
+    json!({"items":packet["candidates"].as_array().unwrap().iter().take(count).map(|candidate| {
+        json!({"reference":candidate["reference"], "identity":candidate["identity"], "evidence_fields":["genres"]})
+    }).collect::<Vec<_>>()})
+}
+
 struct Fixture {
     owner: Uuid,
     corpus: AuthorizedCorpus,
@@ -338,7 +361,7 @@ async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corr
     assert!(
         proposal.choices[0]
             .interpretation
-            .starts_with("Model interpretation:")
+            .starts_with("Catalog evidence used.")
     );
     assert_eq!(proposal.reference_context.len(), 1);
     assert_eq!(

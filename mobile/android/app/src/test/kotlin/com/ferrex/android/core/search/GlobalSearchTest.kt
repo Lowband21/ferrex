@@ -81,8 +81,8 @@ class GlobalSearchTest {
                 return ApiResult.Success(DiscoveryStartResponse("proposal", "run"))
             }
             override suspend fun readDiscovery(proposalId: String) = ApiResult.Success(DiscoveryRunRecord("succeeded", DiscoveryProposal(
-                listOf(DiscoveryChoice(movie, "Signal", page().groups.first().card, listOf("Year: 2024"), "Model interpretation: a quiet mystery")),
-                DiscoveryCoverage(2001, 48, true),
+                listOf(DiscoveryChoice(movie, "Signal", page().groups.first().card, listOf("Year: 2024"), "Catalog evidence used. Year: 2024")),
+                DiscoveryCoverage(2001, 48, true), selectionContractVersion = 2,
             )))
         }
         val repository = MediaSearchRepository(transport, noCache)
@@ -99,11 +99,47 @@ class GlobalSearchTest {
         assertEquals(2024, requests.single().filters.maxYear)
         val row = outcome.rows.single() as SearchResultRow.Resolved
         assertEquals(listOf("Year: 2024"), row.discoveryFacts)
-        assertEquals("Model interpretation: a quiet mystery", row.discoveryInterpretation)
+        assertEquals("Catalog evidence used. Year: 2024", row.discoveryInterpretation)
         assertTrue(outcome.discoveryCoverage!!.contains("2001"))
         val unsupported = repository.discover(scope, "quiet mysteries", filters.copy(ratingRange = JsonPrimitive(80))) as MediaSearchOutcome.Failure
         assertTrue(unsupported.message.contains("rating"))
         assertEquals("Unsupported filters must fail before model dispatch", 1, requests.size)
+    }
+
+    @Test fun legacyAndUnknownDiscoveryKeepCardsAndFactsWithoutExplanationsOrImplicitRerun() = runTest {
+        for (version in listOf<Long?>(null, 1L, 2L, 99L, 4_294_967_295L)) {
+            val source = DiscoveryProposal(
+                listOf(DiscoveryChoice(movie, "Signal", page().groups.first().card, listOf("Year: 2024"), "Retained historical text")),
+                DiscoveryCoverage(20, 4, true), selectionContractVersion = version,
+            )
+            val encoded = Json.encodeToString(DiscoveryProposal.serializer(), source)
+            val proposal = Json.decodeFromString(DiscoveryProposal.serializer(), encoded)
+            if (version == null) assertFalse(encoded.contains("selection_contract_version"))
+            val requests = mutableListOf<DiscoveryRequest>()
+            val transport = object : MediaSearchTransport {
+                override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("legacy search")
+                override suspend fun startDiscovery(request: DiscoveryRequest): ApiResult<DiscoveryStartResponse> {
+                    requests += request
+                    return ApiResult.Success(DiscoveryStartResponse("proposal", "run"))
+                }
+                override suspend fun readDiscovery(proposalId: String) = ApiResult.Success(DiscoveryRunRecord("succeeded", proposal))
+            }
+            val repository = MediaSearchRepository(transport, noCache)
+            val outcome = repository.discover(scope, "quiet mysteries") as MediaSearchOutcome.Results
+            val row = outcome.rows.single() as SearchResultRow.Resolved
+            assertEquals(movie, row.sourceId)
+            assertEquals(listOf("Year: 2024"), row.discoveryFacts)
+            assertEquals(version == 2L, row.discoveryInterpretation != null)
+            assertEquals(version != 2L, outcome.discoveryExplanationNotice != null)
+            // A retained row from an older client cannot bypass the view-time guard.
+            val retainedRow = row.copy(discoveryInterpretation = "Old client prose")
+            assertEquals(if (version == 2L) "Old client prose" else null, outcome.interpretationFor(retainedRow))
+            assertEquals(encoded, Json.encodeToString(DiscoveryProposal.serializer(), proposal))
+            assertEquals("Projection must not rerun Discover", 1, requests.size)
+            repository.discover(scope, "quiet mysteries")
+            assertEquals(2, requests.size)
+            assertNotEquals("Explicit rerun needs a fresh operation identity", requests[0].requestId, requests[1].requestId)
+        }
     }
 
     @Test fun cancelledDiscoveryCancelsALatePreparedRun() = runTest {

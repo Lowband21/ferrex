@@ -198,6 +198,7 @@ internal fun TvSearchScreen(
                 is TvSearchUiState.Loading -> TvStateCopy("Searching “${state.query}”…", "Results remain scoped to this server and user.", loading = true)
                 is TvSearchUiState.Loaded -> TvSearchOutcome(
                     outcome = state.outcome,
+                    onRerunDiscovery = { pageCursor = null; discoveryRequested = true; retryNonce += 1 },
                     imageLoader = imageLoader,
                     scope = scope,
                     rows = rows,
@@ -225,6 +226,7 @@ internal fun TvSearchOutcome(
     resolutions: Map<ImageRequestKey, ImageResolution>,
     onOpenResult: (SearchDetailTarget) -> Unit,
     onRetry: () -> Unit,
+    onRerunDiscovery: () -> Unit,
     onLoadMore: (String) -> Unit = {},
     focusRestorer: TvFocusRestorer,
     preferredSurface: String,
@@ -264,6 +266,15 @@ internal fun TvSearchOutcome(
         is MediaSearchOutcome.Results -> {
             outcome.discoveryCoverage?.let { Text("Discovery: $it", style = MaterialTheme.typography.bodyLarge) }
             outcome.discoveryNotices.forEach { Text(it, style = MaterialTheme.typography.bodyLarge) }
+            outcome.discoveryExplanationNotice?.let { notice ->
+                Text(notice, style = MaterialTheme.typography.bodyLarge)
+                TvButtonRow(
+                    actions = listOf(TvButtonAction("rerun-discovery", "Run Discover again", TvActionRole.Retry, onSelect = onRerunDiscovery)),
+                    focusRestorer = focusRestorer,
+                    surfaceKey = "search-legacy-rerun",
+                    autoFocus = false,
+                )
+            }
             if (outcome.staleCache) {
                 Text(
                     text = "Cache is stale or retryable; resolved rows use the current scoped cache and misses can be repaired with Retry sync.",
@@ -302,6 +313,7 @@ internal fun TvSearchOutcome(
                     when (row) {
                         is SearchResultRow.Resolved -> TvSearchResolvedRow(
                             row = row,
+                            discoveryInterpretation = outcome.interpretationFor(row),
                             resolution = row.imageKey?.let { resolutions[it] },
                             imageLoader = imageLoader,
                             scope = scope,
@@ -337,6 +349,7 @@ internal fun TvSearchResolvedRow(
     focusRequester: FocusRequester?,
     onFocused: () -> Unit,
     onOpenResult: (SearchDetailTarget) -> Unit,
+    discoveryInterpretation: String?,
 ) {
     TvFocusableSurface(
         onClick = { onOpenResult(row.target) },
@@ -354,9 +367,11 @@ internal fun TvSearchResolvedRow(
             Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xs)) {
                 Text(row.title, style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text("${row.subtitle} • image ${resolution?.label ?: "queued"}", style = MaterialTheme.typography.bodyLarge, maxLines = 2, overflow = TextOverflow.Ellipsis)
-                if (row.discoveryInterpretation != null) {
+                if (row.discoveryFacts.isNotEmpty()) {
                     Text("Catalog facts: ${row.discoveryFacts.joinToString(" • ")}", style = MaterialTheme.typography.bodyLarge, maxLines = 8)
-                    Text(row.discoveryInterpretation, style = MaterialTheme.typography.bodyLarge, maxLines = 8)
+                }
+                if (discoveryInterpretation != null) {
+                    Text(discoveryInterpretation, style = MaterialTheme.typography.bodyLarge, maxLines = 8)
                 }
             }
             Text("Open", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)

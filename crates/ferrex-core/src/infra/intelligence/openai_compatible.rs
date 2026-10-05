@@ -1908,6 +1908,46 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn bounded_discovery_malformed_output_never_retries_inside_the_adapter()
+     {
+        for content in ["not JSON", r#"{"unexpected":"field"}"#] {
+            let mut body = chat_body(content);
+            body["provider"] = json!("Nvidia");
+            body["choices"][0]["finish_reason"] = json!("stop");
+            let (provider, transport) =
+                provider_with(vec![FakeResponse::Response {
+                    status: 200,
+                    body,
+                }]);
+            let mut request = chat_request();
+            request.generation = Some(
+                crate::domain::intelligence::IntelligenceGenerationPolicy {
+                    max_output_tokens: 2500,
+                    provider: "Nvidia".into(),
+                    free_only: true,
+                    reasoning_enabled: false,
+                },
+            );
+            assert!(matches!(
+                provider
+                    .complete_chat(
+                        request,
+                        IntelligenceProviderRequestOptions {
+                            max_retries: Some(0),
+                            ..Default::default()
+                        }
+                    )
+                    .await,
+                Err(IntelligenceProviderError::RetryExhausted {
+                    attempts: 1,
+                    ..
+                })
+            ));
+            assert_eq!(transport.requests().len(), 1);
+        }
+    }
+
+    #[tokio::test]
     async fn bounded_discovery_discards_partial_output_and_never_falls_back() {
         for finish in [Some("length"), Some("content_filter"), None] {
             let mut body =

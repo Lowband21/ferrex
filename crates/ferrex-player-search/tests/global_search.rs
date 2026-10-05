@@ -83,7 +83,8 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
     let card = api_page(None).groups.remove(0).card;
     let missing =
         ferrex_model::MediaID::Movie(ferrex_model::MovieID(Uuid::new_v4()));
-    let proposal = DiscoveryProposal {
+    let mut proposal = DiscoveryProposal {
+        selection_contract_version: Some(2),
         id: Uuid::new_v4(),
         run_id: Uuid::new_v4(),
         owner_id: Uuid::new_v4(),
@@ -137,6 +138,28 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
         rows[1].discovery_interpretation.as_deref(),
         Some("Retain this result for inspection")
     );
+    for version in [None, Some(1), Some(2), Some(99), Some(u32::MAX)] {
+        proposal.selection_contract_version = version;
+        let retained = serde_json::to_vec(&proposal).unwrap();
+        let projected = SearchService::discovery_results(&proposal);
+        assert_eq!(
+            projected
+                .iter()
+                .map(|row| &row.group_id)
+                .collect::<Vec<_>>(),
+            rows.iter().map(|row| &row.group_id).collect::<Vec<_>>()
+        );
+        assert_eq!(projected[1].discovery_facts, rows[1].discovery_facts);
+        assert_eq!(
+            projected[1].discovery_interpretation.is_some(),
+            version == Some(2)
+        );
+        assert_eq!(
+            serde_json::to_vec(&proposal).unwrap(),
+            retained,
+            "Projection must not rewrite history"
+        );
+    }
 }
 #[test]
 fn late_success_and_error_cannot_cross_a_b_a_or_scope_changes() {
