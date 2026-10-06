@@ -184,6 +184,10 @@ pub struct DiscoveryRefinementRequest {
     /// Reviewed order including manual additions from the server-owned snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_media_ids: Option<Vec<MediaID>>,
+    /// Reuse this exact plan and completed evaluation work while permitting
+    /// model suggestions to improve. Omitted on historical refinements.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub continue_evaluation: bool,
     pub scope: DiscoveryRefinementScope,
     pub steering: DiscoverySteering,
     #[serde(default)]
@@ -328,6 +332,7 @@ pub struct DiscoverySupplement {
 pub enum DiscoveryPipelineProfile {
     #[default]
     Super,
+    Luna,
     Astra,
 }
 fn default_evaluation_limit() -> usize {
@@ -361,10 +366,20 @@ impl Default for DiscoveryPipelineOptions {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+#[derive(Default)]
 pub struct DiscoverySemanticCriterion {
     pub id: String,
     /// One independently answerable semantic question, never year arithmetic.
     pub question: String,
+    /// The exact person, role, work, or branch to which the question applies.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub scope: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub positive_criteria: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub negative_criteria: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub required_fields: Vec<crate::query::expression::QueryField>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -376,6 +391,9 @@ pub struct DiscoveryAssumption {
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryQueryPlan {
     pub version: u32,
+    /// Version 2 preserves complete branch logic; absent on historical v1 plans.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub logic: Option<crate::query::discovery_logic::DiscoveryPlanLogic>,
     pub explicit_filters: HardFilters,
     pub hard_filters: HardFilters,
     pub semantic_criteria: Vec<DiscoverySemanticCriterion>,
@@ -397,6 +415,16 @@ pub struct DiscoveryEvidenceDetails {
     pub context: Vec<String>,
     pub missing_information: Vec<String>,
     pub research_sources: Vec<DiscoveryResearchSource>,
+    /// Complete structured catalog evidence and its explicit coverage. Absent
+    /// on historical proposals so their persisted revision stays unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub structured_metadata: Option<crate::query::expression::QueryMetadata>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_filter_facts: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub pending_criteria: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deterministic_match: bool,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveryClassifierJudgment {

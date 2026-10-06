@@ -255,9 +255,13 @@ pub fn prepare_refinement_with_evidence(
     if rule.pipeline.is_some() {
         rule.original_filters = Some(rule.filters.clone());
     }
-    rule.steering.push(request.steering.clone());
+    if !request.continue_evaluation {
+        rule.steering.push(request.steering.clone());
+    }
     let mut effective = rule.to_request(request.request_id)?;
-    if rule.pipeline.is_some() {
+    if rule.pipeline.is_some()
+        && parent.query_plan.as_ref().is_none_or(|plan| plan.version == 1)
+    {
         effective.filters =
             crate::application::discovery_constraints::explicit_constraints(
                 &effective,

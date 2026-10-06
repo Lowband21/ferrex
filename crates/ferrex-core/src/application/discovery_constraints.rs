@@ -222,12 +222,12 @@ pub fn validate_plan(
     mut plan: DiscoveryQueryPlan,
     request: &DiscoveryRequest,
 ) -> Result<DiscoveryQueryPlan> {
-    if plan.semantic_criteria.is_empty() {
+    if plan.version == 1 && plan.semantic_criteria.is_empty() {
         return Err(invalid(
             "Planner omitted semantic criteria; the original semantic intent has not been evaluated. Prior results are unchanged",
         ));
     }
-    if plan.version != 1
+    if !matches!(plan.version, 1 | 2)
         || plan.semantic_criteria.len() > 8
         || plan.assumptions.len() > 12
         || plan.semantic_criteria.iter().any(|c| {
@@ -235,6 +235,14 @@ pub fn validate_plan(
                 || c.id.len() > 64
                 || c.question.trim().is_empty()
                 || c.question.len() > 512
+                || c.scope.len() > 1024
+                || c.positive_criteria.len() > 16
+                || c.negative_criteria.len() > 16
+                || c.required_fields.len() > 32
+                || c.positive_criteria
+                    .iter()
+                    .chain(&c.negative_criteria)
+                    .any(|v| v.trim().is_empty() || v.len() > 512)
         })
         || plan.assumptions.iter().any(|a| {
             a.id.is_empty()
@@ -256,6 +264,33 @@ pub fn validate_plan(
             "Interpretation conflicts: {}",
             plan.conflicts.join("; ")
         )));
+    }
+    if plan.version == 2 {
+        if plan.semantic_criteria.iter().any(|criterion| {
+            criterion.scope.trim().is_empty()
+                || criterion.positive_criteria.is_empty()
+        }) {
+            return Err(invalid(
+                "Version 2 criteria require explicit scope and positive criteria",
+            ));
+        }
+        let logic = plan.logic.as_ref().ok_or_else(|| {
+            invalid("Version 2 requires complete Boolean logic")
+        })?;
+        logic
+            .validate(&plan.semantic_criteria)
+            .map_err(|error| invalid(error.to_string()))?;
+        // Structured user filters are globally authoritative. Natural-language
+        // predicates live exclusively in their typed branches; flattening an
+        // era or a person out of an OR would change the query's meaning.
+        plan.explicit_filters = request.filters.clone();
+        plan.hard_filters = request.filters.clone();
+        plan.hard_filters.available_only = true;
+        validate_discovery_request(request)?;
+        return Ok(plan);
+    }
+    if plan.logic.is_some() {
+        return Err(invalid("Version 1 cannot carry version 2 logic"));
     }
     // The planner may author actual supported filters, but cannot promote a
     // working interpretation into immutable user constraints. Typed filters

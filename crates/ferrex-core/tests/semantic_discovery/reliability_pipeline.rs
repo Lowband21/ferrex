@@ -2289,12 +2289,14 @@ async fn frozen_candidate_flags_and_lookups_preserve_media_kind_when_uuids_colli
         .await
         .unwrap();
     let plan = DiscoveryQueryPlan {
+        logic: None,
         version: 1,
         explicit_filters: Default::default(),
         hard_filters: Default::default(),
         semantic_criteria: vec![DiscoverySemanticCriterion {
             id: "fit".into(),
             question: "Does this exact work fit?".into(),
+            ..Default::default()
         }],
         assumptions: Vec::new(),
         recognized_clauses: Vec::new(),

@@ -309,7 +309,7 @@ pub async fn pipeline_capabilities(
         profiles: if enabled {
             vec![
                 DiscoveryPipelineProfile::Super,
-                DiscoveryPipelineProfile::Astra,
+                DiscoveryPipelineProfile::Luna,
             ]
         } else {
             Vec::new()

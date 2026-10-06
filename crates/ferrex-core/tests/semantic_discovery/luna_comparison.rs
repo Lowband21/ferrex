@@ -442,8 +442,9 @@ async fn pipeline_parent(
     let hard_filters = source.eligibility.as_ref().unwrap().filters.clone();
     source.eligibility.as_mut().unwrap().version = 2;
     let plan = DiscoveryQueryPlan {
+        logic: None,
         version:1,explicit_filters:source.request.filters.clone(),hard_filters,
-        semantic_criteria:vec![DiscoverySemanticCriterion { id:"character".into(),question:"Does available evidence support a character-led dramatic story?".into() }],
+        semantic_criteria:vec![DiscoverySemanticCriterion { id:"character".into(),question:"Does available evidence support a character-led dramatic story?".into(), ..Default::default() }],
         assumptions:vec![],recognized_clauses:vec![],conflicts:vec![],
     };
     let plan_revision = f

@@ -1,0 +1,227 @@
+use super::*;
+use crate::api::types::semantic_discovery::DiscoverySemanticCriterion;
+use crate::query::discovery_logic::*;
+fn movie() -> QueryMetadata {
+    let mut m = QueryMetadata::default();
+    m.known(
+        QueryField::MediaKind,
+        vec![QueryValue::Text("movie".into())],
+    );
+    m
+}
+fn credit(person: i64, job: &str) -> QueryCredit {
+    QueryCredit {
+        person_id: person,
+        name: format!("Person {person}"),
+        kind: CreditKind::Crew,
+        job: Some(job.into()),
+        department: Some("Production".into()),
+        character: None,
+        scope: CreditScope::Movie,
+        credit_id: None,
+        episode_id: None,
+    }
+}
+#[test]
+fn unknown_remains_unknown_under_negation() {
+    let expr =
+        compile_builder("not one_of('genre', ['Horror', 'Comedy'])").unwrap();
+    let mut m = movie();
+    assert_eq!(expr.evaluate(&m).truth, TruthValue::Unknown);
+    m.observed(QueryField::Genre, vec![]);
+    assert_eq!(expr.evaluate(&m).truth, TruthValue::Unknown);
+    m.known(QueryField::Genre, vec![]);
+    assert_eq!(expr.evaluate(&m).truth, TruthValue::True);
+    m.observed(QueryField::Genre, vec![QueryValue::Text("Horror".into())]);
+    assert_eq!(expr.evaluate(&m).truth, TruthValue::False);
+}
+#[test]
+fn same_credit_does_not_join_two_people_or_roles() {
+    let expr = compile_builder("credit(person=7, kind='crew', job='Producer')")
+        .unwrap();
+    let mut m = movie();
+    m.credits = vec![credit(7, "Director"), credit(8, "Producer")];
+    m.complete_credit_scopes.insert(CreditCoverage {
+        kind: CreditKind::Crew,
+        scope: CreditScope::Movie,
+    });
+    assert_eq!(expr.evaluate(&m).truth, TruthValue::False);
+    let excluded =
+        compile_builder("not credit(person=7, kind='crew', job='Producer')")
+            .unwrap();
+    assert_eq!(excluded.evaluate(&m).truth, TruthValue::True);
+    m.credits.push(credit(7, "Producer"));
+    assert_eq!(excluded.evaluate(&m).truth, TruthValue::False);
+}
+#[test]
+fn era_uses_series_overlap_and_explicit_premiere() {
+    let e = compile_builder("era(1980, 1989) or era(2000, 2009)").unwrap();
+    let mut m = QueryMetadata::default();
+    m.known(
+        QueryField::MediaKind,
+        vec![QueryValue::Text("series".into())],
+    );
+    m.known(
+        QueryField::FirstAirDate,
+        vec![QueryValue::Date("1978-01-01".into())],
+    );
+    m.known(
+        QueryField::LastAirDate,
+        vec![QueryValue::Date("1982-01-01".into())],
+    );
+    assert_eq!(e.evaluate(&m).truth, TruthValue::True);
+    assert_eq!(
+        compile_builder("premiered(1980,1989)")
+            .unwrap()
+            .evaluate(&m)
+            .truth,
+        TruthValue::False
+    );
+    m.known(
+        QueryField::FirstAirDate,
+        vec![QueryValue::Date("1992-01-01".into())],
+    );
+    m.known(
+        QueryField::LastAirDate,
+        vec![QueryValue::Date("1995-01-01".into())],
+    );
+    assert_eq!(e.evaluate(&m).truth, TruthValue::False);
+    m.fields.remove(&QueryField::LastAirDate);
+    assert_eq!(e.evaluate(&m).truth, TruthValue::Unknown);
+}
+#[test]
+fn actor_series_includes_verified_guests_and_preserves_scope() {
+    let e = compile_builder("credit(person=7,kind='cast')").unwrap();
+    let mut m = QueryMetadata::default();
+    m.known(
+        QueryField::MediaKind,
+        vec![QueryValue::Text("series".into())],
+    );
+    let mut c = credit(7, "Actor");
+    c.kind = CreditKind::Cast;
+    c.scope = CreditScope::GuestStar;
+    c.episode_id = Some(uuid::Uuid::new_v4());
+    m.credits.push(c);
+    let result = e.evaluate(&m);
+    assert_eq!(result.truth, TruthValue::True);
+    assert!(result.matched_facts[0].contains("guest_star"));
+    assert!(result.matched_facts[0].contains("episode"));
+    m.credits.clear();
+    m.complete_credit_scopes.insert(CreditCoverage {
+        kind: CreditKind::Cast,
+        scope: CreditScope::SeriesAggregate,
+    });
+    assert_eq!(e.evaluate(&m).truth, TruthValue::Unknown);
+}
+#[test]
+fn builder_rejects_code_unknown_fields_and_ill_typed_predicates() {
+    for value in [
+        "__import__('os')",
+        "eq('nonexistent', 3)",
+        "between('genre',1,2)",
+        "eq('release_date','2020-02-30')",
+        "credit(person='Some Name',kind='cast')",
+        "eq('rating',11)",
+        "eq('runtime_minutes',30); exec('x')",
+    ] {
+        assert!(compile_builder(value).is_err(), "{value}");
+    }
+}
+#[test]
+fn equivalent_builder_ast_and_serialization_have_identical_results() {
+    let e=compile_builder("eq('media_kind','movie') and (between('release_year',1980,1989) or between('release_year',2000,2009))").unwrap();
+    let e2=compile_builder("all(eq('media_kind','movie'), any(between('release_year',1980,1989),between('release_year',2000,2009)))").unwrap();
+    let decoded: QueryExpression =
+        serde_json::from_value(serde_json::to_value(&e2).unwrap()).unwrap();
+    for year in [1979, 1980, 1989, 1990, 2000, 2009, 2010] {
+        let mut m = movie();
+        m.known(QueryField::ReleaseYear, vec![QueryValue::Integer(year)]);
+        assert_eq!(e.evaluate(&m).truth, decoded.evaluate(&m).truth);
+    }
+}
+#[test]
+fn deterministic_or_branch_bypasses_irrelevant_semantic_questions() {
+    let logic = DiscoveryPlanLogic {
+        result_limit: None,
+        deterministic_filters: vec![
+            DiscoveryDeterministicFilter {
+                id: "director".into(),
+                expression: compile_builder(
+                    "credit(person=7,kind='crew',job='Director')",
+                )
+                .unwrap(),
+            },
+            DiscoveryDeterministicFilter {
+                id: "actor".into(),
+                expression: compile_builder("credit(person=8,kind='cast')")
+                    .unwrap(),
+            },
+        ],
+        expression: DiscoveryPlanExpression::Any {
+            expressions: vec![
+                DiscoveryPlanExpression::Filter {
+                    id: "director".into(),
+                },
+                DiscoveryPlanExpression::All {
+                    expressions: vec![
+                        DiscoveryPlanExpression::Filter { id: "actor".into() },
+                        DiscoveryPlanExpression::Criterion {
+                            id: "serious_role".into(),
+                        },
+                    ],
+                },
+            ],
+        },
+        clause_mappings: vec![
+            DiscoveryClauseMapping {
+                clause: "films directed by person 7".into(),
+                filter_ids: vec!["director".into()],
+                criterion_ids: vec![],
+            },
+            DiscoveryClauseMapping {
+                clause: "serious roles played by person 8".into(),
+                filter_ids: vec!["actor".into()],
+                criterion_ids: vec!["serious_role".into()],
+            },
+        ],
+        classification_disposition: DiscoveryClassificationDisposition::Mixed,
+    };
+    let criteria = vec![DiscoverySemanticCriterion {
+        id: "serious_role".into(),
+        question: "Is this person's role serious?".into(),
+        ..Default::default()
+    }];
+    logic.validate(&criteria).unwrap();
+    let mut m = movie();
+    m.credits.push(credit(7, "Director"));
+    let result = logic.evaluate(&m, &BTreeMap::new());
+    assert_eq!(result.truth, TruthValue::True);
+    assert!(result.deterministic_match);
+    assert!(result.pending_criteria.is_empty());
+    m.credits.clear();
+    m.complete_credit_scopes.insert(CreditCoverage {
+        kind: CreditKind::Crew,
+        scope: CreditScope::Movie,
+    });
+    m.complete_credit_scopes.insert(CreditCoverage {
+        kind: CreditKind::Cast,
+        scope: CreditScope::Movie,
+    });
+    assert_eq!(
+        logic.evaluate(&m, &BTreeMap::new()).truth,
+        TruthValue::False
+    );
+    let mut actor = credit(8, "Actor");
+    actor.kind = CreditKind::Cast;
+    m.credits.push(actor);
+    let result = logic.evaluate(&m, &BTreeMap::new());
+    assert_eq!(result.truth, TruthValue::Unknown);
+    assert_eq!(
+        result.pending_criteria,
+        BTreeSet::from(["serious_role".into()])
+    );
+    let answers = BTreeMap::from([("serious_role".into(), TruthValue::True)]);
+    let result = logic.evaluate(&m, &answers);
+    assert_eq!(result.truth, TruthValue::True);
+    assert!(!result.deterministic_match);
+}

@@ -9,6 +9,10 @@ pub mod builder;
 pub mod complexity_guard;
 /// Client/server query execution strategy selection.
 pub mod decision_engine;
+/// Full Boolean discovery-plan semantics.
+pub mod discovery_logic;
+/// Typed expressions shared by library filtering and discovery.
+pub mod expression;
 /// Filter predicates and filter composition helpers.
 pub mod filtering;
 /// Curated query re-exports for downstream crates.
