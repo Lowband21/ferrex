@@ -1733,7 +1733,12 @@ fn native_reliability_reviewed_membership() {
         version: 1,
         hard_filters: Default::default(),
         explicit_filters: Default::default(),
-        semantic_criteria: vec![],
+        semantic_criteria: vec![DiscoverySemanticCriterion {
+            id: "evening_fit".into(),
+            question:
+                "Does this film offer a lighter or more mysterious science-fiction evening?"
+                    .into(),
+        }],
         recognized_clauses: vec![],
         conflicts: vec![],
         assumptions: vec![DiscoveryAssumption {
