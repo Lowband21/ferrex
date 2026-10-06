@@ -40,6 +40,7 @@ const WEB_CHARACTERS: u32 = 3000;
 // The server's stop condition is checked between turns and performs a final
 // turn after stopping. Reserve three turns including that final generation.
 const WEB_RESERVED_TURNS: u32 = 3;
+const RECEIPT_404_BACKOFF_MS: [u64; 3] = [250, 750, 2000];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveryReadOnlyTool {
@@ -575,37 +576,54 @@ impl RouterClient {
                     "research attribution omitted a bounded generation ID",
                 )
             })?;
-        // This read-only GET has no retry and shares execute's remaining
-        // deadline/cancellation. The client's bounded output reader applies.
-        let response = self
-            .transport
-            .get_authenticated(
-                &format!("v1/generation?id={id}"),
-                &self.config.api_key,
-            )
-            .await?;
-        let receipt: Option<Value> =
-            serde_json::from_slice(&response.body).ok();
-        if terminal_status(response.status, receipt.as_ref()) {
-            self.budget.stop("provider_credentials_or_credits")?;
-            self.stop.cancel();
-            return Err(IntelligenceProviderError::ProviderStatus {
-                status: response.status,
-                message: "generation receipt credentials or credits stopped the shared experiment".into(),
-            });
-        }
-        if response.status != 200
-            || !receipt.as_ref().is_some_and(|receipt| {
-                generation_receipt_matches(receipt, id, quote)
-            })
-        {
-            return Err(malformed(
-                "research generation receipt did not confirm the exact pinned route",
+        // At most four reads of the same exact ID, only retrying HTTP 404.
+        // Availability timing is not guaranteed by the API. Every read/backoff
+        // shares execute's remaining deadline/cancellation and bounded reader.
+        // This path never returns to the inference POST attempt loop.
+        for attempt in 0..=RECEIPT_404_BACKOFF_MS.len() {
+            let response = self
+                .transport
+                .get_authenticated(
+                    &format!("v1/generation?id={id}"),
+                    &self.config.api_key,
+                )
+                .await?;
+            let receipt: Option<Value> =
+                serde_json::from_slice(&response.body).ok();
+            if terminal_status(response.status, receipt.as_ref()) {
+                self.budget.stop("provider_credentials_or_credits")?;
+                self.stop.cancel();
+                return Err(IntelligenceProviderError::ProviderStatus {
+                    status: response.status,
+                    message: "generation receipt credentials or credits stopped the shared experiment".into(),
+                });
+            }
+            if response.status == 200
+                && receipt.as_ref().is_some_and(|receipt| {
+                    generation_receipt_matches(receipt, id, quote)
+                })
+            {
+                // Do not reconcile receipt.total_cost: a server-tool aggregate
+                // can report zero native cost while POST usage includes Exa.
+                return Ok(true);
+            }
+            if response.status == 404 && attempt < RECEIPT_404_BACKOFF_MS.len()
+            {
+                tokio::time::sleep(Duration::from_millis(
+                    RECEIPT_404_BACKOFF_MS[attempt],
+                ))
+                .await;
+                continue;
+            }
+            return Err(generation_receipt_error(
+                response.status,
+                receipt.as_ref(),
+                id,
+                quote,
+                attempt + 1,
             ));
         }
-        // Do not reconcile receipt.total_cost: a server-tool aggregate can
-        // report zero native generation cost while POST usage includes Exa.
-        Ok(true)
+        unreachable!("bounded receipt lookup always returns")
     }
 
     async fn quote(
@@ -1103,6 +1121,58 @@ fn generation_receipt_matches(
     true
 }
 
+fn value_kind(value: Option<&Value>) -> &'static str {
+    match value {
+        None => "missing",
+        Some(Value::Null) => "null",
+        Some(Value::String(_)) => "string",
+        Some(Value::Object(_)) => "object",
+        Some(Value::Array(_)) => "array",
+        Some(Value::Bool(_)) => "boolean",
+        Some(Value::Number(_)) => "number",
+    }
+}
+
+fn generation_receipt_error(
+    status: u16,
+    receipt: Option<&Value>,
+    id: &str,
+    quote: &Quote,
+    attempts_count: usize,
+) -> IntelligenceProviderError {
+    let data = receipt.and_then(|receipt| receipt.get("data"));
+    let field = |name: &str| data.and_then(|data| data.get(name));
+    let attempts = field("provider_responses").and_then(Value::as_array);
+    // Safe diagnostics reveal only shapes and equality results, never raw
+    // generation IDs, provider text, keys, source snippets or response content.
+    let diagnostic = json!({
+        "http_status":status,
+        "get_attempts":attempts_count,
+        "receipt_field":value_kind(receipt),
+        "data_field":value_kind(data),
+        "id_field":value_kind(field("id")),
+        "id_matches":field("id").and_then(Value::as_str).map(|value| value == id),
+        "model_field":value_kind(field("model")),
+        "model_matches":field("model").and_then(Value::as_str).map(|model| model == quote.model_snapshot),
+        "provider_field":value_kind(field("provider_name")),
+        "provider_matches":field("provider_name").and_then(Value::as_str).map(|name| name.eq_ignore_ascii_case(&quote.provider_name)),
+        "cancelled_true":field("cancelled") == Some(&Value::Bool(true)),
+        "response_cache_source_present":field("response_cache_source_id").is_some_and(|id| !id.is_null()),
+        "engine_field":value_kind(field("web_search_engine")),
+        "engine_is_exa":field("web_search_engine").and_then(Value::as_str).map(|engine| engine == "exa"),
+        "attempts_field":value_kind(field("provider_responses")),
+        "attempts_count":attempts.map(Vec::len),
+        "attempts":attempts.into_iter().flatten().take(4).map(|attempt| json!({
+            "status_is_200":attempt.get("status").and_then(Value::as_u64).map(|status| status == 200),
+            "provider_matches":attempt.get("provider_name").and_then(Value::as_str).map(|name| name.eq_ignore_ascii_case(&quote.provider_name)),
+            "model_matches":attempt.get("model_permaslug").and_then(Value::as_str).map(|model| model.trim_end_matches(":free") == quote.model_snapshot.trim_end_matches(":free"))
+        })).collect::<Vec<_>>()
+    });
+    malformed(&format!(
+        "research generation receipt did not confirm the exact pinned route; receipt={diagnostic}"
+    ))
+}
+
 pub(super) fn verify_response_identity(
     value: &Value,
     quote: &Quote,
@@ -1206,17 +1276,6 @@ fn attribution_error(
     value: &Value,
     quote: &Quote,
 ) -> IntelligenceProviderError {
-    fn kind(value: Option<&Value>) -> &'static str {
-        match value {
-            None => "missing",
-            Some(Value::Null) => "null",
-            Some(Value::String(_)) => "string",
-            Some(Value::Object(_)) => "object",
-            Some(Value::Array(_)) => "array",
-            Some(Value::Bool(_)) => "boolean",
-            Some(Value::Number(_)) => "number",
-        }
-    }
     let selected: Vec<_> = value
         .pointer("/openrouter_metadata/endpoints/available")
         .and_then(Value::as_array)
@@ -1227,12 +1286,12 @@ fn attribution_error(
     // Only field shapes and equality booleans are retained. Never emit raw
     // response/request text, credentials, URL excerpts or arbitrary strings.
     let diagnostic = json!({
-        "provider_field":kind(value.get("provider")),
+        "provider_field":value_kind(value.get("provider")),
         "provider_matches":value.get("provider").and_then(Value::as_str)
             .map(|name| name.eq_ignore_ascii_case(&quote.provider_name)),
         "model_matches":value.get("model").and_then(Value::as_str)
             .map(|model| model_matches_quote(model, quote)),
-        "routing_metadata_field":kind(value.get("openrouter_metadata")),
+        "routing_metadata_field":value_kind(value.get("openrouter_metadata")),
         "selected_endpoint_count":selected.len(),
         "selected_provider_matches":selected.iter().take(4).map(|endpoint| endpoint.get("provider").and_then(Value::as_str)
             .is_some_and(|name| name.eq_ignore_ascii_case(&quote.provider_name))).collect::<Vec<_>>(),
@@ -1624,7 +1683,11 @@ mod tests {
         directory: &tempfile::TempDir,
         replies: Vec<Reply>,
     ) -> (DiscoveryReliabilityProvider, Arc<FakeTransport>) {
-        let (provider, transport) = provider(directory, replies);
+        let (mut provider, transport) = provider(directory, replies);
+        Arc::get_mut(&mut provider.inner)
+            .unwrap()
+            .config
+            .request_timeout = Duration::from_secs(10);
         let settings = &provider.inner.config.research;
         provider.inner.quotes.lock().await.insert(
             format!("{}:{}:true", settings.model, settings.provider),
@@ -1681,6 +1744,7 @@ mod tests {
             &directory,
             vec![
                 Reply::Json(200, research_response()),
+                Reply::Json(404, json!({"error":{"code":404}})),
                 Reply::Json(200, generation_receipt()),
             ],
         )
@@ -1695,9 +1759,13 @@ mod tests {
         assert_eq!(transport.posts.lock().await.len(), 1);
         assert_eq!(
             *transport.authenticated_gets.lock().await,
-            ["v1/generation?id=gen-research-fixture"]
+            [
+                "v1/generation?id=gen-research-fixture",
+                "v1/generation?id=gen-research-fixture"
+            ]
         );
         let snapshot = provider.budget_snapshot().unwrap();
+        assert_eq!(snapshot.reservations, 1);
         assert_eq!(snapshot.settled_microusd, 14000);
         assert_eq!(snapshot.outstanding_microusd, 0);
 
@@ -1736,14 +1804,13 @@ mod tests {
             (200, json!({"error":{"code":402}}), true),
         ] {
             let directory = tempfile::tempdir().unwrap();
-            let (provider, transport) = research_provider(
-                &directory,
-                vec![
-                    Reply::Json(200, research_response()),
-                    Reply::Json(status, receipt),
-                ],
-            )
-            .await;
+            let expected_gets = if status == 404 { 4 } else { 1 };
+            let mut replies = vec![Reply::Json(200, research_response())];
+            for _ in 0..expected_gets {
+                replies.push(Reply::Json(status, receipt.clone()));
+            }
+            let (provider, transport) =
+                research_provider(&directory, replies).await;
             assert!(
                 provider
                     .research(research_request(), Default::default())
@@ -1754,7 +1821,10 @@ mod tests {
             assert_eq!(snapshot.settled_microusd, 14000);
             assert_eq!(snapshot.outstanding_microusd, 0);
             assert_eq!(snapshot.stopped_reason.is_some(), terminal);
-            assert_eq!(transport.authenticated_gets.lock().await.len(), 1);
+            assert_eq!(
+                transport.authenticated_gets.lock().await.len(),
+                expected_gets
+            );
             if terminal {
                 assert!(
                     provider
@@ -1820,6 +1890,98 @@ mod tests {
             assert_eq!(transport.posts.lock().await.len(), 1);
             assert_eq!(transport.authenticated_gets.lock().await.len(), 1);
         }
+    }
+
+    #[tokio::test]
+    async fn receipt_backoff_shares_cancellation_and_deadline_without_redispatch()
+     {
+        for known_cost in [true, false] {
+            for cancel in [true, false] {
+                let directory = tempfile::tempdir().unwrap();
+                let mut value = research_response();
+                if !known_cost {
+                    value["usage"]["cost"] = Value::Null;
+                }
+                let (provider, transport) = research_provider(
+                    &directory,
+                    vec![
+                        Reply::Json(200, value),
+                        Reply::Json(404, json!({"error":{"code":404}})),
+                    ],
+                )
+                .await;
+                let token = CancellationToken::new();
+                let options = IntelligenceProviderRequestOptions {
+                    cancellation_token: Some(token.clone()),
+                    timeout: Some(Duration::from_millis(40)),
+                    ..Default::default()
+                };
+                let runner = provider.clone();
+                let run = tokio::spawn(async move {
+                    runner.research(research_request(), options).await
+                });
+                if cancel {
+                    tokio::time::timeout(Duration::from_secs(1), async {
+                        while transport
+                            .authenticated_gets
+                            .lock()
+                            .await
+                            .is_empty()
+                        {
+                            tokio::task::yield_now().await;
+                        }
+                    })
+                    .await
+                    .unwrap();
+                    token.cancel();
+                }
+                let error = run.await.unwrap().unwrap_err();
+                if cancel {
+                    assert!(matches!(
+                        error,
+                        IntelligenceProviderError::Cancelled { .. }
+                    ));
+                } else {
+                    assert!(matches!(
+                        error,
+                        IntelligenceProviderError::Timeout { .. }
+                    ));
+                }
+                let snapshot = provider.budget_snapshot().unwrap();
+                assert_eq!(snapshot.reservations, 1);
+                assert_eq!(
+                    snapshot.settled_microusd,
+                    if known_cost { 14000 } else { 0 }
+                );
+                assert_eq!(
+                    snapshot.outstanding_microusd,
+                    if known_cost { 0 } else { 14000 }
+                );
+                assert_eq!(transport.posts.lock().await.len(), 1);
+                assert_eq!(transport.authenticated_gets.lock().await.len(), 1);
+            }
+        }
+    }
+
+    #[test]
+    fn receipt_diagnostic_is_bounded_and_omits_raw_strings() {
+        let marker = "DO_NOT_LOG_PRIVATE_KEY_OR_REQUEST_TEXT";
+        let receipt = json!({"data":{"id":marker,"provider_name":marker,"model":marker,
+            "web_search_engine":marker,"provider_responses":(0..8).map(|_| json!({
+                "provider_name":marker,"model_permaslug":marker,"status":500})).collect::<Vec<_>>()},
+            "untrusted_content":marker});
+        let error = generation_receipt_error(
+            404,
+            Some(&receipt),
+            "gen-research-fixture",
+            &research_quote(),
+            4,
+        )
+        .to_string();
+        assert!(!error.contains(marker));
+        assert!(error.contains("\"http_status\":404"));
+        assert!(error.contains("\"get_attempts\":4"));
+        assert!(error.len() < 1400);
     }
 
     #[test]
