@@ -1,0 +1,245 @@
+//! Opt-in discovery providers. Decisions and chat use distinct typed transports;
+//! all stages share the same durable experiment ledger and server credential.
+
+mod jev;
+mod router;
+
+use std::{env, fmt, path::PathBuf, sync::Arc, time::Duration};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use super::discovery_budget::DiscoveryBudgetSnapshot;
+use crate::domain::intelligence::{
+    IntelligenceProviderError, IntelligenceProviderResult,
+};
+
+pub use jev::{
+    DiscoveryClassificationRequest, DiscoveryClassificationResponse,
+    DiscoveryCriterion, DiscoveryCriterionJudgment,
+    DiscoveryMissingValueStatus,
+};
+pub use router::{
+    DiscoveryChatTurnRequest, DiscoveryChatTurnResponse, DiscoveryReadOnlyTool,
+    DiscoveryResearchRequest, DiscoveryResearchResponse,
+    DiscoverySourceExcerpt, DiscoveryToolCall,
+};
+
+pub const JEV_SNAPSHOT: &str = "typesafe/jev-1.13-20260917";
+pub const SUPER_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b:free";
+pub const ASTRA_MODEL: &str = "openai/gpt-6-astra";
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryGenerationStage {
+    Planning,
+    Selection,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryModelProfile {
+    Super,
+    Astra,
+}
+
+/// Routing is chosen by server configuration, never by a model or browser DTO.
+#[derive(Debug, Clone)]
+pub struct DiscoveryStageSettings {
+    pub model: String,
+    pub provider: String,
+    pub max_output_tokens: u32,
+}
+
+impl Default for DiscoveryStageSettings {
+    fn default() -> Self {
+        Self {
+            model: SUPER_MODEL.into(),
+            provider: "nvidia".into(),
+            max_output_tokens: 4096,
+        }
+    }
+}
+
+#[derive(Clone)]
+pub struct DiscoveryReliabilityProviderConfig {
+    pub api_key: String,
+    pub budget_ledger: PathBuf,
+    pub research_cache: PathBuf,
+    pub planning: DiscoveryStageSettings,
+    pub selection: DiscoveryStageSettings,
+    pub research: DiscoveryStageSettings,
+    pub request_timeout: Duration,
+    pub max_retries: u32,
+    pub workers: usize,
+}
+
+impl fmt::Debug for DiscoveryReliabilityProviderConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiscoveryReliabilityProviderConfig")
+            .field("api_key_configured", &!self.api_key.trim().is_empty())
+            .field("budget_ledger", &self.budget_ledger)
+            .field("planning", &self.planning)
+            .field("selection", &self.selection)
+            .field("research", &self.research)
+            .field("workers", &self.workers)
+            .finish_non_exhaustive()
+    }
+}
+
+#[derive(Clone)]
+pub struct DiscoveryReliabilityProvider {
+    inner: Arc<router::RouterClient>,
+}
+
+impl fmt::Debug for DiscoveryReliabilityProvider {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DiscoveryReliabilityProvider")
+            .finish_non_exhaustive()
+    }
+}
+
+impl DiscoveryReliabilityProvider {
+    pub fn new(
+        config: DiscoveryReliabilityProviderConfig,
+    ) -> IntelligenceProviderResult<Self> {
+        Ok(Self {
+            inner: Arc::new(router::RouterClient::new(config)?),
+        })
+    }
+
+    /// Disabled unless the server explicitly enables the experiment. The ledger
+    /// path is mandatory: no stage or process can accidentally get a fresh $10.
+    pub fn from_env() -> IntelligenceProviderResult<Option<Self>> {
+        if !env::var("FERREX_DISCOVERY_RELIABILITY_ENABLED")
+            .is_ok_and(|v| matches!(v.as_str(), "true" | "1"))
+        {
+            return Ok(None);
+        }
+        let path = env::var("FERREX_DISCOVERY_API_KEY_FILE").map_err(|_| {
+            not_configured(
+                "existing discovery server credential file is required",
+            )
+        })?;
+        let api_key = std::fs::read_to_string(path).map_err(|_| {
+            not_configured("discovery credential file could not be read")
+        })?;
+        let budget_ledger = PathBuf::from(
+            env::var("FERREX_DISCOVERY_RELIABILITY_BUDGET_LEDGER").map_err(
+                |_| {
+                    not_configured(
+                        "shared discovery experiment ledger is required",
+                    )
+                },
+            )?,
+        );
+        let research_cache = budget_ledger
+            .parent()
+            .ok_or_else(|| invalid("invalid budget ledger path"))?
+            .join("research-cache");
+        let output = env_number(
+            "FERREX_DISCOVERY_RELIABILITY_MAX_OUTPUT_TOKENS",
+            4096_u32,
+        )?;
+        let stage =
+            |name: &str| -> IntelligenceProviderResult<DiscoveryStageSettings> {
+                let settings = DiscoveryStageSettings {
+                    model: env::var(format!(
+                        "FERREX_DISCOVERY_RELIABILITY_{name}_MODEL"
+                    ))
+                    .unwrap_or_else(|_| SUPER_MODEL.into()),
+                    provider: env::var(format!(
+                        "FERREX_DISCOVERY_RELIABILITY_{name}_PROVIDER"
+                    ))
+                    .unwrap_or_else(|_| "nvidia".into()),
+                    max_output_tokens: output,
+                };
+                validate_stage_settings(&settings)?;
+                Ok(settings)
+            };
+        Self::new(DiscoveryReliabilityProviderConfig {
+            api_key,
+            budget_ledger,
+            research_cache,
+            planning: stage("PLANNING")?,
+            selection: stage("SELECTION")?,
+            research: stage("RESEARCH")?,
+            request_timeout: Duration::from_secs(90),
+            max_retries: env_number(
+                "FERREX_DISCOVERY_RELIABILITY_MAX_RETRIES",
+                1_u32,
+            )?,
+            workers: env_number(
+                "FERREX_DISCOVERY_RELIABILITY_WORKERS",
+                4_usize,
+            )?,
+        })
+        .map(Some)
+    }
+
+    pub fn budget_snapshot(
+        &self,
+    ) -> IntelligenceProviderResult<DiscoveryBudgetSnapshot> {
+        self.inner.budget.snapshot()
+    }
+}
+
+fn env_number<T: std::str::FromStr>(
+    key: &str,
+    default: T,
+) -> IntelligenceProviderResult<T> {
+    match env::var(key) {
+        Ok(value) => value
+            .parse()
+            .map_err(|_| invalid("invalid bounded discovery provider setting")),
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(_) => Err(invalid("invalid discovery provider environment")),
+    }
+}
+
+fn validate_stage_settings(
+    settings: &DiscoveryStageSettings,
+) -> IntelligenceProviderResult<()> {
+    if !matches!(
+        settings.model.as_str(),
+        SUPER_MODEL | "nvidia/nemotron-3-super-120b-a12b" | ASTRA_MODEL
+    ) || settings.provider.trim().is_empty()
+        || settings.provider.len() > 128
+        || !(256..=8192).contains(&settings.max_output_tokens)
+    {
+        return Err(invalid(
+            "unsupported discovery model or unbounded stage settings",
+        ));
+    }
+    Ok(())
+}
+
+fn invalid(message: &str) -> IntelligenceProviderError {
+    IntelligenceProviderError::InvalidRequest {
+        message: message.into(),
+    }
+}
+fn malformed(message: &str) -> IntelligenceProviderError {
+    IntelligenceProviderError::MalformedOutput {
+        message: message.into(),
+    }
+}
+fn not_configured(message: &str) -> IntelligenceProviderError {
+    IntelligenceProviderError::NotConfigured {
+        message: message.into(),
+    }
+}
+
+fn json_bytes(
+    value: &Value,
+    limit: usize,
+) -> IntelligenceProviderResult<Vec<u8>> {
+    let bytes = serde_json::to_vec(value)
+        .map_err(|_| invalid("invalid discovery request envelope"))?;
+    if bytes.len() > limit {
+        return Err(invalid(
+            "discovery request exceeds its bounded context envelope",
+        ));
+    }
+    Ok(bytes)
+}
