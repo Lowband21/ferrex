@@ -177,16 +177,19 @@ impl RouterTransport for ReqwestRouterTransport {
         key: &str,
         body: Value,
     ) -> IntelligenceProviderResult<HttpResponse> {
-        read_response(
-            self.client
-                .post(format!("{API_ROOT}/{path}"))
-                .bearer_auth(key.trim())
-                .json(&body)
-                .send()
-                .await
-                .map_err(http_error)?,
-        )
-        .await
+        let request = self
+            .client
+            .post(format!("{API_ROOT}/{path}"))
+            .bearer_auth(key.trim())
+            .json(&body);
+        // Server-tool responses use the documented routing metadata contract;
+        // the legacy top-level provider field is optional on chat completions.
+        let request = if path == "v1/chat/completions" {
+            request.header("X-OpenRouter-Metadata", "enabled")
+        } else {
+            request
+        };
+        read_response(request.send().await.map_err(http_error)?).await
     }
 }
 
@@ -933,26 +936,136 @@ pub(super) fn verify_response_identity(
         .get("model")
         .and_then(Value::as_str)
         .ok_or_else(|| malformed("router omitted actual response model"))?;
-    // The dated model may be returned verbatim or the documented chat alias may
-    // be echoed. A different family/version cannot silently serve this request.
+    if !model_matches_quote(model, quote) {
+        return Err(malformed("router returned a different model identity"));
+    }
+    match value.get("provider") {
+        Some(Value::String(name))
+            if name.eq_ignore_ascii_case(&quote.provider_name) =>
+        {
+            if value
+                .get("openrouter_metadata")
+                .is_some_and(|metadata| !metadata.is_null())
+                && !selected_metadata_matches(value, quote)
+            {
+                return Err(attribution_error(value, quote));
+            }
+        }
+        None | Some(Value::Null) => {
+            // Accept exactly one documented selected endpoint only when the
+            // optional legacy field is absent/null. Explicit mismatches never
+            // become a fallback, nor do missing/ambiguous cached metadata.
+            if !selected_metadata_matches(value, quote) {
+                return Err(attribution_error(value, quote));
+            }
+        }
+        _ => return Err(attribution_error(value, quote)),
+    }
+    Ok(())
+}
+
+fn selected_metadata_matches(value: &Value, quote: &Quote) -> bool {
+    let Some(metadata) =
+        value.get("openrouter_metadata").and_then(Value::as_object)
+    else {
+        return false;
+    };
+    if metadata
+        .get("attempt")
+        .is_some_and(|attempt| attempt.as_u64() != Some(1))
+        || metadata.get("strategy").and_then(Value::as_str) == Some("fallback")
+    {
+        return false;
+    }
+    if let Some(attempts) = metadata.get("attempts") {
+        let Some(attempts) = attempts.as_array() else {
+            return false;
+        };
+        if attempts.len() > 1
+            || attempts.iter().any(|attempt| {
+                !attempt.get("provider").and_then(Value::as_str).is_some_and(
+                    |name| name.eq_ignore_ascii_case(&quote.provider_name),
+                ) || !attempt
+                    .get("model")
+                    .and_then(Value::as_str)
+                    .is_some_and(|model| model_matches_quote(model, quote))
+                    || attempt
+                        .get("status")
+                        .is_some_and(|status| status.as_u64() != Some(200))
+            })
+        {
+            return false;
+        }
+    }
+    let selected: Vec<_> = value
+        .pointer("/openrouter_metadata/endpoints/available")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|endpoint| endpoint.get("selected") == Some(&Value::Bool(true)))
+        .collect();
+    selected.len() == 1
+        && selected[0]
+            .get("provider")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.eq_ignore_ascii_case(&quote.provider_name))
+        && selected[0]
+            .get("model")
+            .and_then(Value::as_str)
+            .is_some_and(|model| model_matches_quote(model, quote))
+}
+
+fn model_matches_quote(model: &str, quote: &Quote) -> bool {
+    // The dated model may be returned verbatim or the documented chat alias
+    // echoed. A different family/version cannot silently serve this request.
     let family = quote
         .model_snapshot
         .rsplit_once('-')
         .map(|(family, _)| family)
         .unwrap_or(&quote.model_snapshot);
-    if model != quote.model_snapshot
-        && model.trim_end_matches(":free") != family.trim_end_matches(":free")
-    {
-        return Err(malformed("router returned a different model identity"));
+    model == quote.model_snapshot
+        || model.trim_end_matches(":free") == family.trim_end_matches(":free")
+}
+
+fn attribution_error(
+    value: &Value,
+    quote: &Quote,
+) -> IntelligenceProviderError {
+    fn kind(value: Option<&Value>) -> &'static str {
+        match value {
+            None => "missing",
+            Some(Value::Null) => "null",
+            Some(Value::String(_)) => "string",
+            Some(Value::Object(_)) => "object",
+            Some(Value::Array(_)) => "array",
+            Some(Value::Bool(_)) => "boolean",
+            Some(Value::Number(_)) => "number",
+        }
     }
-    if !value
-        .get("provider")
-        .and_then(Value::as_str)
-        .is_some_and(|name| name.eq_ignore_ascii_case(&quote.provider_name))
-    {
-        return Err(malformed("router did not confirm the pinned provider"));
-    }
-    Ok(())
+    let selected: Vec<_> = value
+        .pointer("/openrouter_metadata/endpoints/available")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|endpoint| endpoint.get("selected") == Some(&Value::Bool(true)))
+        .collect();
+    // Only field shapes and equality booleans are retained. Never emit raw
+    // response/request text, credentials, URL excerpts or arbitrary strings.
+    let diagnostic = json!({
+        "provider_field":kind(value.get("provider")),
+        "provider_matches":value.get("provider").and_then(Value::as_str)
+            .map(|name| name.eq_ignore_ascii_case(&quote.provider_name)),
+        "model_matches":value.get("model").and_then(Value::as_str)
+            .map(|model| model_matches_quote(model, quote)),
+        "routing_metadata_field":kind(value.get("openrouter_metadata")),
+        "selected_endpoint_count":selected.len(),
+        "selected_provider_matches":selected.iter().take(4).map(|endpoint| endpoint.get("provider").and_then(Value::as_str)
+            .is_some_and(|name| name.eq_ignore_ascii_case(&quote.provider_name))).collect::<Vec<_>>(),
+        "selected_model_matches":selected.iter().take(4).map(|endpoint| endpoint.get("model").and_then(Value::as_str)
+            .is_some_and(|model| model_matches_quote(model, quote))).collect::<Vec<_>>()});
+    malformed(&format!(
+        "router did not confirm the pinned provider; attribution={diagnostic}"
+    ))
 }
 
 fn source_excerpts(
@@ -1177,6 +1290,100 @@ mod tests {
             state: json!({"title":"The Thing","release_year":1982,"missing_information":["effects evidence"]}),
         }
     }
+    #[test]
+    fn optional_provider_requires_one_exact_selected_route_and_no_fallbacks() {
+        let quote = Quote {
+            checked_at: Instant::now(),
+            model_snapshot: "nvidia/nemotron-3-super-120b-a12b-20230311:free"
+                .into(),
+            provider_name: "Nvidia".into(),
+            prompt: 0.0,
+            completion: 0.0,
+            context_length: 1000000,
+            max_completion: 8192,
+        };
+        let endpoint = json!({"provider":"Nvidia","model":super::super::SUPER_MODEL,"selected":true});
+        let valid = json!({"model":super::super::SUPER_MODEL,"openrouter_metadata":{"attempt":1,"strategy":"free",
+            "endpoints":{"available":[endpoint.clone(),{"provider":"Other","model":"unselected-model","selected":false}]}}});
+        assert!(verify_response_identity(&valid, &quote).is_ok());
+        let mut null_provider = valid.clone();
+        null_provider["provider"] = Value::Null;
+        assert!(verify_response_identity(&null_provider, &quote).is_ok());
+        let mut legacy = valid.clone();
+        legacy["provider"] = json!("NVIDIA");
+        assert!(verify_response_identity(&legacy, &quote).is_ok());
+        let mut wrong_provider = valid.clone();
+        wrong_provider["provider"] = json!("Other");
+        assert!(verify_response_identity(&wrong_provider, &quote).is_err());
+        let mut wrong_type = valid.clone();
+        wrong_type["provider"] = json!(42);
+        assert!(verify_response_identity(&wrong_type, &quote).is_err());
+        let mut ambiguous = valid.clone();
+        ambiguous["openrouter_metadata"]["endpoints"]["available"] =
+            json!([endpoint.clone(), endpoint]);
+        assert!(verify_response_identity(&ambiguous, &quote).is_err());
+        let mut no_selected = valid.clone();
+        no_selected["openrouter_metadata"]["endpoints"]["available"][0]["selected"] =
+            json!(false);
+        assert!(verify_response_identity(&no_selected, &quote).is_err());
+        let mut metadata_wrong_provider = valid.clone();
+        metadata_wrong_provider["openrouter_metadata"]["endpoints"]["available"]
+            [0]["provider"] = json!("Other");
+        assert!(
+            verify_response_identity(&metadata_wrong_provider, &quote).is_err()
+        );
+        metadata_wrong_provider["provider"] = json!("Nvidia");
+        assert!(
+            verify_response_identity(&metadata_wrong_provider, &quote).is_err()
+        );
+        let mut wrong_model = valid.clone();
+        wrong_model["openrouter_metadata"]["endpoints"]["available"][0]["model"] =
+            json!("other/model");
+        assert!(verify_response_identity(&wrong_model, &quote).is_err());
+        let mut retry = valid.clone();
+        retry["openrouter_metadata"]["attempt"] = json!(2);
+        assert!(verify_response_identity(&retry, &quote).is_err());
+        let mut fallback = valid.clone();
+        fallback["openrouter_metadata"]["strategy"] = json!("fallback");
+        assert!(verify_response_identity(&fallback, &quote).is_err());
+        let mut foreign_attempt = valid.clone();
+        foreign_attempt["openrouter_metadata"]["attempts"] = json!([{"provider":"Other","model":super::super::SUPER_MODEL,"status":200}]);
+        assert!(verify_response_identity(&foreign_attempt, &quote).is_err());
+        let mut matching_attempt = valid.clone();
+        matching_attempt["openrouter_metadata"]["attempts"] = json!([{"provider":"Nvidia","model":super::super::SUPER_MODEL,"status":200}]);
+        assert!(verify_response_identity(&matching_attempt, &quote).is_ok());
+        assert!(
+            verify_response_identity(
+                &json!({"model":super::super::SUPER_MODEL}),
+                &quote
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn attribution_diagnostic_never_contains_raw_response_strings() {
+        let quote = Quote {
+            checked_at: Instant::now(),
+            model_snapshot: "fixture-model".into(),
+            provider_name: "fixture-provider".into(),
+            prompt: 0.0,
+            completion: 0.0,
+            context_length: 32000,
+            max_completion: 4096,
+        };
+        let marker = "DO_NOT_LOG_PRIVATE_KEY_OR_REQUEST_TEXT";
+        let value = json!({"model":"fixture-model","provider":marker,
+            "openrouter_metadata":{"endpoints":{"available":[{"provider":marker,"model":marker,"selected":true}]}},
+            "choices":[{"message":{"content":marker}}]});
+        let error = verify_response_identity(&value, &quote)
+            .unwrap_err()
+            .to_string();
+        assert!(!error.contains(marker));
+        assert!(error.contains("provider_field"));
+        assert!(error.len() < 1024);
+    }
+
     fn response() -> Value {
         json!({"id":"decisions-1","model":JEV_SNAPSHOT,"provider":"TypeSafe", "answers":{
             "match":{"type":"noul","noul":0.5},"evidence":{"type":"noul","noul":0.1}},

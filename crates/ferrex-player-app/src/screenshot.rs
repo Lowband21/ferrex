@@ -795,21 +795,12 @@ fn wait_until_ready<P>(
 where
     P: Program + 'static,
 {
-    let mut trace_actions = 0usize;
     loop {
         let event = executor::block_on(receiver.next())
             .ok_or(ScreenshotError::EmulatorStopped)?;
 
         match event {
-            Event::Action(action) => {
-                trace_actions += 1;
-                if std::env::var_os("FERREX_NATIVE_STEP_TRACE").is_some()
-                    && (trace_actions <= 8 || trace_actions % 1024 == 0)
-                {
-                    eprintln!("native readiness action {trace_actions}: {:?}", std::mem::discriminant(&action));
-                }
-                emulator.perform(program, action)
-            },
+            Event::Action(action) => emulator.perform(program, action),
             Event::Failed(instruction) => {
                 return Err(ScreenshotError::IceInstructionFailed {
                     path: ice_path.map(Path::to_path_buf),
