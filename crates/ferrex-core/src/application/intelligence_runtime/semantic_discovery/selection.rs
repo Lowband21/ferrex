@@ -584,3 +584,21 @@ impl IntelligenceRunManager {
 
 #[cfg(test)]
 mod tests;
+
+/// Shared identity/citation validation for the reliability selector. Optional
+/// annotations cannot invalidate an independently valid selected identity.
+pub(super) fn validate_reliability_selection(
+    content: Value,
+    request: &DiscoveryRequest,
+    evidence: &[DiscoveryEvidence],
+) -> Result<Vec<DiscoveryChoice>> {
+    let selection: ModelSelection = serde_json::from_value(content)?;
+    let assessment = validate_selection(selection, request, evidence, false)?;
+    if !assessment.rejections.is_empty() || !assessment.missing_pins.is_empty()
+    {
+        return Err(invalid(
+            "Final selection contained an identity mismatch, a hard-filter violation, duplicate or missing Keep",
+        ));
+    }
+    Ok(assessment.finish()?.choices)
+}

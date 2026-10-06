@@ -24,6 +24,7 @@ use crate::{
 mod comparison;
 mod dispatch;
 mod eligibility;
+pub mod pipeline;
 pub mod planning;
 mod retrieval;
 mod selection;
@@ -35,6 +36,8 @@ pub struct PreparedDiscoveryRun {
     pub run_id: Uuid,
     corpus: AuthorizedCorpus,
     request: DiscoveryRequest,
+    reliability: Option<Arc<dyn pipeline::DiscoveryPipelineProvider>>,
+    provider_timeout: Duration,
     eligibility: Option<DiscoveryEligibility>,
     refinement: Option<DiscoveryRefinementContext>,
     comparison: Option<DiscoveryComparisonContext>,
@@ -204,8 +207,12 @@ pub fn validate_discovery_request(request: &DiscoveryRequest) -> Result<()> {
     {
         return Err(invalid("Discovery request exceeds its bounds"));
     }
-    if request.pipeline.as_ref().is_some_and(|options| !(1..=100_000).contains(&options.max_evaluated_candidates)) {
-        return Err(invalid("Evaluation processing limit must be 1 to 100000 candidates"));
+    if request.pipeline.as_ref().is_some_and(|options| {
+        !(1..=100_000).contains(&options.max_evaluated_candidates)
+    }) {
+        return Err(invalid(
+            "Evaluation processing limit must be 1 to 100000 candidates",
+        ));
     }
     if request.language.as_ref().is_some_and(|language| {
         language.len() > 16
@@ -311,8 +318,26 @@ impl IntelligenceRunManager {
             ));
         }
         validate_discovery_request(&request)?;
+        let reliability = if request.pipeline.is_some() {
+            if background {
+                return Err(invalid(
+                    "Experimental paid refresh needs its own enabled collection budget policy",
+                ));
+            }
+            let mut cache = self
+                .reliability_provider
+                .lock()
+                .map_err(|_| invalid("Discovery provider cache lock failed"))?;
+            if cache.is_none() {
+                *cache=crate::infra::intelligence::DiscoveryReliabilityProvider::from_env().map_err(|e|invalid(sanitized_provider_error(&e).message))?.map(|p|Arc::new(p) as Arc<dyn pipeline::DiscoveryPipelineProvider>);
+            }
+            Some(cache.clone().ok_or_else(||invalid("The reliability pipeline is disabled or has no shared experiment budget"))?)
+        } else {
+            None
+        };
         let eligibility = match &comparison {
             Some(context) => context.base_proposal.eligibility.clone(),
+            None if request.pipeline.is_some() => None,
             None => Some(eligibility::resolve(&request)?),
         };
         let slot = if background {
@@ -381,18 +406,21 @@ impl IntelligenceRunManager {
         }
         let token = CancellationToken::new();
         self.register_active(run_id, slot, token.clone());
+        let usage_known = reliability.is_none();
         Ok(PreparedDiscoveryRun {
             proposal_id,
             run_id,
             corpus,
             request,
+            reliability,
+            provider_timeout: self.config.model_timeout,
             eligibility,
             refinement,
             model_dispatches: dispatch::ModelDispatchBudget::new(
                 comparison.is_some(),
             ),
             comparison,
-            usage_known: std::sync::atomic::AtomicBool::new(true),
+            usage_known: std::sync::atomic::AtomicBool::new(usage_known),
             repository,
             content_access,
             tmdb,
@@ -438,8 +466,16 @@ impl IntelligenceRunManager {
         &self,
         run: PreparedDiscoveryRun,
     ) -> Result<DiscoveryProposal> {
-        let deadline = Instant::now() + self.config.total_timeout;
-        let result = tokio::select! {_=run.token.cancelled()=>Err(MediaError::Cancelled("Discovery cancelled".into())),result=time::timeout(self.config.total_timeout,self.discover(&run,deadline))=>result.unwrap_or_else(|_|Err(invalid("Discovery reached its total deadline")))};
+        let total_timeout = if run.request.pipeline.is_some() {
+            self.config
+                .total_timeout
+                .max(Duration::from_secs(600))
+                .min(Duration::from_secs(1800))
+        } else {
+            self.config.total_timeout
+        };
+        let deadline = Instant::now() + total_timeout;
+        let result = tokio::select! {_=run.token.cancelled()=>Err(MediaError::Cancelled("Discovery cancelled".into())),result=time::timeout(total_timeout,self.discover(&run,deadline))=>result.unwrap_or_else(|_|Err(invalid("Discovery reached its total deadline")))};
         let error = result
             .as_ref()
             .err()
@@ -693,6 +729,9 @@ impl IntelligenceRunManager {
         .await?;
         if let Some(context) = &run.comparison {
             return self.compare_packet(run, deadline, context).await;
+        }
+        if run.request.pipeline.is_some() {
+            return self.discover_pipeline(run, deadline).await;
         }
         let mut references = target_binding::explicit_references(run).await?;
         let mut corrections = 1usize;

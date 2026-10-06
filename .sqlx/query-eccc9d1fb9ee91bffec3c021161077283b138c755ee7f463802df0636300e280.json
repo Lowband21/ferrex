@@ -1,0 +1,85 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT media_kind,media_id,evidence,evidence_hash,judgment,judgment_history,lexical_rank,inspected,selected,uncertain,relevance_rank FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1 ORDER BY CASE WHEN $4='title' THEN lower(evidence->'metadata'->>'title') END ASC, CASE WHEN $4='year' THEN (evidence->'metadata'->>'year')::integer END DESC NULLS LAST, CASE WHEN $4='relevance' THEN match_probability END DESC NULLS LAST, CASE WHEN $4='relevance' THEN lexical_rank END DESC,media_kind,media_id OFFSET $2 LIMIT $3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "media_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "media_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "evidence",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "evidence_hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "judgment",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "judgment_history",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "lexical_rank",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "inspected",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "selected",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "uncertain",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "relevance_rank",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "eccc9d1fb9ee91bffec3c021161077283b138c755ee7f463802df0636300e280"
+}

@@ -14,6 +14,9 @@ fn invalid(message: &str) -> MediaError {
 impl DiscoveryRule {
     /// Apply only the persisted server record, never re-parse an old proposal.
     pub fn with_eligibility(mut self, proposal: &DiscoveryProposal) -> Self {
+        if let Some(plan) = &proposal.query_plan {
+            self.original_filters = Some(plan.explicit_filters.clone());
+        }
         if let Some(eligibility) = &proposal.eligibility {
             self.filters = eligibility.filters.clone();
         }
@@ -22,8 +25,11 @@ impl DiscoveryRule {
 
     pub fn from_request(request: &DiscoveryRequest) -> Self {
         Self {
-            original_filters: request.pipeline.as_ref().map(|_| request.filters.clone()),
             version: 1,
+            original_filters: request
+                .pipeline
+                .as_ref()
+                .map(|_| request.filters.clone()),
             pipeline: request.pipeline.clone(),
             prompt: request.prompt.clone(),
             library_ids: request.library_ids.clone(),
@@ -86,6 +92,14 @@ pub fn prepare_refinement(
     parent_rule: &DiscoveryRule,
     request: DiscoveryRefinementRequest,
 ) -> Result<(DiscoveryRequest, DiscoveryRefinementContext)> {
+    prepare_refinement_with_evidence(parent, parent_rule, request, &[])
+}
+pub fn prepare_refinement_with_evidence(
+    parent: &DiscoveryProposal,
+    parent_rule: &DiscoveryRule,
+    request: DiscoveryRefinementRequest,
+    reviewed_evidence: &[DiscoveryEvidence],
+) -> Result<(DiscoveryRequest, DiscoveryRefinementContext)> {
     if request.request_id.is_nil()
         || request.base_proposal_id != parent.id
         || request.base_revision != proposal_revision(parent, parent_rule)?
@@ -99,8 +113,30 @@ pub fn prepare_refinement(
     {
         return Err(invalid("Invalid refinement instruction or decisions"));
     }
-    let base_order: Vec<_> =
-        parent.choices.iter().map(|c| c.media_id).collect();
+    let mut reviewed_parent = parent.clone();
+    for evidence in reviewed_evidence {
+        if !reviewed_parent
+            .candidates
+            .iter()
+            .any(|e| e.metadata.media_id == evidence.metadata.media_id)
+        {
+            reviewed_parent.candidates.push(evidence.clone());
+        }
+    }
+    let parent = &reviewed_parent;
+    let base_order: Vec<_> = request
+        .reviewed_media_ids
+        .clone()
+        .unwrap_or_else(|| parent.choices.iter().map(|c| c.media_id).collect());
+    if !unique_works(&base_order)
+        || base_order.iter().any(|id| {
+            !parent.candidates.iter().any(|e| e.metadata.media_id == *id)
+        })
+    {
+        return Err(invalid(
+            "Reviewed refinement membership must belong to the parent snapshot",
+        ));
+    }
     if request
         .keep_media_ids
         .iter()
@@ -140,6 +176,33 @@ pub fn prepare_refinement(
         ));
     }
     let mut rule = parent_rule.clone();
+    if rule.pipeline.is_some() {
+        // A reviewed corpus may contain more manually accepted works than the
+        // original model quota. Refine preserves that concrete working set.
+        rule.target_count = rule.target_count.max(base_order.len());
+        rule.filters = rule
+            .original_filters
+            .clone()
+            .unwrap_or_else(|| parent.request.filters.clone());
+        for id in &parent_rule.filters.exclude_media_ids {
+            if !rule.filters.exclude_media_ids.contains(id) {
+                rule.filters.exclude_media_ids.push(*id);
+            }
+        }
+        // Explicit original free-text decade remains authority; model-authored
+        // working year assumptions may be changed by the newest steering.
+        if let Some((min,max))=crate::application::intelligence_runtime::semantic_discovery::planning::explicit_decade(&rule.prompt)? {
+            rule.filters.min_year=Some(rule.filters.min_year.unwrap_or(min).max(min));
+            rule.filters.max_year=Some(rule.filters.max_year.unwrap_or(max).min(max));
+        }
+        if let Some((min,max))=crate::application::intelligence_runtime::semantic_discovery::planning::explicit_decade(&request.steering.instruction)? {
+            rule.filters.min_year=Some(rule.filters.min_year.unwrap_or(min).max(min));
+            rule.filters.max_year=Some(rule.filters.max_year.unwrap_or(max).min(max));
+            if rule.filters.min_year.zip(rule.filters.max_year).is_some_and(|(a,b)|a>b) {
+                return Err(MediaError::Conflict("New explicit decade conflicts with original hard constraints".into()));
+            }
+        }
+    }
     let reference = match &request.steering.target {
         DiscoveryRefinementTarget::Results => None,
         DiscoveryRefinementTarget::Title { media_id } => Some(*media_id),
@@ -172,9 +235,29 @@ pub fn prepare_refinement(
             rule.filters.exclude_media_ids.push(*id);
         }
     }
+    if rule.pipeline.is_some() {
+        rule.original_filters = Some(rule.filters.clone());
+    }
     rule.steering.push(request.steering.clone());
     let mut effective = rule.to_request(request.request_id)?;
+    if rule.pipeline.is_some() {
+        effective.filters = crate::application::intelligence_runtime::semantic_discovery::planning::explicit_constraints(&effective)?.filters;
+        rule.filters = effective.filters.clone();
+        rule.original_filters = Some(effective.filters.clone());
+    }
     effective.pinned_media_ids = retained_media_ids.clone();
+    for id in &retained_media_ids {
+        let evidence = parent
+            .candidates
+            .iter()
+            .find(|e| e.metadata.media_id == *id)
+            .ok_or_else(|| {
+                invalid("A retained choice has no current server evidence")
+            })?;
+        if !crate::application::intelligence_runtime::semantic_discovery::matches_hard_filters(&effective.filters,&evidence.metadata) {
+            return Err(MediaError::Conflict("The new hard filters conflict with a Keep, manual addition or out-of-scope result; edit those decisions first".into()));
+        }
+    }
     Ok((
         effective,
         DiscoveryRefinementContext {

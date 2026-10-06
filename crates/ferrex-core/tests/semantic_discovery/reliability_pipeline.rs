@@ -1,0 +1,1156 @@
+//! Real repository/runtime contracts with a scripted typed provider, no paid calls.
+use super::*;
+use ferrex_core::{
+    api::types::live_collections::CreateLiveCollectionFromProposalRequest,
+    application::intelligence_runtime::semantic_discovery::pipeline::DiscoveryPipelineProvider,
+    database::repositories::live_collections::LiveCollectionRepository,
+    infra::intelligence::{
+        DiscoveryChatTurnRequest, DiscoveryChatTurnResponse,
+        DiscoveryClassificationRequest, DiscoveryClassificationResponse,
+        DiscoveryCriterionJudgment, DiscoveryGenerationStage,
+        DiscoveryMissingValueStatus, DiscoveryResearchRequest,
+        DiscoveryResearchResponse, DiscoveryToolCall,
+    },
+};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PipelineMode {
+    Normal,
+    MissingEvidence,
+    BudgetStop,
+    UnavailableClassifier,
+    PendingClassifier,
+    PendingPlan,
+    WrongIdentity,
+    BadCitations,
+    PageAfter256,
+}
+struct PipelineProvider {
+    mode: PipelineMode,
+    chats: AtomicUsize,
+    classifications: AtomicUsize,
+    researches: AtomicUsize,
+    selection_turns: AtomicUsize,
+    active: AtomicUsize,
+    peak: AtomicUsize,
+    dispatched: Notify,
+    revoke_after_selection: Mutex<Option<(PgPool, Uuid)>>,
+    mutate_reference_after_planning: Mutex<Option<(PgPool, MediaID)>>,
+}
+impl PipelineProvider {
+    fn new(mode: PipelineMode) -> Arc<Self> {
+        Arc::new(Self {
+            mode,
+            chats: AtomicUsize::new(0),
+            classifications: AtomicUsize::new(0),
+            researches: AtomicUsize::new(0),
+            selection_turns: AtomicUsize::new(0),
+            active: AtomicUsize::new(0),
+            peak: AtomicUsize::new(0),
+            dispatched: Notify::new(),
+            revoke_after_selection: Mutex::new(None),
+            mutate_reference_after_planning: Mutex::new(None),
+        })
+    }
+    fn calls(&self) -> usize {
+        self.chats.load(Ordering::Relaxed)
+            + self.classifications.load(Ordering::Relaxed)
+            + self.researches.load(Ordering::Relaxed)
+    }
+}
+fn complete(content: Value) -> DiscoveryChatTurnResponse {
+    DiscoveryChatTurnResponse {
+        message: json!({"role":"assistant","content":content.to_string()}),
+        content: Some(content.to_string()),
+        tool_calls: Vec::new(),
+        model_snapshot: "scripted-dated-20261005".into(),
+        response_model: "scripted".into(),
+        provider: "fixture".into(),
+        usage: json!({"total_tokens":10,"cost":0}),
+    }
+}
+fn wire_filters(filters: &HardFilters) -> Value {
+    let mut filters = serde_json::to_value(filters).unwrap();
+    filters["genres_all"] = json!(
+        filters["genres_all"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+    );
+    filters
+}
+fn assert_strict_wire_schema(schema: &Value) {
+    if let Some(branches) = schema["anyOf"].as_array() {
+        for branch in branches {
+            assert_strict_wire_schema(branch);
+        }
+        return;
+    }
+    let has_type = |kind: &str| {
+        schema["type"] == kind
+            || schema["type"]
+                .as_array()
+                .is_some_and(|types| types.iter().any(|v| v == kind))
+    };
+    if has_type("object") {
+        assert_eq!(schema["additionalProperties"], false);
+        let properties = schema["properties"].as_object().unwrap();
+        let required = schema["required"].as_array().unwrap();
+        assert_eq!(required.len(), properties.len());
+        for (name, child) in properties {
+            assert!(required.iter().any(|v| v == name));
+            assert_strict_wire_schema(child);
+        }
+    } else if has_type("array") {
+        assert!(
+            !schema["items"].is_null(),
+            "Strict arrays need a typed item schema"
+        );
+        assert_strict_wire_schema(&schema["items"]);
+    } else {
+        assert!(schema["type"].is_string() || schema["type"].is_array());
+    }
+}
+#[async_trait]
+impl DiscoveryPipelineProvider for PipelineProvider {
+    fn paid_work_stopped(&self) -> bool {
+        self.mode == PipelineMode::BudgetStop
+            && self.classifications.load(Ordering::Relaxed) > 0
+    }
+    async fn chat(
+        &self,
+        request: DiscoveryChatTurnRequest,
+        options: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
+        self.chats.fetch_add(1, Ordering::Relaxed);
+        assert!(options.cancellation_token.is_some());
+        assert!(options.timeout.unwrap() <= Duration::from_secs(90));
+        self.dispatched.notify_one();
+        assert_strict_wire_schema(request.response_schema.as_ref().unwrap());
+        assert!(
+            serde_json::to_vec(&request.messages).unwrap().len() < 53 * 1024
+        );
+        // Every tool response must belong to a preceding retained assistant call.
+        let mut calls = std::collections::HashSet::new();
+        for message in &request.messages {
+            if let Some(tools) = message["tool_calls"].as_array() {
+                for call in tools {
+                    calls.insert(call["id"].as_str().unwrap().to_owned());
+                }
+            }
+            if message["role"] == "tool" {
+                assert!(
+                    calls.contains(message["tool_call_id"].as_str().unwrap())
+                );
+            }
+        }
+        match request.stage {
+            DiscoveryGenerationStage::Planning => {
+                if self.mode == PipelineMode::PendingPlan {
+                    return std::future::pending().await;
+                }
+                let mutation =
+                    self.mutate_reference_after_planning.lock().unwrap().take();
+                if let Some((pool, id)) = mutation {
+                    sqlx::query("UPDATE movie_metadata SET overview='Changed during the first planning tool turn' WHERE movie_id=$1").bind(id.as_uuid()).execute(&pool).await.unwrap();
+                    let call = DiscoveryToolCall {
+                        id: "facets-after-reference-change".into(),
+                        name: "catalog_facets".into(),
+                        arguments: json!({}),
+                    };
+                    return Ok(DiscoveryChatTurnResponse {
+                        message: json!({"role":"assistant","content":null,"tool_calls":[{"id":call.id,"type":"function","function":{"name":call.name,"arguments":"{}"}}]}),
+                        content: None,
+                        tool_calls: vec![call],
+                        model_snapshot: "scripted-dated-20261005".into(),
+                        response_model: "scripted".into(),
+                        provider: "fixture".into(),
+                        usage: json!({"total_tokens":10}),
+                    });
+                }
+                let data: Value = serde_json::from_str(
+                    request.messages[1]["content"].as_str().unwrap(),
+                )
+                .unwrap();
+                let original: DiscoveryRequest =
+                    serde_json::from_value(data["request"].clone()).unwrap();
+                let explicit = original.filters.clone();
+                let mut hard = explicit.clone();
+                if original.prompt.contains("classic") {
+                    hard.min_year = Some(1970);
+                    hard.max_year = Some(1999);
+                    hard.genres_all = vec!["Science Fiction".into()];
+                }
+                Ok(complete(
+                    json!({"version":1,"explicit_filters":wire_filters(&explicit),"hard_filters":wire_filters(&hard),"semantic_criteria":[{"id":"practical","question":"Does the supplied exact film evidence support a practical-effects sensibility?"}],"assumptions":[{"id":"era","interpretation":"Working practical-effects interpretation emphasizes Hollywood films of the 1970s through 1990s; editable through Refine"}],"recognized_clauses":[],"conflicts":[]}),
+                ))
+            }
+            DiscoveryGenerationStage::Selection => {
+                let turn = self.selection_turns.fetch_add(1, Ordering::Relaxed);
+                if self.mode == PipelineMode::PageAfter256 && turn < 3 {
+                    let call = DiscoveryToolCall {
+                        id: format!("later-page-{turn}"),
+                        name: "candidate_page".into(),
+                        arguments: json!({"offset":256,"limit":32}),
+                    };
+                    return Ok(DiscoveryChatTurnResponse {
+                        message: json!({"role":"assistant","content":null,"tool_calls":[{"id":call.id,"type":"function","function":{"name":call.name,"arguments":call.arguments.to_string()}}]}),
+                        content: None,
+                        tool_calls: vec![call],
+                        model_snapshot: "scripted-dated-20261005".into(),
+                        response_model: "scripted".into(),
+                        provider: "fixture".into(),
+                        usage: json!({"total_tokens":10}),
+                    });
+                }
+                let data: Value = request
+                    .messages
+                    .iter()
+                    .rev()
+                    .filter_map(|m| m["content"].as_str())
+                    .filter_map(|s| serde_json::from_str::<Value>(s).ok())
+                    .find(|v| {
+                        v["candidates"].is_array()
+                            || v["initial_candidates"].is_array()
+                    })
+                    .unwrap();
+                let candidates = data["candidates"]
+                    .as_array()
+                    .or_else(|| data["initial_candidates"].as_array())
+                    .unwrap();
+                let count=request.response_schema.as_ref().unwrap()["properties"]["items"]["maxItems"].as_u64().unwrap() as usize;
+                let mut items:Vec<_>=candidates.iter().take(count).map(|c|json!({"reference":c["evidence"]["reference"],"identity":c["evidence"]["identity"],"evidence_fields":["year","genres"]})).collect();
+                if self.mode == PipelineMode::WrongIdentity && !items.is_empty()
+                {
+                    items[0]["identity"]["year"] = json!(1901);
+                }
+                if self.mode == PipelineMode::BadCitations {
+                    for item in &mut items {
+                        item["evidence_fields"] =
+                            json!({"invented":"advisory-only"});
+                    }
+                }
+                let revoke = self.revoke_after_selection.lock().unwrap().take();
+                if let Some((pool, owner)) = revoke {
+                    sqlx::query("UPDATE account_content_policies SET revision=revision+1 WHERE account_id=$1").bind(owner).execute(&pool).await.unwrap();
+                }
+                Ok(complete(json!({"items":items})))
+            }
+        }
+    }
+    async fn classify(
+        &self,
+        request: DiscoveryClassificationRequest,
+        _: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<DiscoveryClassificationResponse> {
+        self.classifications.fetch_add(1, Ordering::Relaxed);
+        if self.mode == PipelineMode::PendingClassifier {
+            return std::future::pending().await;
+        }
+        let active = self.active.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(active, Ordering::SeqCst);
+        tokio::task::yield_now().await;
+        self.active.fetch_sub(1, Ordering::SeqCst);
+        if self.mode == PipelineMode::BudgetStop {
+            return Err(IntelligenceProviderError::ProviderStatus {
+                status: 402,
+                message: "shared fixture budget exhausted".into(),
+            });
+        }
+        if self.mode == PipelineMode::UnavailableClassifier {
+            return Err(IntelligenceProviderError::Unavailable {
+                message: "fixture classifier unavailable".into(),
+            });
+        }
+        let insufficient = self.mode == PipelineMode::MissingEvidence;
+        let criteria = request
+            .criteria
+            .iter()
+            .map(|c| DiscoveryCriterionJudgment {
+                criterion_id: c.id.clone(),
+                match_probability: if insufficient { None } else { Some(0.7) },
+                evidence_sufficiency_probability: Some(if insufficient {
+                    0.1
+                } else {
+                    0.9
+                }),
+                match_missing: if insufficient {
+                    DiscoveryMissingValueStatus::Omitted
+                } else {
+                    DiscoveryMissingValueStatus::Present
+                },
+                evidence_missing: DiscoveryMissingValueStatus::Present,
+                raw: json!({"independent":true}),
+            })
+            .collect();
+        Ok(DiscoveryClassificationResponse {
+            identity: request.identity,
+            query_plan_version: request.query_plan_version,
+            rubric_revision: request.rubric_revision,
+            evidence_hash: request.evidence_hash,
+            model_snapshot: "typesafe/jev-1.13-20260917".into(),
+            match_probability: Some(0.7),
+            evidence_sufficient: Some(true),
+            evidence_sufficiency_probability: Some(0.9),
+            match_missing: DiscoveryMissingValueStatus::Present,
+            evidence_missing: DiscoveryMissingValueStatus::Present,
+            criteria,
+            raw: json!({"match_probability":0.7}),
+            usage: json!({"total_tokens":10}),
+            calibrated: false,
+        })
+    }
+    async fn research(
+        &self,
+        request: DiscoveryResearchRequest,
+        _: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<DiscoveryResearchResponse> {
+        self.researches.fetch_add(1, Ordering::Relaxed);
+        Ok(DiscoveryResearchResponse {
+            identity: request.identity,
+            evidence_hash: request.evidence_hash,
+            sources: Vec::new(),
+            model_snapshot: "fixture-research-20261005".into(),
+            usage: json!({"total_tokens":10}),
+            cached: false,
+        })
+    }
+}
+fn pipeline_manager(
+    pool: &PgPool,
+    provider: Arc<PipelineProvider>,
+) -> Arc<IntelligenceRunManager> {
+    pipeline_manager_with_timeout(pool, provider, Duration::from_secs(60))
+}
+fn pipeline_manager_with_timeout(
+    pool: &PgPool,
+    provider: Arc<PipelineProvider>,
+    provider_timeout: Duration,
+) -> Arc<IntelligenceRunManager> {
+    Arc::new(
+        IntelligenceRunManager::from_repositories(
+            IntelligenceRunManagerConfig {
+                enabled: true,
+                provider_name: "openrouter".into(),
+                default_model: Some(NEMOTRON_MODEL.into()),
+                total_timeout: Duration::from_secs(120),
+                model_timeout: provider_timeout,
+                ..Default::default()
+            },
+            Arc::new(PostgresIntelligenceRepository::new(pool.clone())),
+            Arc::new(PostgresQueryRepository::new(pool.clone())),
+            ScriptedProvider::new(Vec::new()),
+        )
+        .with_discovery_pipeline_provider(provider),
+    )
+}
+async fn run_pipeline(
+    f: &Fixture,
+    runtime: &IntelligenceRunManager,
+    request: DiscoveryRequest,
+) -> DiscoveryProposal {
+    let run = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            request,
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    runtime.execute_discovery(run).await.unwrap()
+}
+fn opt_in(f: &mut Fixture, count: usize, classifier: bool) {
+    f.request.pipeline = Some(DiscoveryPipelineOptions {
+        classifier_enabled: classifier,
+        ..Default::default()
+    });
+    f.request.prompt = "Films with a practical-effects sensibility".into();
+    f.request.target_count = count;
+    f.request.reference_media_ids.clear();
+    f.request.pinned_media_ids.clear();
+    f.request.filters = Default::default();
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn stored_300_considered_candidates_allow_exact_35_member_atomic_save_and_readback(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 300).await;
+    opt_in(&mut f, 8, false);
+    let provider = PipelineProvider::new(PipelineMode::PageAfter256);
+    let runtime = pipeline_manager(&pool, provider.clone());
+    let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
+    assert_eq!(proposal.evaluation.as_ref().unwrap().evaluated_count, 300);
+    assert_eq!(proposal.coverage.candidate_works, 300);
+    assert!(proposal.evaluation.as_ref().unwrap().inspected_count < 300);
+    let baseline_calls = provider.calls();
+    let mut cursor = None;
+    let mut all = Vec::new();
+    loop {
+        let page = f
+            .repository
+            .considered_page(
+                &f.corpus,
+                proposal.id,
+                DiscoveryConsideredPageRequest {
+                    cursor,
+                    page_size: 48,
+                    sort: DiscoveryConsideredSort::Relevance,
+                },
+            )
+            .await
+            .unwrap();
+        all.extend(page.items);
+        cursor = page.next_cursor;
+        if cursor.is_none() {
+            break;
+        }
+    }
+    assert_eq!(all.len(), 300);
+    assert_eq!(
+        all.iter()
+            .map(|c| c.media_id)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        300
+    );
+    assert_eq!(provider.calls(), baseline_calls);
+    assert!(all.iter().all(|c| !c.classified && c.uncertain));
+    assert!(
+        all.iter().any(|c| c.selected && c.rank > 256),
+        "The final model inspected a later stored page"
+    );
+    let reviewed: Vec<_> =
+        all.iter().rev().take(35).map(|c| c.media_id).collect();
+    let operation = f
+        .repository
+        .operation_for_proposal(&f.corpus, proposal.id)
+        .await
+        .unwrap();
+    let request = CreateLiveCollectionFromProposalRequest {
+        request_id: Uuid::new_v4(),
+        authority: operation.authority,
+        proposal_id: proposal.id,
+        proposal_revision: operation.proposal_revision.unwrap(),
+        evidence_revision: Some(
+            proposal.evaluation.as_ref().unwrap().revision.clone(),
+        ),
+        reviewed_media_ids: reviewed.clone(),
+        rule: operation.rule,
+        title: "Exact 35 reviewed candidates".into(),
+        refresh_interval_minutes: 60,
+        automatic: false,
+        pinned_media_ids: Vec::new(),
+        excluded_media_ids: Vec::new(),
+    };
+    let repo = LiveCollectionRepository::new(pool.clone());
+    let receipt = repo
+        .create_from_proposal(&f.corpus, request.clone())
+        .await
+        .unwrap();
+    assert_eq!(receipt.members, reviewed);
+    assert_eq!(
+        repo.state(f.owner, receipt.collection_id)
+            .await
+            .unwrap()
+            .members,
+        reviewed
+    );
+    assert!(
+        repo.create_from_proposal(&f.corpus, request.clone())
+            .await
+            .unwrap()
+            .replayed
+    );
+    assert_eq!(
+        repo.read_creation(&f.corpus, request.request_id)
+            .await
+            .unwrap()
+            .members,
+        reviewed
+    );
+    assert_eq!(provider.calls(), baseline_calls);
+    let hydrated = f
+        .repository
+        .considered_identities(&f.corpus, proposal.id, &reviewed)
+        .await
+        .unwrap();
+    assert_eq!(
+        hydrated
+            .items
+            .iter()
+            .map(|c| c.media_id)
+            .collect::<Vec<_>>(),
+        reviewed
+    );
+    let refinement = DiscoveryRefinementRequest {
+        request_id: Uuid::new_v4(),
+        base_proposal_id: proposal.id,
+        base_revision: request.proposal_revision.clone(),
+        reviewed_media_ids: Some(reviewed.clone()),
+        scope: DiscoveryRefinementScope::Remaining,
+        steering: DiscoverySteering {
+            target: DiscoveryRefinementTarget::Results,
+            instruction: "Preserve the practical-effects choices I reviewed"
+                .into(),
+        },
+        keep_media_ids: reviewed.clone(),
+        exclude_media_ids: Vec::new(),
+    };
+    let (effective, context) = f
+        .repository
+        .prepare_refinement_request(&f.corpus, refinement)
+        .await
+        .unwrap();
+    assert_eq!(effective.target_count, 35);
+    assert_eq!(effective.pinned_media_ids, reviewed);
+    let prepared = runtime
+        .prepare_discovery_with_refinement(
+            f.corpus.clone(),
+            effective,
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+            Some(context),
+        )
+        .await
+        .unwrap();
+    let refined = runtime.execute_discovery(prepared).await.unwrap();
+    assert_eq!(
+        refined
+            .choices
+            .iter()
+            .map(|c| c.media_id)
+            .collect::<Vec<_>>(),
+        reviewed
+    );
+    assert!(
+        receipt.pinned.is_empty(),
+        "Refine Keeps and manual additions are not collection Pins"
+    );
+    let mut stale = request.clone();
+    stale.request_id = Uuid::new_v4();
+    stale.evidence_revision = Some("stale".into());
+    assert!(repo.create_from_proposal(&f.corpus, stale).await.is_err());
+    let mut reordered = request.clone();
+    reordered.reviewed_media_ids.reverse();
+    assert!(
+        repo.create_from_proposal(&f.corpus, reordered)
+            .await
+            .is_err()
+    );
+    let mut candidate = f
+        .repository
+        .evaluated_for_ids(proposal.id, &reviewed[..1])
+        .await
+        .unwrap()
+        .remove(0);
+    candidate.inspected = true;
+    assert!(
+        f.repository
+            .store_evaluated(proposal.id, &candidate)
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE account_content_policies SET revision=revision+1 WHERE account_id=$1").bind(f.owner).execute(&pool).await.unwrap();
+    assert!(
+        f.repository
+            .considered_page(
+                &f.corpus,
+                proposal.id,
+                DiscoveryConsideredPageRequest {
+                    cursor: Some(format!(
+                        "{}.relevance.300",
+                        proposal.evaluation.as_ref().unwrap().revision
+                    )),
+                    ..Default::default()
+                }
+            )
+            .await
+            .is_err()
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve_accumulated_decisions(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 8).await;
+    opt_in(&mut f, 8, false);
+    let library = f.request.library_ids[0].0;
+    let ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM movie_references WHERE library_id=$1 ORDER BY id",
+    )
+    .bind(library)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let films = [
+        ("The Terminator", 1984),
+        ("Terminator 2", 1991),
+        ("The Thing", 1982),
+        ("The Thing", 2011),
+        ("Captain America: The First Avenger", 2011),
+        ("Alien", 1979),
+        ("Dune", 1984),
+        ("Frankenstein", 1931),
+    ];
+    for (id, (title, year)) in ids.iter().zip(films) {
+        sqlx::query("UPDATE movie_metadata SET title=$2,release_date=make_date($3,1,1),overview='Practical creature effects and model photography' WHERE movie_id=$1").bind(id).bind(title).bind(year).execute(&pool).await.unwrap();
+        sqlx::query("UPDATE movie_references SET title=$2 WHERE id=$1")
+            .bind(id)
+            .bind(title)
+            .execute(&pool)
+            .await
+            .unwrap();
+    }
+    sqlx::query("UPDATE movie_genres SET genre_id=878,name='Science Fiction' WHERE library_id=$1").bind(library).execute(&pool).await.unwrap();
+    f.corpus = f.access.resolve_corpus(f.owner).await.unwrap();
+    f.request.prompt = "classic sci-fi from before CGI".into();
+    let provider = PipelineProvider::new(PipelineMode::Normal);
+    let runtime = pipeline_manager(&pool, provider);
+    let classic = run_pipeline(&f, &runtime, f.request.clone()).await;
+    assert_eq!(classic.coverage.eligible_works, 5);
+    assert!(
+        classic.choices.iter().all(|c| c
+            .facts
+            .iter()
+            .any(|fact| fact.starts_with("Release year:")))
+    );
+    let term = MediaID::Movie(MovieID(ids[0]));
+    let dune = MediaID::Movie(MovieID(ids[6]));
+    let op = f
+        .repository
+        .operation_for_proposal(&f.corpus, classic.id)
+        .await
+        .unwrap();
+    let conflicting = DiscoveryRefinementRequest {
+        request_id: Uuid::new_v4(),
+        base_proposal_id: classic.id,
+        base_revision: op.proposal_revision.clone().unwrap(),
+        reviewed_media_ids: None,
+        scope: DiscoveryRefinementScope::Remaining,
+        steering: DiscoverySteering {
+            target: DiscoveryRefinementTarget::Results,
+            instruction: "Specifically ’80s science fiction".into(),
+        },
+        keep_media_ids: vec![MediaID::Movie(MovieID(ids[1]))],
+        exclude_media_ids: Vec::new(),
+    };
+    assert!(
+        matches!(
+            f.repository
+                .prepare_refinement_request(&f.corpus, conflicting)
+                .await,
+            Err(ferrex_core::error::MediaError::Conflict(_))
+        ),
+        "A 1991 Keep must surface a conflict with an explicit 80s request"
+    );
+    let refinement = DiscoveryRefinementRequest {
+        request_id: Uuid::new_v4(),
+        base_proposal_id: classic.id,
+        base_revision: op.proposal_revision.unwrap(),
+        reviewed_media_ids: None,
+        scope: DiscoveryRefinementScope::Remaining,
+        steering: DiscoverySteering {
+            target: DiscoveryRefinementTarget::Results,
+            instruction: "Specifically classic ’80s sci-fi from before CGI"
+                .into(),
+        },
+        keep_media_ids: vec![term],
+        exclude_media_ids: vec![dune],
+    };
+    let (effective, context) = f
+        .repository
+        .prepare_refinement_request(&f.corpus, refinement)
+        .await
+        .unwrap();
+    let prepared = runtime
+        .prepare_discovery_with_refinement(
+            f.corpus.clone(),
+            effective,
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+            Some(context),
+        )
+        .await
+        .unwrap();
+    let refined = runtime.execute_discovery(prepared).await.unwrap();
+    assert_eq!(
+        refined.eligibility.as_ref().unwrap().filters.min_year,
+        Some(1980)
+    );
+    assert_eq!(
+        refined.eligibility.as_ref().unwrap().filters.max_year,
+        Some(1989)
+    );
+    assert!(refined.choices.iter().any(|c| c.media_id == term));
+    assert_eq!(
+        refined
+            .choices
+            .iter()
+            .map(|c| c.media_id)
+            .collect::<std::collections::HashSet<_>>(),
+        [term, MediaID::Movie(MovieID(ids[2]))].into()
+    );
+    let op = f
+        .repository
+        .operation_for_proposal(&f.corpus, refined.id)
+        .await
+        .unwrap();
+    let next = DiscoveryRefinementRequest {
+        request_id: Uuid::new_v4(),
+        base_proposal_id: refined.id,
+        base_revision: op.proposal_revision.unwrap(),
+        reviewed_media_ids: None,
+        scope: DiscoveryRefinementScope::Remaining,
+        steering: DiscoverySteering {
+            target: DiscoveryRefinementTarget::Results,
+            instruction: "More action, without CGI-heavy films".into(),
+        },
+        keep_media_ids: Vec::new(),
+        exclude_media_ids: Vec::new(),
+    };
+    let (effective, _) = f
+        .repository
+        .prepare_refinement_request(&f.corpus, next)
+        .await
+        .unwrap();
+    assert_eq!(effective.filters.min_year, Some(1980));
+    assert_eq!(effective.filters.max_year, Some(1989));
+    assert!(effective.filters.exclude_media_ids.contains(&dune));
+    let mut direct = f.request.clone();
+    direct.request_id = Uuid::new_v4();
+    direct.prompt = "classic ’80s sci-fi from before CGI, not horror".into();
+    let direct = run_pipeline(&f, &runtime, direct).await;
+    assert_eq!(direct.coverage.eligible_works, 3);
+    assert!(
+        direct.candidates.iter().all(|e| e
+            .metadata
+            .year
+            .is_some_and(|y| (1980..=1989).contains(&y)))
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn independent_missing_evidence_remains_uncertain_and_uncalibrated_without_false_exclusion(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 32).await;
+    opt_in(&mut f, 30, true);
+    let provider = PipelineProvider::new(PipelineMode::MissingEvidence);
+    let runtime = pipeline_manager(&pool, provider.clone());
+    let p = run_pipeline(&f, &runtime, f.request.clone()).await;
+    assert_eq!(p.evaluation.as_ref().unwrap().evaluated_count, 32);
+    assert_eq!(p.evaluation.as_ref().unwrap().classified_count, 32);
+    assert_eq!(p.choices.len(), 30);
+    assert!(p.choices.iter().all(|c| c.uncertain == Some(true)));
+    assert!(provider.peak.load(Ordering::Relaxed) <= 4);
+    assert!(provider.researches.load(Ordering::Relaxed) <= 6);
+    let records = f
+        .repository
+        .evaluated_window(p.id, 0, 96, DiscoveryConsideredSort::Relevance)
+        .await
+        .unwrap();
+    assert!(records.iter().all(|r| {
+        r.judgment.as_ref().is_some_and(|j| {
+            !j.calibrated && j.evidence_hash == r.evidence_hash
+        })
+    }));
+    assert!(records.iter().any(|r| !r.judgment_history.is_empty()));
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn terminal_budget_stop_keeps_partial_snapshot_and_ordinary_classifier_failure_allows_uncertain_selection(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 20).await;
+    opt_in(&mut f, 12, true);
+    for mode in [
+        PipelineMode::BudgetStop,
+        PipelineMode::UnavailableClassifier,
+    ] {
+        let provider = PipelineProvider::new(mode);
+        let runtime = pipeline_manager(&pool, provider.clone());
+        let mut request = f.request.clone();
+        request.request_id = Uuid::new_v4();
+        let p = run_pipeline(&f, &runtime, request).await;
+        assert!(!p.evaluation.as_ref().unwrap().complete);
+        assert!(p.evaluation.as_ref().unwrap().partial_reason.is_some());
+        assert_eq!(p.evaluation.as_ref().unwrap().evaluated_count, 20);
+        if mode == PipelineMode::BudgetStop {
+            assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 0);
+            assert!(p.choices.is_empty());
+        } else {
+            assert_eq!(p.choices.len(), 12);
+            assert!(p.choices.iter().all(|c| c.uncertain == Some(true)));
+        }
+        assert_eq!(
+            f.repository
+                .considered_page(&f.corpus, p.id, Default::default())
+                .await
+                .unwrap()
+                .total,
+            20
+        );
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn cancelled_pipeline_and_stale_authority_do_not_publish_a_reviewable_proposal(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 4).await;
+    opt_in(&mut f, 3, false);
+    let provider = PipelineProvider::new(PipelineMode::PendingPlan);
+    let runtime = pipeline_manager(&pool, provider.clone());
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let run_id = prepared.run_id;
+    let proposal_id = prepared.proposal_id;
+    let task = tokio::spawn({
+        let runtime = runtime.clone();
+        async move { runtime.execute_discovery(prepared).await }
+    });
+    provider.dispatched.notified().await;
+    runtime
+        .cancel_run(
+            run_id,
+            Some(f.owner),
+            IntelligenceRunCancelRequest::default(),
+        )
+        .await
+        .unwrap();
+    assert!(task.await.unwrap().is_err());
+    assert!(matches!(
+        f.repository
+            .read(&f.corpus, proposal_id)
+            .await
+            .unwrap()
+            .status,
+        ProposalStatus::Cancelled
+    ));
+    let provider = PipelineProvider::new(PipelineMode::Normal);
+    *provider.revoke_after_selection.lock().unwrap() =
+        Some((pool.clone(), f.owner));
+    let runtime = pipeline_manager(&pool, provider);
+    let mut request = f.request.clone();
+    request.request_id = Uuid::new_v4();
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            request,
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let proposal_id = prepared.proposal_id;
+    assert!(runtime.execute_discovery(prepared).await.is_err());
+    assert!(
+        f.repository
+            .read(&f.corpus, proposal_id)
+            .await
+            .unwrap()
+            .proposal
+            .is_none()
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn exact_identity_mismatch_is_not_replaced_with_a_familiar_movie(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 6).await;
+    opt_in(&mut f, 4, false);
+    let provider = PipelineProvider::new(PipelineMode::WrongIdentity);
+    let runtime = pipeline_manager(&pool, provider);
+    let p = run_pipeline(&f, &runtime, f.request.clone()).await;
+    assert!(p.choices.is_empty());
+    assert!(!p.evaluation.as_ref().unwrap().complete);
+    assert_eq!(p.evaluation.as_ref().unwrap().evaluated_count, 6);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn malformed_advisory_citations_preserve_identity_valid_pipeline_selection(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 6).await;
+    opt_in(&mut f, 4, false);
+    let runtime = pipeline_manager(
+        &pool,
+        PipelineProvider::new(PipelineMode::BadCitations),
+    );
+    let p = run_pipeline(&f, &runtime, f.request.clone()).await;
+    assert_eq!(p.choices.len(), 4);
+    assert!(p.choices.iter().all(|c| !c.facts.is_empty()));
+    assert_eq!(p.evaluation.as_ref().unwrap().evaluated_count, 6);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn changed_reference_evidence_cannot_be_redisclosed_after_a_planning_tool_turn(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 6).await;
+    let reference = f.request.reference_media_ids[0];
+    opt_in(&mut f, 4, false);
+    f.request.reference_media_ids = vec![reference];
+    let provider = PipelineProvider::new(PipelineMode::Normal);
+    *provider.mutate_reference_after_planning.lock().unwrap() =
+        Some((pool.clone(), reference));
+    let runtime = pipeline_manager(&pool, provider.clone());
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let proposal_id = prepared.proposal_id;
+    assert!(matches!(
+        runtime.execute_discovery(prepared).await,
+        Err(ferrex_core::error::MediaError::Conflict(_))
+    ));
+    assert_eq!(
+        provider.chats.load(Ordering::Relaxed),
+        1,
+        "The second model turn must not receive changed reference evidence"
+    );
+    assert!(
+        f.repository
+            .read(&f.corpus, proposal_id)
+            .await
+            .unwrap()
+            .proposal
+            .is_none()
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn timed_out_classifier_leaves_accessible_partial_snapshot_and_allows_uncertain_selection(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 20).await;
+    opt_in(&mut f, 12, true);
+    let provider = PipelineProvider::new(PipelineMode::PendingClassifier);
+    let runtime = pipeline_manager_with_timeout(
+        &pool,
+        provider.clone(),
+        Duration::from_millis(20),
+    );
+    let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
+    assert_eq!(proposal.choices.len(), 12);
+    assert!(proposal.choices.iter().all(|c| c.uncertain == Some(true)));
+    assert!(!proposal.evaluation.as_ref().unwrap().complete);
+    assert!(
+        proposal
+            .evaluation
+            .as_ref()
+            .unwrap()
+            .partial_reason
+            .as_ref()
+            .unwrap()
+            .contains("deadline")
+    );
+    let before_browse = provider.calls();
+    let page = f
+        .repository
+        .considered_page(&f.corpus, proposal.id, Default::default())
+        .await
+        .unwrap();
+    assert_eq!(page.total, 20);
+    assert!(page.items.iter().all(|c| c.uncertain && !c.classified));
+    assert_eq!(provider.calls(), before_browse);
+}
+
+#[test]
+fn deployed_v2_wire_shape_keeps_its_frozen_digest_and_omits_new_fields() {
+    // Representative v2 wire data from the deployed 5af23aa9 contract. The
+    // baseline digest uses its literal JSON, independently of current DTOs.
+    let wire: Value = serde_json::from_str(include_str!(
+        "fixtures/legacy_v2_wire_contract.json"
+    ))
+    .unwrap();
+    let proposal: DiscoveryProposal =
+        serde_json::from_value(wire[0].clone()).unwrap();
+    let rule: DiscoveryRule = serde_json::from_value(wire[1].clone()).unwrap();
+    assert_eq!(serde_json::to_value((&proposal, &rule)).unwrap(), wire);
+    assert_eq!(
+        ferrex_core::application::discovery_refinement::proposal_revision(
+            &proposal, &rule
+        )
+        .unwrap(),
+        "v1:4df14e3c10500560df00f9a1fe92c682ff4d99d2055ebc4ddbbf5cc6c10b5821"
+    );
+    assert!(proposal.query_plan.is_none() && proposal.evaluation.is_none());
+    assert!(proposal.request.pipeline.is_none());
+    assert!(proposal.candidates[0].details.is_none());
+    assert!(proposal.choices[0].uncertain.is_none());
+    assert!(rule.pipeline.is_none() && rule.original_filters.is_none());
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn frozen_candidate_flags_and_lookups_preserve_media_kind_when_uuids_collide(
+    pool: PgPool,
+) {
+    use ferrex_core::{
+        application::lab_selection::canonical_hash,
+        database::repositories::semantic_discovery::EvaluatedCandidate,
+    };
+    let mut f = fixture(&pool, 2).await;
+    opt_in(&mut f, 1, false);
+    let runtime =
+        pipeline_manager(&pool, PipelineProvider::new(PipelineMode::Normal));
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let plan = DiscoveryQueryPlan {
+        version: 1,
+        explicit_filters: Default::default(),
+        hard_filters: Default::default(),
+        semantic_criteria: vec![DiscoverySemanticCriterion {
+            id: "fit".into(),
+            question: "Does this exact work fit?".into(),
+        }],
+        assumptions: Vec::new(),
+        recognized_clauses: Vec::new(),
+        conflicts: Vec::new(),
+    };
+    let plan_revision = f
+        .repository
+        .begin_evaluation(prepared.proposal_id, &plan)
+        .await
+        .unwrap();
+    let evidence = f
+        .repository
+        .corpus_window(&f.corpus, &f.request.library_ids, None, false)
+        .await
+        .unwrap()
+        .remove(0)
+        .evidence;
+    let movie_id = evidence.metadata.media_id;
+    let mut movie = EvaluatedCandidate {
+        evidence_hash: canonical_hash(&evidence).unwrap(),
+        evidence,
+        judgment: None,
+        judgment_history: Vec::new(),
+        lexical_rank: 0,
+        inspected: false,
+        selected: false,
+        uncertain: true,
+        rank: 0,
+    };
+    movie.evidence.reference =
+        format!("E{}.movie.{}", prepared.run_id, movie_id.as_uuid());
+    movie.evidence_hash = canonical_hash(&movie.evidence).unwrap();
+    let mut series = movie.clone();
+    series.evidence.metadata.media_id =
+        MediaID::Series(ferrex_model::SeriesID(*movie_id.as_uuid()));
+    series.evidence.reference =
+        format!("E{}.series.{}", prepared.run_id, movie_id.as_uuid());
+    series.evidence_hash = canonical_hash(&series.evidence).unwrap();
+    f.repository
+        .store_evaluated(prepared.proposal_id, &movie)
+        .await
+        .unwrap();
+    f.repository
+        .store_evaluated(prepared.proposal_id, &series)
+        .await
+        .unwrap();
+    let lookup = f
+        .repository
+        .evaluated_for_ids(prepared.proposal_id, &[movie_id])
+        .await
+        .unwrap();
+    assert_eq!(lookup.len(), 1);
+    assert_eq!(lookup[0].evidence.metadata.media_id, movie_id);
+    f.repository
+        .mark_inspected(prepared.proposal_id, &[movie_id])
+        .await
+        .unwrap();
+    let choice = DiscoveryChoice {
+        card: None,
+        media_id: movie_id,
+        title: movie.evidence.metadata.title.clone(),
+        evidence_reference: movie.evidence.reference.clone(),
+        facts: Vec::new(),
+        interpretation: "Fixture identity".into(),
+        uncertain: Some(true),
+    };
+    let snapshot = f
+        .repository
+        .finalize_evaluation(
+            prepared.proposal_id,
+            plan_revision,
+            true,
+            None,
+            &[choice],
+        )
+        .await
+        .unwrap();
+    assert_eq!(snapshot.evaluated_count, 2);
+    assert_eq!(snapshot.inspected_count, 1);
+    let rows = f
+        .repository
+        .evaluated_window(
+            prepared.proposal_id,
+            0,
+            2,
+            DiscoveryConsideredSort::Relevance,
+        )
+        .await
+        .unwrap();
+    assert!(
+        rows.iter()
+            .find(|c| c.evidence.metadata.media_id == movie_id)
+            .unwrap()
+            .selected
+    );
+    assert!(
+        !rows
+            .iter()
+            .find(|c| c.evidence.metadata.media_id
+                == series.evidence.metadata.media_id)
+            .unwrap()
+            .selected
+    );
+    assert!(
+        !rows
+            .iter()
+            .find(|c| c.evidence.metadata.media_id
+                == series.evidence.metadata.media_id)
+            .unwrap()
+            .inspected
+    );
+    runtime.abandon_discovery(prepared).await.unwrap();
+}

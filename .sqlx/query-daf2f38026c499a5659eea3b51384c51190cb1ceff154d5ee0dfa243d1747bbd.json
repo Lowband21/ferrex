@@ -1,0 +1,83 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT media_kind,media_id,evidence,evidence_hash,judgment,judgment_history,lexical_rank,inspected,selected,uncertain,relevance_rank FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1 AND media_id=ANY($2)",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "media_kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "media_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "evidence",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "evidence_hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "judgment",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "judgment_history",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "lexical_rank",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "inspected",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "selected",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "uncertain",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 10,
+        "name": "relevance_rank",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "daf2f38026c499a5659eea3b51384c51190cb1ceff154d5ee0dfa243d1747bbd"
+}

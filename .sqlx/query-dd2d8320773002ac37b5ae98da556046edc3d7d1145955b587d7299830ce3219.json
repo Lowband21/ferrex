@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE semantic_discovery_evaluations SET finalized=true,revision=$2,finalized_at=now() WHERE proposal_id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "dd2d8320773002ac37b5ae98da556046edc3d7d1145955b587d7299830ce3219"
+}

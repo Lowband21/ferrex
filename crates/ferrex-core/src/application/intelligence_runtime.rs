@@ -275,6 +275,15 @@ pub struct IntelligenceRunManager {
     config: IntelligenceRunManagerConfig,
     store: Arc<dyn IntelligenceRuntimeStore>,
     provider: Arc<dyn IntelligenceModelProvider>,
+    reliability_provider: Arc<
+        Mutex<
+            Option<
+                Arc<
+                    dyn semantic_discovery::pipeline::DiscoveryPipelineProvider,
+                >,
+            >,
+        >,
+    >,
     tools: IntelligenceToolRegistry,
     active_runs: Arc<Mutex<ActiveRunState>>,
 }
@@ -301,11 +310,21 @@ impl IntelligenceRunManager {
             config,
             store,
             provider,
+            reliability_provider: Arc::new(Mutex::new(None)),
             tools,
             active_runs: Arc::new(Mutex::new(ActiveRunState::default())),
         }
     }
 
+    pub fn with_discovery_pipeline_provider(
+        mut self,
+        provider: Arc<
+            dyn semantic_discovery::pipeline::DiscoveryPipelineProvider,
+        >,
+    ) -> Self {
+        self.reliability_provider = Arc::new(Mutex::new(Some(provider)));
+        self
+    }
     pub fn from_repositories(
         config: IntelligenceRunManagerConfig,
         intelligence: Arc<dyn IntelligenceRepository>,

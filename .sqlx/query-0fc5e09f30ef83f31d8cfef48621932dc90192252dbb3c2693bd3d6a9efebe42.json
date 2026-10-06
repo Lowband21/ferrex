@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO semantic_discovery_evaluations(proposal_id,version,query_plan,query_plan_revision) VALUES($1,1,$2,$3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "0fc5e09f30ef83f31d8cfef48621932dc90192252dbb3c2693bd3d6a9efebe42"
+}

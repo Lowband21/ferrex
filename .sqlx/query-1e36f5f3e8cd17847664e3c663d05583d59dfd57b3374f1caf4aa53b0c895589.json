@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE semantic_discovery_evaluated_candidates c SET inspected=true WHERE proposal_id=$1 AND EXISTS(SELECT 1 FROM unnest($2::text[],$3::uuid[]) requested(media_kind,media_id) WHERE requested.media_kind=c.media_kind AND requested.media_id=c.media_id) AND EXISTS(SELECT 1 FROM semantic_discovery_evaluations WHERE proposal_id=$1 AND NOT finalized)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1e36f5f3e8cd17847664e3c663d05583d59dfd57b3374f1caf4aa53b0c895589"
+}

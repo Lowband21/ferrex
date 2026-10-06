@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO semantic_discovery_evaluated_candidates(proposal_id,media_kind,media_id,evidence,evidence_hash,judgment,lexical_rank,match_probability,inspected,selected,uncertain,judgment_history) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12 WHERE EXISTS(SELECT 1 FROM semantic_discovery_evaluations WHERE proposal_id=$1 AND NOT finalized) ON CONFLICT(proposal_id,media_kind,media_id) DO UPDATE SET evidence=EXCLUDED.evidence,evidence_hash=EXCLUDED.evidence_hash,judgment=EXCLUDED.judgment,judgment_history=EXCLUDED.judgment_history,lexical_rank=EXCLUDED.lexical_rank,match_probability=EXCLUDED.match_probability,inspected=EXCLUDED.inspected,selected=EXCLUDED.selected,uncertain=EXCLUDED.uncertain WHERE EXISTS(SELECT 1 FROM semantic_discovery_evaluations WHERE proposal_id=$1 AND NOT finalized)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Jsonb",
+        "Text",
+        "Jsonb",
+        "Int8",
+        "Float8",
+        "Bool",
+        "Bool",
+        "Bool",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "9f52b566dd7ad4347e23f027ec69077dec28cbf02e12f736287d461ea9ad7d6d"
+}

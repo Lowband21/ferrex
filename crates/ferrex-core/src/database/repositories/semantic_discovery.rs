@@ -466,12 +466,26 @@ impl SemanticDiscoveryRepository {
         let mut tx = self.pool.begin().await?;
         self.revalidate_proposal_in_transaction(&mut tx, corpus, &parent)
             .await?;
+        let reviewed_evidence = match &request.reviewed_media_ids {
+            Some(ids) => {
+                self.revalidate_reviewed_in_transaction(
+                    &mut tx,
+                    corpus,
+                    &parent,
+                    ids,
+                    parent.evaluation.as_ref().map(|s| s.revision.as_str()),
+                )
+                .await?
+            }
+            None => Vec::new(),
+        };
         tx.commit().await?;
         let (effective, context) =
-            crate::application::discovery_refinement::prepare_refinement(
+            crate::application::discovery_refinement::prepare_refinement_with_evidence(
                 &parent,
                 &operation.rule,
                 request,
+                &reviewed_evidence,
             )?;
         crate::application::intelligence_runtime::semantic_discovery::validate_discovery_request(&effective)?;
         Ok((effective, context))
@@ -498,6 +512,16 @@ impl SemanticDiscoveryRepository {
         let mut tx = self.pool.begin().await?;
         self.revalidate_proposal_in_transaction(&mut tx, corpus, &parent)
             .await?;
+        if let Some(ids) = &context.request.reviewed_media_ids {
+            self.revalidate_reviewed_in_transaction(
+                &mut tx,
+                corpus,
+                &parent,
+                ids,
+                parent.evaluation.as_ref().map(|s| s.revision.as_str()),
+            )
+            .await?;
+        }
         tx.commit().await?;
         Ok(())
     }

@@ -1552,12 +1552,7 @@ impl ApiService for TestApiService {
         let page = state
             .considered_pages
             .iter()
-            .find(|((id, _, _), page)| {
-                *id == proposal_id
-                    && media_ids.iter().all(|id| {
-                        page.items.iter().any(|item| item.media_id == *id)
-                    })
-            })
+            .find(|((id, _, _), _)| *id == proposal_id)
             .map(|(_, p)| p)
             .ok_or_else(|| {
                 RepositoryError::QueryFailed(
@@ -1568,13 +1563,14 @@ impl ApiService for TestApiService {
         response.items = media_ids
             .iter()
             .map(|id| {
-                page.items
-                    .iter()
+                state.considered_pages.iter()
+                    .filter(|((proposal, _, _), p)| *proposal == proposal_id && p.proposal_revision == page.proposal_revision && p.evidence_revision == page.evidence_revision)
+                    .flat_map(|(_, p)| p.items.iter())
                     .find(|c| c.media_id == *id)
-                    .unwrap()
-                    .clone()
+                    .cloned()
+                    .ok_or_else(|| RepositoryError::QueryFailed("Scripted identities were not evaluated at this revision".into()))
             })
-            .collect();
+            .collect::<RepositoryResult<_>>()?;
         response.next_cursor = None;
         Ok(response)
     }

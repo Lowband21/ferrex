@@ -1,0 +1,120 @@
+[
+  {
+    "selection_contract_version": 2,
+    "eligibility": {
+      "version": 1,
+      "filters": {
+        "media_kinds": [
+          "movie"
+        ],
+        "genres_any": [],
+        "min_year": 1980,
+        "max_year": 1989,
+        "max_runtime_minutes": null,
+        "exclude_media_ids": [],
+        "available_only": true
+      },
+      "recognized_clauses": [
+        "from 1980 through 1989"
+      ]
+    },
+    "id": "00000000-0000-0000-0000-000000000001",
+    "run_id": "00000000-0000-0000-0000-000000000002",
+    "owner_id": "00000000-0000-0000-0000-000000000003",
+    "server_id": "00000000-0000-0000-0000-000000000004",
+    "policy_revision": 1,
+    "corpus_revision": 9,
+    "request": {
+      "request_id": "00000000-0000-0000-0000-000000000005",
+      "prompt": "Films from 1980 through 1989",
+      "library_ids": [
+        "00000000-0000-0000-0000-000000000006"
+      ],
+      "filters": {
+        "media_kinds": [
+          "movie"
+        ],
+        "genres_any": [],
+        "min_year": 1980,
+        "max_year": 1989,
+        "max_runtime_minutes": null,
+        "exclude_media_ids": [],
+        "available_only": true
+      },
+      "reference_media_ids": [],
+      "pinned_media_ids": [],
+      "target_count": 1,
+      "use_watch_history": false,
+      "language": null
+    },
+    "candidates": [
+      {
+        "reference": "E00000000-0000-0000-0000-000000000002.00000000-0000-0000-0000-000000000007",
+        "library_id": "00000000-0000-0000-0000-000000000006",
+        "metadata": {
+          "media_id": {
+            "Movie": "00000000-0000-0000-0000-000000000007"
+          },
+          "title": "The Terminator",
+          "year": 1984,
+          "genres": [
+            "Science Fiction"
+          ],
+          "summary": null,
+          "runtime_minutes": 107,
+          "available": true,
+          "synthetic_fields": []
+        },
+        "metadata_hash": "v1:historical-metadata-fixture",
+        "sources": [
+          "Authorized library catalog"
+        ]
+      }
+    ],
+    "reference_context": [],
+    "coverage": {
+      "scanned_works": 1,
+      "eligible_works": 1,
+      "candidate_works": 1,
+      "complete": true
+    },
+    "choices": [
+      {
+        "media_id": {
+          "Movie": "00000000-0000-0000-0000-000000000007"
+        },
+        "title": "The Terminator",
+        "evidence_reference": "E00000000-0000-0000-0000-000000000002.00000000-0000-0000-0000-000000000007",
+        "facts": [
+          "Release year: 1984"
+        ],
+        "interpretation": "Fits the requested release era"
+      }
+    ],
+    "notices": [],
+    "model": "nvidia/nemotron-3-super-120b-a12b:free"
+  },
+  {
+    "version": 1,
+    "prompt": "Films from 1980 through 1989",
+    "library_ids": [
+      "00000000-0000-0000-0000-000000000006"
+    ],
+    "filters": {
+      "media_kinds": [
+        "movie"
+      ],
+      "genres_any": [],
+      "min_year": 1980,
+      "max_year": 1989,
+      "max_runtime_minutes": null,
+      "exclude_media_ids": [],
+      "available_only": true
+    },
+    "reference_media_ids": [],
+    "target_count": 1,
+    "use_watch_history": false,
+    "language": null,
+    "steering": []
+  }
+]

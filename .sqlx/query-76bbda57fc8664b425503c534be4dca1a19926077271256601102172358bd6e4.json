@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH ranks AS (SELECT media_kind,media_id,row_number() OVER(ORDER BY match_probability DESC NULLS LAST,lexical_rank DESC,media_kind,media_id) AS rank FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1) UPDATE semantic_discovery_evaluated_candidates c SET relevance_rank=r.rank FROM ranks r WHERE c.proposal_id=$1 AND c.media_kind=r.media_kind AND c.media_id=r.media_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "76bbda57fc8664b425503c534be4dca1a19926077271256601102172358bd6e4"
+}

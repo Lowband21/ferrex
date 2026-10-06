@@ -12,6 +12,26 @@ static DECADE: Lazy<Regex> = Lazy::new(|| {
 pub fn explicit_decade(text: &str) -> Result<Option<(i32, i32)>> {
     let mut years = Vec::new();
     for captures in DECADE.captures_iter(text) {
+        let span = captures.get(0).unwrap();
+        let before = norm(&text[..span.start()]);
+        let words: Vec<_> = before.split_whitespace().collect();
+        if words.iter().rev().take(2).any(|word| {
+            matches!(
+                *word,
+                "not"
+                    | "no"
+                    | "avoid"
+                    | "without"
+                    | "except"
+                    | "excluding"
+                    | "unlike"
+                    | "like"
+                    | "similar"
+                    | "reference"
+            )
+        }) {
+            continue;
+        }
         let start = if let Some(year) = captures.get(1) {
             year.as_str()
                 .parse::<i32>()
@@ -29,6 +49,50 @@ pub fn explicit_decade(text: &str) -> Result<Option<(i32, i32)>> {
         return Err(MediaError::Conflict("Multiple explicit decades require one supported year range; edit the interpretation".into()));
     }
     Ok(years.first().map(|year| (*year, *year + 9)))
+}
+
+/// Preserve the deployed affirmative numeric/genre grammar, and apply the
+/// same grammar to newly accepted steering before adding the decade guard.
+pub fn explicit_constraints(
+    request: &DiscoveryRequest,
+) -> Result<DiscoveryEligibility> {
+    let mut resolved = super::eligibility::resolve(request)?;
+    let structured: Value =
+        serde_json::from_str(&request.prompt).unwrap_or(Value::Null);
+    let steering = structured["semantic_steering"]
+        .as_array()
+        .and_then(|s| s.last())
+        .and_then(|s| s["instruction"].as_str());
+    if let Some(text) = steering {
+        let mut newest = request.clone();
+        newest.prompt = text.to_owned();
+        newest.filters = resolved.filters.clone();
+        let latest = super::eligibility::resolve(&newest)?;
+        resolved.filters = latest.filters;
+        resolved
+            .recognized_clauses
+            .extend(latest.recognized_clauses);
+    }
+    if let Some((min, max)) =
+        explicit_decade(steering.unwrap_or(&request.prompt))?
+    {
+        resolved.filters.min_year =
+            Some(resolved.filters.min_year.unwrap_or(min).max(min));
+        resolved.filters.max_year =
+            Some(resolved.filters.max_year.unwrap_or(max).min(max));
+        resolved
+            .recognized_clauses
+            .push(format!("Explicit decade: {min}–{max}"));
+    }
+    if resolved
+        .filters
+        .min_year
+        .zip(resolved.filters.max_year)
+        .is_some_and(|(min, max)| min > max)
+    {
+        return Err(MediaError::Conflict("Explicit release-year requirements conflict with the retained hard constraints".into()));
+    }
+    Ok(resolved)
 }
 
 pub fn validate_plan(
@@ -65,9 +129,25 @@ pub fn validate_plan(
             plan.conflicts.join("; ")
         )));
     }
-    // Client/authored hard constraints can only be intersected. A model cannot widen them.
-    let base = &request.filters;
-    let proposed = &mut plan.hard_filters;
+    // The planner may author actual supported filters, but cannot promote a
+    // working interpretation into immutable user constraints. Typed filters
+    // and the code-recognized affirmative decade are the provenance authority.
+    let constraints = explicit_constraints(request)?;
+    let explicit = constraints.filters;
+    plan.recognized_clauses
+        .extend(constraints.recognized_clauses);
+    plan.explicit_filters = explicit.clone();
+    intersect_filters(&explicit, &mut plan.hard_filters)?;
+    let mut check = request.clone();
+    check.filters = plan.hard_filters.clone();
+    validate_discovery_request(&check)?;
+    Ok(plan)
+}
+
+fn intersect_filters(
+    base: &HardFilters,
+    proposed: &mut HardFilters,
+) -> Result<()> {
     if !base.media_kinds.is_empty() {
         if proposed.media_kinds.is_empty() {
             proposed.media_kinds = base.media_kinds.clone();
@@ -118,32 +198,17 @@ pub fn validate_plan(
         }
     }
     proposed.available_only = true;
-    // Free text for a refinement is a JSON envelope, so use the newest steering.
-    let intent: Value =
-        serde_json::from_str(&request.prompt).unwrap_or(Value::Null);
-    let explicit_text = intent["semantic_steering"]
-        .as_array()
-        .and_then(|s| s.last())
-        .and_then(|s| s["instruction"].as_str())
-        .unwrap_or(&request.prompt);
-    if let Some((min, max)) = explicit_decade(explicit_text)? {
-        if base.min_year.is_some_and(|year| year > max)
-            || base.max_year.is_some_and(|year| year < min)
-        {
-            return Err(MediaError::Conflict(
-                "Explicit decade conflicts with the retained hard year range"
-                    .into(),
-            ));
-        }
-        proposed.min_year = Some(proposed.min_year.unwrap_or(min).max(min));
-        proposed.max_year = Some(proposed.max_year.unwrap_or(max).min(max));
-        plan.recognized_clauses
-            .push(format!("Explicit decade: {min}–{max}"));
+    if proposed
+        .min_year
+        .zip(proposed.max_year)
+        .is_some_and(|(min, max)| min > max)
+    {
+        return Err(MediaError::Conflict(
+            "Planned hard-year bounds conflict with explicit constraints"
+                .into(),
+        ));
     }
-    let mut check = request.clone();
-    check.filters = proposed.clone();
-    validate_discovery_request(&check)?;
-    Ok(plan)
+    Ok(())
 }
 
 #[cfg(test)]
@@ -156,6 +221,8 @@ mod tests {
             "classic '80s sci-fi",
             "80s science fiction",
             "1980s science fiction",
+            "80s sci-fi without CGI",
+            "80s sci-fi, not horror",
         ] {
             assert_eq!(explicit_decade(prompt).unwrap(), Some((1980, 1989)));
         }
@@ -164,5 +231,13 @@ mod tests {
             None
         );
         assert!(explicit_decade("80s and 90s").is_err());
+        for prompt in [
+            "no 80s sci-fi",
+            "avoid 80s films",
+            "not 80s films",
+            "like 80s films",
+        ] {
+            assert_eq!(explicit_decade(prompt).unwrap(), None);
+        }
     }
 }

@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT sources FROM semantic_discovery_research_cache WHERE media_kind=$1 AND media_id=$2 AND metadata_hash=$3 AND query_hash=$4 AND retrieved_at>now()-interval '30 days'",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sources",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "5900796b4285e245bf5e073b05430885d92101b85568404a646852ea3064ffaa"
+}

@@ -1,14 +1,13 @@
 //! Persisted, identity-bound evaluated corpus. Paging never invokes a model.
 use super::*;
 use sha2::{Digest, Sha256};
-use sqlx::Row;
-use std::collections::HashSet;
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct EvaluatedCandidate {
     pub evidence: DiscoveryEvidence,
     pub evidence_hash: String,
     pub judgment: Option<DiscoveryClassifierJudgment>,
+    pub judgment_history: Vec<DiscoveryClassifierJudgment>,
     pub lexical_rank: i64,
     pub inspected: bool,
     pub selected: bool,
@@ -22,23 +21,39 @@ fn kind(id: MediaID) -> &'static str {
         "series"
     }
 }
-fn decode(row: sqlx::postgres::PgRow) -> Result<EvaluatedCandidate> {
+#[derive(Debug)]
+struct EvaluationRow {
+    media_kind: String,
+    media_id: Uuid,
+    evidence: serde_json::Value,
+    evidence_hash: String,
+    judgment: Option<serde_json::Value>,
+    judgment_history: serde_json::Value,
+    lexical_rank: i64,
+    inspected: bool,
+    selected: bool,
+    uncertain: bool,
+    relevance_rank: Option<i64>,
+}
+fn decode(row: EvaluationRow) -> Result<EvaluatedCandidate> {
+    let evidence: DiscoveryEvidence = serde_json::from_value(row.evidence)?;
+    if row.media_id != *evidence.metadata.media_id.as_uuid()
+        || row.media_kind != kind(evidence.metadata.media_id)
+    {
+        return Err(MediaError::Conflict(
+            "Persisted evaluation identity changed".into(),
+        ));
+    }
     Ok(EvaluatedCandidate {
-        evidence: serde_json::from_value(row.try_get("evidence")?)?,
-        evidence_hash: row.try_get("evidence_hash")?,
-        judgment: row
-            .try_get::<Option<serde_json::Value>, _>("judgment")?
-            .map(serde_json::from_value)
-            .transpose()?,
-        lexical_rank: row.try_get("lexical_rank")?,
-        inspected: row.try_get("inspected")?,
-        selected: row.try_get("selected")?,
-        uncertain: row.try_get("uncertain")?,
-        rank: usize::try_from(
-            row.try_get::<Option<i64>, _>("relevance_rank")?
-                .unwrap_or(0),
-        )
-        .unwrap_or(0),
+        evidence,
+        evidence_hash: row.evidence_hash,
+        judgment: row.judgment.map(serde_json::from_value).transpose()?,
+        judgment_history: serde_json::from_value(row.judgment_history)?,
+        lexical_rank: row.lexical_rank,
+        inspected: row.inspected,
+        selected: row.selected,
+        uncertain: row.uncertain,
+        rank: usize::try_from(row.relevance_rank.unwrap_or(0)).unwrap_or(0),
     })
 }
 impl SemanticDiscoveryRepository {
@@ -48,8 +63,7 @@ impl SemanticDiscoveryRepository {
         plan: &DiscoveryQueryPlan,
     ) -> Result<String> {
         let revision = canonical_hash(plan)?;
-        sqlx::query("INSERT INTO semantic_discovery_evaluations(proposal_id,version,query_plan,query_plan_revision) VALUES($1,1,$2,$3)")
-            .bind(proposal_id).bind(serde_json::to_value(plan)?).bind(&revision).execute(&self.pool).await?;
+        sqlx::query!("INSERT INTO semantic_discovery_evaluations(proposal_id,version,query_plan,query_plan_revision) VALUES($1,1,$2,$3)",proposal_id,serde_json::to_value(plan)?,revision).execute(&self.pool).await?;
         Ok(revision)
     }
     pub async fn store_evaluated(
@@ -62,10 +76,20 @@ impl SemanticDiscoveryRepository {
             .as_ref()
             .and_then(|j| j.match_probability)
             .filter(|p| p.is_finite() && (0.0..=1.0).contains(p));
-        let updated=sqlx::query("INSERT INTO semantic_discovery_evaluated_candidates(proposal_id,media_kind,media_id,evidence,evidence_hash,judgment,lexical_rank,match_probability,inspected,selected,uncertain) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11 WHERE EXISTS(SELECT 1 FROM semantic_discovery_evaluations WHERE proposal_id=$1 AND NOT finalized) ON CONFLICT(proposal_id,media_kind,media_id) DO UPDATE SET evidence=EXCLUDED.evidence,evidence_hash=EXCLUDED.evidence_hash,judgment=EXCLUDED.judgment,lexical_rank=EXCLUDED.lexical_rank,match_probability=EXCLUDED.match_probability,inspected=EXCLUDED.inspected,selected=EXCLUDED.selected,uncertain=EXCLUDED.uncertain WHERE EXISTS(SELECT 1 FROM semantic_discovery_evaluations WHERE proposal_id=$1 AND NOT finalized)")
-            .bind(proposal_id).bind(kind(candidate.evidence.metadata.media_id)).bind(candidate.evidence.metadata.media_id.as_uuid())
-            .bind(serde_json::to_value(&candidate.evidence)?).bind(&candidate.evidence_hash).bind(candidate.judgment.as_ref().map(serde_json::to_value).transpose()?)
-            .bind(candidate.lexical_rank).bind(probability).bind(candidate.inspected).bind(candidate.selected).bind(candidate.uncertain).execute(&self.pool).await?;
+        if candidate.judgment.as_ref().is_some_and(|j| {
+            j.evidence_hash != candidate.evidence_hash
+                || j.media_id != candidate.evidence.metadata.media_id
+        }) {
+            return Err(MediaError::InvalidMedia(
+                "Current judgment must bind the exact evaluated evidence"
+                    .into(),
+            ));
+        }
+        let updated=sqlx::query!("INSERT INTO semantic_discovery_evaluated_candidates(proposal_id,media_kind,media_id,evidence,evidence_hash,judgment,lexical_rank,match_probability,inspected,selected,uncertain,judgment_history) SELECT $1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12 WHERE EXISTS(SELECT 1 FROM semantic_discovery_evaluations WHERE proposal_id=$1 AND NOT finalized) ON CONFLICT(proposal_id,media_kind,media_id) DO UPDATE SET evidence=EXCLUDED.evidence,evidence_hash=EXCLUDED.evidence_hash,judgment=EXCLUDED.judgment,judgment_history=EXCLUDED.judgment_history,lexical_rank=EXCLUDED.lexical_rank,match_probability=EXCLUDED.match_probability,inspected=EXCLUDED.inspected,selected=EXCLUDED.selected,uncertain=EXCLUDED.uncertain WHERE EXISTS(SELECT 1 FROM semantic_discovery_evaluations WHERE proposal_id=$1 AND NOT finalized)",
+            proposal_id,kind(candidate.evidence.metadata.media_id),candidate.evidence.metadata.media_id.as_uuid(),
+            serde_json::to_value(&candidate.evidence)?,candidate.evidence_hash,candidate.judgment.as_ref().map(serde_json::to_value).transpose()?,
+            candidate.lexical_rank,probability,candidate.inspected,candidate.selected,candidate.uncertain,serde_json::to_value(&candidate.judgment_history)?)
+            .execute(&self.pool).await?;
         if updated.rows_affected() != 1 {
             return Err(MediaError::Conflict(
                 "Evaluation snapshot is immutable".into(),
@@ -81,18 +105,15 @@ impl SemanticDiscoveryRepository {
         sort: DiscoveryConsideredSort,
     ) -> Result<Vec<EvaluatedCandidate>> {
         let ordering = match sort {
-            DiscoveryConsideredSort::Relevance => {
-                "match_probability DESC NULLS LAST, lexical_rank DESC,media_kind,media_id"
-            }
-            DiscoveryConsideredSort::Title => {
-                "lower(evidence->'metadata'->>'title'),media_kind,media_id"
-            }
-            DiscoveryConsideredSort::Year => {
-                "(evidence->'metadata'->>'year')::integer DESC NULLS LAST,media_kind,media_id"
-            }
+            DiscoveryConsideredSort::Relevance => "relevance",
+            DiscoveryConsideredSort::Title => "title",
+            DiscoveryConsideredSort::Year => "year",
         };
-        let rows=sqlx::query(&format!("SELECT * FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1 ORDER BY {ordering} OFFSET $2 LIMIT $3"))
-            .bind(proposal_id).bind(i64::try_from(offset).map_err(|_|MediaError::InvalidMedia("Invalid candidate cursor".into()))?).bind(i64::try_from(limit.clamp(1,256)).unwrap()).fetch_all(&self.pool).await?;
+        let offset = i64::try_from(offset).map_err(|_| {
+            MediaError::InvalidMedia("Invalid candidate cursor".into())
+        })?;
+        let limit = i64::try_from(limit.clamp(1, 256)).unwrap();
+        let rows=sqlx::query_as!(EvaluationRow,"SELECT media_kind,media_id,evidence,evidence_hash,judgment,judgment_history,lexical_rank,inspected,selected,uncertain,relevance_rank FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1 ORDER BY CASE WHEN $4='title' THEN lower(evidence->'metadata'->>'title') END ASC, CASE WHEN $4='year' THEN (evidence->'metadata'->>'year')::integer END DESC NULLS LAST, CASE WHEN $4='relevance' THEN match_probability END DESC NULLS LAST, CASE WHEN $4='relevance' THEN lexical_rank END DESC,media_kind,media_id OFFSET $2 LIMIT $3",proposal_id,offset,limit,ordering).fetch_all(&self.pool).await?;
         rows.into_iter().map(decode).collect()
     }
     pub async fn evaluated_for_ids(
@@ -100,18 +121,24 @@ impl SemanticDiscoveryRepository {
         proposal_id: Uuid,
         ids: &[MediaID],
     ) -> Result<Vec<EvaluatedCandidate>> {
-        let ids: Vec<_> = ids.iter().map(|id| *id.as_uuid()).collect();
-        let rows=sqlx::query("SELECT * FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1 AND media_id=ANY($2)").bind(proposal_id).bind(ids).fetch_all(&self.pool).await?;
-        rows.into_iter().map(decode).collect()
+        let requested = ids;
+        let ids: Vec<_> = requested.iter().map(|id| *id.as_uuid()).collect();
+        let rows=sqlx::query_as!(EvaluationRow,"SELECT media_kind,media_id,evidence,evidence_hash,judgment,judgment_history,lexical_rank,inspected,selected,uncertain,relevance_rank FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1 AND media_id=ANY($2)",proposal_id,&ids).fetch_all(&self.pool).await?;
+        let candidates =
+            rows.into_iter().map(decode).collect::<Result<Vec<_>>>()?;
+        Ok(candidates
+            .into_iter()
+            .filter(|c| requested.contains(&c.evidence.metadata.media_id))
+            .collect())
     }
     pub async fn mark_inspected(
         &self,
         proposal_id: Uuid,
         ids: &[MediaID],
     ) -> Result<()> {
+        let kinds: Vec<_> = ids.iter().map(|id| kind(*id).to_owned()).collect();
         let ids: Vec<_> = ids.iter().map(|id| *id.as_uuid()).collect();
-        sqlx::query("UPDATE semantic_discovery_evaluated_candidates SET inspected=true WHERE proposal_id=$1 AND media_id=ANY($2) AND EXISTS(SELECT 1 FROM semantic_discovery_evaluations WHERE proposal_id=$1 AND NOT finalized)")
-            .bind(proposal_id).bind(ids).execute(&self.pool).await?;
+        sqlx::query!("UPDATE semantic_discovery_evaluated_candidates c SET inspected=true WHERE proposal_id=$1 AND EXISTS(SELECT 1 FROM unnest($2::text[],$3::uuid[]) requested(media_kind,media_id) WHERE requested.media_kind=c.media_kind AND requested.media_id=c.media_id) AND EXISTS(SELECT 1 FROM semantic_discovery_evaluations WHERE proposal_id=$1 AND NOT finalized)",proposal_id,&kinds,&ids).execute(&self.pool).await?;
         Ok(())
     }
     pub async fn finalize_evaluation(
@@ -123,16 +150,20 @@ impl SemanticDiscoveryRepository {
         choices: &[DiscoveryChoice],
     ) -> Result<DiscoveryEvaluationSnapshot> {
         let mut tx = self.pool.begin().await?;
-        let locked=sqlx::query("SELECT finalized FROM semantic_discovery_evaluations WHERE proposal_id=$1 FOR UPDATE").bind(proposal_id).fetch_one(&mut *tx).await?;
-        if locked.try_get::<bool, _>("finalized")? {
+        let locked=sqlx::query!("SELECT finalized FROM semantic_discovery_evaluations WHERE proposal_id=$1 FOR UPDATE",proposal_id).fetch_one(&mut *tx).await?;
+        if locked.finalized {
             return Err(MediaError::Conflict(
                 "Evaluation snapshot already finalized".into(),
             ));
         }
         let selected: Vec<_> =
             choices.iter().map(|c| *c.media_id.as_uuid()).collect();
-        sqlx::query("UPDATE semantic_discovery_evaluated_candidates SET selected=(media_id=ANY($2)) WHERE proposal_id=$1").bind(proposal_id).bind(selected).execute(&mut *tx).await?;
-        sqlx::query("WITH ranks AS (SELECT media_kind,media_id,row_number() OVER(ORDER BY match_probability DESC NULLS LAST,lexical_rank DESC,media_kind,media_id) AS rank FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1) UPDATE semantic_discovery_evaluated_candidates c SET relevance_rank=r.rank FROM ranks r WHERE c.proposal_id=$1 AND c.media_kind=r.media_kind AND c.media_id=r.media_id").bind(proposal_id).execute(&mut *tx).await?;
+        let selected_kinds: Vec<_> = choices
+            .iter()
+            .map(|c| kind(c.media_id).to_owned())
+            .collect();
+        sqlx::query!("UPDATE semantic_discovery_evaluated_candidates c SET selected=EXISTS(SELECT 1 FROM unnest($2::text[],$3::uuid[]) requested(media_kind,media_id) WHERE requested.media_kind=c.media_kind AND requested.media_id=c.media_id) WHERE proposal_id=$1",proposal_id,&selected_kinds,&selected).execute(&mut *tx).await?;
+        sqlx::query!("WITH ranks AS (SELECT media_kind,media_id,row_number() OVER(ORDER BY match_probability DESC NULLS LAST,lexical_rank DESC,media_kind,media_id) AS rank FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1) UPDATE semantic_discovery_evaluated_candidates c SET relevance_rank=r.rank FROM ranks r WHERE c.proposal_id=$1 AND c.media_kind=r.media_kind AND c.media_id=r.media_id",proposal_id).execute(&mut *tx).await?;
         let mut hash = Sha256::new();
         hash.update(plan_revision.as_bytes());
         let mut after: Option<(String, Uuid)> = None;
@@ -140,14 +171,10 @@ impl SemanticDiscoveryRepository {
         let mut classified = 0;
         let mut inspected = 0;
         loop {
-            let rows=sqlx::query("SELECT * FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1 AND ($2::text IS NULL OR (media_kind,media_id)>($2,$3::uuid)) ORDER BY media_kind,media_id LIMIT 256")
-                .bind(proposal_id).bind(after.as_ref().map(|a|a.0.as_str())).bind(after.as_ref().map(|a|a.1)).fetch_all(&mut *tx).await?;
+            let rows=sqlx::query_as!(EvaluationRow,"SELECT media_kind,media_id,evidence,evidence_hash,judgment,judgment_history,lexical_rank,inspected,selected,uncertain,relevance_rank FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1 AND ($2::text IS NULL OR (media_kind,media_id)>($2,$3::uuid)) ORDER BY media_kind,media_id LIMIT 256",proposal_id,after.as_ref().map(|a|a.0.as_str()),after.as_ref().map(|a|a.1)).fetch_all(&mut *tx).await?;
             let done = rows.len() < 256;
             for row in rows {
-                after = Some((
-                    row.try_get("media_kind")?,
-                    row.try_get("media_id")?,
-                ));
+                after = Some((row.media_kind.clone(), row.media_id));
                 let candidate = decode(row)?;
                 hash.update(canonical_hash(&candidate)?.as_bytes());
                 count += 1;
@@ -159,7 +186,7 @@ impl SemanticDiscoveryRepository {
             }
         }
         let revision = hex::encode(hash.finalize());
-        sqlx::query("UPDATE semantic_discovery_evaluations SET finalized=true,revision=$2,finalized_at=now() WHERE proposal_id=$1").bind(proposal_id).bind(&revision).execute(&mut *tx).await?;
+        sqlx::query!("UPDATE semantic_discovery_evaluations SET finalized=true,revision=$2,finalized_at=now() WHERE proposal_id=$1",proposal_id,revision).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(DiscoveryEvaluationSnapshot {
             version: 1,
@@ -187,6 +214,15 @@ impl SemanticDiscoveryRepository {
                 "Reviewed identities must be distinct top-level works".into(),
             ));
         }
+        // The empty final page must still check current live authority.
+        self.evidence_for_ids_in_transaction(
+            connection,
+            corpus,
+            &proposal.request.library_ids,
+            &[],
+            false,
+        )
+        .await?;
         let mut evidence = Vec::new();
         if let Some(snapshot) = &proposal.evaluation {
             if evidence_revision != Some(snapshot.revision.as_str()) {
@@ -194,10 +230,9 @@ impl SemanticDiscoveryRepository {
                     "Reviewed evidence revision changed".into(),
                 ));
             }
-            let stored=sqlx::query("SELECT revision,finalized FROM semantic_discovery_evaluations WHERE proposal_id=$1").bind(proposal.id).fetch_one(&mut *connection).await?;
-            if stored.try_get::<Option<String>, _>("revision")?.as_deref()
-                != Some(snapshot.revision.as_str())
-                || !stored.try_get::<bool, _>("finalized")?
+            let stored=sqlx::query!("SELECT revision,finalized FROM semantic_discovery_evaluations WHERE proposal_id=$1",proposal.id).fetch_one(&mut *connection).await?;
+            if stored.revision.as_deref() != Some(snapshot.revision.as_str())
+                || !stored.finalized
             {
                 return Err(MediaError::Conflict(
                     "Evaluation snapshot is unavailable".into(),
@@ -206,7 +241,7 @@ impl SemanticDiscoveryRepository {
             for chunk in ids.chunks(256) {
                 let uuids: Vec<_> =
                     chunk.iter().map(|id| *id.as_uuid()).collect();
-                let rows=sqlx::query("SELECT * FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1 AND media_id=ANY($2)").bind(proposal.id).bind(uuids).fetch_all(&mut *connection).await?;
+                let rows=sqlx::query_as!(EvaluationRow,"SELECT media_kind,media_id,evidence,evidence_hash,judgment,judgment_history,lexical_rank,inspected,selected,uncertain,relevance_rank FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1 AND media_id=ANY($2)",proposal.id,&uuids).fetch_all(&mut *connection).await?;
                 for row in rows {
                     let candidate = decode(row)?;
                     if canonical_hash(&candidate.evidence)?
@@ -216,7 +251,9 @@ impl SemanticDiscoveryRepository {
                             "Persisted evidence integrity changed".into(),
                         ));
                     }
-                    evidence.push(candidate.evidence);
+                    if chunk.contains(&candidate.evidence.metadata.media_id) {
+                        evidence.push(candidate.evidence);
+                    }
                 }
             }
         } else {
@@ -340,8 +377,18 @@ impl SemanticDiscoveryRepository {
                 rank: candidate.rank,
             });
         }
-        // Revalidate after hydration as well; no delayed page may cross revocation.
-        self.read(corpus, proposal_id).await?;
+        // Check live authority again after card hydration; a persisted run read
+        // alone cannot detect a revocation concurrent with this request.
+        let mut tx = self.pool.begin().await?;
+        self.revalidate_reviewed_in_transaction(
+            &mut tx,
+            corpus,
+            &proposal,
+            &ids,
+            Some(&snapshot.revision),
+        )
+        .await?;
+        tx.commit().await?;
         let next = offset + items.len();
         Ok(DiscoveryConsideredPage {
             version: 1,
@@ -361,11 +408,9 @@ impl SemanticDiscoveryRepository {
         evidence: &DiscoveryEvidence,
         query_hash: &str,
     ) -> Result<Option<Vec<DiscoveryResearchSource>>> {
-        let row=sqlx::query("SELECT sources FROM semantic_discovery_research_cache WHERE media_kind=$1 AND media_id=$2 AND metadata_hash=$3 AND query_hash=$4 AND retrieved_at>now()-interval '30 days'").bind(kind(evidence.metadata.media_id)).bind(evidence.metadata.media_id.as_uuid()).bind(&evidence.metadata_hash).bind(query_hash).fetch_optional(&self.pool).await?;
-        row.map(|r| {
-            serde_json::from_value(r.get("sources")).map_err(Into::into)
-        })
-        .transpose()
+        let row=sqlx::query!("SELECT sources FROM semantic_discovery_research_cache WHERE media_kind=$1 AND media_id=$2 AND metadata_hash=$3 AND query_hash=$4 AND retrieved_at>now()-interval '30 days'",kind(evidence.metadata.media_id),evidence.metadata.media_id.as_uuid(),evidence.metadata_hash,query_hash).fetch_optional(&self.pool).await?;
+        row.map(|r| serde_json::from_value(r.sources).map_err(Into::into))
+            .transpose()
     }
     pub async fn cache_research(
         &self,
@@ -373,8 +418,164 @@ impl SemanticDiscoveryRepository {
         query_hash: &str,
         sources: &[DiscoveryResearchSource],
     ) -> Result<()> {
-        sqlx::query("INSERT INTO semantic_discovery_research_cache(media_kind,media_id,metadata_hash,query_hash,sources) VALUES($1,$2,$3,$4,$5) ON CONFLICT(media_kind,media_id,metadata_hash,query_hash) DO UPDATE SET sources=EXCLUDED.sources,retrieved_at=now()")
-            .bind(kind(evidence.metadata.media_id)).bind(evidence.metadata.media_id.as_uuid()).bind(&evidence.metadata_hash).bind(query_hash).bind(serde_json::to_value(sources)?).execute(&self.pool).await?;
+        sqlx::query!("INSERT INTO semantic_discovery_research_cache(media_kind,media_id,metadata_hash,query_hash,sources) VALUES($1,$2,$3,$4,$5) ON CONFLICT(media_kind,media_id,metadata_hash,query_hash) DO UPDATE SET sources=EXCLUDED.sources,retrieved_at=now()",kind(evidence.metadata.media_id),evidence.metadata.media_id.as_uuid(),evidence.metadata_hash,query_hash,serde_json::to_value(sources)?).execute(&self.pool).await?;
         Ok(())
+    }
+}
+
+impl SemanticDiscoveryRepository {
+    /// Attach bounded catalog credits and keywords without modifying canonical
+    /// identity fields or turning supplements into catalog facts.
+    pub async fn attach_catalog_details(
+        &self,
+        items: &mut [CorpusWindowItem],
+    ) -> Result<()> {
+        let ids: Vec<_> = items
+            .iter()
+            .map(|i| *i.evidence.metadata.media_id.as_uuid())
+            .collect();
+        let rows=sqlx::query!(r#"
+            SELECT kind AS "kind!",id AS "id!",ARRAY(SELECT text FROM unnest(credits) text ORDER BY text LIMIT 24) AS "credits!",
+                ARRAY(SELECT text FROM unnest(keywords) text ORDER BY text LIMIT 48) AS "keywords!" FROM (
+            SELECT 'movie'::text kind,mr.id,
+                ARRAY(SELECT p.name||' ('||c.job||')' FROM movie_crew c JOIN persons p ON p.id=c.person_id WHERE c.movie_id=mr.id ORDER BY c.job,p.name LIMIT 16)
+                || ARRAY(SELECT p.name||' (cast)' FROM movie_cast c JOIN persons p ON p.id=c.person_id WHERE c.movie_id=mr.id ORDER BY c.order_index NULLS LAST,p.name LIMIT 8) AS credits,
+                ARRAY(SELECT name FROM movie_keywords WHERE movie_id=mr.id ORDER BY name LIMIT 48) AS keywords
+            FROM movie_references mr WHERE mr.id=ANY($1)
+            UNION ALL SELECT 'series',sr.id,
+                ARRAY(SELECT p.name||' ('||c.job||')' FROM series_crew c JOIN persons p ON p.id=c.person_id WHERE c.series_id=sr.id ORDER BY c.job,p.name LIMIT 16)
+                || ARRAY(SELECT p.name||' (cast)' FROM series_cast c JOIN persons p ON p.id=c.person_id WHERE c.series_id=sr.id ORDER BY c.order_index NULLS LAST,p.name LIMIT 8),
+                ARRAY(SELECT name FROM series_keywords WHERE series_id=sr.id ORDER BY name LIMIT 48)
+            FROM series sr WHERE sr.id=ANY($1)) details
+        "#,&ids).fetch_all(&self.pool).await?;
+        for item in items {
+            let row = rows.iter().find(|r| {
+                r.id == *item.evidence.metadata.media_id.as_uuid()
+                    && r.kind == kind(item.evidence.metadata.media_id)
+            });
+            let credits = row.map(|r| r.credits.clone()).unwrap_or_default();
+            let keywords = row.map(|r| r.keywords.clone()).unwrap_or_default();
+            let mut missing = Vec::new();
+            if item.evidence.metadata.year.is_none() {
+                missing.push("release_year".into());
+            }
+            if item
+                .evidence
+                .metadata
+                .summary
+                .as_ref()
+                .is_none_or(|s| s.trim().is_empty())
+            {
+                missing.push("synopsis".into());
+            }
+            if credits.is_empty() {
+                missing.push("credits".into());
+            }
+            if keywords.is_empty() {
+                missing.push("keywords".into());
+            }
+            missing.push(
+                "direct_semantic_criterion_evidence_not_yet_established".into(),
+            );
+            item.evidence.details = Some(DiscoveryEvidenceDetails {
+                version: 1,
+                credits,
+                keywords,
+                context: Vec::new(),
+                missing_information: missing,
+                research_sources: Vec::new(),
+            });
+        }
+        Ok(())
+    }
+}
+
+impl SemanticDiscoveryRepository {
+    pub async fn considered_identities(
+        &self,
+        corpus: &AuthorizedCorpus,
+        proposal_id: Uuid,
+        ids: &[MediaID],
+    ) -> Result<DiscoveryConsideredPage> {
+        if ids.is_empty()
+            || ids.len() > 48
+            || !crate::application::discovery_refinement::unique_works(ids)
+        {
+            return Err(MediaError::InvalidMedia(
+                "Snapshot lookup requires 1 to 48 distinct top-level works"
+                    .into(),
+            ));
+        }
+        let operation =
+            self.operation_for_proposal(corpus, proposal_id).await?;
+        let proposal = operation.record.proposal.ok_or_else(|| {
+            MediaError::Conflict("Discovery evaluation is not complete".into())
+        })?;
+        let snapshot = proposal.evaluation.as_ref().ok_or_else(|| {
+            MediaError::InvalidMedia(
+                "This proposal has no evaluated snapshot".into(),
+            )
+        })?;
+        let mut tx = self.pool.begin().await?;
+        self.revalidate_reviewed_in_transaction(
+            &mut tx,
+            corpus,
+            &proposal,
+            ids,
+            Some(&snapshot.revision),
+        )
+        .await?;
+        tx.commit().await?;
+        let rows = self.evaluated_for_ids(proposal_id, ids).await?;
+        let mut items = Vec::new();
+        for id in ids {
+            let candidate = rows
+                .iter()
+                .find(|c| c.evidence.metadata.media_id == *id)
+                .ok_or_else(|| {
+                    MediaError::Conflict(
+                        "Requested work is outside the evaluated snapshot"
+                            .into(),
+                    )
+                })?;
+            items.push(DiscoveryConsideredCandidate {
+                media_id: *id,
+                title: candidate.evidence.metadata.title.clone(),
+                year: candidate.evidence.metadata.year,
+                card: Some(self.card_for_id(corpus, id).await?),
+                evidence_hash: candidate.evidence_hash.clone(),
+                judgment: candidate.judgment.clone(),
+                estimated_match_probability: candidate
+                    .judgment
+                    .as_ref()
+                    .and_then(|j| j.match_probability),
+                classified: candidate.judgment.is_some(),
+                inspected: candidate.inspected,
+                selected: candidate.selected,
+                uncertain: candidate.uncertain,
+                rank: candidate.rank,
+            });
+        }
+        let mut tx = self.pool.begin().await?;
+        self.revalidate_reviewed_in_transaction(
+            &mut tx,
+            corpus,
+            &proposal,
+            ids,
+            Some(&snapshot.revision),
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(DiscoveryConsideredPage {
+            version: 1,
+            proposal_id,
+            proposal_revision: operation.proposal_revision.ok_or_else(
+                || MediaError::Conflict("Proposal revision unavailable".into()),
+            )?,
+            evidence_revision: snapshot.revision.clone(),
+            items,
+            next_cursor: None,
+            total: snapshot.evaluated_count,
+        })
     }
 }

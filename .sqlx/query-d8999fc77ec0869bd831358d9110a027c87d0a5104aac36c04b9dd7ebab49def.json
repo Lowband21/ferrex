@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO semantic_discovery_research_cache(media_kind,media_id,metadata_hash,query_hash,sources) VALUES($1,$2,$3,$4,$5) ON CONFLICT(media_kind,media_id,metadata_hash,query_hash) DO UPDATE SET sources=EXCLUDED.sources,retrieved_at=now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d8999fc77ec0869bd831358d9110a027c87d0a5104aac36c04b9dd7ebab49def"
+}

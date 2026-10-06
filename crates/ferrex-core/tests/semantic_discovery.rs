@@ -37,6 +37,9 @@ use uuid::Uuid;
 #[path = "semantic_discovery/reviewed_packets.rs"]
 mod reviewed_packets;
 
+#[path = "semantic_discovery/reliability_pipeline.rs"]
+mod reliability_pipeline;
+
 #[path = "semantic_discovery/identity_selection.rs"]
 mod identity_selection;
 
