@@ -380,6 +380,23 @@ impl SemanticDiscoveryRepository {
                     .into(),
             ));
         }
+        let needs_rich_revalidation = proposal
+            .query_plan
+            .as_ref()
+            .is_some_and(|plan| plan.version >= 2)
+            || evidence.iter().any(|item| {
+                item.details
+                    .as_ref()
+                    .and_then(|details| details.structured_metadata.as_ref())
+                    .is_some()
+            });
+        if needs_rich_revalidation {
+            // The caller already fences canonical media tables. Rich snapshots
+            // need the same transaction-long fence before publishing membership.
+            sqlx::query!("LOCK TABLE media_metadata_snapshots IN SHARE MODE")
+                .execute(&mut *connection)
+                .await?;
+        }
         for chunk in ids.chunks(256) {
             let current = self
                 .evidence_for_ids_in_transaction(
@@ -390,6 +407,13 @@ impl SemanticDiscoveryRepository {
                     false,
                 )
                 .await?;
+            let rich_current = if needs_rich_revalidation {
+                super::super::query_expression::query_metadata_for_ids_in_connection(
+                    connection, corpus, chunk,
+                ).await?
+            } else {
+                Vec::new()
+            };
             for id in chunk {
                 let original = evidence
                     .iter()
@@ -398,6 +422,14 @@ impl SemanticDiscoveryRepository {
                 if !current.iter().any(|i|i.evidence.metadata.media_id==*id && i.evidence.metadata_hash==original.metadata_hash && crate::application::intelligence_runtime::semantic_discovery::matches_hard_filters(proposal.eligibility.as_ref().map(|e|&e.filters).unwrap_or(&proposal.request.filters),&i.evidence.metadata)) {
                     return Err(MediaError::Conflict("Reviewed metadata, authorization, availability or hard filters changed; prepare again".into()));
                 }
+                revalidate_rich_reviewed_evidence(
+                    proposal,
+                    original,
+                    rich_current
+                        .iter()
+                        .find(|(media_id, _)| media_id == id)
+                        .map(|(_, metadata)| metadata),
+                )?;
             }
         }
         Ok(evidence)
@@ -714,4 +746,52 @@ impl SemanticDiscoveryRepository {
             total: snapshot.evaluated_count,
         })
     }
+}
+
+/// Save uses the exact server-owned evidence projection, without new inference.
+fn revalidate_rich_reviewed_evidence(
+    proposal: &DiscoveryProposal,
+    original: &DiscoveryEvidence,
+    current: Option<&crate::query::expression::QueryMetadata>,
+) -> Result<()> {
+    use crate::query::expression::QueryField;
+    let plan = proposal
+        .query_plan
+        .as_ref()
+        .filter(|plan| plan.version >= 2);
+    let details = original.details.as_ref();
+    let original_metadata =
+        details.and_then(|details| details.structured_metadata.as_ref());
+    if plan.is_none() && original_metadata.is_none() {
+        return Ok(());
+    }
+    let mut current = current.cloned().ok_or_else(|| MediaError::Conflict(
+        "Reviewed structured metadata is no longer authorized or available; prepare again".into(),
+    ))?;
+    if !proposal.request.use_watch_history {
+        current.fields.remove(&QueryField::WatchStatus);
+    }
+    if original_metadata != Some(&current) {
+        return Err(MediaError::Conflict(
+            "Reviewed structured metadata or completeness changed; prepare again".into(),
+        ));
+    }
+    if let Some(plan) = plan {
+        let logic = plan.logic.as_ref().ok_or_else(|| {
+            MediaError::Conflict(
+                "Reviewed query logic is missing; prepare again".into(),
+            )
+        })?;
+        let evaluation = logic.evaluate(&current, &Default::default());
+        if !logic.has_supported_deterministic_branch(&current)
+            || ((plan.semantic_criteria.is_empty()
+                || details.is_some_and(|details| details.deterministic_match))
+                && !evaluation.deterministic_match)
+        {
+            return Err(MediaError::Conflict(
+                "Reviewed work no longer satisfies a complete deterministic query branch; prepare again".into(),
+            ));
+        }
+    }
+    Ok(())
 }

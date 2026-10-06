@@ -280,7 +280,7 @@ impl IndicesRepository for PostgresIndicesRepository {
           SELECT id AS "id!",kind AS "kind!",(ROW_NUMBER() OVER (PARTITION BY kind ORDER BY LOWER(title),id)-1)::bigint AS "position!" FROM (
             SELECT mr.id,'movie'::text kind,mr.title FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id WHERE mr.library_id=$1 AND mf.is_available
             UNION ALL
-            SELECT s.id,'series',s.title FROM series s WHERE s.library_id=$1 AND EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available)
+            SELECT s.id,'series',s.title FROM series s WHERE s.library_id=$1
           ) canonical
         "#,library_id.0).fetch_all(&self.pool).await?;
         let kind_name = if kind == MediaTypeFilter::Movie {

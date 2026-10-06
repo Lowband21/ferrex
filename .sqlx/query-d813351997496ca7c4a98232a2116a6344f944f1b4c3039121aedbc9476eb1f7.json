@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE semantic_discovery_runs SET proposal=$2 WHERE id=$1 AND status IN ('queued','running','failed','cancelled')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d813351997496ca7c4a98232a2116a6344f944f1b4c3039121aedbc9476eb1f7"
+}

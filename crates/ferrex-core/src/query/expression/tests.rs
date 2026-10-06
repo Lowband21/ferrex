@@ -321,3 +321,43 @@ fn stale_coverage_cannot_prove_absence_but_preserves_observed_witnesses() {
         TruthValue::Unknown
     );
 }
+
+#[test]
+fn reviewed_semantic_choices_need_a_complete_deterministic_branch() {
+    let mut logic = DiscoveryPlanLogic {
+        result_limit: None,
+        deterministic_filters: vec![DiscoveryDeterministicFilter {
+            id: "keyword".into(),
+            expression: compile_builder("eq('keyword','war')").unwrap(),
+        }],
+        expression: DiscoveryPlanExpression::All {
+            expressions: vec![
+                DiscoveryPlanExpression::Not {
+                    expression: Box::new(DiscoveryPlanExpression::Filter {
+                        id: "keyword".into(),
+                    }),
+                },
+                DiscoveryPlanExpression::Criterion {
+                    id: "personal_fit".into(),
+                },
+            ],
+        },
+        clause_mappings: vec![],
+        classification_disposition: DiscoveryClassificationDisposition::Mixed,
+    };
+    let mut metadata = movie();
+    assert!(!logic.has_supported_deterministic_branch(&metadata));
+    metadata.known(QueryField::Keyword, vec![]);
+    assert!(logic.has_supported_deterministic_branch(&metadata));
+    metadata.known(QueryField::Keyword, vec![QueryValue::Text("war".into())]);
+    assert!(!logic.has_supported_deterministic_branch(&metadata));
+    logic.expression = DiscoveryPlanExpression::Not {
+        expression: Box::new(logic.expression),
+    };
+    assert!(logic.has_supported_deterministic_branch(&metadata));
+    metadata.fields.remove(&QueryField::Keyword);
+    assert!(
+        logic.has_supported_deterministic_branch(&metadata),
+        "negating the whole conjunction leaves a semantic-only OR branch for explicit review"
+    );
+}

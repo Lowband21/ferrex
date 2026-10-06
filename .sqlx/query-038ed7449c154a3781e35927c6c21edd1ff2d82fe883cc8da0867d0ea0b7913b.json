@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE semantic_discovery_runs d SET status='failed',finished_at=now(),error='Interrupted discovery; Continue reuses stored progress' FROM intelligence_runs r WHERE d.run_id=r.id AND d.status IN ('queued','running') AND r.status NOT IN ('queued','running')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "038ed7449c154a3781e35927c6c21edd1ff2d82fe883cc8da0867d0ea0b7913b"
+}

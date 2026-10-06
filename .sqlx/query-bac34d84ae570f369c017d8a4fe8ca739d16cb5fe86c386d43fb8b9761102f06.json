@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "LOCK TABLE media_metadata_snapshots IN SHARE MODE",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "bac34d84ae570f369c017d8a4fe8ca739d16cb5fe86c386d43fb8b9761102f06"
+}

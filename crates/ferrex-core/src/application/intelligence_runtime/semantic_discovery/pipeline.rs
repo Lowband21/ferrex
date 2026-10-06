@@ -22,7 +22,7 @@ use crate::{
         DiscoveryResearchResponse,
     },
 };
-use futures::{StreamExt, TryStreamExt, stream};
+use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use std::collections::BTreeMap;
 
 // A tool turn is one complete assistant/tool exchange, regardless of how
@@ -416,6 +416,20 @@ fn insert_field_entity(
     if let QueryValue::Integer(id) = value {
         ids.insert((kind.into(), *id));
     }
+}
+fn research_query_hash(
+    plan: &DiscoveryQueryPlan,
+    evidence: &DiscoveryEvidence,
+) -> Result<String> {
+    // Catalog summary hashes do not include every rich credit/field. Bind the
+    // research cache to the exact structured metadata used by these criteria.
+    canonical_hash(&(
+        &plan.semantic_criteria,
+        evidence
+            .details
+            .as_ref()
+            .and_then(|details| details.structured_metadata.as_ref()),
+    ))
 }
 fn unresolved_plan(
     plan: &DiscoveryQueryPlan,
@@ -1155,7 +1169,9 @@ impl IntelligenceRunManager {
             }
             messages.push(response.message);
             let calls = response.tool_calls;
-            let results = stream::iter(calls.iter().map(|call| async move {
+            let mut tool_jobs = Vec::new();
+            for call in calls.iter().cloned() {
+                tool_jobs.push(async move {
                 let result = match call.name.as_str() {
                     "supported_fields" => crate::query::expression::field_catalog(),
                     "entity_lookup" => {
@@ -1194,7 +1210,12 @@ impl IntelligenceRunManager {
                     }
                 };
                 Ok::<_, MediaError>(result)
-            })).buffered(4).try_collect::<Vec<_>>().await?;
+                }.boxed());
+            }
+            let results = stream::iter(tool_jobs)
+                .buffered(4)
+                .try_collect::<Vec<_>>()
+                .await?;
             // Every result in a parallel batch reaches the model together.
             for (call, result) in calls.into_iter().zip(results) {
                 if call.name == "entity_lookup" {
@@ -1401,7 +1422,7 @@ impl IntelligenceRunManager {
             std::slice::from_ref(&candidate.evidence),
         )
         .await?;
-        let query_hash = canonical_hash(&plan.semantic_criteria)?;
+        let query_hash = research_query_hash(plan, &candidate.evidence)?;
         let seek_additional =
             run.refinement
                 .as_ref()
@@ -2111,47 +2132,54 @@ impl IntelligenceRunManager {
                 let stage_request = &request;
                 let stage_provider = provider.as_ref();
                 let stage_unavailable = &research_unavailable;
-                let results = stream::iter(jobs.into_iter().map(
-                    |(mut candidate, allow_research)| async move {
-                        if allow_research {
-                            match self
-                                .research_candidate(
-                                    run,
-                                    stage_provider,
-                                    stage_plan,
-                                    stage_request,
-                                    candidate.clone(),
-                                    deadline - Duration::from_secs(90),
-                                    stage_unavailable,
-                                )
-                                .await
-                            {
-                                Ok(researched) => candidate = researched,
-                                Err(error)
-                                    if research_route_unavailable(&error) =>
+                let mut evidence_jobs = Vec::new();
+                for (mut candidate, allow_research) in jobs {
+                    evidence_jobs.push(
+                        async move {
+                            if allow_research {
+                                match self
+                                    .research_candidate(
+                                        run,
+                                        stage_provider,
+                                        stage_plan,
+                                        stage_request,
+                                        candidate.clone(),
+                                        deadline - Duration::from_secs(90),
+                                        stage_unavailable,
+                                    )
+                                    .await
                                 {
-                                    stage_unavailable.store(
+                                    Ok(researched) => candidate = researched,
+                                    Err(error)
+                                        if research_route_unavailable(
+                                            &error,
+                                        ) =>
+                                    {
+                                        stage_unavailable.store(
                                         true,
                                         std::sync::atomic::Ordering::Relaxed,
                                     );
+                                    }
+                                    Err(error) => return Err(error),
                                 }
-                                Err(error) => return Err(error),
                             }
+                            self.classify_candidate(
+                                run,
+                                stage_provider,
+                                stage_plan,
+                                stage_request,
+                                candidate,
+                                deadline - Duration::from_secs(90),
+                            )
+                            .await
                         }
-                        self.classify_candidate(
-                            run,
-                            stage_provider,
-                            stage_plan,
-                            stage_request,
-                            candidate,
-                            deadline - Duration::from_secs(90),
-                        )
-                        .await
-                    },
-                ))
-                .buffer_unordered(4)
-                .collect::<Vec<_>>()
-                .await;
+                        .boxed(),
+                    );
+                }
+                let results = stream::iter(evidence_jobs)
+                    .buffer_unordered(4)
+                    .collect::<Vec<_>>()
+                    .await;
                 for result in results {
                     if let Err(error) = result {
                         if matches!(

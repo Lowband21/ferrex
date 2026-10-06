@@ -192,6 +192,10 @@ async fn existing_apply_clear_path_matches_discovery_for_movies_and_series(
         sqlx::query("INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id) VALUES($1,$2,$3,$4,1,1,$5)").bind(episode).bind(id).bind(season).bind(file).bind(tmdb).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO media_metadata_snapshots(media_kind,media_id,tmdb_id,payload,fetched_at) VALUES('series',$1,$2,$3,now())").bind(id).bind(tmdb).bind(json!({"name":format!("Series {n}"),"first_air_date":start,"last_air_date":end,"metadata_coverage":[{"field":"series_dates","scope":"series","fetched_at":now}]})).execute(&pool).await.unwrap();
     }
+    // The client canonical series index retains entries without local episodes.
+    // Availability filters membership, never the meaning of returned positions.
+    sqlx::query("INSERT INTO series(id,library_id,tmdb_id,title) VALUES($1,$2,9999,'A series with no episodes')")
+        .bind(Uuid::new_v4()).bind(tv.0).execute(&pool).await.unwrap();
     let corpus = f.access.resolve_corpus(f.owner).await.unwrap();
     let spec = FilterIndicesRequest {
         media_type: Some(MediaTypeFilter::Series),
@@ -208,7 +212,7 @@ async fn existing_apply_clear_path_matches_discovery_for_movies_and_series(
         .unwrap();
     assert_eq!(
         selected,
-        vec![0, 2],
+        vec![1, 3],
         "series overlap includes original run and a verified premiere inside era"
     );
     let query = PostgresQueryRepository::new(pool.clone());
@@ -226,7 +230,7 @@ async fn existing_apply_clear_path_matches_discovery_for_movies_and_series(
                         == TruthValue::True
             })
         })
-        .map(|(i, _)| i as u32)
+        .map(|(i, _)| i as u32 + 1)
         .collect();
     assert_eq!(selected, expected);
     let clear = FilterIndicesRequest {
@@ -242,7 +246,7 @@ async fn existing_apply_clear_path_matches_discovery_for_movies_and_series(
         )
         .await
         .unwrap(),
-        vec![0, 1, 2]
+        vec![1, 2, 3]
     );
     assert!(
         repo.fetch_filtered_indices_authorized(
@@ -255,5 +259,316 @@ async fn existing_apply_clear_path_matches_discovery_for_movies_and_series(
         .unwrap()
         .is_empty(),
         "captured authority cannot widen to later grants"
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
+    pool: PgPool,
+) {
+    use ferrex_core::{
+        api::types::live_collections::CreateLiveCollectionFromProposalRequest,
+        application::lab_selection::canonical_hash,
+        database::repositories::{
+            live_collections::LiveCollectionRepository,
+            semantic_discovery::EvaluatedCandidate,
+        },
+        query::discovery_logic::*,
+    };
+    let mut f = fixture(&pool, 35).await;
+    f.request.prompt =
+        "Verified director films or personally reviewed serious roles".into();
+    f.request.filters = HardFilters::default();
+    f.request.pinned_media_ids.clear();
+    f.request.reference_media_ids.clear();
+    let provider = ScriptedProvider::new(vec![]);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(180));
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let rows: Vec<(Uuid, i64, String)> = sqlx::query_as(
+        "SELECT id,tmdb_id,title FROM movie_references ORDER BY title,id",
+    )
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    let now = chrono::Utc::now().timestamp();
+    for (index, (id, tmdb, title)) in rows.iter().enumerate() {
+        let director = if index == 34 { 8 } else { 7 };
+        let payload = json!({"title":title,"crew":[{"id":director,"name":"Director","job":"Director","department":"Directing"}],"metadata_coverage":[{"field":"crew","scope":"movie","fetched_at":now}]});
+        sqlx::query("INSERT INTO media_metadata_snapshots(media_kind,media_id,tmdb_id,payload,fetched_at) VALUES('movie',$1,$2,$3,now())")
+            .bind(id).bind(tmdb).bind(payload).execute(&pool).await.unwrap();
+    }
+    let logic = DiscoveryPlanLogic {
+        result_limit: None,
+        deterministic_filters: vec![
+            DiscoveryDeterministicFilter {
+                id: "director".into(),
+                expression: compile_builder(
+                    "credit(person=7,kind='crew',job='Director')",
+                )
+                .unwrap(),
+            },
+            DiscoveryDeterministicFilter {
+                id: "movie".into(),
+                expression: compile_builder("eq('media_kind','movie')")
+                    .unwrap(),
+            },
+        ],
+        expression: DiscoveryPlanExpression::Any {
+            expressions: vec![
+                DiscoveryPlanExpression::Filter {
+                    id: "director".into(),
+                },
+                DiscoveryPlanExpression::All {
+                    expressions: vec![
+                        DiscoveryPlanExpression::Filter { id: "movie".into() },
+                        DiscoveryPlanExpression::Criterion {
+                            id: "serious".into(),
+                        },
+                    ],
+                },
+            ],
+        },
+        clause_mappings: vec![
+            DiscoveryClauseMapping {
+                clause: "Verified director films".into(),
+                filter_ids: vec!["director".into()],
+                criterion_ids: vec![],
+            },
+            DiscoveryClauseMapping {
+                clause: "Personally reviewed serious roles".into(),
+                filter_ids: vec!["movie".into()],
+                criterion_ids: vec!["serious".into()],
+            },
+        ],
+        classification_disposition: DiscoveryClassificationDisposition::Mixed,
+    };
+    let plan = DiscoveryQueryPlan {
+        version: 2,
+        logic: Some(logic),
+        explicit_filters: Default::default(),
+        hard_filters: Default::default(),
+        semantic_criteria: vec![DiscoverySemanticCriterion {
+            id: "serious".into(),
+            question: "Is the performance serious?".into(),
+            scope: "This exact movie performance".into(),
+            positive_criteria: vec!["Sustained dramatic performance".into()],
+            ..Default::default()
+        }],
+        assumptions: vec![],
+        recognized_clauses: vec![],
+        conflicts: vec![],
+    };
+    plan.logic
+        .as_ref()
+        .unwrap()
+        .validate(&plan.semantic_criteria)
+        .unwrap();
+    let plan_revision = f
+        .repository
+        .begin_evaluation(prepared.proposal_id, &plan)
+        .await
+        .unwrap();
+    let window = f
+        .repository
+        .corpus_window(&f.corpus, &f.request.library_ids, None, false)
+        .await
+        .unwrap();
+    let ids: Vec<_> = window
+        .iter()
+        .map(|item| item.evidence.metadata.media_id)
+        .collect();
+    let metadata = PostgresQueryRepository::new(pool.clone())
+        .query_metadata_for_ids(&f.corpus, &ids)
+        .await
+        .unwrap();
+    let mut evidence = Vec::new();
+    for item in window {
+        let mut item = item.evidence;
+        let mut rich = metadata
+            .iter()
+            .find(|(id, _)| *id == item.metadata.media_id)
+            .unwrap()
+            .1
+            .clone();
+        rich.fields.remove(&QueryField::WatchStatus);
+        let evaluated = plan
+            .logic
+            .as_ref()
+            .unwrap()
+            .evaluate(&rich, &Default::default());
+        item.details = Some(DiscoveryEvidenceDetails {
+            version: 2,
+            structured_metadata: Some(rich),
+            deterministic_match: evaluated.deterministic_match,
+            ..Default::default()
+        });
+        let candidate = EvaluatedCandidate {
+            evidence_hash: canonical_hash(&item).unwrap(),
+            evidence: item.clone(),
+            judgment: None,
+            judgment_history: vec![],
+            lexical_rank: 0,
+            inspected: false,
+            selected: false,
+            uncertain: !evaluated.deterministic_match,
+            rank: 0,
+        };
+        f.repository
+            .store_evaluated(prepared.proposal_id, &candidate)
+            .await
+            .unwrap();
+        evidence.push(item);
+    }
+    assert_eq!(
+        evidence
+            .iter()
+            .filter(|item| !item.details.as_ref().unwrap().deterministic_match)
+            .count(),
+        1
+    );
+    let snapshot = f
+        .repository
+        .finalize_evaluation(
+            prepared.proposal_id,
+            plan_revision,
+            true,
+            None,
+            &[],
+        )
+        .await
+        .unwrap();
+    let proposal = DiscoveryProposal {
+        selection_contract_version: None,
+        eligibility: None,
+        query_plan: Some(plan),
+        evaluation: Some(snapshot.clone()),
+        id: prepared.proposal_id,
+        run_id: prepared.run_id,
+        owner_id: f.owner,
+        server_id: f.corpus.server_id(),
+        policy_revision: f.corpus.policy_revision(),
+        corpus_revision: f.corpus.corpus_revision(),
+        request: f.request.clone(),
+        candidates: vec![],
+        reference_context: vec![],
+        choices: vec![],
+        coverage: DiscoveryCoverage {
+            scanned_works: 35,
+            eligible_works: 35,
+            candidate_works: 35,
+            complete: true,
+        },
+        notices: vec![],
+        model: "fixture/no-model".into(),
+    };
+    f.repository
+        .finish(proposal.id, Some(&proposal), None, false)
+        .await
+        .unwrap();
+    let operation = f
+        .repository
+        .operation_for_proposal(&f.corpus, proposal.id)
+        .await
+        .unwrap();
+    let request = CreateLiveCollectionFromProposalRequest {
+        request_id: Uuid::new_v4(),
+        authority: operation.authority,
+        proposal_id: proposal.id,
+        proposal_revision: operation.proposal_revision.unwrap(),
+        evidence_revision: Some(snapshot.revision.clone()),
+        reviewed_media_ids: ids.clone(),
+        rule: operation.rule,
+        title: "Thirty-five explicitly reviewed works".into(),
+        refresh_interval_minutes: 60,
+        automatic: false,
+        pinned_media_ids: vec![ids[0]],
+        excluded_media_ids: vec![],
+    };
+    let collections = LiveCollectionRepository::new(pool.clone());
+    let receipt = collections
+        .create_from_proposal(&f.corpus, request.clone())
+        .await
+        .unwrap();
+    assert_eq!(receipt.members, ids);
+    assert_eq!(receipt.pinned, vec![ids[0]]);
+    assert_eq!(
+        collections
+            .state(f.owner, receipt.collection_id)
+            .await
+            .unwrap()
+            .members,
+        ids
+    );
+
+    // Rich snapshots must remain fenced until the Save transaction commits.
+    let mut tx = pool.begin().await.unwrap();
+    f.repository
+        .revalidate_reviewed_in_transaction(
+            &mut tx,
+            &f.corpus,
+            &proposal,
+            &ids,
+            Some(&snapshot.revision),
+        )
+        .await
+        .unwrap();
+    let mut writer = pool.begin().await.unwrap();
+    sqlx::query("SET LOCAL lock_timeout='30ms'")
+        .execute(&mut *writer)
+        .await
+        .unwrap();
+    assert!(sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||'{\"keywords\":[]}'::jsonb WHERE media_id=$1")
+        .bind(ids[0].as_uuid()).execute(&mut *writer).await.is_err());
+    writer.rollback().await.unwrap();
+    tx.rollback().await.unwrap();
+
+    // An unrelated rich fact still invalidates the evidence revision; legacy
+    // title/year/genre hashes cannot detect this change.
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||'{\"keywords\":[{\"id\":456,\"name\":\"New fact\"}]}'::jsonb WHERE media_id=$1")
+        .bind(ids[0].as_uuid()).execute(&pool).await.unwrap();
+    let mut changed = request.clone();
+    changed.request_id = Uuid::new_v4();
+    let error = collections
+        .create_from_proposal(&f.corpus, changed)
+        .await
+        .unwrap_err();
+    assert!(error.to_string().contains("structured metadata"), "{error}");
+    assert_eq!(
+        collections
+            .state(f.owner, receipt.collection_id)
+            .await
+            .unwrap()
+            .members,
+        ids
+    );
+    assert!(
+        provider.calls.lock().unwrap().is_empty(),
+        "Save and review must never invoke a model"
+    );
+
+    // Current account authority is checked even when a prior corpus handle
+    // still contains the old library grant.
+    sqlx::query("DELETE FROM account_library_grants WHERE account_id=$1")
+        .bind(f.owner)
+        .execute(&pool)
+        .await
+        .unwrap();
+    let mut unauthorized = request;
+    unauthorized.request_id = Uuid::new_v4();
+    assert!(
+        collections
+            .create_from_proposal(&f.corpus, unauthorized)
+            .await
+            .is_err()
     );
 }

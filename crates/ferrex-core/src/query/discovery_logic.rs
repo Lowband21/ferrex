@@ -144,6 +144,26 @@ impl DiscoveryPlanLogic {
         }
         Ok(())
     }
+    /// Whether at least one complete deterministic branch remains eligible.
+    /// Semantic leaves are left for explicit review; they neither fill missing
+    /// deterministic facts nor turn a failed deterministic predicate into a hit.
+    /// This does not assert that the semantic criteria themselves are satisfied.
+    pub fn has_supported_deterministic_branch(
+        &self,
+        metadata: &QueryMetadata,
+    ) -> bool {
+        let filters: BTreeMap<_, _> = self
+            .deterministic_filters
+            .iter()
+            .map(|filter| {
+                (
+                    filter.id.as_str(),
+                    filter.expression.evaluate(metadata).truth,
+                )
+            })
+            .collect();
+        self.expression.supports_reviewed_branch(&filters, false)
+    }
     pub fn evaluate(
         &self,
         metadata: &QueryMetadata,
@@ -163,6 +183,41 @@ impl DiscoveryPlanLogic {
     }
 }
 impl DiscoveryPlanExpression {
+    fn supports_reviewed_branch(
+        &self,
+        filters: &BTreeMap<&str, TruthValue>,
+        negated: bool,
+    ) -> bool {
+        match self {
+            Self::All { expressions } if !negated => {
+                expressions.iter().all(|expression| {
+                    expression.supports_reviewed_branch(filters, false)
+                })
+            }
+            Self::Any { expressions } if negated => {
+                expressions.iter().all(|expression| {
+                    expression.supports_reviewed_branch(filters, true)
+                })
+            }
+            Self::All { expressions } | Self::Any { expressions } => {
+                expressions.iter().any(|expression| {
+                    expression.supports_reviewed_branch(filters, negated)
+                })
+            }
+            Self::Not { expression } => {
+                expression.supports_reviewed_branch(filters, !negated)
+            }
+            Self::Filter { id } => {
+                filters.get(id.as_str())
+                    == Some(&if negated {
+                        TruthValue::False
+                    } else {
+                        TruthValue::True
+                    })
+            }
+            Self::Criterion { .. } => true,
+        }
+    }
     fn validate_at<'a>(
         &'a self,
         depth: usize,
