@@ -191,14 +191,31 @@ pub fn prepare_refinement_with_evidence(
         }
         // Explicit original free-text decade remains authority; model-authored
         // working year assumptions may be changed by the newest steering.
-        if let Some((min,max))=crate::application::intelligence_runtime::semantic_discovery::planning::explicit_decade(&rule.prompt)? {
-            rule.filters.min_year=Some(rule.filters.min_year.unwrap_or(min).max(min));
-            rule.filters.max_year=Some(rule.filters.max_year.unwrap_or(max).min(max));
+        if let Some((min, max)) =
+            crate::application::discovery_constraints::explicit_decade(
+                &rule.prompt,
+            )?
+        {
+            rule.filters.min_year =
+                Some(rule.filters.min_year.unwrap_or(min).max(min));
+            rule.filters.max_year =
+                Some(rule.filters.max_year.unwrap_or(max).min(max));
         }
-        if let Some((min,max))=crate::application::intelligence_runtime::semantic_discovery::planning::explicit_decade(&request.steering.instruction)? {
-            rule.filters.min_year=Some(rule.filters.min_year.unwrap_or(min).max(min));
-            rule.filters.max_year=Some(rule.filters.max_year.unwrap_or(max).min(max));
-            if rule.filters.min_year.zip(rule.filters.max_year).is_some_and(|(a,b)|a>b) {
+        if let Some((min, max)) =
+            crate::application::discovery_constraints::explicit_decade(
+                &request.steering.instruction,
+            )?
+        {
+            rule.filters.min_year =
+                Some(rule.filters.min_year.unwrap_or(min).max(min));
+            rule.filters.max_year =
+                Some(rule.filters.max_year.unwrap_or(max).min(max));
+            if rule
+                .filters
+                .min_year
+                .zip(rule.filters.max_year)
+                .is_some_and(|(a, b)| a > b)
+            {
                 return Err(MediaError::Conflict("New explicit decade conflicts with original hard constraints".into()));
             }
         }
@@ -241,7 +258,11 @@ pub fn prepare_refinement_with_evidence(
     rule.steering.push(request.steering.clone());
     let mut effective = rule.to_request(request.request_id)?;
     if rule.pipeline.is_some() {
-        effective.filters = crate::application::intelligence_runtime::semantic_discovery::planning::explicit_constraints(&effective)?.filters;
+        effective.filters =
+            crate::application::discovery_constraints::explicit_constraints(
+                &effective,
+            )?
+            .filters;
         rule.filters = effective.filters.clone();
         rule.original_filters = Some(effective.filters.clone());
     }
@@ -254,7 +275,10 @@ pub fn prepare_refinement_with_evidence(
             .ok_or_else(|| {
                 invalid("A retained choice has no current server evidence")
             })?;
-        if !crate::application::intelligence_runtime::semantic_discovery::matches_hard_filters(&effective.filters,&evidence.metadata) {
+        if !crate::application::discovery_constraints::matches_hard_filters(
+            &effective.filters,
+            &evidence.metadata,
+        ) {
             return Err(MediaError::Conflict("The new hard filters conflict with a Keep, manual addition or out-of-scope result; edit those decisions first".into()));
         }
     }

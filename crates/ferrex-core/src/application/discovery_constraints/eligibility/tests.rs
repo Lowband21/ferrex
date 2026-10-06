@@ -1,4 +1,6 @@
 use super::*;
+use serde_json::json;
+use uuid::Uuid;
 
 fn make_request(prompt: &str) -> DiscoveryRequest {
     serde_json::from_value(json!({"request_id":Uuid::from_u128(1),"prompt":prompt,"language":null})).unwrap()

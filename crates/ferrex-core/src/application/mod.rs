@@ -23,5 +23,8 @@ pub mod lab_selection;
 /// Idempotent private collection creation request policy.
 pub mod collection_creation;
 
+/// Deterministic discovery filters and planning validation shared with clients.
+pub mod discovery_constraints;
+
 /// Structured discovery rules, proposal revisions and contextual refinement.
 pub mod discovery_refinement;

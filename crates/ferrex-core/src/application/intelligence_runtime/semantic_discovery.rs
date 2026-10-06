@@ -30,6 +30,10 @@ mod retrieval;
 mod selection;
 use selection::model_evidence;
 mod target_binding;
+use crate::application::discovery_constraints::norm;
+pub use crate::application::discovery_constraints::{
+    matches_hard_filters, validate_discovery_request,
+};
 
 pub struct PreparedDiscoveryRun {
     pub proposal_id: Uuid,
@@ -74,46 +78,6 @@ struct Intent {
 
 fn invalid(message: impl Into<String>) -> MediaError {
     MediaError::InvalidMedia(message.into())
-}
-fn norm(text: &str) -> String {
-    text.chars()
-        .flat_map(char::to_lowercase)
-        .map(|c| if c.is_alphanumeric() { c } else { ' ' })
-        .collect::<String>()
-        .split_whitespace()
-        .collect::<Vec<_>>()
-        .join(" ")
-}
-pub fn matches_hard_filters(
-    filters: &HardFilters,
-    row: &crate::api::types::lab::SnapshotRow,
-) -> bool {
-    let kind = if matches!(row.media_id, MediaID::Movie(_)) {
-        MediaKind::Movie
-    } else {
-        MediaKind::Series
-    };
-    row.available
-        && !filters.exclude_media_ids.contains(&row.media_id)
-        && (filters.media_kinds.is_empty()
-            || filters.media_kinds.contains(&kind))
-        && (filters.genres_any.is_empty()
-            || row.genres.iter().any(|g| {
-                filters.genres_any.iter().any(|want| norm(want) == norm(g))
-            }))
-        && filters
-            .genres_all
-            .iter()
-            .all(|want| row.genres.iter().any(|g| norm(want) == norm(g)))
-        && filters
-            .min_year
-            .is_none_or(|min| row.year.is_some_and(|year| year >= min))
-        && filters
-            .max_year
-            .is_none_or(|max| row.year.is_some_and(|year| year <= max))
-        && filters.max_runtime_minutes.is_none_or(|max| {
-            row.runtime_minutes.is_some_and(|runtime| runtime <= max)
-        })
 }
 fn eligible(request: &DiscoveryRequest, item: &DiscoveryEvidence) -> bool {
     matches_hard_filters(&request.filters, &item.metadata)
@@ -176,73 +140,6 @@ fn bounded(text: &str, bytes: usize) -> String {
         end -= 1;
     }
     text[..end].to_owned()
-}
-/// Shared request bounds for interactive and live collection acceptance.
-pub fn validate_discovery_request(request: &DiscoveryRequest) -> Result<()> {
-    if request.request_id.is_nil() {
-        return Err(invalid(
-            "Discovery requires a nonempty operation identity",
-        ));
-    }
-    if request.prompt.trim().is_empty()
-        || request.prompt.len() > 2048
-        || !(1..=10_000).contains(&request.target_count)
-        || request.reference_media_ids.len() > 8
-        || request.pinned_media_ids.len() > request.target_count
-        || request.library_ids.len() > 1024
-        || request.filters.exclude_media_ids.len() > 256
-        || request.filters.genres_any.len() > 16
-        || request.filters.genres_all.len() > 16
-        || request
-            .filters
-            .genres_any
-            .iter()
-            .chain(&request.filters.genres_all)
-            .any(|genre| genre.trim().is_empty() || genre.len() > 80)
-        || request
-            .filters
-            .min_year
-            .zip(request.filters.max_year)
-            .is_some_and(|(min, max)| min > max)
-    {
-        return Err(invalid("Discovery request exceeds its bounds"));
-    }
-    if request.pipeline.as_ref().is_some_and(|options| {
-        !(1..=100_000).contains(&options.max_evaluated_candidates)
-    }) {
-        return Err(invalid(
-            "Evaluation processing limit must be 1 to 100000 candidates",
-        ));
-    }
-    if request.language.as_ref().is_some_and(|language| {
-        language.len() > 16
-            || !language
-                .chars()
-                .all(|c| c.is_ascii_alphabetic() || c == '-')
-    }) {
-        return Err(invalid("Invalid metadata language"));
-    }
-    let pins: HashSet<_> = request.pinned_media_ids.iter().copied().collect();
-    if pins.len() != request.pinned_media_ids.len()
-        || pins.iter().any(|id| {
-            request.filters.exclude_media_ids.contains(id)
-                || !matches!(id, MediaID::Movie(_) | MediaID::Series(_))
-        })
-    {
-        return Err(invalid(
-            "Pinned works must be distinct, top-level and not excluded",
-        ));
-    }
-    if request
-        .reference_media_ids
-        .iter()
-        .any(|id| !matches!(id, MediaID::Movie(_) | MediaID::Series(_)))
-    {
-        return Err(invalid(
-            "Reference context must name top-level movies or series",
-        ));
-    }
-    Ok(())
 }
 impl IntelligenceRunManager {
     pub async fn prepare_discovery(
