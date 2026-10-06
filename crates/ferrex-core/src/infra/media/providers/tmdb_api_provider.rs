@@ -160,6 +160,18 @@ impl TmdbApiProvider {
         }
     }
 
+    fn confirm_metadata_identity(
+        expected: u64,
+        actual: u64,
+    ) -> Result<(), ProviderError> {
+        if expected == 0 || actual != expected {
+            return Err(ProviderError::ParseError(
+                "TMDB metadata response identity mismatch".into(),
+            ));
+        }
+        Ok(())
+    }
+
     /// Full metadata and explicit successful field coverage, using ingestion's
     /// exact credit mappings. One 15-second operation budget bounds all calls.
     #[cfg(feature = "scan-runtime")]
@@ -254,6 +266,7 @@ impl TmdbApiProvider {
         }
         #[derive(Deserialize)]
         struct Metadata {
+            id: u64,
             overview: Option<String>,
             #[serde(default)]
             genres: Vec<Genre>,
@@ -264,6 +277,7 @@ impl TmdbApiProvider {
                     "Invalid discovery metadata response".into(),
                 )
             })?;
+        Self::confirm_metadata_identity(id, metadata.id)?;
         Ok(crate::api::types::semantic_discovery::DiscoverySupplement {
             summary: metadata
                 .overview
@@ -455,7 +469,12 @@ impl TmdbApiProvider {
 
         let details = self.client.get_movie_details(id, &params).await;
 
-        details.map_err(|e| ProviderError::ApiError(e.to_string()))
+        details
+            .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .and_then(|response| {
+                Self::confirm_metadata_identity(id, response.inner.id)?;
+                Ok(response)
+            })
     }
 
     /// Get regional release dates for a movie (contains certifications)
@@ -467,6 +486,10 @@ impl TmdbApiProvider {
             .get_movie_release_dates(id)
             .await
             .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .and_then(|response| {
+                Self::confirm_metadata_identity(id, response.id)?;
+                Ok(response)
+            })
     }
 
     /// Get movie keywords
@@ -478,6 +501,10 @@ impl TmdbApiProvider {
             .get_movie_keywords(id)
             .await
             .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .and_then(|response| {
+                Self::confirm_metadata_identity(id, response.id)?;
+                Ok(response)
+            })
     }
 
     /// Get movie videos (trailers, clips, etc.)
@@ -568,6 +595,10 @@ impl TmdbApiProvider {
             .get_movie_external_ids(id)
             .await
             .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .and_then(|response| {
+                Self::confirm_metadata_identity(id, response.id)?;
+                Ok(response)
+            })
     }
 
     /// Get movie images
@@ -603,6 +634,10 @@ impl TmdbApiProvider {
             .get_movie_credits(id, &params)
             .await
             .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .and_then(|response| {
+                Self::confirm_metadata_identity(id, response.id)?;
+                Ok(response)
+            })
     }
 
     /// Get full TV series details - returns TMDB type directly
@@ -619,6 +654,10 @@ impl TmdbApiProvider {
             .get_tvshow_details(id, &params)
             .await
             .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .and_then(|response| {
+                Self::confirm_metadata_identity(id, response.inner.id)?;
+                Ok(response)
+            })
     }
 
     /// Get TV content ratings (per region)
@@ -630,6 +669,10 @@ impl TmdbApiProvider {
             .get_tvshow_content_ratings(id)
             .await
             .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .and_then(|response| {
+                Self::confirm_metadata_identity(id, response.id)?;
+                Ok(response)
+            })
     }
 
     /// Get TV series images
@@ -665,6 +708,10 @@ impl TmdbApiProvider {
             .get_tvshow_aggregate_credits(id, &params)
             .await
             .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .and_then(|response| {
+                Self::confirm_metadata_identity(id, response.id)?;
+                Ok(response)
+            })
     }
 
     /// Full episode-scoped cast, guest stars, and every crew job.
@@ -688,6 +735,7 @@ impl TmdbApiProvider {
     ) -> Result<Vec<ferrex_model::details::Keyword>, ProviderError> {
         #[derive(Deserialize)]
         struct Response {
+            id: u64,
             results: Vec<ferrex_model::details::Keyword>,
         }
         let response: Response = self
@@ -696,6 +744,7 @@ impl TmdbApiProvider {
                 &[("api_key", self.api_key.as_str())],
             )
             .await?;
+        Self::confirm_metadata_identity(id, response.id)?;
         Ok(response.results)
     }
 
@@ -703,11 +752,20 @@ impl TmdbApiProvider {
         &self,
         id: u64,
     ) -> Result<ferrex_model::details::ExternalIds, ProviderError> {
-        self.get_tmdb_json(
-            &format!("{TMDB_V3_BASE}/tv/{id}/external_ids"),
-            &[("api_key", self.api_key.as_str())],
-        )
-        .await
+        #[derive(Deserialize)]
+        struct Response {
+            id: u64,
+            #[serde(flatten)]
+            ids: ferrex_model::details::ExternalIds,
+        }
+        let response: Response = self
+            .get_tmdb_json(
+                &format!("{TMDB_V3_BASE}/tv/{id}/external_ids"),
+                &[("api_key", self.api_key.as_str())],
+            )
+            .await?;
+        Self::confirm_metadata_identity(id, response.id)?;
+        Ok(response.ids)
     }
 
     /// Get season details - returns TMDB type directly
@@ -748,6 +806,18 @@ impl TmdbApiProvider {
             )
             .await
             .map_err(|e| ProviderError::ApiError(e.to_string()))
+            .and_then(|response| {
+                if response.inner.id == 0
+                    || response.inner.season_number != u64::from(season_number)
+                    || response.inner.episode_number
+                        != u64::from(episode_number)
+                {
+                    return Err(ProviderError::ParseError(
+                        "TMDB episode response scope mismatch".into(),
+                    ));
+                }
+                Ok(response)
+            })
     }
 
     /// Get all movie genres

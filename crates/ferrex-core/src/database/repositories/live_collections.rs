@@ -123,9 +123,7 @@ impl LiveCollectionRepository {
             return Err(conflict());
         }
         let mut discovery = state.policy.discovery;
-        if discovery.pipeline.is_some() {
-            return Err(MediaError::InvalidMedia("Experimental paid collection refresh requires a separate enabled budget policy".into()));
-        }
+        if discovery.pipeline.is_some(){return Err(MediaError::InvalidMedia("Experimental paid collection refresh requires a separate enabled budget policy".into()));}
         discovery.request_id = request.request_id;
         let mut tx = self.pool.begin().await?;
         Self::verify_authority(&mut tx, corpus).await?;
@@ -262,9 +260,7 @@ impl LiveCollectionRepository {
         request: AcceptLivePolicyRequest,
     ) -> Result<LiveCollectionReceipt> {
         validate_discovery_request(&request.policy.discovery)?;
-        if request.policy.discovery.pipeline.is_some() {
-            return Err(MediaError::InvalidMedia("Experimental paid collection policy refresh requires a separate enabled budget policy".into()));
-        }
+        if request.policy.discovery.pipeline.is_some(){return Err(MediaError::InvalidMedia("Experimental paid collection policy refresh requires a separate enabled budget policy".into()));}
         if !(15..=43_200).contains(&request.policy.refresh_interval_minutes) {
             return Err(MediaError::InvalidMedia(
                 "Invalid live policy prompt, target or refresh interval".into(),

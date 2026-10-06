@@ -145,6 +145,7 @@ impl LiveCollectionRepository {
         if request.proposal_revision != proposal_revision(&proposal, &rule)?
             || serde_json::to_value(&request.rule)?
                 != serde_json::to_value(&rule)?
+
         {
             return Err(conflict());
         }
@@ -168,19 +169,11 @@ impl LiveCollectionRepository {
         repository
             .revalidate_proposal_in_transaction(&mut tx, corpus, &proposal)
             .await?;
-        repository
-            .revalidate_reviewed_in_transaction(
-                &mut tx,
-                corpus,
-                &proposal,
-                &request.reviewed_media_ids,
-                request.evidence_revision.as_deref(),
-            )
-            .await?;
+        repository.revalidate_reviewed_in_transaction(
+            &mut tx, corpus, &proposal, &request.reviewed_media_ids, request.evidence_revision.as_deref(),
+        ).await?;
         if request.automatic && proposal.request.pipeline.is_some() {
-            return Err(invalid(
-                "Experimental paid collection refresh requires its own enabled budget policy; save with automatic refresh disabled",
-            ));
+            return Err(invalid("Experimental paid collection refresh requires its own enabled budget policy; save with automatic refresh disabled"));
         }
         if self
             .filter_member_ids(

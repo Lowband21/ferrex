@@ -41,11 +41,8 @@ pub fn library_expression(
         }));
     }
     if let Some(range) = query.filters.year_range {
-        expressions.push(pred(QueryPredicate::Between {
-            field: QueryField::ReleaseYear,
-            min: QueryValue::Integer(range.min.into()),
-            max: QueryValue::Integer(range.max.into()),
-        }));
+        expressions
+            .push(era_expression(i32::from(range.min), i32::from(range.max)));
     }
     if let Some(range) = query.filters.resolution_range {
         expressions.push(pred(QueryPredicate::Between {
@@ -84,13 +81,11 @@ pub fn library_expression(
                 "Expressive filtering supports exact text search; disable fuzzy search",
             ));
         }
-        let mut fields = search.fields.clone();
+        let fields = search.fields.clone();
         if fields.is_empty() || fields.contains(&SearchField::All) {
-            fields = vec![
-                SearchField::Title,
-                SearchField::Overview,
-                SearchField::Genre,
-            ];
+            return Err(invalid(
+                "Specify title, overview or genre text fields; person filters require resolved credit identities",
+            ));
         }
         let mut search_expressions = vec![];
         for field in fields {
@@ -118,4 +113,55 @@ pub fn library_expression(
     let result = QueryExpression::All { expressions };
     result.validate()?;
     Ok(result)
+}
+
+/// Adapt the existing Apply/Clear payload without maintaining a second filter
+/// grammar. The library kind is server-resolved, never inferred from the user.
+pub fn filter_indices_query(
+    spec: &crate::api::types::FilterIndicesRequest,
+    library_id: ferrex_model::LibraryId,
+    kind: MediaTypeFilter,
+) -> Result<MediaQuery, QueryValidationError> {
+    use crate::query::types::*;
+    if spec.media_type.is_some_and(|requested| requested != kind) {
+        return Err(invalid(
+            "Requested media type does not match this library",
+        ));
+    }
+    let mut query = MediaQuery {
+        filters: MediaFilters {
+            media_type: Some(kind),
+            watch_status: spec.watch_status.clone(),
+            genres: spec.genres.clone(),
+            year_range: spec.year_range,
+            rating_range: spec.rating_range,
+            resolution_range: spec.resolution_range,
+            library_ids: vec![library_id.0],
+        },
+        sort: SortCriteria {
+            primary: spec.sort.unwrap_or(SortBy::Title),
+            order: spec.order.unwrap_or(SortOrder::Ascending),
+            secondary: None,
+        },
+        search: spec.search.as_ref().filter(|s| !s.trim().is_empty()).map(
+            |text| SearchQuery {
+                text: text.trim().into(),
+                fields: vec![SearchField::Title, SearchField::Overview],
+                fuzzy: false,
+            },
+        ),
+        pagination: Pagination {
+            offset: 0,
+            limit: 100_000,
+        },
+        ..Default::default()
+    };
+    let expression = library_expression(&query)?;
+    query.expression = Some(expression);
+    query.filters = MediaFilters {
+        library_ids: vec![library_id.0],
+        ..Default::default()
+    };
+    query.search = None;
+    Ok(query)
 }

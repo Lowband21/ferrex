@@ -57,6 +57,11 @@ impl QueryComplexityGuard {
 
     /// Check if a query exceeds complexity limits
     pub fn check_query(&self, query: &MediaQuery) -> Result<()> {
+        if let Some(expression) = &query.expression {
+            expression
+                .validate()
+                .map_err(|e| MediaError::InvalidMedia(e.to_string()))?;
+        }
         // Calculate the query complexity score
         let complexity_score = self.calculate_complexity_score(query);
         let complexity_level = QueryComplexityAnalyzer::analyze(query);

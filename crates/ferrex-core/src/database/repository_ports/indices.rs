@@ -12,6 +12,19 @@ use crate::{
 /// `movie_sort_positions` and filtered index lookups.
 #[async_trait]
 pub trait IndicesRepository: Send + Sync {
+    /// Shared expressive engine, fenced by server-derived catalog authority.
+    async fn fetch_filtered_indices_authorized(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+        _library_id: LibraryId,
+        _kind: crate::query::types::MediaTypeFilter,
+        _spec: &FilterIndicesRequest,
+    ) -> Result<Vec<u32>> {
+        Err(crate::error::MediaError::InvalidMedia(
+            "Shared library filtering unavailable".into(),
+        ))
+    }
+
     /// Rebuild the precomputed movie sort positions for a library.
     async fn rebuild_movie_sort_positions(
         &self,

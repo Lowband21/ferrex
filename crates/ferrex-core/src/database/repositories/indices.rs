@@ -238,6 +238,96 @@ impl PostgresIndicesRepository {
 
 #[async_trait]
 impl IndicesRepository for PostgresIndicesRepository {
+    async fn fetch_filtered_indices_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        library_id: LibraryId,
+        kind: MediaTypeFilter,
+        spec: &FilterIndicesRequest,
+    ) -> Result<Vec<u32>> {
+        use crate::database::repositories::query::PostgresQueryRepository;
+        use crate::query::expression::filter_indices_query;
+        if !corpus.permits_library(library_id) {
+            return Ok(Vec::new());
+        }
+        if !matches!(kind, MediaTypeFilter::Movie | MediaTypeFilter::Series) {
+            return Err(MediaError::InvalidMedia(
+                "Library filtering supports movies and series".into(),
+            ));
+        }
+        let mut query = filter_indices_query(spec, library_id, kind)
+            .map_err(|e| MediaError::InvalidMedia(e.to_string()))?;
+        // Movie ordering continues to use its complete existing sort surface.
+        // Filtering itself is exclusively the shared typed expression engine.
+        let legacy_sort = kind == MediaTypeFilter::Movie
+            && !matches!(
+                query.sort.primary,
+                SortBy::Title
+                    | SortBy::DateAdded
+                    | SortBy::CreatedAt
+                    | SortBy::ReleaseDate
+                    | SortBy::Rating
+                    | SortBy::Runtime
+                    | SortBy::Resolution
+            );
+        if legacy_sort {
+            query.sort = Default::default();
+        }
+        let matches = PostgresQueryRepository::new(self.pool.clone())
+            .query_expression_authorized(&query, corpus)
+            .await?;
+        let base=sqlx::query!(r#"
+          SELECT id AS "id!",kind AS "kind!",(ROW_NUMBER() OVER (PARTITION BY kind ORDER BY LOWER(title),id)-1)::bigint AS "position!" FROM (
+            SELECT mr.id,'movie'::text kind,mr.title FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id WHERE mr.library_id=$1 AND mf.is_available
+            UNION ALL
+            SELECT s.id,'series',s.title FROM series s WHERE s.library_id=$1 AND EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available)
+          ) canonical
+        "#,library_id.0).fetch_all(&self.pool).await?;
+        let kind_name = if kind == MediaTypeFilter::Movie {
+            "movie"
+        } else {
+            "series"
+        };
+        let positions: std::collections::HashMap<_, _> = base
+            .into_iter()
+            .filter(|row| row.kind == kind_name)
+            .map(|row| (row.id, row.position as u32))
+            .collect();
+        let matched: Vec<_> = matches
+            .iter()
+            .filter_map(|m| positions.get(m.id.as_uuid()).copied())
+            .collect();
+        if !legacy_sort {
+            return Ok(matched);
+        }
+        let clear = FilterIndicesRequest {
+            media_type: Some(MediaTypeFilter::Movie),
+            genres: Vec::new(),
+            year_range: None,
+            rating_range: None,
+            resolution_range: None,
+            watch_status: None,
+            search: None,
+            sort: spec.sort,
+            order: spec.order,
+        };
+        let sorted = self
+            .fetch_filtered_movie_indices(
+                library_id,
+                &clear,
+                Some(corpus.account_id()),
+            )
+            .await?;
+        let allowed: std::collections::HashSet<_> =
+            matched.iter().copied().collect();
+        let result: Vec<_> =
+            sorted.into_iter().filter(|i| allowed.contains(i)).collect();
+        if result.len() != matched.len() {
+            return Err(MediaError::Conflict("Library sort index changed; refresh the library before filtering".into()));
+        }
+        Ok(result)
+    }
+
     async fn rebuild_movie_sort_positions(
         &self,
         library_id: LibraryId,

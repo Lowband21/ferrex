@@ -40,8 +40,14 @@ pub fn metadata_from_snapshot(
     }
     let mut m = QueryMetadata::default();
     m.known(QueryField::MediaKind, vec![QueryValue::Text(kind.into())]);
+    let now = chrono::Utc::now().timestamp();
     let coverage: BTreeSet<_> = list(payload, "metadata_coverage")
         .iter()
+        .filter(|c| {
+            c["fetched_at"].as_i64().is_some_and(|fetched| {
+                fetched <= now && fetched >= now - 30 * 24 * 60 * 60
+            })
+        })
         .filter_map(|c| Some((c["field"].as_str()?, c["scope"].as_str()?)))
         .collect();
     let scope_name = match scope {

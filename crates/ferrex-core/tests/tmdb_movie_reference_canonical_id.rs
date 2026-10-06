@@ -205,3 +205,90 @@ async fn movie_reference_conflict_returns_canonical_id(pool: PgPool) {
     .expect("fetch media_files.media_id for second file");
     assert_eq!(file_media_id, first_id.to_uuid());
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn rich_movie_credits_survive_single_bulk_and_batch_reads(pool: PgPool) {
+    use ferrex_model::details::{CastMember, CrewMember, MetadataCoverage};
+    let repo = PostgresMediaReferencesRepository::new(pool.clone());
+    let library_id = LibraryId::new();
+    let movie_id = MovieID::new();
+    let poster = Uuid::now_v7();
+    seed_movie_library(&pool, library_id).await;
+    seed_poster_image(&pool, poster, movie_id.to_uuid()).await;
+    let mut movie = build_movie_reference(
+        library_id,
+        movie_id,
+        42,
+        "/test/rich-metadata.mkv",
+        poster,
+    );
+    movie.details.cast = (0..31)
+        .map(|i| {
+            serde_json::from_value::<CastMember>(serde_json::json!({
+        "id":100+i,"name":format!("Person {i}"),"credit_id":format!("cast-{i}"),
+        "character":format!("Character {i}"),"order":i,"image_slot":u32::MAX,
+    })).unwrap()
+        })
+        .collect();
+    let jobs = [
+        "Director",
+        "Producer",
+        "Writer",
+        "Editor",
+        "Original Music Composer",
+        "Costume Design",
+        "Stunts",
+        "Casting",
+        "Production Design",
+        "Sound Mixer",
+        "Visual Effects Supervisor",
+        "Makeup Artist",
+    ];
+    movie.details.crew=jobs.iter().enumerate().map(|(i,job)|serde_json::from_value::<CrewMember>(serde_json::json!({
+        "id":500,"name":"Many jobs","credit_id":format!("job-{i}"),"job":job,"department":"Production",
+    })).unwrap()).collect();
+    movie.details.metadata_coverage = vec![
+        MetadataCoverage {
+            field: "cast".into(),
+            scope: "movie".into(),
+            fetched_at: 1700000000,
+        },
+        MetadataCoverage {
+            field: "crew".into(),
+            scope: "movie".into(),
+            fetched_at: 1700000000,
+        },
+    ];
+    repo.store_movie_reference(&movie).await.unwrap();
+    let single = repo.get_movie_reference(&movie_id).await.unwrap();
+    assert_eq!(single.details.cast.len(), 31);
+    assert_eq!(single.details.cast[30].order, 30);
+    assert_eq!(
+        single.details.cast[30].credit_id.as_deref(),
+        Some("cast-30")
+    );
+    assert!(single.details.cast.iter().all(|c| c.person_id.is_some()));
+    assert_eq!(
+        single
+            .details
+            .crew
+            .iter()
+            .map(|c| c.job.as_str())
+            .collect::<Vec<_>>(),
+        jobs
+    );
+    let normalized:(Option<i32>,Option<String>)=sqlx::query_as("SELECT order_index,credit_id FROM movie_cast WHERE movie_id=$1 AND person_tmdb_id=130")
+        .bind(movie_id.to_uuid()).fetch_one(&pool).await.unwrap();
+    assert_eq!(normalized, (Some(30), Some("cast-30".into())));
+    let batch = repo
+        .get_movie_references_by_batch(&library_id, single.batch_id.unwrap())
+        .await
+        .unwrap();
+    assert_eq!(batch.len(), 1);
+    assert_eq!(batch[0].details.cast, single.details.cast);
+    assert_eq!(batch[0].details.crew, single.details.crew);
+    let bulk = repo.get_all_movie_references().await.unwrap();
+    assert_eq!(bulk.len(), 1);
+    assert_eq!(bulk[0].details.cast, single.details.cast);
+    assert_eq!(bulk[0].details.crew, single.details.crew);
+}

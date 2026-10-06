@@ -4797,8 +4797,8 @@ async fn persist_metadata_snapshot<T: serde::Serialize>(
             ids.extend(members.iter().filter_map(|m| m.get("id")?.as_i64()));
         }
     }
-    let people: HashMap<i64, Uuid> = sqlx::query!(
-        "SELECT tmdb_id, id FROM persons WHERE tmdb_id = ANY($1)",
+    let people: HashMap<i64, (Uuid, Option<Uuid>)> = sqlx::query!(
+        "SELECT p.tmdb_id,p.id,(SELECT i.id FROM tmdb_image_variants i WHERE i.tmdb_path=p.profile_path) AS profile_iid FROM persons p WHERE p.tmdb_id=ANY($1)",
         &ids
     )
     .fetch_all(&mut **tx)
@@ -4807,7 +4807,7 @@ async fn persist_metadata_snapshot<T: serde::Serialize>(
         MediaError::Internal(format!("Failed to hydrate metadata people: {e}"))
     })?
     .into_iter()
-    .map(|r| (r.tmdb_id, r.id))
+    .map(|r| (r.tmdb_id, (r.id, r.profile_iid)))
     .collect();
     for field in ["cast", "guest_stars", "crew"] {
         if let Some(members) =
@@ -4819,7 +4819,15 @@ async fn persist_metadata_snapshot<T: serde::Serialize>(
                     .and_then(|v| v.as_i64())
                     .and_then(|id| people.get(&id))
                 {
-                    member["person_id"] = serde_json::json!(id);
+                    member["person_id"] = serde_json::json!(id.0);
+                    let profile_field = if field == "crew" {
+                        "profile_iid"
+                    } else {
+                        "image_id"
+                    };
+                    if let Some(iid) = id.1 {
+                        member[profile_field] = serde_json::json!(iid);
+                    }
                 }
             }
         }
@@ -4854,8 +4862,10 @@ async fn persist_metadata_snapshot<T: serde::Serialize>(
                             "Credit person ID missing".into(),
                         )
                     })?;
-                let person_id =
-                    people.get(&person_tmdb_id).ok_or_else(|| {
+                let person_id = people
+                    .get(&person_tmdb_id)
+                    .map(|p| &p.0)
+                    .ok_or_else(|| {
                         MediaError::InvalidMedia(
                             "Canonical credit person missing".into(),
                         )
@@ -5154,7 +5164,7 @@ mod rich_metadata_db_tests {
             .bind(library_id).execute(&pool).await.unwrap();
         sqlx::query("INSERT INTO series(id,library_id,tmdb_id,title,created_at) VALUES ($1,$2,42,'Rich series',now())")
             .bind(series_id).bind(library_id).execute(&pool).await.unwrap();
-        sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,is_primary) VALUES ($1,'poster','/rich-test-poster.jpg',$2,'series',400,600,true)")
+        sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt,is_primary) VALUES ($1,'poster','/rich-test-poster.jpg',$2,'series',400,600,0,0,true)")
             .bind(poster).bind(series_id).execute(&pool).await.unwrap();
         let mut cast_members = (0..31)
             .map(|i| {
@@ -5167,6 +5177,7 @@ mod rich_metadata_db_tests {
                 )
             })
             .collect::<Vec<_>>();
+        cast_members[30].profile_path = Some("/rich-cast-profile.jpg".into());
         // Distinct provider credit links for an identical person/character must
         // survive even though the compatibility index deduplicates that pair.
         cast_members.push(cast(130, "Character 30", "alternate-credit", 30, 3));
@@ -5175,7 +5186,7 @@ mod rich_metadata_db_tests {
             serde_json::from_value::<CrewMember>(serde_json::json!({"id":500,"name":"Writer","credit_id":"edit","job":"Story Editor","department":"Writing","episode_count":11,"total_episode_count":15})).unwrap(),
         ];
         let details:EnhancedSeriesDetails=serde_json::from_value(serde_json::json!({
-            "id":42,"name":"Rich series","primary_poster_iid":poster,"images":MediaImages::default(),
+            "id":42,"name":"Rich series","primary_poster_iid":poster,"images":MediaImages::default(),"external_ids":{},
             "cast":cast_members,"crew":crew,"episode_run_time":[43,57],"original_language":"de",
             "metadata_coverage":[{"field":"cast","scope":"series_aggregate","fetched_at":1700000000},{"field":"crew","scope":"series_aggregate","fetched_at":1700000000},{"field":"keywords","scope":"series","fetched_at":1700000000}],
         })).unwrap();
@@ -5207,6 +5218,7 @@ mod rich_metadata_db_tests {
             Some("alternate-credit")
         );
         assert_eq!(loaded.cast[31].episode_count, Some(3));
+        assert!(loaded.cast[30].image_id.is_some());
         assert!(loaded.cast.iter().all(|c| c.person_id.is_some()));
         assert_eq!(loaded.episode_run_time, vec![43, 57]);
         assert_eq!(loaded.original_language.as_deref(), Some("de"));

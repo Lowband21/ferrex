@@ -986,7 +986,7 @@ impl TmdbMetadataActor {
             facebook_id: result.facebook_id.clone(),
             instagram_id: result.instagram_id.clone(),
             twitter_id: result.twitter_id.clone(),
-            wikidata_id: None,
+            wikidata_id: result.wikidata_id.clone(),
             tiktok_id: None,
             youtube_id: None,
             freebase_id: None,

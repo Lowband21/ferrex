@@ -9,6 +9,9 @@ pub struct QueryComplexityAnalyzer;
 impl QueryComplexityAnalyzer {
     /// Analyze the complexity of a query
     pub fn analyze(query: &MediaQuery) -> super::QueryComplexity {
+        if query.expression.is_some() {
+            return super::QueryComplexity::Complex;
+        }
         let mut complexity_score = 0;
 
         // Check sort complexity
@@ -59,6 +62,9 @@ impl QueryComplexityAnalyzer {
 
     /// Check if a query can be efficiently executed client-side
     pub fn can_execute_client_side(query: &MediaQuery) -> bool {
+        if query.expression.is_some() {
+            return false;
+        }
         // Queries requiring user context generally need server
         if query.filters.watch_status.is_some() {
             return false;

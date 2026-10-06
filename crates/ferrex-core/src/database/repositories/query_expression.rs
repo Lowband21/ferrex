@@ -90,8 +90,8 @@ async fn authorized_window(
           FROM episode_references er JOIN series s ON s.id=er.series_id JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id LEFT JOIN episode_metadata em ON em.episode_id=er.id
           WHERE s.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL AND ($3::uuid[] IS NULL OR er.id=ANY($3))
         )
-        SELECT v.id AS "id!",v.kind AS "kind!",v.title AS "title!",COALESCE(v.discovered,0) AS "discovered!",COALESCE(v.created,0) AS "created!",v.resolution,
-          snap.payload,
+        SELECT v.id AS "id!",v.kind AS "kind!",v.title AS "title!",COALESCE(v.discovered,0) AS "discovered!",COALESCE(v.created,0) AS "created!",v.resolution AS "resolution?",
+          snap.payload AS "payload?",
           CASE WHEN EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=v.id)
             OR (cardinality(v.watch_ids)>0 AND NOT EXISTS(SELECT 1 FROM unnest(v.watch_ids) wid WHERE NOT EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=wid))) THEN 'completed'
           WHEN EXISTS(SELECT 1 FROM user_watch_progress p WHERE p.user_id=$2 AND p.media_uuid=ANY(v.watch_ids) AND p.position>0)
@@ -110,8 +110,8 @@ pub async fn query_metadata_for_ids_in_connection(
     corpus: &AuthorizedCorpus,
     ids: &[MediaID],
 ) -> Result<Vec<(MediaID, QueryMetadata)>> {
-    if ids.len() > 4096 {
-        return Err(invalid("Metadata request exceeds 4096 identities"));
+    if ids.len() > 100_000 {
+        return Err(invalid("Metadata request exceeds 100000 identities"));
     }
     let mut results = vec![];
     for chunk in ids.chunks(128) {
@@ -152,7 +152,7 @@ pub async fn query_metadata_for_ids_in_connection(
     if !series_ids.is_empty() {
         // Only witnesses from already-authorized series and locally verified
         // episode identities may enlarge an actor-series match.
-        let episodes=sqlx::query!(r#"SELECT er.series_id,er.id,snap.payload FROM episode_references er JOIN media_metadata_snapshots snap ON snap.media_kind='episode' AND snap.media_id=er.id WHERE er.series_id=ANY($1) ORDER BY er.series_id,er.id"#,&series_ids).fetch_all(&mut *connection).await?;
+        let episodes=sqlx::query!(r#"SELECT er.series_id,er.id,snap.payload FROM episode_references er JOIN series s ON s.id=er.series_id JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id JOIN media_metadata_snapshots snap ON snap.media_kind='episode' AND snap.media_id=er.id WHERE er.series_id=ANY($1) ORDER BY er.series_id,er.id"#,&series_ids).fetch_all(&mut *connection).await?;
         for episode in episodes {
             if let Some((_, series)) = results.iter_mut().find(|(id, _)| {
                 *id == MediaID::Series(SeriesID(episode.series_id))
@@ -182,7 +182,8 @@ impl PostgresQueryRepository {
     ) -> Result<Vec<MediaWithStatus>> {
         let expression =
             library_expression(query).map_err(|e| invalid(e.to_string()))?;
-        if query.pagination.limit > 1000 || query.pagination.offset > 100_000 {
+        if query.pagination.limit > 100_000 || query.pagination.offset > 100_000
+        {
             return Err(invalid("Expression pagination exceeds its bounds"));
         }
         for sort in
@@ -394,6 +395,11 @@ impl PostgresQueryRepository {
                     } else {
                         CreditScope::Episode
                     };
+                    // Aggregate casts do not exhaust guest appearances across
+                    // every broadcast episode; absence remains incomplete.
+                    if row.kind == "series" {
+                        missing_metadata = true;
+                    }
                     missing_metadata |= [CreditKind::Cast, CreditKind::Crew]
                         .iter()
                         .any(|kind| {

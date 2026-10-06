@@ -8,10 +8,7 @@ use axum::{
 use ferrex_core::domain::content_access::AuthorizedCorpus;
 use ferrex_core::domain::users::{rbac, user::User};
 use ferrex_core::error::MediaError;
-use ferrex_core::query::{
-    filtering::hash_filter_spec,
-    types::{SortBy, SortOrder},
-};
+use ferrex_core::query::types::{SortBy, SortOrder};
 use ferrex_core::types::{
     Library, LibraryId, LibraryReference, Media, MediaID,
 };
@@ -29,10 +26,9 @@ use ferrex_flatbuffers::{
 };
 use rkyv::rancor::Error as RkyvError;
 use serde::Deserialize;
-use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::time::Instant;
 use tracing::{error, info, warn};
 use uuid::Uuid;
 
@@ -45,14 +41,10 @@ use crate::infra::{
 use ferrex_core::domain::scan::orchestration::LibraryActorConfig;
 use futures::{StreamExt, TryStreamExt, stream};
 use once_cell::sync::Lazy;
-use parking_lot::RwLock;
 use sqlx::PgPool;
 
-const FILTER_CACHE_TTL: Duration = Duration::from_secs(30);
 const MIN_SCAN_INTERVAL_MINUTES: u32 = 1;
 
-static FILTER_CACHE: Lazy<RwLock<HashMap<FilterCacheKey, CachedIndices>>> =
-    Lazy::new(|| RwLock::new(HashMap::new()));
 static LIBRARY_MAINTENANCE_LOCK: Lazy<tokio::sync::Mutex<()>> =
     Lazy::new(|| tokio::sync::Mutex::new(()));
 
@@ -135,7 +127,6 @@ pub(crate) async fn delete_library_with_runtime_cleanup(
     }
 
     state.scan_control().forget_library(library_id).await;
-    invalidate_filter_cache_for(*library_id.as_uuid());
     Ok(())
 }
 
@@ -346,7 +337,6 @@ async fn reset_library_with_runtime_cleanup(
 
     if applied {
         state.scan_control().forget_library(library_id).await;
-        invalidate_filter_cache_for(*library_id.as_uuid());
     }
 
     let restored_library = libraries
@@ -394,19 +384,6 @@ async fn reset_library_with_runtime_cleanup(
     };
 
     Ok(ResetLibraryResult { library_id, scan })
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-struct FilterCacheKey {
-    library_id: Uuid,
-    spec_hash: u64,
-    user_id: Option<Uuid>,
-}
-
-#[derive(Debug, Clone)]
-struct CachedIndices {
-    indices: Vec<u32>,
-    stored_at: Instant,
 }
 
 pub async fn get_library_media_util(
@@ -772,29 +749,19 @@ pub async fn post_library_filtered_indices_handler(
         }
     };
 
-    if library_ref.library_type != LibraryType::Movies {
-        warn!("Filtered indices currently supports movies only");
-        return Err(StatusCode::NOT_IMPLEMENTED);
-    }
-
-    let library_uuid = library_ref.id.to_uuid();
-
-    let user_scope = requires_user_scope(&spec).then_some(user.id);
-
-    // Check short-lived in-process cache first
-    let cache_key = FilterCacheKey {
-        library_id: library_uuid,
-        spec_hash: hash_filter_spec(&spec),
-        user_id: user_scope,
+    let kind = match library_ref.library_type {
+        LibraryType::Movies => {
+            ferrex_core::query::types::MediaTypeFilter::Movie
+        }
+        LibraryType::Series => {
+            ferrex_core::query::types::MediaTypeFilter::Series
+        }
     };
-    if let Some(indices) = get_cached_indices(&cache_key) {
-        return respond_with_indices(indices);
-    }
 
     let indices = match state
         .unit_of_work()
         .indices
-        .fetch_filtered_movie_indices(library_ref.id, &spec, Some(user.id))
+        .fetch_filtered_indices_authorized(&corpus, library_ref.id, kind, &spec)
         .await
     {
         Ok(indices) => indices,
@@ -811,30 +778,19 @@ pub async fn post_library_filtered_indices_handler(
         }
     };
 
-    insert_cached_indices(cache_key, indices.clone());
-    respond_with_indices(indices)
-}
-
-fn get_cached_indices(key: &FilterCacheKey) -> Option<Vec<u32>> {
-    let mut guard = FILTER_CACHE.write();
-    if let Some(entry) = guard.get(key) {
-        if entry.stored_at.elapsed() < FILTER_CACHE_TTL {
-            return Some(entry.indices.clone());
-        } else {
-            guard.remove(key);
-        }
+    let current = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(user.id)
+        .await
+        .map_err(|_| StatusCode::INTERNAL_SERVER_ERROR)?;
+    if current.server_id() != corpus.server_id()
+        || current.policy_revision() != corpus.policy_revision()
+        || current.corpus_revision() != corpus.corpus_revision()
+    {
+        return Err(StatusCode::CONFLICT);
     }
-    None
-}
-
-fn insert_cached_indices(key: FilterCacheKey, indices: Vec<u32>) {
-    FILTER_CACHE.write().insert(
-        key,
-        CachedIndices {
-            indices,
-            stored_at: Instant::now(),
-        },
-    );
+    respond_with_indices(indices)
 }
 
 fn respond_with_indices(
@@ -860,26 +816,12 @@ fn respond_with_indices(
     }
 }
 
-fn requires_user_scope(spec: &FilterIndicesRequest) -> bool {
-    spec.watch_status.is_some()
-        || matches!(
-            spec.sort,
-            Some(SortBy::WatchProgress | SortBy::LastWatched)
-        )
-}
-
 fn validate_scan_interval(scan_interval_minutes: u32) -> Option<String> {
     (scan_interval_minutes < MIN_SCAN_INTERVAL_MINUTES).then(|| {
         format!(
             "scan_interval_minutes must be at least {MIN_SCAN_INTERVAL_MINUTES} minute"
         )
     })
-}
-
-pub fn invalidate_filter_cache_for(library_id: Uuid) {
-    FILTER_CACHE
-        .write()
-        .retain(|key, _| key.library_id != library_id);
 }
 
 /// Fetch a specific media item with full metadata from database

@@ -30,7 +30,7 @@ use crate::{
 };
 
 const API_ROOT: &str = "https://openrouter.ai/api";
-const MAX_REQUEST_BYTES: usize = 64 * 1024;
+const MAX_REQUEST_BYTES: usize = 128 * 1024;
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const QUOTE_TTL: Duration = Duration::from_secs(300);
 const WEB_MAX_USES: u32 = 2;
@@ -131,6 +131,7 @@ pub(super) struct Quote {
     completion: f64,
     context_length: u64,
     max_completion: u64,
+    minimum_price_tier: Option<u64>,
 }
 
 pub(super) struct PaidResponse {
@@ -387,6 +388,11 @@ impl RouterClient {
             0
         };
         let input_bound = bytes.len() as u64 + 1024 + additional;
+        if quote.minimum_price_tier.is_some_and(|minimum| input_bound >= minimum) {
+            return Err(IntelligenceProviderError::ProviderRejectedOptions {
+                message: "pinned Luna price tier intersects bounded request input".into(),
+            });
+        }
         if input_bound + u64::from(output_tokens) > quote.context_length
             || u64::from(output_tokens) > quote.max_completion
         {
@@ -677,29 +683,22 @@ impl RouterClient {
                 ));
             }
         }
-        // Bounded text/tool transcripts, including the research server loop,
-        // remain below Luna's documented 272K long-context price tier.
-        // Reject a new/malformed lower tier rather than silently underreserve.
+        // Check tier intersections against this request's complete conservative
+        // input bound in execute_inner, including server-tool continuation.
+        // A larger ordinary tool packet does not imply the same-sized research
+        // input. Cache this bound along with the quote, never a tier waiver.
+        let mut minimum_price_tier = None;
         if model == LUNA_MODEL {
             if let Some(overrides) = endpoint.pointer("/pricing/overrides") {
                 let overrides = overrides.as_array().ok_or_else(|| {
                     malformed("pinned Luna pricing overrides are malformed")
                 })?;
-                if overrides.iter().any(|tier| {
-                    tier.get("min_prompt_tokens")
+                for tier in overrides {
+                    let minimum = tier.get("min_prompt_tokens")
                         .and_then(Value::as_u64)
-                        .is_none_or(|minimum| {
-                            minimum
-                                <= MAX_REQUEST_BYTES as u64
-                                    + 1024
-                                    + u64::from(
-                                        WEB_TOTAL_RESULTS * WEB_CHARACTERS,
-                                    ) * 4
-                                    + u64::from(WEB_TOTAL_RESULTS) * 1024
-                                    + 8192 * u64::from(WEB_RESERVED_TURNS) * 4
-                        })
-                }) {
-                    return Err(IntelligenceProviderError::ProviderRejectedOptions { message: "pinned Luna price tier intersects bounded comparison input".into() });
+                        .filter(|minimum| *minimum > 0)
+                        .ok_or_else(|| malformed("pinned Luna price tier is malformed"))?;
+                    minimum_price_tier = Some(minimum_price_tier.map_or(minimum, |previous: u64| previous.min(minimum)));
                 }
             }
         }
@@ -740,6 +739,7 @@ impl RouterClient {
                 .ok_or_else(|| {
                     malformed("provider omitted bounded output capability")
                 })?,
+            minimum_price_tier,
         };
         self.quotes.lock().await.insert(key, quote.clone());
         Ok(quote)
@@ -2261,6 +2261,38 @@ mod tests {
             bodies[0]["questions"]["match_0"],
             bodies[0]["questions"]["evidence_0"]
         );
+    }
+
+    #[tokio::test]
+    async fn rich_tool_packets_preserve_request_and_price_tier_bounds() {
+        for (content_bytes, tier, dispatch) in [
+            (96 * 1024, 272000, true),
+            (128 * 1024, 272000, false),
+            (96 * 1024, 90000, false),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let (provider, transport) = provider(&directory, vec![Reply::Json(200, luna_response(false))]);
+            let mut manifest = luna_manifest();
+            manifest["data"]["endpoints"][0]["pricing"]["overrides"][0]["min_prompt_tokens"] = json!(tier);
+            *transport.endpoint_manifest.lock().await = Some(manifest);
+            let mut request = luna_request(DiscoveryGenerationStage::Selection);
+            request.messages = vec![json!({"role":"user","content":"x".repeat(content_bytes)})];
+            let result = provider.complete_chat_turn(request, Default::default()).await;
+            assert_eq!(result.is_ok(), dispatch);
+            assert_eq!(transport.posts.lock().await.len(), usize::from(dispatch));
+            let snapshot = provider.budget_snapshot().unwrap();
+            assert_eq!(snapshot.reservations, usize::from(dispatch));
+            if dispatch {
+                let bodies = transport.bodies.lock().await;
+                let mut before_routing = bodies[0].clone();
+                before_routing.as_object_mut().unwrap().remove("provider");
+                let bound = serde_json::to_vec(&before_routing).unwrap().len() + 1024;
+                assert!(bound > 96 * 1024 && bound < 128 * 1024);
+                assert_eq!(snapshot.outstanding_microusd, usd_to_microusd(bound as f64 * 0.000000125 + 4096.0 * 0.0000005).unwrap());
+            } else {
+                assert_eq!(transport.gets.lock().await.len(), 1, "rejection precedes authenticated funds admission");
+            }
+        }
     }
 
     #[tokio::test]

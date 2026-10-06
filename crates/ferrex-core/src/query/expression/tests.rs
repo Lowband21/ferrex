@@ -232,7 +232,7 @@ fn deterministic_or_branch_bypasses_irrelevant_semantic_questions() {
 #[test]
 fn snapshot_coverage_retains_empty_vs_unknown_and_series_scope() {
     use serde_json::json;
-    let m=metadata_from_snapshot("series",&json!({"name":"Long-running series","first_air_date":"1975-01-01","last_air_date":"1984-01-01","genres":[],"episode_run_time":[45],"metadata_coverage":[{"field":"genres","scope":"series"},{"field":"series_dates","scope":"series"},{"field":"episode_run_time","scope":"series"},{"field":"cast","scope":"series_aggregate"}],"cast":[]})).unwrap();
+    let m=metadata_from_snapshot("series",&json!({"name":"Long-running series","first_air_date":"1975-01-01","last_air_date":"1984-01-01","genres":[],"episode_run_time":[45],"metadata_coverage":[{"field":"genres","scope":"series","fetched_at":chrono::Utc::now().timestamp()},{"field":"series_dates","scope":"series","fetched_at":chrono::Utc::now().timestamp()},{"field":"episode_run_time","scope":"series","fetched_at":chrono::Utc::now().timestamp()},{"field":"cast","scope":"series_aggregate","fetched_at":chrono::Utc::now().timestamp()}],"cast":[]})).unwrap();
     assert_eq!(
         compile_builder("not eq('genre','Horror')")
             .unwrap()
@@ -285,11 +285,39 @@ fn discover_and_library_controls_use_identical_expression_semantics() {
     let library = library_expression(&query).unwrap();
     for complete in [false, true] {
         for year in [1970, 1985, 1990] {
-            let m=metadata_from_snapshot("movie",&serde_json::json!({"release_date":format!("{year}-01-01"),"crew":[{"id":7,"name":"Person","job":"Director","department":"Directing"}],"metadata_coverage":if complete{serde_json::json!([{"field":"crew","scope":"movie"},{"field":"release_date","scope":"movie"}])}else{serde_json::json!([])}})).unwrap();
+            let m=metadata_from_snapshot("movie",&serde_json::json!({"release_date":format!("{year}-01-01"),"crew":[{"id":7,"name":"Person","job":"Director","department":"Directing"}],"metadata_coverage":if complete{serde_json::json!([{"field":"crew","scope":"movie","fetched_at":chrono::Utc::now().timestamp()},{"field":"release_date","scope":"movie","fetched_at":chrono::Utc::now().timestamp()}])}else{serde_json::json!([])}})).unwrap();
             assert_eq!(
                 expression.evaluate(&m).truth,
                 library.evaluate(&m).truth
             );
         }
     }
+}
+
+#[test]
+fn stale_coverage_cannot_prove_absence_but_preserves_observed_witnesses() {
+    use serde_json::json;
+    let stale = chrono::Utc::now().timestamp() - 31 * 24 * 60 * 60;
+    let m=metadata_from_snapshot("movie",&json!({"keywords":[{"id":42,"name":"space"}],"genres":[],"metadata_coverage":[{"field":"keywords","scope":"movie","fetched_at":stale},{"field":"genres","scope":"movie","fetched_at":stale}]})).unwrap();
+    assert_eq!(
+        compile_builder("eq('keyword','space')")
+            .unwrap()
+            .evaluate(&m)
+            .truth,
+        TruthValue::True
+    );
+    assert_eq!(
+        compile_builder("not eq('keyword','war')")
+            .unwrap()
+            .evaluate(&m)
+            .truth,
+        TruthValue::Unknown
+    );
+    assert_eq!(
+        compile_builder("not eq('genre','Horror')")
+            .unwrap()
+            .evaluate(&m)
+            .truth,
+        TruthValue::Unknown
+    );
 }

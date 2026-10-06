@@ -105,6 +105,9 @@ impl DecisionEngine {
     where
         T: SortableEntity,
     {
+        if context.query.expression.is_some() {
+            return QueryStrategy { execution_mode: ExecutionMode::ServerOnly, confidence: 1.0, estimated_latency_ms: 0, reasoning: "Expression filters require authorized server metadata and completeness".into() };
+        }
         // Analyze query complexity
         let query_complexity = QueryComplexityAnalyzer::analyze(&context.query);
 

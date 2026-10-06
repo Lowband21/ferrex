@@ -122,7 +122,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                     JOIN media_files mf ON mr.file_id = mf.id
                     WHERE mf.library_id = $1
                       AND mf.is_available = TRUE
-                    ORDER BY mr.title
+                    ORDER BY LOWER(mr.title), mr.id
                     "#,
                     library_id.as_uuid()
                 )
@@ -298,6 +298,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 sr.created_at AS "created_at!"
             FROM series sr
             WHERE sr.id = ANY($1)
+            ORDER BY LOWER(sr.title), sr.id
             "#,
             uuids.as_slice()
         )
@@ -329,7 +330,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 sr.created_at AS "created_at!"
             FROM series sr
             WHERE sr.library_id = $1
-            ORDER BY sr.title
+            ORDER BY LOWER(sr.title), sr.id
             "#,
             library_id.as_uuid()
         )
@@ -957,7 +958,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
             FROM movie_references mr
             JOIN media_files mf ON mr.file_id = mf.id
             WHERE mf.is_available = TRUE
-            ORDER BY mr.title
+            ORDER BY LOWER(mr.title), mr.id
             "#
         )
         .fetch_all(&self.pool)

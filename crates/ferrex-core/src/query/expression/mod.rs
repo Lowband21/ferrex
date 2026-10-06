@@ -7,7 +7,7 @@ pub use entities::{
     entity_lookup_tool_schema,
 };
 mod parser;
-pub use library::library_expression;
+pub use library::{filter_indices_query, library_expression};
 mod schema;
 mod snapshot;
 use chrono::NaiveDate;
@@ -264,6 +264,12 @@ impl QueryField {
                     || matches!(v,QueryValue::Integer(n) if (0..=10).contains(n))
             }
             InProduction => matches!(v, QueryValue::Boolean(_)),
+            MediaKind => {
+                matches!(v,QueryValue::Text(s) if matches!(s.as_str(),"movie"|"series"|"episode"))
+            }
+            WatchStatus => {
+                matches!(v,QueryValue::Text(s) if matches!(s.as_str(),"unwatched"|"in_progress"|"completed"))
+            }
             Cast | Crew => false,
             _ => {
                 matches!(v,QueryValue::Text(s) if !s.trim().is_empty() && s.len()<=1024)
@@ -309,6 +315,24 @@ pub fn compare_query_values(
     }
 }
 impl QueryExpression {
+    pub fn description(&self) -> String {
+        match self {
+            Self::Predicate { predicate } => predicate.description(),
+            Self::Not { expression } => {
+                format!("not ({})", expression.description())
+            }
+            Self::All { expressions } => expressions
+                .iter()
+                .map(Self::description)
+                .collect::<Vec<_>>()
+                .join(" and "),
+            Self::Any { expressions } => expressions
+                .iter()
+                .map(Self::description)
+                .collect::<Vec<_>>()
+                .join(" or "),
+        }
+    }
     pub fn validate(&self) -> Result<(), QueryValidationError> {
         let mut count = 0;
         self.validate_at(0, &mut count)
@@ -350,7 +374,7 @@ impl QueryExpression {
                 if e.truth == TruthValue::True {
                     e.matched_facts.push(format!(
                         "Verified exclusion: {}",
-                        serde_json::to_string(expression).unwrap_or_default()
+                        expression.description()
                     ));
                 }
                 e
@@ -382,6 +406,61 @@ impl QueryExpression {
     }
 }
 impl QueryPredicate {
+    fn description(&self) -> String {
+        let label = |field: &QueryField| {
+            serde_json::to_value(field)
+                .ok()
+                .and_then(|v| v.as_str().map(|s| s.replace('_', " ")))
+                .unwrap_or_default()
+        };
+        let value = |value: &QueryValue| match value {
+            QueryValue::Text(s) | QueryValue::Date(s) => s.clone(),
+            QueryValue::Integer(v) => v.to_string(),
+            QueryValue::Number(v) => v.to_string(),
+            QueryValue::Boolean(v) => v.to_string(),
+        };
+        match self {
+            Self::Equal { field, value: v } => {
+                format!("{}: {}", label(field), value(v))
+            }
+            Self::In { field, values } => format!(
+                "{} matches {}",
+                label(field),
+                values.iter().map(value).collect::<Vec<_>>().join(" or ")
+            ),
+            Self::Between { field, min, max } => format!(
+                "{} between {} and {}",
+                label(field),
+                value(min),
+                value(max)
+            ),
+            Self::Contains { field, text } => {
+                format!("{} contains {text:?}", label(field))
+            }
+            Self::Credit { credit } => format!(
+                "{} credit for TMDB person {}{}{}",
+                if credit.kind == CreditKind::Cast {
+                    "cast"
+                } else {
+                    "crew"
+                },
+                credit.person_id,
+                credit
+                    .job
+                    .as_ref()
+                    .map(|job| format!(", job {job}"))
+                    .unwrap_or_default(),
+                credit
+                    .department
+                    .as_ref()
+                    .map(|department| format!(", department {department}"))
+                    .unwrap_or_default()
+            ),
+            Self::SeriesRunOverlaps { start, end } => {
+                format!("original series run overlaps {start} to {end}")
+            }
+        }
+    }
     fn validate(&self) -> Result<(), QueryValidationError> {
         match self {
             Self::Equal { field, value } => {
@@ -492,15 +571,26 @@ impl QueryPredicate {
                             Some(QueryValue::Text(k)) if k == "movie" => {
                                 vec![CreditScope::Movie]
                             }
-                            Some(QueryValue::Text(k)) if k == "series" => vec![
-                                CreditScope::SeriesAggregate,
-                                CreditScope::Episode,
-                                CreditScope::GuestStar,
-                            ],
-                            _ => vec![
-                                CreditScope::Episode,
-                                CreditScope::GuestStar,
-                            ],
+                            Some(QueryValue::Text(k)) if k == "series" => {
+                                let mut scopes = vec![
+                                    CreditScope::SeriesAggregate,
+                                    CreditScope::Episode,
+                                ];
+                                if p.kind == CreditKind::Cast {
+                                    scopes.push(CreditScope::GuestStar);
+                                }
+                                scopes
+                            }
+                            _ => {
+                                if p.kind == CreditKind::Cast {
+                                    vec![
+                                        CreditScope::Episode,
+                                        CreditScope::GuestStar,
+                                    ]
+                                } else {
+                                    vec![CreditScope::Episode]
+                                }
+                            }
                         }
                     } else {
                         p.scopes.clone()
@@ -538,15 +628,41 @@ impl QueryPredicate {
                     == Some(&QueryValue::Boolean(true));
                 match first {
                     Some(QueryValue::Date(first)) if first > end => {
-                        TruthValue::False
+                        if m.fields
+                            .get(&QueryField::FirstAirDate)
+                            .is_some_and(|v| v.complete)
+                        {
+                            TruthValue::False
+                        } else {
+                            missing_fields.insert(QueryField::FirstAirDate);
+                            TruthValue::Unknown
+                        }
                     }
-                    Some(QueryValue::Date(_)) if ongoing => TruthValue::True,
+                    Some(QueryValue::Date(first)) if first >= start => {
+                        TruthValue::True
+                    }
+                    Some(QueryValue::Date(_))
+                        if ongoing
+                            && start
+                                <= &chrono::Utc::now()
+                                    .format("%Y-%m-%d")
+                                    .to_string() =>
+                    {
+                        TruthValue::True
+                    }
                     Some(QueryValue::Date(_)) => match last {
                         Some(QueryValue::Date(last)) => {
                             if last >= start {
                                 TruthValue::True
-                            } else {
+                            } else if m
+                                .fields
+                                .get(&QueryField::LastAirDate)
+                                .is_some_and(|v| v.complete)
+                            {
                                 TruthValue::False
+                            } else {
+                                missing_fields.insert(QueryField::LastAirDate);
+                                TruthValue::Unknown
                             }
                         }
                         _ => {
@@ -585,7 +701,7 @@ impl QueryPredicate {
             }
         };
         if truth == TruthValue::True && facts.is_empty() {
-            facts.push(serde_json::to_string(self).unwrap_or_default());
+            facts.push(self.description());
         }
         QueryEvaluation {
             truth,
