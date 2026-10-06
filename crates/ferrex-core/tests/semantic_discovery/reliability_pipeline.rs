@@ -9,7 +9,7 @@ use ferrex_core::{
         DiscoveryClassificationRequest, DiscoveryClassificationResponse,
         DiscoveryCriterionJudgment, DiscoveryGenerationStage,
         DiscoveryMissingValueStatus, DiscoveryResearchRequest,
-        DiscoveryResearchResponse, DiscoveryToolCall,
+        DiscoveryResearchResponse, DiscoverySourceExcerpt, DiscoveryToolCall,
     },
 };
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,6 +26,16 @@ enum PipelineMode {
     WrongIdentity,
     BadCitations,
     PageAfter256,
+    LongToolWalk,
+    ToolBatchBoundary,
+    ParallelResearch,
+    OverlappingResearch,
+    UnavailableResearch,
+    UnavailableToolResearch,
+    UnavailableToolClassifier,
+    CancelledToolResearch,
+    BudgetStopToolResearch,
+    InvalidToolBatch,
 }
 struct PipelineProvider {
     mode: PipelineMode,
@@ -39,6 +49,12 @@ struct PipelineProvider {
     revoke_after_selection: Mutex<Option<(PgPool, Uuid)>>,
     mutate_reference_after_planning: Mutex<Option<(PgPool, MediaID)>>,
     planning_inputs: Mutex<Vec<Value>>,
+    completed_tool_batches: Mutex<Vec<Vec<Value>>>,
+    research_inputs: Mutex<Vec<(String, String)>>,
+    research_active: AtomicUsize,
+    research_peak: AtomicUsize,
+    research_barrier: Option<tokio::sync::Barrier>,
+    revoke_during_research: Mutex<Option<(PgPool, Uuid)>>,
 }
 impl PipelineProvider {
     fn new(mode: PipelineMode) -> Arc<Self> {
@@ -54,6 +70,13 @@ impl PipelineProvider {
             revoke_after_selection: Mutex::new(None),
             mutate_reference_after_planning: Mutex::new(None),
             planning_inputs: Mutex::new(Vec::new()),
+            completed_tool_batches: Mutex::new(Vec::new()),
+            research_inputs: Mutex::new(Vec::new()),
+            research_active: AtomicUsize::new(0),
+            research_peak: AtomicUsize::new(0),
+            research_barrier: (mode == PipelineMode::ParallelResearch)
+                .then(|| tokio::sync::Barrier::new(4)),
+            revoke_during_research: Mutex::new(None),
         })
     }
     fn calls(&self) -> usize {
@@ -72,6 +95,74 @@ fn complete(content: Value) -> DiscoveryChatTurnResponse {
         provider: "fixture".into(),
         usage: json!({"total_tokens":10,"cost":0}),
     }
+}
+fn tool_calls_response(
+    calls: Vec<DiscoveryToolCall>,
+) -> DiscoveryChatTurnResponse {
+    DiscoveryChatTurnResponse {
+        message: json!({"role":"assistant","content":null,"tool_calls":calls.iter().map(|call|json!({"id":call.id,"type":"function","function":{"name":call.name,"arguments":call.arguments.to_string()}})).collect::<Vec<_>>()}),
+        content: None,
+        tool_calls: calls,
+        model_snapshot: "scripted-dated-20261005".into(),
+        response_model: "scripted".into(),
+        provider: "fixture".into(),
+        usage: json!({"total_tokens":10,"cost":0}),
+    }
+}
+fn latest_completed_tool_batch(messages: &[Value]) -> Option<Vec<Value>> {
+    let (index, assistant) = messages
+        .iter()
+        .enumerate()
+        .rev()
+        .find(|(_, message)| message["tool_calls"].is_array())?;
+    let ids: std::collections::HashSet<_> = assistant["tool_calls"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|call| call["id"].as_str().unwrap())
+        .collect();
+    let results: Vec<_> = messages[index + 1..]
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .cloned()
+        .collect();
+    assert_eq!(
+        results.len(),
+        ids.len(),
+        "The next model response must see the whole preceding tool batch"
+    );
+    let result_ids: std::collections::HashSet<_> = results
+        .iter()
+        .map(|message| message["tool_call_id"].as_str().unwrap())
+        .collect();
+    assert_eq!(result_ids, ids);
+    Some(results)
+}
+fn selection_candidates(messages: &[Value]) -> Vec<Value> {
+    let mut found = Vec::new();
+    for message in messages.iter().rev() {
+        let Some(content) = message["content"].as_str() else {
+            continue;
+        };
+        let Ok(data) = serde_json::from_str::<Value>(content) else {
+            continue;
+        };
+        let Some(candidates) = data["candidates"]
+            .as_array()
+            .or_else(|| data["initial_candidates"].as_array())
+        else {
+            continue;
+        };
+        for candidate in candidates {
+            if !found.iter().any(|previous: &Value| {
+                previous["evidence"]["reference"]
+                    == candidate["evidence"]["reference"]
+            }) {
+                found.push(candidate.clone());
+            }
+        }
+    }
+    found
 }
 fn wire_filters(filters: &HardFilters) -> Value {
     let mut filters = serde_json::to_value(filters).unwrap();
@@ -118,8 +209,10 @@ fn assert_strict_wire_schema(schema: &Value) {
 #[async_trait]
 impl DiscoveryPipelineProvider for PipelineProvider {
     fn paid_work_stopped(&self) -> bool {
-        self.mode == PipelineMode::BudgetStop
-            && self.classifications.load(Ordering::Relaxed) > 0
+        (self.mode == PipelineMode::BudgetStop
+            && self.classifications.load(Ordering::Relaxed) > 0)
+            || (self.mode == PipelineMode::BudgetStopToolResearch
+                && self.researches.load(Ordering::Relaxed) > 0)
     }
     async fn chat(
         &self,
@@ -200,6 +293,63 @@ impl DiscoveryPipelineProvider for PipelineProvider {
             }
             DiscoveryGenerationStage::Selection => {
                 let turn = self.selection_turns.fetch_add(1, Ordering::Relaxed);
+                if let Some(batch) =
+                    latest_completed_tool_batch(&request.messages)
+                {
+                    self.completed_tool_batches.lock().unwrap().push(batch);
+                }
+                let seed: Value = serde_json::from_str(
+                    request.messages[1]["content"].as_str().unwrap(),
+                )
+                .unwrap();
+                let initial = seed["initial_candidates"].as_array().unwrap();
+                let reference = |index: usize| {
+                    initial[index]["evidence"]["reference"]
+                        .as_str()
+                        .unwrap()
+                        .to_owned()
+                };
+                let calls = match self.mode {
+                    PipelineMode::LongToolWalk | PipelineMode::ToolBatchBoundary
+                        if turn < if self.mode == PipelineMode::LongToolWalk { 30 } else { 64 } => (0..4).map(|index| DiscoveryToolCall {
+                        id: format!("page-batch-{turn}-{index}"),
+                        name: "candidate_page".into(),
+                        arguments: json!({"offset":index * 2,"limit":2}),
+                    }).collect::<Vec<_>>(),
+                    PipelineMode::ParallelResearch if turn < 2 => (0..4).map(|index| DiscoveryToolCall {
+                        id: format!("research-batch-{turn}-{index}"),
+                        name: "candidate_research".into(),
+                        arguments: json!({"reference":reference(turn * 4 + index)}),
+                    }).collect(),
+                    PipelineMode::OverlappingResearch if turn == 0 => vec![
+                        DiscoveryToolCall { id: "same-research-a".into(), name: "candidate_research".into(), arguments:json!({"reference":reference(0)}) },
+                        DiscoveryToolCall { id: "same-details".into(), name: "candidate_details".into(), arguments:json!({"references":[reference(0)]}) },
+                        DiscoveryToolCall { id: "same-research-b".into(), name: "candidate_research".into(), arguments:json!({"reference":reference(0)}) },
+                        DiscoveryToolCall { id: "same-page".into(), name: "candidate_page".into(), arguments:json!({"offset":0,"limit":1}) },
+                    ],
+                    PipelineMode::InvalidToolBatch if turn == 0 => vec![
+                        DiscoveryToolCall { id:"valid-research-first".into(),name:"candidate_research".into(),arguments:json!({"reference":reference(0)}) },
+                        DiscoveryToolCall { id:"outside-snapshot-details".into(),name:"candidate_details".into(),arguments:json!({"references":["outside-server-snapshot"]}) },
+                        DiscoveryToolCall { id:"valid-research-second".into(),name:"candidate_research".into(),arguments:json!({"reference":reference(1)}) },
+                        DiscoveryToolCall { id:"valid-page".into(),name:"candidate_page".into(),arguments:json!({"offset":0,"limit":1}) },
+                    ],
+                    PipelineMode::UnavailableToolResearch
+                    | PipelineMode::UnavailableToolClassifier
+                    | PipelineMode::CancelledToolResearch
+                    | PipelineMode::BudgetStopToolResearch if turn == 0 => vec![DiscoveryToolCall {
+                        id:"fallible-research".into(), name:"candidate_research".into(), arguments:json!({"reference":reference(0)}),
+                    }],
+                    _ => Vec::new(),
+                };
+                if !calls.is_empty() {
+                    return Ok(tool_calls_response(calls));
+                }
+                if self.mode == PipelineMode::ToolBatchBoundary {
+                    assert!(
+                        request.tools.is_empty(),
+                        "The boundary dispatch must let the model finalize without further tools"
+                    );
+                }
                 if self.mode == PipelineMode::PageAfter256 && turn < 3 {
                     let call = DiscoveryToolCall {
                         id: format!("later-page-{turn}"),
@@ -227,10 +377,26 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                             || v["initial_candidates"].is_array()
                     })
                     .unwrap();
-                let candidates = data["candidates"]
-                    .as_array()
-                    .or_else(|| data["initial_candidates"].as_array())
-                    .unwrap();
+                let combined;
+                let candidates = if matches!(
+                    self.mode,
+                    PipelineMode::LongToolWalk
+                        | PipelineMode::ToolBatchBoundary
+                        | PipelineMode::ParallelResearch
+                        | PipelineMode::OverlappingResearch
+                        | PipelineMode::UnavailableToolResearch
+                        | PipelineMode::UnavailableToolClassifier
+                        | PipelineMode::CancelledToolResearch
+                        | PipelineMode::BudgetStopToolResearch
+                ) {
+                    combined = selection_candidates(&request.messages);
+                    &combined
+                } else {
+                    data["candidates"]
+                        .as_array()
+                        .or_else(|| data["initial_candidates"].as_array())
+                        .unwrap()
+                };
                 let count=request.response_schema.as_ref().unwrap()["properties"]["items"]["maxItems"].as_u64().unwrap() as usize;
                 let mut items:Vec<_>=candidates.iter().take(count).map(|c|json!({"reference":c["evidence"]["reference"],"identity":c["evidence"]["identity"],"evidence_fields":["year","genres"]})).collect();
                 if self.mode == PipelineMode::WrongIdentity && !items.is_empty()
@@ -270,12 +436,18 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                 message: "shared fixture budget exhausted".into(),
             });
         }
-        if self.mode == PipelineMode::UnavailableClassifier {
+        if self.mode == PipelineMode::UnavailableClassifier
+            || (self.mode == PipelineMode::UnavailableToolClassifier
+                && self.researches.load(Ordering::Relaxed) > 0)
+        {
             return Err(IntelligenceProviderError::Unavailable {
                 message: "fixture classifier unavailable".into(),
             });
         }
-        let insufficient = self.mode == PipelineMode::MissingEvidence;
+        let insufficient = matches!(
+            self.mode,
+            PipelineMode::MissingEvidence | PipelineMode::UnavailableResearch
+        );
         let criteria = request
             .criteria
             .iter()
@@ -318,11 +490,69 @@ impl DiscoveryPipelineProvider for PipelineProvider {
         request: DiscoveryResearchRequest,
         _: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryResearchResponse> {
-        self.researches.fetch_add(1, Ordering::Relaxed);
+        let index = self.researches.fetch_add(1, Ordering::Relaxed);
+        assert!(request.evidence_hash.starts_with("v1:"));
+        assert_eq!(request.evidence_hash.len(), 67);
+        self.research_inputs
+            .lock()
+            .unwrap()
+            .push((request.identity.clone(), request.evidence_hash.clone()));
+        let revoke = self.revoke_during_research.lock().unwrap().take();
+        if let Some((pool, owner)) = revoke {
+            sqlx::query("UPDATE account_content_policies SET revision=revision+1 WHERE account_id=$1").bind(owner).execute(&pool).await.unwrap();
+        }
+        if matches!(
+            self.mode,
+            PipelineMode::UnavailableResearch
+                | PipelineMode::UnavailableToolResearch
+        ) {
+            return Err(IntelligenceProviderError::Unavailable {
+                message: "fixture research unavailable".into(),
+            });
+        }
+        if self.mode == PipelineMode::CancelledToolResearch {
+            return Err(IntelligenceProviderError::Cancelled {
+                message: "fixture research cancelled".into(),
+            });
+        }
+        if self.mode == PipelineMode::BudgetStopToolResearch {
+            return Err(IntelligenceProviderError::ProviderStatus {
+                status: 402,
+                message: "fixture shared budget exhausted during tool research"
+                    .into(),
+            });
+        }
+        let researched = matches!(
+            self.mode,
+            PipelineMode::ParallelResearch
+                | PipelineMode::OverlappingResearch
+                | PipelineMode::UnavailableToolClassifier
+        );
+        if researched {
+            let active =
+                self.research_active.fetch_add(1, Ordering::SeqCst) + 1;
+            self.research_peak.fetch_max(active, Ordering::SeqCst);
+            if index < 4 {
+                if let Some(barrier) = &self.research_barrier {
+                    barrier.wait().await;
+                }
+            }
+            tokio::task::yield_now().await;
+            self.research_active.fetch_sub(1, Ordering::SeqCst);
+        }
+        let sources = if researched {
+            vec![DiscoverySourceExcerpt {
+            url:format!("https://fixture.invalid/evidence/{index}"),
+            excerpt:"Identity-bound fixture production note supports practical effects.".into(),
+            retrieved_at:"2026-10-06T03:00:00Z".into(),
+        }]
+        } else {
+            Vec::new()
+        };
         Ok(DiscoveryResearchResponse {
             identity: request.identity,
             evidence_hash: request.evidence_hash,
-            sources: Vec::new(),
+            sources,
             model_snapshot: "fixture-research-20261005".into(),
             usage: json!({"total_tokens":10}),
             cached: false,
@@ -385,6 +615,314 @@ fn opt_in(f: &mut Fixture, count: usize, classifier: bool) {
     f.request.reference_media_ids.clear();
     f.request.pinned_media_ids.clear();
     f.request.filters = Default::default();
+}
+
+async fn compact_fixture_evidence(pool: &PgPool, f: &mut Fixture) {
+    sqlx::query("UPDATE movie_metadata SET overview='Compact identity-bound catalog evidence.' WHERE library_id=$1")
+        .bind(f.request.library_ids[0].0).execute(pool).await.unwrap();
+    f.corpus = f.access.resolve_corpus(f.owner).await.unwrap();
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn runtime_fatal_fix_selector_finishes_after_thirty_batches_and_at_the_chunk_boundary(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 12).await;
+    opt_in(&mut f, 4, false);
+    compact_fixture_evidence(&pool, &mut f).await;
+    for (mode, batches) in [
+        (PipelineMode::LongToolWalk, 30),
+        (PipelineMode::ToolBatchBoundary, 64),
+    ] {
+        let provider = PipelineProvider::new(mode);
+        let runtime = pipeline_manager(&pool, provider.clone());
+        let mut request = f.request.clone();
+        request.request_id = Uuid::new_v4();
+        let proposal = tokio::time::timeout(
+            Duration::from_secs(20),
+            run_pipeline(&f, &runtime, request),
+        )
+        .await
+        .expect(
+            "Finite four-call batches must leave a final no-tools response",
+        );
+        assert_eq!(proposal.choices.len(), 4);
+        assert!(proposal.evaluation.as_ref().unwrap().complete);
+        assert_eq!(
+            provider.selection_turns.load(Ordering::Relaxed),
+            batches + 1
+        );
+        assert_eq!(provider.chats.load(Ordering::Relaxed), batches + 2);
+        let completed = provider.completed_tool_batches.lock().unwrap();
+        assert_eq!(completed.len(), batches);
+        assert!(completed.iter().all(|batch| batch.len() == 4));
+        assert_eq!(provider.researches.load(Ordering::Relaxed), 0);
+        assert_eq!(provider.classifications.load(Ordering::Relaxed), 0);
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn runtime_fatal_fix_parallel_tool_batches_join_before_dispatch_and_share_six_research_slots(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 12).await;
+    opt_in(&mut f, 8, false);
+    compact_fixture_evidence(&pool, &mut f).await;
+    let provider = PipelineProvider::new(PipelineMode::ParallelResearch);
+    let runtime = pipeline_manager(&pool, provider.clone());
+    let proposal = tokio::time::timeout(
+        Duration::from_secs(10),
+        run_pipeline(&f, &runtime, f.request.clone()),
+    ).await.expect("Four independent research tools must run concurrently and rejoin as one batch");
+    assert_eq!(proposal.choices.len(), 8);
+    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 3);
+    assert_eq!(provider.research_peak.load(Ordering::Relaxed), 4);
+    assert_eq!(provider.researches.load(Ordering::Relaxed), 6);
+    let completed = provider.completed_tool_batches.lock().unwrap();
+    assert_eq!(completed.len(), 2);
+    assert!(completed.iter().all(|batch| batch.len() == 4));
+    drop(completed);
+    let inputs = provider.research_inputs.lock().unwrap();
+    assert_eq!(
+        inputs
+            .iter()
+            .map(|(identity, _)| identity)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        6
+    );
+    drop(inputs);
+    let records = f
+        .repository
+        .evaluated_window(
+            proposal.id,
+            0,
+            96,
+            DiscoveryConsideredSort::Relevance,
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        records
+            .iter()
+            .filter(|row| row
+                .evidence
+                .details
+                .as_ref()
+                .is_some_and(|details| !details.research_sources.is_empty()))
+            .count(),
+        6
+    );
+    for row in &records {
+        assert_eq!(
+            row.evidence_hash,
+            ferrex_core::application::lab_selection::canonical_hash(
+                &row.evidence
+            )
+            .unwrap()
+        );
+    }
+    assert!(
+        proposal
+            .choices
+            .iter()
+            .all(|choice| choice.uncertain == Some(true))
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn runtime_fatal_fix_overlapping_research_and_details_return_one_latest_evidence_binding(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 8).await;
+    opt_in(&mut f, 1, false);
+    compact_fixture_evidence(&pool, &mut f).await;
+    let provider = PipelineProvider::new(PipelineMode::OverlappingResearch);
+    let runtime = pipeline_manager(&pool, provider.clone());
+    let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
+    assert_eq!(proposal.choices.len(), 1);
+    assert_eq!(provider.researches.load(Ordering::Relaxed), 1);
+    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 2);
+    let record = f
+        .repository
+        .evaluated_for_ids(proposal.id, &[proposal.choices[0].media_id])
+        .await
+        .unwrap()
+        .remove(0);
+    let researched_from = provider.research_inputs.lock().unwrap()[0].1.clone();
+    assert_ne!(record.evidence_hash, researched_from);
+    assert_eq!(
+        record.evidence_hash,
+        ferrex_core::application::lab_selection::canonical_hash(
+            &record.evidence
+        )
+        .unwrap()
+    );
+    assert_eq!(
+        record
+            .evidence
+            .details
+            .as_ref()
+            .unwrap()
+            .research_sources
+            .len(),
+        1
+    );
+    let batches = provider.completed_tool_batches.lock().unwrap();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].len(), 4);
+    for result in &batches[0] {
+        let data: Value =
+            serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+        let candidates = data["candidates"].as_array().unwrap();
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0]["evidence_hash"], record.evidence_hash);
+        assert_eq!(
+            candidates[0]["evidence"]["media_id"],
+            json!(record.evidence.metadata.media_id)
+        );
+        assert_eq!(
+            candidates[0]["evidence"]["details"]["research_sources"]
+                .as_array()
+                .unwrap()
+                .len(),
+            1
+        );
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn runtime_fatal_fix_ordinary_tool_research_and_reclassification_failures_finalize_uncertain_choices(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 6).await;
+    for mode in [
+        PipelineMode::UnavailableToolResearch,
+        PipelineMode::UnavailableToolClassifier,
+    ] {
+        opt_in(&mut f, 1, mode == PipelineMode::UnavailableToolClassifier);
+        f.request.request_id = Uuid::new_v4();
+        let provider = PipelineProvider::new(mode);
+        let runtime = pipeline_manager(&pool, provider.clone());
+        let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
+        assert_eq!(proposal.choices.len(), 1);
+        assert_eq!(proposal.choices[0].uncertain, Some(true));
+        assert_eq!(provider.researches.load(Ordering::Relaxed), 1);
+        assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 2);
+        let record = f
+            .repository
+            .evaluated_for_ids(proposal.id, &[proposal.choices[0].media_id])
+            .await
+            .unwrap()
+            .remove(0);
+        assert!(record.uncertain);
+        assert!(
+            record.judgment.is_none(),
+            "A failed reclassification cannot retain a judgment for earlier evidence"
+        );
+        assert_eq!(
+            record.evidence_hash,
+            ferrex_core::application::lab_selection::canonical_hash(
+                &record.evidence
+            )
+            .unwrap()
+        );
+        if mode == PipelineMode::UnavailableToolClassifier {
+            assert_eq!(record.judgment_history.len(), 1);
+            assert_ne!(
+                record.judgment_history[0].evidence_hash,
+                record.evidence_hash
+            );
+        }
+        let before_review = provider.calls();
+        let page = f
+            .repository
+            .considered_page(&f.corpus, proposal.id, Default::default())
+            .await
+            .unwrap();
+        assert_eq!(page.total, 6);
+        assert_eq!(provider.calls(), before_review);
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn runtime_fatal_fix_tool_research_cancellation_revocation_and_paid_stop_do_not_become_ordinary_failures(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 6).await;
+    opt_in(&mut f, 1, false);
+    for (mode, revoke) in [
+        (PipelineMode::CancelledToolResearch, false),
+        (PipelineMode::BudgetStopToolResearch, false),
+        (PipelineMode::UnavailableToolResearch, true),
+    ] {
+        let provider = PipelineProvider::new(mode);
+        if revoke {
+            *provider.revoke_during_research.lock().unwrap() =
+                Some((pool.clone(), f.owner));
+        }
+        let runtime = pipeline_manager(&pool, provider.clone());
+        let mut request = f.request.clone();
+        request.request_id = Uuid::new_v4();
+        let prepared = runtime
+            .prepare_discovery(
+                f.corpus.clone(),
+                request,
+                f.repository.clone(),
+                f.access.clone(),
+                None,
+                false,
+            )
+            .await
+            .unwrap();
+        let proposal_id = prepared.proposal_id;
+        let result = runtime.execute_discovery(prepared).await;
+        assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 1);
+        assert_eq!(provider.researches.load(Ordering::Relaxed), 1);
+        if mode == PipelineMode::BudgetStopToolResearch {
+            let proposal = result.unwrap();
+            assert!(proposal.choices.is_empty());
+            assert!(!proposal.evaluation.as_ref().unwrap().complete);
+            assert!(
+                proposal
+                    .evaluation
+                    .as_ref()
+                    .unwrap()
+                    .partial_reason
+                    .is_some()
+            );
+        } else {
+            assert!(matches!(
+                result,
+                Err(ferrex_core::error::MediaError::Cancelled(_))
+                    | Err(ferrex_core::error::MediaError::Conflict(_))
+            ));
+            assert!(
+                f.repository
+                    .read(&f.corpus, proposal_id)
+                    .await
+                    .unwrap()
+                    .proposal
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn runtime_fatal_fix_entire_tool_batch_is_validated_before_any_research_dispatch(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 6).await;
+    opt_in(&mut f, 1, false);
+    let provider = PipelineProvider::new(PipelineMode::InvalidToolBatch);
+    let runtime = pipeline_manager(&pool, provider.clone());
+    let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
+    assert!(proposal.choices.is_empty());
+    assert_eq!(provider.researches.load(Ordering::Relaxed), 0);
+    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 1);
+    assert_eq!(proposal.evaluation.as_ref().unwrap().evaluated_count, 6);
+    assert!(!proposal.evaluation.as_ref().unwrap().complete);
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -866,7 +1404,9 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
             .iter()
             .map(|c| c.media_id)
             .collect::<std::collections::HashSet<_>>(),
-        [term, MediaID::Movie(MovieID(ids[2]))].into()
+        [term, MediaID::Movie(MovieID(ids[2]))]
+            .into_iter()
+            .collect::<std::collections::HashSet<_>>()
     );
     let op = f
         .repository
@@ -972,6 +1512,7 @@ async fn terminal_budget_stop_keeps_partial_snapshot_and_ordinary_classifier_fai
     for mode in [
         PipelineMode::BudgetStop,
         PipelineMode::UnavailableClassifier,
+        PipelineMode::UnavailableResearch,
     ] {
         let provider = PipelineProvider::new(mode);
         let runtime = pipeline_manager(&pool, provider.clone());
