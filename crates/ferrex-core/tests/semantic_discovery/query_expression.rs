@@ -303,11 +303,15 @@ async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
     let now = chrono::Utc::now().timestamp();
     for (index, (id, tmdb, title)) in rows.iter().enumerate() {
         let director = if index == 34 { 8 } else { 7 };
-        let payload = if index == 35 {
-            json!({"title":title})
-        } else {
-            json!({"title":title,"crew":[{"id":director,"name":"Director","job":"Director","department":"Directing"}],"metadata_coverage":[{"field":"crew","scope":"movie","fetched_at":now}]})
-        };
+        let mut payload = json!({"id":tmdb,"title":title,"cast":[],"crew":[],"images":{"posters":[],"backdrops":[],"logos":[],"stills":[]},"external_ids":{}});
+        if index != 35 {
+            payload["crew"] = json!([{"id":director,"name":"Director","job":"Director","department":"Directing"}]);
+            payload["metadata_coverage"] =
+                json!([{"field":"crew","scope":"movie","fetched_at":now}]);
+        }
+        let details: ferrex_model::EnhancedMovieDetails =
+            serde_json::from_value(payload).unwrap();
+        let payload = serde_json::to_value(details).unwrap();
         sqlx::query("INSERT INTO media_metadata_snapshots(media_kind,media_id,tmdb_id,payload,fetched_at) VALUES('movie',$1,$2,$3,now())")
             .bind(id).bind(tmdb).bind(payload).execute(&pool).await.unwrap();
     }

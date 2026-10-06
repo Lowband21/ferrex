@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT jsonb_build_object('sequence',sequence,'kind',event_kind,'payload',payload,'status',status) AS \"event!: Value\" FROM intelligence_run_events WHERE run_id=$1 ORDER BY sequence LIMIT 512",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "event!: Value",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "0f6c3bf44dfc58b96ea5e66cee0cc3c80dad3497fee7ab9619d024157cb5e09d"
+}

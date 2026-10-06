@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT jsonb_build_object('media_id',s.media_id,'payload',s.payload) AS \"snapshot!: Value\" FROM media_metadata_snapshots s JOIN movie_references r ON r.id=s.media_id WHERE r.library_id=$1 AND s.media_kind='movie' ORDER BY r.tmdb_id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "snapshot!: Value",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "b5b0ccbbdc76c5c62f44762624886c82ced687a2a0018148f1aea8a31ba62455"
+}

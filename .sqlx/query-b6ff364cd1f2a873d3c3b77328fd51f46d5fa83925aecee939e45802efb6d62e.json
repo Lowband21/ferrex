@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b6ff364cd1f2a873d3c3b77328fd51f46d5fa83925aecee939e45802efb6d62e"
+}

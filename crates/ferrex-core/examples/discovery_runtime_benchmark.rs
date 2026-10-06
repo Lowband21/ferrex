@@ -307,7 +307,28 @@ mod benchmark {
                 &serde_json::to_vec(request)
                     .map_err(|_| self.record_error())?,
             );
-            self.record(json!({"type":"provider_start","sequence":seq,"kind":kind,"request_sha256":request_hash}))?;
+            let mut request_projection = serde_json::to_value(request)
+                .map_err(|_| self.record_error())?;
+            if let Some(messages) = request_projection
+                .get_mut("messages")
+                .and_then(Value::as_array_mut)
+            {
+                for message in messages {
+                    if let Some(fields) = message.as_object_mut() {
+                        fields.retain(|key, _| {
+                            matches!(
+                                key.as_str(),
+                                "role"
+                                    | "content"
+                                    | "tool_calls"
+                                    | "tool_call_id"
+                                    | "name"
+                            )
+                        });
+                    }
+                }
+            }
+            self.record(json!({"type":"provider_start","sequence":seq,"kind":kind,"request_sha256":request_hash,"request_projection":request_projection,"native_hidden_reasoning_recorded":false}))?;
             Ok((seq, Instant::now(), request_hash))
         }
         fn record_error(&self) -> IntelligenceProviderError {
@@ -750,7 +771,8 @@ mod benchmark {
         {
             return Err("dispatch requires a local disposable ferrex_discovery_benchmark_* database URL".into());
         }
-        raw.parse()
+        raw.parse::<PgConnectOptions>()
+            .map(|options| options.options([("search_path", "ferrex,public")]))
             .map_err(|_| "invalid benchmark database options".into())
     }
     fn ledger_fence(output: &Path) -> Result<PathBuf> {
@@ -810,10 +832,10 @@ mod benchmark {
         let owner = stable_id(&format!("benchmark-owner-{}", case.id));
         let library =
             LibraryId(stable_id(&format!("benchmark-library-{}", case.id)));
-        sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Public fixture benchmark')").bind(owner).bind(format!("benchmark-{}", case.id)).execute(pool).await?;
-        sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,$2,'movies',ARRAY['/benchmark-fixture'])").bind(library.to_uuid()).bind(format!("Public benchmark {}", case.id)).execute(pool).await?;
-        sqlx::query("UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1").bind(owner).execute(pool).await?;
-        sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)").bind(owner).bind(library.to_uuid()).execute(pool).await?;
+        sqlx::query!("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Public fixture benchmark')", owner, format!("benchmark-{}", case.id)).execute(pool).await?;
+        sqlx::query!("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,$2,'movies',ARRAY['/benchmark-fixture'])", library.to_uuid(), format!("Public benchmark {}", case.id)).execute(pool).await?;
+        sqlx::query!("UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1", owner).execute(pool).await?;
+        sqlx::query!("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)", owner, library.to_uuid()).execute(pool).await?;
         let metadata = TmdbMetadataRepository::new(pool);
         for movie in &facts.movies {
             let id = MovieID(stable_id(&format!(
@@ -824,7 +846,7 @@ mod benchmark {
                 "benchmark-{}-poster-{}",
                 case.id, movie.tmdb_id
             ));
-            sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'poster','/controlled-benchmark-poster.jpg',$2,'movie',600,900,0,0)").bind(poster).bind(id.to_uuid()).execute(pool).await?;
+            sqlx::query!("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'poster',$3,$2,'movie',600,900,0,0)", poster, id.to_uuid(), format!("/{poster}.jpg")).execute(pool).await?;
             let now = Utc::now();
             let movie = MovieReference {
                 id,
@@ -860,11 +882,11 @@ mod benchmark {
             if canonical != id {
                 return Err("unexpected benchmark canonical identity".into());
             }
-            sqlx::query(
+            sqlx::query!(
                 "UPDATE media_files SET is_available=$2 WHERE media_id=$1",
+                id.to_uuid(),
+                !case.unavailable_tmdb_ids.contains(&movie.tmdb_id)
             )
-            .bind(id.to_uuid())
-            .bind(!case.unavailable_tmdb_ids.contains(&movie.tmdb_id))
             .execute(pool)
             .await?;
         }
@@ -905,7 +927,7 @@ mod benchmark {
                 );
             }
         }
-        let events: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('sequence',sequence,'kind',event_kind,'payload',payload,'status',status) FROM intelligence_run_events WHERE run_id=$1 ORDER BY sequence LIMIT 512").bind(proposal.run_id).fetch_all(pool).await?;
+        let events: Vec<Value> = sqlx::query_scalar!(r#"SELECT jsonb_build_object('sequence',sequence,'kind',event_kind,'payload',payload,'status',status) AS "event!: Value" FROM intelligence_run_events WHERE run_id=$1 ORDER BY sequence LIMIT 512"#, proposal.run_id).fetch_all(pool).await?;
         receipts.write(json!({"type":"proposal","case":case,"counts":counts,"proposal":proposal,"operation":operation,"considered_pages":pages,"runtime_events":events}))?;
         Ok(())
     }
@@ -1028,8 +1050,8 @@ mod benchmark {
             .map_err(|_| "benchmark database connection failed")?;
         // A benchmark cannot borrow/reset an existing Ferrex schema. An empty
         // new database is required even if it has the correct name prefix.
-        let tables: i64 = sqlx::query_scalar(
-            "SELECT count(*) FROM pg_tables WHERE schemaname='public'",
+        let tables: i64 = sqlx::query_scalar!(
+            r#"SELECT count(*) AS "count!" FROM pg_tables WHERE schemaname NOT IN ('pg_catalog','information_schema') AND schemaname NOT LIKE 'pg_toast%'"#,
         )
         .fetch_one(&pool)
         .await?;
@@ -1053,7 +1075,7 @@ mod benchmark {
         if !dispatch {
             for case in &facts.cases {
                 let (corpus, _, library) = seed(&pool, &facts, case).await?;
-                let snapshots: Vec<Value> = sqlx::query_scalar("SELECT jsonb_build_object('media_id',s.media_id,'payload',s.payload) FROM media_metadata_snapshots s JOIN movie_references r ON r.id=s.media_id WHERE r.library_id=$1 AND s.media_kind='movie' ORDER BY r.tmdb_id").bind(library.to_uuid()).fetch_all(&pool).await?;
+                let snapshots: Vec<Value> = sqlx::query_scalar!(r#"SELECT jsonb_build_object('media_id',s.media_id,'payload',s.payload) AS "snapshot!: Value" FROM media_metadata_snapshots s JOIN movie_references r ON r.id=s.media_id WHERE r.library_id=$1 AND s.media_kind='movie' ORDER BY r.tmdb_id"#, library.to_uuid()).fetch_all(&pool).await?;
                 if snapshots.len() != facts.movies.len() {
                     return Err(
                         "rich fixture snapshot coverage is incomplete".into()
@@ -1086,7 +1108,14 @@ mod benchmark {
             IntelligenceRunManagerConfig {
                 enabled: true,
                 provider_name: "openrouter".into(),
-                default_model: Some(SUPER_MODEL.into()),
+                default_model: Some(
+                    if profile == DiscoveryPipelineProfile::Luna {
+                        LUNA_MODEL
+                    } else {
+                        SUPER_MODEL
+                    }
+                    .into(),
+                ),
                 model_timeout: Duration::from_secs(90),
                 total_timeout: Duration::from_secs(900),
                 ..Default::default()

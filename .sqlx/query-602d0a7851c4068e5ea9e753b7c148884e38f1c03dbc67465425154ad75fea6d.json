@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO users(id,username,display_name) VALUES($1,$2,'Public fixture benchmark')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        {
+          "Custom": {
+            "name": "citext",
+            "kind": "Simple"
+          }
+        }
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "602d0a7851c4068e5ea9e753b7c148884e38f1c03dbc67465425154ad75fea6d"
+}

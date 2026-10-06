@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO libraries(id,name,library_type,paths) VALUES($1,$2,'movies',ARRAY['/benchmark-fixture'])",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Varchar"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8095fe135d592746afa9aa32074f53145551ec895b0f6b1153599e4a24e5d9f4"
+}
