@@ -569,9 +569,11 @@ fn image_loader_stream_concurrent(
                         {
                             receiver = Some(res);
                         }
-                        if let Some(ref mut res) = receiver {
-                            let _ = res.recv().await;
-                        }
+                        // A subscription owns the receiver after taking it.
+                        // Replacement subscriptions cannot reclaim a dropped
+                        // receiver, and a closed channel cannot wake us again.
+                        // End either stream instead of producing ready NoOps.
+                        receiver.as_mut()?.recv().await?;
 
                         Some((
                             MetadataMessage::NoOp,
@@ -586,4 +588,54 @@ fn image_loader_stream_concurrent(
             }
         },
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::testing::stubs::TestApiService;
+    use futures::FutureExt;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn image_loader_terminates_without_a_live_wake_receiver() {
+        let api: Arc<dyn ApiService> = Arc::new(TestApiService::default());
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        drop(sender);
+
+        // Replacing the emulator leaves no receiver in retained State. A
+        // disconnected receiver has the same terminal behavior; neither may
+        // continuously produce NoOp events and prevent the UI from settling.
+        for receiver in [None, Some(receiver)] {
+            let stream = image_loader_stream_concurrent(
+                Arc::clone(&api),
+                String::new(),
+                Arc::new(Mutex::new(receiver)),
+                None,
+            );
+            futures::pin_mut!(stream);
+            assert!(
+                tokio::time::timeout(Duration::from_secs(1), stream.next())
+                    .await
+                    .expect("a terminal wake receiver must not block")
+                    .is_none(),
+                "a terminal wake receiver must not produce NoOp messages"
+            );
+        }
+
+        let (sender, receiver) = tokio::sync::mpsc::unbounded_channel();
+        let stream = image_loader_stream_concurrent(
+            api,
+            String::new(),
+            Arc::new(Mutex::new(Some(receiver))),
+            None,
+        );
+        futures::pin_mut!(stream);
+        assert!(stream.next().now_or_never().is_none());
+        sender.send(()).unwrap();
+        assert!(matches!(stream.next().await, Some(MetadataMessage::NoOp)));
+        assert!(stream.next().now_or_never().is_none());
+        drop(sender);
+        assert!(stream.next().await.is_none());
+    }
 }
