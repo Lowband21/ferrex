@@ -787,6 +787,11 @@ fn result_card<'a>(
         .as_deref()
         .filter(|s| s.contains("matching episode"));
     let has_episode_section = has_episodes || episode_count.is_some();
+    let can_explain =
+        discovery && state.domains.search.state.discovery.is_some();
+    let expanded = can_explain
+        && state.domains.search.state.explanation_id.as_ref()
+            == Some(&result.group_id);
     let hydrated = result.media_ref.is_some();
     let poster_width = 76.0 * scale;
     let poster_height = 114.0 * scale;
@@ -825,7 +830,7 @@ fn result_card<'a>(
         .into()
     };
     let mut copy = column![heading].spacing(12.0 * scale);
-    if let Some(credits) = credits(result) {
+    if !expanded && let Some(credits) = credits(result) {
         copy = copy.push(text(credits).size(14.0 * scale).color(MUTED));
     }
     if !discovery
@@ -841,7 +846,8 @@ fn result_card<'a>(
             .map_or(result.match_label.as_str(), |(_, matched)| matched);
         copy = copy.push(text(matched).size(14.0 * scale).color(FOCUS));
     }
-    if let Some(Media::Movie(movie)) = result.media_ref.as_ref()
+    if !expanded
+        && let Some(Media::Movie(movie)) = result.media_ref.as_ref()
         && let Some(overview) = movie
             .details
             .overview
@@ -902,40 +908,36 @@ fn result_card<'a>(
             ))),
         );
     }
-    let expanded = state.domains.search.state.explanation_id.as_ref()
-        == Some(&result.group_id);
-    if discovery
-        && ((state.domains.search.state.supports_discovery_explanations()
-            && result.discovery_interpretation.is_some())
-            || !result.discovery_facts.is_empty())
-    {
+    if can_explain {
         actions = actions.push(
-            button(
-                text(if expanded {
-                    "Hide evidence"
-                } else if !state
-                    .domains
-                    .search
-                    .state
-                    .supports_discovery_explanations()
-                {
-                    "Catalog facts"
-                } else {
-                    "Why this?"
-                })
-                .size(14.0 * scale),
+            container(
+                button(
+                    text(if expanded {
+                        "Hide evidence"
+                    } else {
+                        "Why this?"
+                    })
+                    .size(14.0 * scale),
+                )
+                .padding([7.0 * scale, 12.0 * scale])
+                .on_press(Message::Search(SearchMessage::ToggleExplanation(
+                    result.group_id.clone(),
+                )))
+                .style(workspace_button_style(
+                    surfaces,
+                    ButtonStyle::Secondary,
+                )),
             )
-            .padding([7.0 * scale, 12.0 * scale])
-            .on_press(Message::Search(SearchMessage::ToggleExplanation(
-                result.group_id.clone(),
-            )))
-            .style(workspace_button_style(surfaces, ButtonStyle::Secondary)),
+            .id(iced::widget::Id::from(format!(
+                "search-why:{}",
+                result.group_id
+            ))),
         );
     }
     let actions = actions.wrap();
-    // The requested synopsis preview uses catalog text. Model explanations
-    // remain a separate explicit inspection.
-    if expanded {
+    // Explicit evidence replaces the synopsis in this bounded reading surface,
+    // so opening Why reveals evidence instead of appending it below the fold.
+    if discovery && expanded {
         if !result.discovery_facts.is_empty() {
             copy = copy.push(
                 container(
@@ -950,6 +952,7 @@ fn result_card<'a>(
             );
         }
         if let Some(interpretation) = &result.discovery_interpretation
+            && !interpretation.trim().is_empty()
             && state.domains.search.state.supports_discovery_explanations()
         {
             copy = copy.push(
@@ -959,6 +962,18 @@ fn result_card<'a>(
                         result.group_id
                     )),
                 ),
+            );
+        } else {
+            copy = copy.push(
+                container(
+                    text(catalog_fallback(result))
+                        .size(15.0 * scale)
+                        .color(MUTED),
+                )
+                .id(iced::widget::Id::from(format!(
+                    "search-catalog-fallback:{}",
+                    result.group_id
+                ))),
             );
         }
     }
@@ -1141,6 +1156,51 @@ fn result_card<'a>(
             ..Default::default()
         },
     ))
+}
+
+/// Catalog context is useful even when a stored result has no supplied rationale.
+/// It must not imply that these fields establish the requested semantic fit.
+fn catalog_fallback(result: &SearchResponse) -> String {
+    let mut details = Vec::new();
+    if let Some(year) = result.year {
+        details.push(format!("Release year: {year}"));
+    }
+    let catalog_genres = genres(result);
+    if !catalog_genres.is_empty() {
+        details.push(format!(
+            "Catalog genres: {}",
+            synopsis_preview(&catalog_genres, 160)
+        ));
+    }
+    let (runtime, summary) = match result.media_ref.as_ref() {
+        Some(Media::Movie(movie)) => {
+            (movie.details.runtime, movie.details.overview.as_deref())
+        }
+        Some(Media::Series(series)) => {
+            (None, series.details.overview.as_deref())
+        }
+        _ => (None, None),
+    };
+    if let Some(minutes) = runtime.filter(|minutes| *minutes > 0) {
+        details.push(format!("Runtime: {minutes} minutes"));
+    }
+    if let Some(summary) = summary.filter(|summary| !summary.trim().is_empty())
+    {
+        details.push(format!(
+            "Catalog summary: {}",
+            synopsis_preview(summary, 360)
+        ));
+    }
+    if !details.is_empty() {
+        format!(
+            "Catalog details only; a specific match explanation is unavailable. Thematic fit is unverified. {}",
+            details.join("; ")
+        )
+    } else if !result.discovery_facts.is_empty() {
+        "A specific match explanation is unavailable. Catalog facts are shown above; thematic fit is unverified.".into()
+    } else {
+        "A specific match explanation is unavailable. No usable catalog details are available; thematic fit is unverified.".into()
+    }
 }
 
 fn synopsis_preview(overview: &str, limit: usize) -> String {

@@ -38,6 +38,19 @@ impl SearchUpdateContext for State {
         &mut self.domains.search.state
     }
 
+    fn explanation_target_exists(&self, id: &str) -> bool {
+        let search = &self.domains.search.state;
+        let exploration = &self.domains.ui.state.exploration;
+        search.results.iter().any(|result| result.group_id == id)
+            || (crate::domains::ui::exploration::view::is_showing(self)
+                && exploration.displayed_considered_results().iter().any(|(media_id, result)| {
+                    result.group_id == id
+                        && !exploration.displayed_considered_excludes(*media_id)
+                        && crate::domains::search::types::SearchMediaTab::for_id(*media_id)
+                            == search.media_tab
+                }))
+    }
+
     fn search_scope(&self) -> String {
         let user = match &self.domains.auth.state.auth_flow {
             ferrex_player_auth::types::AuthenticationFlow::Authenticated {

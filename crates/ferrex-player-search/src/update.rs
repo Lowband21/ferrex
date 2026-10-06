@@ -15,6 +15,13 @@ pub trait SearchUpdateContext {
 
     fn search_state(&self) -> &crate::SearchState;
     fn search_state_mut(&mut self) -> &mut crate::SearchState;
+    /// The UI may display additional, independently bound discovery cards.
+    fn explanation_target_exists(&self, id: &str) -> bool {
+        self.search_state()
+            .results
+            .iter()
+            .any(|result| result.group_id == id)
+    }
     fn search_service(&self) -> Arc<crate::SearchService>;
     fn search_message(message: SearchMessage) -> Self::AppMessage;
     fn search_scope(&self) -> String {
@@ -50,11 +57,12 @@ where
             DomainUpdateResult::task(DomainTask::none())
         }
         SearchMessage::ToggleExplanation(id) => {
+            let exists = context.explanation_target_exists(&id);
             let state = context.search_state_mut();
             state.explanation_id = if state.explanation_id.as_ref() == Some(&id)
             {
                 None
-            } else if state.results.iter().any(|result| result.group_id == id) {
+            } else if exists {
                 Some(id)
             } else {
                 None

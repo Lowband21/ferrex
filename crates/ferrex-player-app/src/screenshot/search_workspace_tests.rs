@@ -1709,6 +1709,59 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
 /// Real pointer/text input against production Iced views with an explicitly
 /// scripted authorized snapshot. API persistence and runtime quality have
 /// separate acceptance gates; no provider or production server is contacted.
+fn inspect_why(
+    state: State,
+    group: &str,
+    fallback: bool,
+    path: &Path,
+    size: Size,
+) -> State {
+    let retained = {
+        let e = &state.domains.ui.state.exploration;
+        serde_json::to_vec(&(&e.current, &e.preview, &e.journal)).unwrap()
+    };
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    ui.click(iced_test::selector::id(format!("search-why:{group}")))
+        .unwrap();
+    let mut steps: Vec<_> = ui.into_messages().map(Step::Message).collect();
+    steps.push(Step::Frames(4));
+    let state = stage(state, &steps, path, size);
+    assert_eq!(
+        state.domains.search.state.explanation_id.as_deref(),
+        Some(group)
+    );
+    let e = &state.domains.ui.state.exploration;
+    assert_eq!(
+        serde_json::to_vec(&(&e.current, &e.preview, &e.journal)).unwrap(),
+        retained,
+        "Disclosure must not alter proposal bytes or reviewed decisions"
+    );
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    let prefix = if fallback {
+        "search-catalog-fallback"
+    } else {
+        "search-explanation"
+    };
+    assert!(
+        ui.find(iced_test::selector::id(format!("{prefix}:{group}")))
+            .unwrap()
+            .visible_bounds()
+            .is_some()
+    );
+    drop(ui);
+    state
+}
+
 #[test]
 #[ignore = "native reliability interpretation, considered pool and exact review"]
 fn native_reliability_reviewed_membership() {
@@ -1765,6 +1818,9 @@ fn native_reliability_reviewed_membership() {
     });
     proposal.request.pipeline = Some(Default::default());
     proposal.choices[0].uncertain = Some(true);
+    // An otherwise valid main pick retains Why even without supplied rationale.
+    proposal.choices[1].interpretation.clear();
+    proposal.choices[1].facts.clear();
     current.rule.pipeline = Some(Default::default());
     let selected: Vec<_> =
         proposal.choices.iter().map(|c| c.media_id).collect();
@@ -1836,6 +1892,10 @@ fn native_reliability_reviewed_membership() {
         next_cursor: None,
         total: 5,
     };
+    state.domains.search.state.results =
+        crate::domains::search::SearchService::discovery_results(
+            current.record.proposal.as_ref().unwrap(),
+        );
     state.domains.search.state.discovery = current.record.proposal.clone();
     state.domains.ui.state.exploration.pipeline_capabilities =
         Some(DiscoveryPipelineCapabilities {
@@ -1876,6 +1936,22 @@ fn native_reliability_reviewed_membership() {
         state,
         &[Step::Input("click \"Evaluate · Super\""), Step::Frames(4)],
         &evidence.join("01-main-picks.png"),
+        size,
+    );
+    let main_group = state.domains.search.state.results[0].group_id.clone();
+    state = inspect_why(
+        state,
+        &main_group,
+        false,
+        &evidence.join("01a-main-why.png"),
+        size,
+    );
+    let fallback_group = state.domains.search.state.results[1].group_id.clone();
+    state = inspect_why(
+        state,
+        &fallback_group,
+        true,
+        &evidence.join("01b-main-catalog-fallback.png"),
         size,
     );
     let mut ui = iced_test::Simulator::with_size(
@@ -1926,6 +2002,14 @@ fn native_reliability_reviewed_membership() {
         state,
         &steps,
         &evidence.join("02-inline-alternatives.png"),
+        size,
+    );
+    let alternative_group = format!("considered:{}", added_ids[0]);
+    state = inspect_why(
+        state,
+        &alternative_group,
+        true,
+        &evidence.join("02a-alternative-why.png"),
         size,
     );
     assert!(
@@ -2187,6 +2271,10 @@ fn native_reliability_reviewed_membership() {
         &evidence.join("06-child-preview-loaded.png"),
         size,
     );
+    assert!(
+        state.domains.search.state.explanation_id.is_none(),
+        "child evidence starts undisclosed even for overlapping identities"
+    );
     let e = &state.domains.ui.state.exploration;
     assert_eq!(
         e.displayed_considered_page().unwrap().proposal_id,
@@ -2266,6 +2354,14 @@ fn native_reliability_reviewed_membership() {
         &evidence.join("06-child-preview-alternatives.png"),
         size,
     );
+    let child_group = format!("considered:{}", added_ids[2]);
+    state = inspect_why(
+        state,
+        &child_group,
+        true,
+        &evidence.join("06a-child-alternative-why.png"),
+        size,
+    );
     let _ = exploration::update(&mut state, Explore::AddConsideredPage);
     let membership: Vec<_> = state
         .domains
@@ -2305,6 +2401,10 @@ fn native_reliability_reviewed_membership() {
         ],
         &evidence.join("07-restored-parent-loaded.png"),
         size,
+    );
+    assert!(
+        state.domains.search.state.explanation_id.is_none(),
+        "Cancel does not retain the child's disclosure"
     );
     assert_eq!(
         state

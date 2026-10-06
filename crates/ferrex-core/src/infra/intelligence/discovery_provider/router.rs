@@ -1023,9 +1023,28 @@ fn parse_chat(
             malformed("chat response has no content or tools")
         })?;
         if let Some(schema) = schema {
-            let value: Value = serde_json::from_str(content)
-                .map_err(|_| malformed("stage result is not valid JSON"))?;
-            validate_json_schema(&value, schema)?;
+            let value: Value = serde_json::from_str(content).map_err(|_| {
+                malformed(&format!(
+                    "{}invalid_json",
+                    super::DISCOVERY_FINAL_RESULT_ERROR_PREFIX
+                ))
+            })?;
+            validate_json_schema(&value, schema).map_err(
+                |error| match error {
+                    IntelligenceProviderError::SchemaViolation { .. } => {
+                        IntelligenceProviderError::SchemaViolation {
+                            // Schema paths can contain model-authored property names.
+                            // Only fixed origin/category text crosses this boundary.
+                            path: "$".into(),
+                            message: format!(
+                                "{}schema_violation",
+                                super::DISCOVERY_FINAL_RESULT_ERROR_PREFIX
+                            ),
+                        }
+                    }
+                    error => error,
+                },
+            )?;
         }
     }
     Ok(DiscoveryChatTurnResponse {
@@ -2625,6 +2644,137 @@ mod tests {
             assert!(snapshot.stopped_reason.is_none());
             assert_eq!(transport.posts.lock().await.len(), 1);
             assert!(transport.gets.lock().await.is_empty());
+        }
+    }
+
+    #[test]
+    fn only_final_content_failures_receive_the_safe_correction_origin() {
+        let schema = json!({"type":"object","required":["items"],
+            "additionalProperties":false,"properties":{"items":{"type":"array"}}});
+        let response = |content: &str| {
+            json!({"model":"fixture-model","provider":"fixture-provider",
+            "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":content}}]})
+        };
+        let paid = |value: Value| PaidResponse {
+            research_metadata_verified: false,
+            value,
+            quote: Quote {
+                checked_at: Instant::now(),
+                model_snapshot: "fixture-model".into(),
+                provider_name: "fixture-provider".into(),
+                prompt: 0.0,
+                input_billing_rate: 0.0,
+                completion: 0.0,
+                context_length: 32000,
+                max_completion: 2048,
+            },
+        };
+        let prefix = super::super::DISCOVERY_FINAL_RESULT_ERROR_PREFIX;
+        for (content, category) in [
+            ("{fake-private-output", "invalid_json"),
+            (
+                r#"{"items":[],"fake-private-output":"secret"}"#,
+                "schema_violation",
+            ),
+        ] {
+            let error = parse_chat(paid(response(content)), &[], Some(&schema))
+                .unwrap_err();
+            match error {
+                IntelligenceProviderError::MalformedOutput { message } => {
+                    assert_eq!(message, format!("{prefix}{category}"));
+                }
+                IntelligenceProviderError::SchemaViolation {
+                    path,
+                    message,
+                } => {
+                    assert_eq!(path, "$");
+                    assert_eq!(message, format!("{prefix}{category}"));
+                }
+                _ => panic!("unexpected final-content error category"),
+            }
+        }
+        let tool = DiscoveryReadOnlyTool {
+            name: "candidate_details".into(),
+            description: "fixture".into(),
+            parameters: json!({"type":"object","required":["references"],
+                "properties":{"references":{"type":"array","items":{"type":"string"}}}}),
+        };
+        let tool_call = |name: &str, arguments: &str| {
+            json!({"id":"call-1","type":"function",
+            "function":{"name":name,"arguments":arguments}})
+        };
+        let mut failures = Vec::new();
+        let mut wrong_model = response("{}");
+        wrong_model["model"] = json!("wrong-model");
+        failures.push(wrong_model);
+        let mut wrong_provider = response("{}");
+        wrong_provider["provider"] = json!("wrong-provider");
+        failures.push(wrong_provider);
+        let mut incomplete = response("{}");
+        incomplete["choices"][0]["finish_reason"] = json!("length");
+        failures.push(incomplete);
+        for call in [
+            tool_call("unauthorized_tool", "{}"),
+            tool_call("candidate_details", "not JSON"),
+            tool_call("candidate_details", "{}"),
+        ] {
+            let mut value =
+                response("{invalid final content ignored for tools");
+            value["choices"][0]["message"]["tool_calls"] = json!([call]);
+            failures.push(value);
+        }
+        for value in failures {
+            let error = parse_chat(
+                paid(value),
+                std::slice::from_ref(&tool),
+                Some(&schema),
+            )
+            .unwrap_err();
+            assert!(!error.to_string().contains(prefix));
+        }
+        // A malformed configured schema is not model output that can be repaired.
+        let error =
+            parse_chat(paid(response("{}")), &[], Some(&json!({"type":42})))
+                .unwrap_err();
+        assert!(matches!(
+            error,
+            IntelligenceProviderError::InvalidRequest { .. }
+        ));
+        assert!(!error.to_string().contains(prefix));
+    }
+
+    #[tokio::test]
+    async fn final_output_origin_keeps_settled_cost_and_never_redispatches() {
+        for known_cost in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut value = luna_response(known_cost);
+            value["choices"][0]["message"]["content"] = json!("{invalid JSON");
+            let (provider, transport) =
+                provider(&directory, vec![Reply::Json(200, value)]);
+            *transport.endpoint_manifest.lock().await = Some(luna_manifest());
+            let error = provider
+                .complete_chat_turn(
+                    luna_request(DiscoveryGenerationStage::Selection),
+                    IntelligenceProviderRequestOptions {
+                        max_retries: Some(0),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap_err();
+            assert!(
+                matches!(error, IntelligenceProviderError::MalformedOutput { ref message }
+                if message == &format!("{}invalid_json", super::super::DISCOVERY_FINAL_RESULT_ERROR_PREFIX))
+            );
+            let snapshot = provider.budget_snapshot().unwrap();
+            assert_eq!(snapshot.reservations, 1);
+            assert_eq!(
+                snapshot.settled_microusd,
+                if known_cost { 1000 } else { 0 }
+            );
+            assert_eq!(snapshot.outstanding_microusd > 0, !known_cost);
+            assert_eq!(transport.posts.lock().await.len(), 1);
+            assert!(snapshot.stopped_reason.is_none());
         }
     }
 

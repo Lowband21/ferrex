@@ -139,6 +139,37 @@ async fn completed_refine_preview_loads_its_own_alternatives_before_apply() {
     );
     act(&mut state, Message::Resume).await;
     assert!(view::considered(&state, 1.0).is_some());
+    let parent_group = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .displayed_considered_results()[0]
+        .1
+        .group_id
+        .clone();
+    let journal_before = serde_json::to_vec(
+        state.domains.ui.state.exploration.journal.as_ref().unwrap(),
+    )
+    .unwrap();
+    let _ = crate::domains::search::update::update(
+        &mut state,
+        crate::domains::search::SearchMessage::ToggleExplanation(
+            parent_group.clone(),
+        ),
+    );
+    assert_eq!(
+        state.domains.search.state.explanation_id.as_ref(),
+        Some(&parent_group)
+    );
+    assert_eq!(
+        serde_json::to_vec(
+            state.domains.ui.state.exploration.journal.as_ref().unwrap()
+        )
+        .unwrap(),
+        journal_before,
+        "Why must not add a viewed alternative or alter reviewed decisions"
+    );
     let mut child = parent.clone();
     act(&mut state, Message::Refine(None)).await;
     act(&mut state, Message::Instruction("More mysterious".into())).await;
@@ -172,6 +203,44 @@ async fn completed_refine_preview_loads_its_own_alternatives_before_apply() {
     api.set_reviewed_operation(child.clone());
     drain(&mut state, task).await;
     assert!(view::considered(&state, 1.0).is_some());
+    assert!(
+        state.domains.search.state.explanation_id.is_none(),
+        "a child does not inherit an open parent explanation"
+    );
+    let _ = crate::domains::search::update::update(
+        &mut state,
+        crate::domains::search::SearchMessage::ToggleExplanation(parent_group),
+    );
+    assert!(
+        state.domains.search.state.explanation_id.is_none(),
+        "an undisplayed parent card is not an explanation target"
+    );
+    let child_group = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .displayed_considered_results()[0]
+        .1
+        .group_id
+        .clone();
+    let _ = crate::domains::search::update::update(
+        &mut state,
+        crate::domains::search::SearchMessage::ToggleExplanation(
+            child_group.clone(),
+        ),
+    );
+    assert_eq!(
+        state.domains.search.state.explanation_id.as_ref(),
+        Some(&child_group)
+    );
+    assert_eq!(
+        serde_json::to_vec(
+            state.domains.ui.state.exploration.preview.as_ref().unwrap()
+        )
+        .unwrap(),
+        serde_json::to_vec(&child).unwrap()
+    );
     assert_eq!(api.discovery_considered_requests().len(), 2);
     assert_eq!(
         state

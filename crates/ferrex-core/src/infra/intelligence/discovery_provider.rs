@@ -29,6 +29,10 @@ pub const JEV_SNAPSHOT: &str = "typesafe/jev-1.13-20260917";
 pub const SUPER_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b:free";
 pub const ASTRA_MODEL: &str = "openai/gpt-6-astra";
 pub const LUNA_MODEL: &str = "openai/gpt-6-luna";
+/// Marks only final content JSON/schema rejection, after route and tool checks.
+/// A selector may use it for its separately bounded same-packet correction.
+pub const DISCOVERY_FINAL_RESULT_ERROR_PREFIX: &str =
+    "Discovery final result rejected: ";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]

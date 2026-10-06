@@ -699,6 +699,19 @@ fn show_results(state: &mut State, restore: bool) {
                 .is_some_and(|id| excluded.contains(&id))
     });
     let search = &mut state.domains.search.state;
+    if search.discovery.as_ref().is_none_or(|shown| {
+        shown.id != proposal.id
+            || shown
+                .evaluation
+                .as_ref()
+                .map(|evaluation| &evaluation.revision)
+                != proposal
+                    .evaluation
+                    .as_ref()
+                    .map(|evaluation| &evaluation.revision)
+    }) {
+        search.explanation_id = None;
+    }
     search.generation = search.generation.wrapping_add(1);
     search.query = proposal.request.prompt.clone();
     state.domains.ui.state.search_query = search.query.clone();
