@@ -126,16 +126,20 @@ pub(super) fn validate_identity_input(
     criteria: &[DiscoveryCriterion],
     state: &Value,
 ) -> IntelligenceProviderResult<()> {
+    // Runtime canonical_hash binds the evidence version as `v1:<SHA256>`.
+    // Validate its digest without normalizing the opaque persisted binding;
+    // historical raw SHA256 requests retain their exact bytes as well.
+    let digest = evidence_hash.strip_prefix("v1:").unwrap_or(evidence_hash);
     if identity.is_empty()
         || identity.len() > 256
-        || evidence_hash.len() != 64
-        || !evidence_hash.bytes().all(|b| b.is_ascii_hexdigit())
+        || digest.len() != 64
+        || !digest.bytes().all(|b| b.is_ascii_hexdigit())
         || criteria.is_empty()
         || criteria.len() > 8
         || !state.is_object()
     {
         return Err(invalid(
-            "classification requires bounded exact identity, SHA256 evidence and criteria",
+            "classification requires bounded exact identity, raw SHA256 or v1:SHA256 evidence and criteria",
         ));
     }
     let mut ids = BTreeSet::new();

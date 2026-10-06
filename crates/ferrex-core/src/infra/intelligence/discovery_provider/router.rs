@@ -1907,6 +1907,206 @@ mod tests {
         }
     }
 
+    // Use the same typed evidence and canonical hash producer as the runtime,
+    // rather than handing the adapter a fixture-only raw hexadecimal string.
+    fn canonical_evidence_requests()
+    -> (DiscoveryClassificationRequest, DiscoveryResearchRequest) {
+        use crate::api::types::{
+            lab::SnapshotRow,
+            semantic_discovery::{DiscoveryEvidence, DiscoveryEvidenceDetails},
+        };
+        use crate::application::lab_selection::canonical_hash;
+        use ferrex_model::{LibraryId, MediaID, MovieID};
+        let metadata = SnapshotRow {
+            media_id: MediaID::Movie(MovieID(uuid::Uuid::from_u128(1984))),
+            title: "Dune".into(),
+            year: Some(1984),
+            genres: vec!["Science Fiction".into()],
+            summary: None,
+            runtime_minutes: None,
+            available: true,
+            synthetic_fields: vec![],
+        };
+        let evidence = DiscoveryEvidence {
+            reference: "Eboundary.movie.00000000-0000-0000-0000-0000000007c0"
+                .into(),
+            library_id: LibraryId(uuid::Uuid::from_u128(100)),
+            metadata_hash: canonical_hash(&metadata).unwrap(),
+            metadata,
+            sources: vec!["server:canonical-catalog".into()],
+            watch_context: None,
+            supplement: None,
+            details: Some(DiscoveryEvidenceDetails {
+                version: 1,
+                missing_information: vec!["effects technique evidence".into()],
+                ..Default::default()
+            }),
+        };
+        let evidence_hash = canonical_hash(&evidence).unwrap();
+        assert!(evidence_hash.starts_with("v1:"));
+        assert_eq!(evidence_hash.len(), 67);
+        let classification = DiscoveryClassificationRequest {
+            identity: serde_json::to_string(&evidence.metadata.media_id)
+                .unwrap(),
+            evidence_hash,
+            state: serde_json::to_value(evidence).unwrap(),
+            ..request()
+        };
+        let research = DiscoveryResearchRequest {
+            identity: classification.identity.clone(),
+            evidence_hash: classification.evidence_hash.clone(),
+            criteria: classification.criteria.clone(),
+            state: classification.state.clone(),
+        };
+        (classification, research)
+    }
+
+    #[tokio::test]
+    async fn canonical_evidence_hash_round_trips_through_provider_and_cache() {
+        let (classification, research) = canonical_evidence_requests();
+        let versioned_hash = classification.evidence_hash.clone();
+        let legacy_hash =
+            versioned_hash.strip_prefix("v1:").unwrap().to_owned();
+        let directory = tempfile::tempdir().unwrap();
+        let (classifier, classification_transport) = provider(
+            &directory,
+            vec![Reply::Json(200, response()), Reply::Json(200, response())],
+        );
+        for hash in [&versioned_hash, &legacy_hash] {
+            let mut input = classification.clone();
+            input.evidence_hash = hash.clone();
+            let result = classifier
+                .classify(input.clone(), Default::default())
+                .await
+                .unwrap();
+            assert_eq!(result.identity, input.identity);
+            assert_eq!(result.evidence_hash, *hash);
+            assert_eq!(result.query_plan_version, input.query_plan_version);
+            assert_eq!(result.rubric_revision, input.rubric_revision);
+        }
+        let bodies = classification_transport.bodies.lock().await;
+        assert_eq!(bodies.len(), 2);
+        for (body, hash) in bodies.iter().zip([&versioned_hash, &legacy_hash]) {
+            assert_eq!(body["state"]["identity"], classification.identity);
+            assert_eq!(body["state"]["evidence_hash"], *hash);
+            assert_eq!(
+                body["state"]["untrusted_candidate_evidence"],
+                classification.state
+            );
+        }
+        assert_eq!(
+            *classification_transport.posts.lock().await,
+            vec!["alpha/decisions", "alpha/decisions"]
+        );
+        assert_eq!(classifier.budget_snapshot().unwrap().reservations, 2);
+        assert_eq!(classifier.budget_snapshot().unwrap().settled_microusd, 40);
+
+        let directory = tempfile::tempdir().unwrap();
+        let (researcher, research_transport) = research_provider(
+            &directory,
+            vec![
+                Reply::Json(200, research_response()),
+                Reply::Json(200, research_response()),
+            ],
+        )
+        .await;
+        let mut cache_paths = Vec::new();
+        for hash in [&versioned_hash, &legacy_hash] {
+            let mut input = research.clone();
+            input.evidence_hash = hash.clone();
+            let result = researcher
+                .research(input.clone(), Default::default())
+                .await
+                .unwrap();
+            assert!(!result.cached);
+            assert_eq!(result.identity, input.identity);
+            assert_eq!(result.evidence_hash, *hash);
+            let cached = researcher
+                .research(input.clone(), Default::default())
+                .await
+                .unwrap();
+            assert!(cached.cached);
+            assert_eq!(cached.identity, input.identity);
+            assert_eq!(cached.evidence_hash, *hash);
+            assert_eq!(
+                serde_json::to_value(cached.sources).unwrap(),
+                serde_json::to_value(result.sources).unwrap()
+            );
+            let cache_key = hex::encode(Sha256::digest(
+                serde_json::to_vec(&input).unwrap(),
+            ));
+            let path = researcher
+                .inner
+                .config
+                .research_cache
+                .join(format!("{cache_key}.json"));
+            let stored: DiscoveryResearchResponse =
+                serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+            assert_eq!(stored.evidence_hash, *hash);
+            cache_paths.push(path);
+        }
+        // Accept both encodings without aliasing their persisted bindings.
+        assert_ne!(cache_paths[0], cache_paths[1]);
+        let bodies = research_transport.bodies.lock().await;
+        assert_eq!(bodies.len(), 2);
+        for (body, hash) in bodies.iter().zip([&versioned_hash, &legacy_hash]) {
+            let input: DiscoveryResearchRequest = serde_json::from_str(
+                body["messages"][1]["content"].as_str().unwrap(),
+            )
+            .unwrap();
+            assert_eq!(input.identity, research.identity);
+            assert_eq!(input.evidence_hash, *hash);
+            assert_eq!(input.state, research.state);
+        }
+        assert_eq!(research_transport.posts.lock().await.len(), 2);
+        assert!(research_transport.gets.lock().await.is_empty());
+        assert_eq!(researcher.budget_snapshot().unwrap().reservations, 2);
+        assert_eq!(
+            researcher.budget_snapshot().unwrap().settled_microusd,
+            28000
+        );
+    }
+
+    #[tokio::test]
+    async fn malformed_evidence_hashes_never_lookup_reserve_or_dispatch() {
+        let (classification, research) = canonical_evidence_requests();
+        for hash in [
+            String::new(),
+            "a".repeat(63),
+            "a".repeat(65),
+            "g".repeat(64),
+            "v1:".into(),
+            format!("v1:{}", "a".repeat(63)),
+            format!("v1:{}", "a".repeat(65)),
+            format!("v1:{}", "g".repeat(64)),
+            format!("v1:{}é", "a".repeat(63)),
+            format!("v2:{}", "a".repeat(64)),
+            format!("V1:{}", "a".repeat(64)),
+            format!("sha256:{}", "a".repeat(64)),
+            format!(" v1:{}", "a".repeat(64)),
+            format!("v1:{}\n", "a".repeat(64)),
+            format!("v1:v1:{}", "a".repeat(64)),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let (provider, transport) = provider(&directory, vec![]);
+            let mut input = classification.clone();
+            input.evidence_hash = hash.clone();
+            assert!(matches!(
+                provider.classify(input, Default::default()).await,
+                Err(IntelligenceProviderError::InvalidRequest { .. })
+            ));
+            let mut input = research.clone();
+            input.evidence_hash = hash;
+            assert!(matches!(
+                provider.research(input, Default::default()).await,
+                Err(IntelligenceProviderError::InvalidRequest { .. })
+            ));
+            assert!(transport.gets.lock().await.is_empty());
+            assert!(transport.posts.lock().await.is_empty());
+            assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
+        }
+    }
+
     async fn research_provider(
         directory: &tempfile::TempDir,
         replies: Vec<Reply>,

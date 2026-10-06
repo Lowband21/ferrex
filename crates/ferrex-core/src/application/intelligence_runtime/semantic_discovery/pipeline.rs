@@ -201,6 +201,21 @@ fn options(
         cancellation_token: Some(run.token.clone()),
     })
 }
+fn evidence_options(
+    run: &PreparedDiscoveryRun,
+    deadline: Instant,
+) -> Result<IntelligenceProviderRequestOptions> {
+    options(run, deadline).map_err(|error| match error {
+        MediaError::InvalidMedia(message)
+            if message == "Discovery processing deadline reached" =>
+        {
+            invalid(format!(
+                "{EVIDENCE_UNAVAILABLE}evidence processing deadline reached"
+            ))
+        }
+        error => error,
+    })
+}
 fn provider_error(error: IntelligenceProviderError) -> MediaError {
     if matches!(error, IntelligenceProviderError::Cancelled { .. }) {
         MediaError::Cancelled("Discovery cancelled".into())
@@ -679,7 +694,7 @@ impl IntelligenceRunManager {
             .await?;
         let identity =
             serde_json::to_string(&candidate.evidence.metadata.media_id)?;
-        let controls = options(run, deadline)?;
+        let controls = evidence_options(run, deadline)?;
         let response = time::timeout(
             controls.timeout.unwrap(),
             provider.classify(
@@ -789,7 +804,7 @@ impl IntelligenceRunManager {
                 let identity = serde_json::to_string(
                     &candidate.evidence.metadata.media_id,
                 )?;
-                let controls = options(run, deadline)?;
+                let controls = evidence_options(run, deadline)?;
                 let response = time::timeout(
                     controls.timeout.unwrap(),
                     provider.research(
@@ -1544,7 +1559,8 @@ impl IntelligenceRunManager {
                     || total_tool_calls >= SELECTOR_TOOL_CALLS_TOTAL
                     || model_dispatches + 1 >= SELECTOR_MODEL_DISPATCHES_TOTAL
                     || deadline.saturating_duration_since(Instant::now())
-                        <= finalization_reserve;
+                        <= finalization_reserve
+                            + run.provider_timeout.min(Duration::from_secs(90));
                 if finalize_now {
                     messages[0]["content"] = json!(format!(
                         "{}\nThe tool-turn, tool-call, model-dispatch or processing-time boundary is reached. Finalize now using the already supplied evidence, labeling uncertain picks. No further tools are available.",
