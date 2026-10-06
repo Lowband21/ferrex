@@ -112,6 +112,7 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
         &proposal,
         &operation.rule,
         DiscoveryRefinementRequest {
+            reviewed_media_ids: None,
             request_id: Uuid::new_v4(),
             base_proposal_id: proposal.id,
             base_revision: operation.proposal_revision.clone().unwrap(),
@@ -175,6 +176,7 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
         .create_from_proposal(
             &f.corpus,
             CreateLiveCollectionFromProposalRequest {
+                evidence_revision: None,
                 request_id: Uuid::new_v4(),
                 authority: operation.authority,
                 proposal_id: proposal.id,

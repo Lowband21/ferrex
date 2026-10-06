@@ -12,6 +12,8 @@ pub struct CreateLiveCollectionFromProposalRequest {
     pub authority: super::semantic_discovery::DiscoveryAuthority,
     pub proposal_id: Uuid,
     pub proposal_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evidence_revision: Option<String>,
     pub reviewed_media_ids: Vec<MediaID>,
     pub rule: super::semantic_discovery::DiscoveryRule,
     pub title: String,

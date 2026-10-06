@@ -78,7 +78,7 @@ impl LiveCollectionRepository {
             || request.title.trim().is_empty()
             || request.title.trim().len() > 512
             || request.reviewed_media_ids.is_empty()
-            || request.reviewed_media_ids.len() > 24
+            || request.reviewed_media_ids.len() > 100_000
             || !unique_works(&request.reviewed_media_ids)
             || !unique_works(&request.pinned_media_ids)
             || !unique_works(&request.excluded_media_ids)
@@ -145,9 +145,7 @@ impl LiveCollectionRepository {
         if request.proposal_revision != proposal_revision(&proposal, &rule)?
             || serde_json::to_value(&request.rule)?
                 != serde_json::to_value(&rule)?
-            || request.reviewed_media_ids.iter().any(|id| {
-                !proposal.choices.iter().any(|choice| choice.media_id == *id)
-            })
+
         {
             return Err(conflict());
         }
@@ -171,6 +169,12 @@ impl LiveCollectionRepository {
         repository
             .revalidate_proposal_in_transaction(&mut tx, corpus, &proposal)
             .await?;
+        repository.revalidate_reviewed_in_transaction(
+            &mut tx, corpus, &proposal, &request.reviewed_media_ids, request.evidence_revision.as_deref(),
+        ).await?;
+        if request.automatic && proposal.request.pipeline.is_some() {
+            return Err(invalid("Experimental paid collection refresh requires its own enabled budget policy; save with automatic refresh disabled"));
+        }
         if self
             .filter_member_ids(
                 &mut tx,

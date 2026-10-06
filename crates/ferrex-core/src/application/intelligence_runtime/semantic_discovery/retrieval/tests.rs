@@ -8,6 +8,7 @@ fn item(index: u128, year: Option<i32>, series: bool) -> CorpusWindowItem {
         key: (if series { "series" } else { "movie" }.into(), id),
         tmdb_id: None,
         evidence: DiscoveryEvidence {
+            details: None,
             reference: format!("C{}.{}", Uuid::from_u128(9), index),
             library_id: LibraryId(Uuid::from_u128(2)),
             metadata: SnapshotRow {

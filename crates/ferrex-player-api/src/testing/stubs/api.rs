@@ -91,6 +91,9 @@ struct InnerApiState {
     discovery_requests:
         Vec<ferrex_core::api::types::semantic_discovery::DiscoveryRequest>,
     discovery_cancellations: Vec<Uuid>,
+    considered_pages: HashMap<(Uuid,Option<String>,String),ferrex_core::api::types::semantic_discovery::DiscoveryConsideredPage>,
+    considered_requests: Vec<(Uuid,usize,Option<String>,ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort)>,
+    pipeline_capabilities: Option<ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities>,
     reviewed_operations: HashMap<Uuid, ferrex_core::api::types::semantic_discovery::DiscoveryOperation>,
     reviewed_reads: Vec<Uuid>,
     refinement_requests: Vec<ferrex_core::api::types::semantic_discovery::DiscoveryRefinementRequest>,
@@ -199,6 +202,34 @@ impl TestApiService {
         let mut state = self.inner.write().unwrap();
         state.discovery_start = Some(start);
         state.discovery_record = Some(record);
+    }
+    pub fn set_discovery_considered_page(
+        &self,
+        proposal_id: Uuid,
+        cursor: Option<String>,
+        sort:ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort,
+        page:ferrex_core::api::types::semantic_discovery::DiscoveryConsideredPage,
+    ) {
+        self.inner.write().unwrap().considered_pages.insert(
+            (proposal_id, cursor, serde_json::to_string(&sort).unwrap()),
+            page,
+        );
+    }
+    pub fn discovery_considered_requests(
+        &self,
+    ) -> Vec<(
+        Uuid,
+        usize,
+        Option<String>,
+        ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort,
+    )> {
+        self.inner.read().unwrap().considered_requests.clone()
+    }
+    pub fn set_discovery_pipeline_capabilities(
+        &self,
+        capabilities:ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities,
+    ) {
+        self.inner.write().unwrap().pipeline_capabilities = Some(capabilities);
     }
     pub fn discovery_requests(
         &self,
@@ -1481,6 +1512,35 @@ impl ApiService for TestApiService {
             })
     }
 
+    async fn discovery_considered_page(
+        &self,
+        proposal_id: Uuid,
+        page_size: usize,
+        cursor: Option<String>,
+        sort:ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryConsideredPage,
+    > {
+        let mut state = self.inner.write().unwrap();
+        state.considered_requests.push((
+            proposal_id,
+            page_size,
+            cursor.clone(),
+            sort,
+        ));
+        state
+            .considered_pages
+            .get(&(proposal_id, cursor, serde_json::to_string(&sort).unwrap()))
+            .cloned()
+            .ok_or_else(|| {
+                RepositoryError::QueryFailed(
+                    "Scripted considered page missing".into(),
+                )
+            })
+    }
+    async fn discovery_pipeline_capabilities(&self)->RepositoryResult<ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities>{
+        Ok(self.inner.read().unwrap().pipeline_capabilities.clone().unwrap_or(ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities{version:1,enabled:false,profiles:Vec::new(),classifier_available:false,max_evaluated_candidates:100_000,max_requested_count:10_000}))
+    }
     async fn start_discovery(
         &self,
         request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,

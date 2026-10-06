@@ -23,6 +23,7 @@ impl DiscoveryRule {
     pub fn from_request(request: &DiscoveryRequest) -> Self {
         Self {
             version: 1,
+            pipeline: request.pipeline.clone(),
             prompt: request.prompt.clone(),
             library_ids: request.library_ids.clone(),
             filters: request.filters.clone(),
@@ -50,6 +51,7 @@ impl DiscoveryRule {
             }))?
         };
         Ok(DiscoveryRequest {
+            pipeline: self.pipeline.clone(),
             request_id,
             prompt,
             library_ids: self.library_ids.clone(),

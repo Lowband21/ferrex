@@ -68,6 +68,7 @@ async fn fixture(pool: &PgPool) -> Fixture {
 fn policy() -> LiveCollectionPolicy {
     LiveCollectionPolicy {
         discovery: DiscoveryRequest {
+            pipeline: None,
             request_id: Uuid::new_v4(),
             prompt: "Strange company, warm but not sentimental".into(),
             library_ids: vec![],
@@ -128,6 +129,8 @@ async fn proposal(
         e.reference = format!("E{i}");
     }
     let proposal = DiscoveryProposal {
+        query_plan: None,
+        evaluation: None,
         eligibility: None,
         selection_contract_version: None,
         id: Uuid::new_v4(),
@@ -148,6 +151,7 @@ async fn proposal(
         choices: candidates
             .iter()
             .map(|e| DiscoveryChoice {
+                uncertain: None,
                 media_id: e.metadata.media_id,
                 title: e.metadata.title.clone(),
                 evidence_reference: e.reference.clone(),
@@ -183,6 +187,7 @@ fn reviewed_creation(
 ) -> CreateLiveCollectionFromProposalRequest {
     let rule = DiscoveryRule::from_request(&p.request);
     CreateLiveCollectionFromProposalRequest {
+        evidence_revision: None,
         request_id: Uuid::new_v4(),
         authority: DiscoveryAuthority {
             owner_id: p.owner_id,

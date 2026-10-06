@@ -19,6 +19,7 @@ use ferrex_model::{LibraryId, MovieID};
 
 fn evidence(index: u128, title: &str, year: Option<i32>) -> DiscoveryEvidence {
     DiscoveryEvidence {
+        details: None,
         reference: format!("Cfixture.{index}"),
         library_id: LibraryId(Uuid::from_u128(100)),
         metadata: SnapshotRow {
@@ -40,6 +41,7 @@ fn evidence(index: u128, title: &str, year: Option<i32>) -> DiscoveryEvidence {
 
 fn request() -> DiscoveryRequest {
     DiscoveryRequest {
+        pipeline: None,
         request_id: Uuid::from_u128(99),
         prompt: "classic early sci-fi before CGI".into(),
         library_ids: vec![],

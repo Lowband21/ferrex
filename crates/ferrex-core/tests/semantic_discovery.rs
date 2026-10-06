@@ -299,6 +299,7 @@ async fn fixture(pool: &PgPool, count: i32) -> Fixture {
         access,
         repository: Arc::new(SemanticDiscoveryRepository::new(pool.clone())),
         request: DiscoveryRequest {
+            pipeline: None,
             request_id: Uuid::new_v4(),
             prompt:
                 "Dramas like Known Reference, excluding the reference itself"
@@ -362,6 +363,7 @@ async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corr
             .prepare_discovery(
                 f.corpus.clone(),
                 DiscoveryRequest {
+                    pipeline: None,
                     request_id: Uuid::new_v4(),
                     ..f.request.clone()
                 },
@@ -391,6 +393,7 @@ async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corr
             .prepare_discovery(
                 f.corpus.clone(),
                 DiscoveryRequest {
+                    pipeline: None,
                     request_id: Uuid::new_v4(),
                     ..f.request.clone()
                 },
@@ -525,6 +528,7 @@ async fn correction_is_shared_across_phases_and_abandonment_releases_slots(
         .prepare_discovery(
             f.corpus.clone(),
             DiscoveryRequest {
+                pipeline: None,
                 request_id: Uuid::new_v4(),
                 ..f.request.clone()
             },
@@ -549,6 +553,7 @@ async fn correction_is_shared_across_phases_and_abandonment_releases_slots(
         .prepare_discovery(
             f.corpus.clone(),
             DiscoveryRequest {
+                pipeline: None,
                 request_id: Uuid::new_v4(),
                 ..f.request.clone()
             },
@@ -594,6 +599,7 @@ async fn provider_failure_keeps_unknown_charge_and_background_budget_cannot_be_r
         .prepare_discovery(
             f.corpus.clone(),
             DiscoveryRequest {
+                pipeline: None,
                 request_id: Uuid::new_v4(),
                 ..f.request.clone()
             },
@@ -618,6 +624,7 @@ async fn provider_failure_keeps_unknown_charge_and_background_budget_cannot_be_r
             .prepare_discovery(
                 f.corpus.clone(),
                 DiscoveryRequest {
+                    pipeline: None,
                     request_id: Uuid::new_v4(),
                     ..f.request.clone()
                 },
@@ -675,6 +682,7 @@ async fn cancellation_and_timeout_terminate_durable_runs(pool: PgPool) {
         .prepare_discovery(
             f.corpus.clone(),
             DiscoveryRequest {
+                pipeline: None,
                 request_id: Uuid::new_v4(),
                 ..f.request.clone()
             },
@@ -773,6 +781,7 @@ async fn orphan_reservation_is_adoptable_and_recovered_without_dispatch(
         .unwrap();
     assert_eq!(existing.run_id, prepared.run_id);
     let changed = DiscoveryRequest {
+        pipeline: None,
         prompt: "Different payload".into(),
         ..f.request.clone()
     };
@@ -886,6 +895,7 @@ async fn contextual_refinement_retains_scope_and_recovers_original_command(
     assert_eq!(parent.choices.len(), 3);
     let rule = DiscoveryRule::from_request(&parent.request);
     let refinement = DiscoveryRefinementRequest {
+        reviewed_media_ids: None,
         request_id: Uuid::new_v4(),
         base_proposal_id: parent.id,
         base_revision: proposal_revision(&parent, &rule).unwrap(),
@@ -955,6 +965,7 @@ async fn contextual_refinement_retains_scope_and_recovers_original_command(
     assert_eq!(recovered.rule.steering.len(), 1);
     let saved = ferrex_core::database::repositories::live_collections::LiveCollectionRepository::new(pool.clone()).create_from_proposal(&f.corpus,
         ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest {
+            evidence_revision: None,
             request_id: Uuid::new_v4(), authority: recovered.authority.clone(), proposal_id: child.id,
             proposal_revision: recovered.proposal_revision.clone().unwrap(), reviewed_media_ids: child.choices.iter().map(|c| c.media_id).collect(),
             rule: recovered.rule.clone(), title: "Refined result reviewed explicitly".into(), automatic: false, refresh_interval_minutes: 60,
@@ -1184,6 +1195,7 @@ async fn local_comparison_reuses_exact_packet_and_never_falls_back(
     // A compared proposal supports the same exact, provider-free creation contract.
     let receipt = ferrex_core::database::repositories::live_collections::LiveCollectionRepository::new(pool.clone()).create_from_proposal(&f.corpus,
         ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest {
+            evidence_revision: None,
             request_id: Uuid::new_v4(), authority: recovered.authority, proposal_id: compared.id,
             proposal_revision: recovered.proposal_revision.unwrap(), reviewed_media_ids: compared.choices.iter().map(|c| c.media_id).collect(),
             rule: recovered.rule, title: "Local comparison accepted explicitly".into(), automatic: false, refresh_interval_minutes: 60,

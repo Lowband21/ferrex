@@ -1356,6 +1356,21 @@ impl ApiClient {
         self.get(v1::discovery::PROFILES).await
     }
 
+    pub async fn discovery_considered_page(
+        &self,
+        proposal_id: uuid::Uuid,
+        page_size: usize,
+        cursor: Option<String>,
+        sort:ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort,
+    ) -> Result<
+        ferrex_core::api::types::semantic_discovery::DiscoveryConsideredPage,
+    > {
+        self.get_with_query(&v1::discovery::CONSIDERED.replace("{proposal_id}",&proposal_id.to_string()), &ferrex_core::api::types::semantic_discovery::DiscoveryConsideredPageRequest{page_size,cursor,sort}).await
+    }
+    pub async fn discovery_pipeline_capabilities(&self) -> Result<ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities>{
+        self.get(v1::discovery::PIPELINE_CAPABILITIES).await
+    }
+
     pub async fn start_discovery(
         &self,
         request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,

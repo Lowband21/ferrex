@@ -1704,3 +1704,261 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
         );
     }
 }
+
+/// Real pointer/text input against production Iced views with an explicitly
+/// scripted authorized snapshot. API persistence and runtime quality have
+/// separate acceptance gates; no provider or production server is contacted.
+#[test]
+#[ignore = "native reliability interpretation, considered pool and exact review"]
+fn native_reliability_reviewed_membership() {
+    use crate::domains::ui::exploration::{self, Message as Explore};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    let mut state = reviewed_fixture();
+    let size = Size::new(1620., 1080.);
+    let current = state.domains.ui.state.exploration.current.as_mut().unwrap();
+    let proposal = current.record.proposal.as_mut().unwrap();
+    proposal.query_plan = Some(DiscoveryQueryPlan {
+        version: 1,
+        hard_filters: Default::default(),
+        explicit_filters: Default::default(),
+        semantic_criteria: vec![],
+        recognized_clauses: vec![],
+        conflicts: vec![],
+        assumptions: vec![DiscoveryAssumption {
+            id: "mood".into(),
+            interpretation:
+                "A varied evening with lighter and more mysterious films."
+                    .into(),
+        }],
+    });
+    proposal.evaluation = Some(DiscoveryEvaluationSnapshot {
+        version: 1,
+        revision: "native-evidence-v1".into(),
+        query_plan_revision: "native-plan-v1".into(),
+        evaluated_count: 5,
+        classified_count: 5,
+        inspected_count: 2,
+        complete: true,
+        partial_reason: None,
+    });
+    proposal.request.pipeline = Some(Default::default());
+    proposal.choices[0].uncertain = Some(true);
+    current.rule.pipeline = Some(Default::default());
+    let selected: Vec<_> =
+        proposal.choices.iter().map(|c| c.media_id).collect();
+    let mut items = vec![];
+    for media in state
+        .domains
+        .library
+        .state
+        .repo_accessor
+        .get_all_media()
+        .unwrap()
+    {
+        let Media::Movie(movie) = &media else {
+            continue;
+        };
+        let media_id = MediaID::Movie(movie.id);
+        if selected.contains(&media_id) {
+            continue;
+        }
+        let year = movie
+            .details
+            .release_date
+            .as_deref()
+            .and_then(|date| date.get(..4))
+            .and_then(|value| value.parse::<i32>().ok());
+        let card = ferrex_core::api::types::search::GlobalSearchCard {
+            id: movie.id.to_string(),
+            media_id,
+            library_id: movie.library_id,
+            title: movie.title.to_string(),
+            subtitle: Some("Movie".into()),
+            year: year.map(|year| year as u16),
+            poster_iid: movie.details.primary_poster_iid,
+            poster_path: None,
+            media: media.clone(),
+        };
+        items.push(DiscoveryConsideredCandidate {
+            media_id,
+            title: movie.title.to_string(),
+            year,
+            card: Some(card),
+            evidence_hash: format!("native-evidence-{media_id}"),
+            judgment: None,
+            estimated_match_probability: None,
+            classified: true,
+            inspected: false,
+            selected: false,
+            uncertain: true,
+            rank: items.len(),
+        });
+        if items.len() == 3 {
+            break;
+        }
+    }
+    assert_eq!(items.len(), 3);
+    let added_ids: Vec<_> = items.iter().map(|c| c.media_id).collect();
+    let current = state.domains.ui.state.exploration.current.as_ref().unwrap();
+    let page = DiscoveryConsideredPage {
+        version: 1,
+        proposal_id: current.record.proposal_id,
+        proposal_revision: current.proposal_revision.clone().unwrap(),
+        evidence_revision: "native-evidence-v1".into(),
+        items,
+        next_cursor: None,
+        total: 5,
+    };
+    state.domains.search.state.discovery = current.record.proposal.clone();
+    state.domains.ui.state.exploration.pipeline_capabilities =
+        Some(DiscoveryPipelineCapabilities {
+            version: 1,
+            enabled: true,
+            profiles: vec![
+                DiscoveryPipelineProfile::Super,
+                DiscoveryPipelineProfile::Astra,
+            ],
+            classifier_available: true,
+            max_evaluated_candidates: 4096,
+            max_requested_count: 10000,
+        });
+    state = stage(
+        state,
+        &[Step::Frames(4)],
+        &evidence.join("01-interpretation.png"),
+        size,
+    );
+    for item in &page.items {
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .considered_cards
+            .insert(item.media_id, item.clone());
+    }
+    state.domains.ui.state.exploration.considered = Some(page);
+    state
+        .domains
+        .ui
+        .state
+        .exploration
+        .journal
+        .as_mut()
+        .unwrap()
+        .considered_open = true;
+    state = stage(
+        state,
+        &[Step::Input("click \"Add this page\""), Step::Frames(4)],
+        &evidence.join("02-considered-added.png"),
+        size,
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .additions,
+        added_ids
+    );
+    state = stage(
+        state,
+        &[
+            Step::Input("click \"Close\""),
+            Step::Input("click \"Refine remaining\""),
+            Step::Input("type \"A little more mysterious\""),
+            Step::Frames(4),
+        ],
+        &evidence.join("03-refine.png"),
+        size,
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .draft
+            .as_ref()
+            .unwrap()
+            .instruction
+            .contains("mysterious")
+    );
+    state = stage(
+        state,
+        &[
+            Step::Input("type escape"),
+            Step::Input("click \"Review & save\""),
+            Step::Frames(4),
+        ],
+        &evidence.join("04-reviewed-save.png"),
+        size,
+    );
+    let reviewed = &state
+        .domains
+        .ui
+        .state
+        .exploration
+        .journal
+        .as_ref()
+        .unwrap()
+        .save
+        .as_ref()
+        .unwrap()
+        .reviewed;
+    assert_eq!(
+        reviewed,
+        &selected
+            .iter()
+            .chain(&added_ids)
+            .copied()
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(reviewed.len(), 5);
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .save
+            .as_ref()
+            .unwrap()
+            .pinned
+            .is_empty()
+    );
+    // Save dispatch is observed through real input; it is deliberately not
+    // executed against a live server in this native fixture.
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    ui.click(iced_test::selector::id("exploration-create"))
+        .unwrap();
+    assert_eq!(
+        ui.into_messages()
+            .filter(|message| matches!(
+                message,
+                DomainMessage::Ui(UiMessage::Exploration(Explore::Create))
+            ))
+            .count(),
+        1
+    );
+    let _ = exploration::view::is_showing(&state);
+}

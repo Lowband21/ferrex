@@ -422,6 +422,8 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .route(v1::discovery::REFINEMENTS, post(semantic_discovery::refine))
         .route(v1::discovery::COMPARISONS, post(semantic_discovery::compare))
         .route(v1::discovery::PROFILES, get(semantic_discovery::profiles))
+        .route(v1::discovery::PIPELINE_CAPABILITIES, get(semantic_discovery::pipeline_capabilities))
+        .route(v1::discovery::CONSIDERED, get(semantic_discovery::considered))
         .route(v1::discovery::REQUEST, get(semantic_discovery::operation))
         .route(v1::collections::LIVE_CREATE_FROM_PROPOSAL, post(live_collections::create_from_proposal))
         .route(v1::collections::LIVE_CREATION_REQUEST, get(live_collections::creation_operation))

@@ -339,10 +339,14 @@ fn workspace(
     {
         body = body.push(status);
     }
-    if let Some(controls) = crate::domains::ui::exploration::view::controls(state, scale) {
+    if let Some(controls) =
+        crate::domains::ui::exploration::view::controls(state, scale)
+    {
         body = body.push(controls);
     }
-    if let Some(interpretation) = crate::domains::ui::exploration::view::interpretation(state, scale) {
+    if let Some(interpretation) =
+        crate::domains::ui::exploration::view::interpretation(state, scale)
+    {
         body = body.push(interpretation);
     }
     if let Some(error) = &search.error {
@@ -396,7 +400,9 @@ fn workspace(
             .wrap(),
         );
     }
-    if let Some(considered) = crate::domains::ui::exploration::view::considered(state, scale) {
+    if let Some(considered) =
+        crate::domains::ui::exploration::view::considered(state, scale)
+    {
         body = body.push(considered);
     }
     if search.visible_result_indices().is_empty()

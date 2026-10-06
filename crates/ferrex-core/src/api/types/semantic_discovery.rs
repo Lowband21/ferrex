@@ -22,6 +22,9 @@ fn default_count() -> usize {
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryRequest {
     pub request_id: Uuid,
+    /// Explicit opt-in; omitted historical requests keep their canonical bytes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<DiscoveryPipelineOptions>,
     pub prompt: String,
     #[serde(default)]
     pub library_ids: Vec<LibraryId>,
@@ -50,6 +53,8 @@ pub struct DiscoveryEvidence {
     pub watch_context: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub supplement: Option<DiscoverySupplement>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub details: Option<DiscoveryEvidenceDetails>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -70,6 +75,9 @@ pub struct DiscoveryChoice {
     /// Facts are rendered from the evidence packet, never copied from model prose.
     pub facts: Vec<String>,
     pub interpretation: String,
+    /// Present only for the reliability pipeline; uncertainty is never a filter waiver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uncertain: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -81,6 +89,10 @@ pub struct DiscoveryProposal {
     /// Missing on older proposals and omitted to preserve their canonical hashes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub eligibility: Option<DiscoveryEligibility>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub query_plan: Option<DiscoveryQueryPlan>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub evaluation: Option<DiscoveryEvaluationSnapshot>,
     pub id: Uuid,
     pub run_id: Uuid,
     pub owner_id: Uuid,
@@ -152,6 +164,9 @@ pub struct DiscoveryRefinementRequest {
     pub request_id: Uuid,
     pub base_proposal_id: Uuid,
     pub base_revision: String,
+    /// Reviewed order including manual additions from the server-owned snapshot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reviewed_media_ids: Option<Vec<MediaID>>,
     pub scope: DiscoveryRefinementScope,
     pub steering: DiscoverySteering,
     #[serde(default)]
@@ -165,6 +180,8 @@ pub struct DiscoveryRefinementRequest {
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryRule {
     pub version: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pipeline: Option<DiscoveryPipelineOptions>,
     pub prompt: String,
     pub library_ids: Vec<LibraryId>,
     pub filters: HardFilters,
@@ -277,4 +294,175 @@ pub struct DiscoverySupplement {
     pub summary: Option<String>,
     pub genres: Vec<String>,
     pub source: String,
+}
+
+/// Runtime profiles are server configured. A client cannot name arbitrary paid models.
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryPipelineProfile {
+    #[default]
+    Super,
+    Astra,
+}
+fn default_evaluation_limit() -> usize {
+    4096
+}
+fn default_classifier() -> bool {
+    true
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryPipelineOptions {
+    #[serde(default)]
+    pub planner_profile: DiscoveryPipelineProfile,
+    #[serde(default)]
+    pub selector_profile: DiscoveryPipelineProfile,
+    #[serde(default = "default_classifier")]
+    pub classifier_enabled: bool,
+    /// An explicit processing bound; coverage reports when this stops evaluation.
+    #[serde(default = "default_evaluation_limit")]
+    pub max_evaluated_candidates: usize,
+}
+impl Default for DiscoveryPipelineOptions {
+    fn default() -> Self {
+        Self {
+            planner_profile: Default::default(),
+            selector_profile: Default::default(),
+            classifier_enabled: true,
+            max_evaluated_candidates: default_evaluation_limit(),
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoverySemanticCriterion {
+    pub id: String,
+    /// One independently answerable semantic question, never year arithmetic.
+    pub question: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryAssumption {
+    pub id: String,
+    pub interpretation: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryQueryPlan {
+    pub version: u32,
+    pub hard_filters: HardFilters,
+    pub semantic_criteria: Vec<DiscoverySemanticCriterion>,
+    pub assumptions: Vec<DiscoveryAssumption>,
+    pub recognized_clauses: Vec<String>,
+    pub conflicts: Vec<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryResearchSource {
+    pub url: String,
+    pub excerpt: String,
+    pub retrieved_at: String,
+}
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct DiscoveryEvidenceDetails {
+    pub version: u32,
+    pub credits: Vec<String>,
+    pub keywords: Vec<String>,
+    pub context: Vec<String>,
+    pub missing_information: Vec<String>,
+    pub research_sources: Vec<DiscoveryResearchSource>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryClassifierJudgment {
+    pub version: u32,
+    pub media_id: MediaID,
+    pub model_snapshot: String,
+    pub rubric_revision: String,
+    pub query_plan_version: u32,
+    pub evidence_hash: String,
+    /// Noul match probability; distribution concentration is not used for sorting.
+    pub match_probability: Option<f64>,
+    pub evidence_sufficient: Option<bool>,
+    pub raw: serde_json::Value,
+    pub usage: serde_json::Value,
+    /// False until representative held-out query calibration supports rejection.
+    pub calibrated: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryEvaluationSnapshot {
+    pub version: u32,
+    pub revision: String,
+    pub query_plan_revision: String,
+    pub evaluated_count: usize,
+    pub classified_count: usize,
+    pub inspected_count: usize,
+    pub complete: bool,
+    pub partial_reason: Option<String>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryConsideredCandidate {
+    pub media_id: MediaID,
+    pub title: String,
+    pub year: Option<i32>,
+    pub card: Option<super::search::GlobalSearchCard>,
+    pub evidence_hash: String,
+    pub judgment: Option<DiscoveryClassifierJudgment>,
+    pub estimated_match_probability: Option<f64>,
+    pub classified: bool,
+    pub inspected: bool,
+    pub selected: bool,
+    pub uncertain: bool,
+    pub rank: usize,
+}
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryConsideredSort {
+    #[default]
+    Relevance,
+    Title,
+    Year,
+}
+fn default_considered_page_size() -> usize {
+    48
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryConsideredPageRequest {
+    #[serde(default)]
+    pub cursor: Option<String>,
+    #[serde(default = "default_considered_page_size")]
+    pub page_size: usize,
+    #[serde(default)]
+    pub sort: DiscoveryConsideredSort,
+}
+impl Default for DiscoveryConsideredPageRequest {
+    fn default() -> Self {
+        Self {
+            cursor: None,
+            page_size: default_considered_page_size(),
+            sort: Default::default(),
+        }
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryConsideredPage {
+    pub version: u32,
+    pub proposal_id: Uuid,
+    pub proposal_revision: String,
+    pub evidence_revision: String,
+    pub items: Vec<DiscoveryConsideredCandidate>,
+    pub next_cursor: Option<String>,
+    pub total: usize,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryPipelineCapabilities {
+    pub version: u32,
+    pub enabled: bool,
+    pub profiles: Vec<DiscoveryPipelineProfile>,
+    pub classifier_available: bool,
+    pub max_evaluated_candidates: usize,
+    pub max_requested_count: usize,
 }

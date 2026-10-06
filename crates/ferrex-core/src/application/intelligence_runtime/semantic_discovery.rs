@@ -24,6 +24,7 @@ use crate::{
 mod comparison;
 mod dispatch;
 mod eligibility;
+pub mod planning;
 mod retrieval;
 mod selection;
 use selection::model_evidence;
@@ -182,7 +183,7 @@ pub fn validate_discovery_request(request: &DiscoveryRequest) -> Result<()> {
     }
     if request.prompt.trim().is_empty()
         || request.prompt.len() > 2048
-        || !(1..=24).contains(&request.target_count)
+        || !(1..=10_000).contains(&request.target_count)
         || request.reference_media_ids.len() > 8
         || request.pinned_media_ids.len() > request.target_count
         || request.library_ids.len() > 1024
@@ -202,6 +203,9 @@ pub fn validate_discovery_request(request: &DiscoveryRequest) -> Result<()> {
             .is_some_and(|(min, max)| min > max)
     {
         return Err(invalid("Discovery request exceeds its bounds"));
+    }
+    if request.pipeline.as_ref().is_some_and(|options| !(1..=100_000).contains(&options.max_evaluated_candidates)) {
+        return Err(invalid("Evaluation processing limit must be 1 to 100000 candidates"));
     }
     if request.language.as_ref().is_some_and(|language| {
         language.len() > 16
@@ -1007,6 +1011,8 @@ impl IntelligenceRunManager {
             );
         }
         Ok(DiscoveryProposal {
+            query_plan: None,
+            evaluation: None,
             selection_contract_version: Some(
                 DISCOVERY_SELECTION_CONTRACT_VERSION,
             ),

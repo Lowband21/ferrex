@@ -189,6 +189,7 @@ async fn discovery_request_recovery_replays_without_provider_and_is_owner_scoped
         .resolve_corpus(owner)
         .await?;
     let request = DiscoveryRequest {
+        pipeline: None,
         request_id: Uuid::new_v4(),
         prompt: "Explicit discovery".into(),
         library_ids: vec![],

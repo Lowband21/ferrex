@@ -94,6 +94,8 @@ impl IntelligenceRunManager {
             notices.push("The local model returned fewer supported choices than requested; this is not corpus exhaustion".into());
         }
         Ok(DiscoveryProposal {
+            query_plan: None,
+            evaluation: None,
             selection_contract_version: Some(
                 DISCOVERY_SELECTION_CONTRACT_VERSION,
             ),

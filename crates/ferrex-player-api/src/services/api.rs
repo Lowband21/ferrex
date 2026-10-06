@@ -392,6 +392,23 @@ pub trait ApiService: Send + Sync + Debug {
         )
     }
 
+    async fn discovery_considered_page(
+        &self,
+        _proposal_id: Uuid,
+        _page_size: usize,
+        _cursor: Option<String>,
+        _sort:ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryConsideredPage,
+    > {
+        Err(RepositoryError::QueryFailed(
+            "Considered snapshot browsing is unavailable".into(),
+        ))
+    }
+    async fn discovery_pipeline_capabilities(&self) -> RepositoryResult<ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities>{
+        Ok(ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities{version:1,enabled:false,profiles:Vec::new(),classifier_available:false,max_evaluated_candidates:100_000,max_requested_count:10_000})
+    }
+
     async fn start_discovery(
         &self,
         _request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,

@@ -5,7 +5,7 @@ use crate::infra::{
 };
 use axum::{
     Extension, Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
     http::StatusCode,
 };
 use ferrex_core::{
@@ -268,4 +268,40 @@ pub async fn update_budget(
     Ok(Json(ApiResponse::success(
         repository(&state).update_budget(policy).await?,
     )))
+}
+
+/// Reuses only immutable server-owned results; browsing makes no provider call.
+pub async fn considered(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Path(id): Path<Uuid>,
+    Query(request): Query<DiscoveryConsideredPageRequest>,
+) -> AppResult<Json<ApiResponse<DiscoveryConsideredPage>>> {
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .considered_page(&corpus, id, request)
+            .await?,
+    )))
+}
+pub async fn pipeline_capabilities(
+    State(state): State<AppState>,
+) -> AppResult<Json<ApiResponse<DiscoveryPipelineCapabilities>>> {
+    let enabled = state.discovery_runtime().is_some()
+        && std::env::var("FERREX_DISCOVERY_PIPELINE_ENABLED")
+            .is_ok_and(|value| value == "1");
+    Ok(Json(ApiResponse::success(DiscoveryPipelineCapabilities {
+        version: 1,
+        enabled,
+        profiles: if enabled {
+            vec![
+                DiscoveryPipelineProfile::Super,
+                DiscoveryPipelineProfile::Astra,
+            ]
+        } else {
+            Vec::new()
+        },
+        classifier_available: enabled,
+        max_evaluated_candidates: 100_000,
+        max_requested_count: 10_000,
+    })))
 }

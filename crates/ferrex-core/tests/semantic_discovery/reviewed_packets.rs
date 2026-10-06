@@ -132,6 +132,7 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
             .title
             .clone();
         let request = DiscoveryRefinementRequest {
+            reviewed_media_ids: None,
             request_id: Uuid::new_v4(),
             base_proposal_id: parent.id,
             base_revision: operation.proposal_revision.unwrap(),
@@ -217,6 +218,7 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
             .create_from_proposal(
                 &f.corpus,
                 CreateLiveCollectionFromProposalRequest {
+                    evidence_revision: None,
                     request_id: Uuid::new_v4(),
                     authority: reviewed.authority,
                     proposal_id: child.id,

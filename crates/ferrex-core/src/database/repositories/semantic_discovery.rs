@@ -14,6 +14,9 @@ use ferrex_model::{LibraryId, MediaID, MovieID, SeriesID};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+mod evaluation;
+pub use evaluation::EvaluatedCandidate;
+
 #[derive(Debug, Clone)]
 pub struct SemanticDiscoveryRepository {
     pool: PgPool,
@@ -399,6 +402,7 @@ impl SemanticDiscoveryRepository {
             .candidates
             .iter()
             .map(|e| DiscoveryChoice {
+                uncertain: None,
                 card: None,
                 media_id: e.metadata.media_id,
                 title: e.metadata.title.clone(),
@@ -580,6 +584,7 @@ impl SemanticDiscoveryRepository {
                     key: (row.kind, row.id),
                     tmdb_id: row.tmdb_id.and_then(|id| u64::try_from(id).ok()),
                     evidence: DiscoveryEvidence {
+                        details: None,
                         reference: String::new(),
                         library_id: LibraryId(row.library_id),
                         metadata,
@@ -781,6 +786,7 @@ impl SemanticDiscoveryRepository {
                     key: (row.kind, row.id),
                     tmdb_id: row.tmdb_id.and_then(|id| u64::try_from(id).ok()),
                     evidence: DiscoveryEvidence {
+                        details: None,
                         reference: String::new(),
                         library_id: LibraryId(row.library_id),
                         metadata,

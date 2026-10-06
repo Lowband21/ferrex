@@ -352,6 +352,7 @@ fn validate_selection(
                 }
                 used.insert(item.reference.clone());
                 choices.push(DiscoveryChoice {
+                    uncertain: None,
                     card: None,
                     media_id: evidence.metadata.media_id,
                     title: evidence.metadata.title.clone(),

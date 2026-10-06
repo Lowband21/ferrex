@@ -98,6 +98,8 @@ pub struct Journal {
     pub considered_cursor: Option<String>,
     #[serde(default)]
     pub considered_open: bool,
+    #[serde(default)]
+    pub considered_sort: DiscoveryConsideredSort,
 }
 
 impl Journal {
@@ -124,6 +126,7 @@ impl Journal {
             additions: vec![],
             considered_cursor: None,
             considered_open: false,
+            considered_sort: Default::default(),
         }
     }
     pub fn validate(
@@ -153,7 +156,10 @@ impl Journal {
             || self.card_offsets.len() > 256
             || self.additions.len() > 10000
             || self.requested_count.len() > 5
-            || self.considered_cursor.as_ref().is_some_and(|c| c.len() > 4096)
+            || self
+                .considered_cursor
+                .as_ref()
+                .is_some_and(|c| c.len() > 4096)
             || self
                 .card_offsets
                 .values()

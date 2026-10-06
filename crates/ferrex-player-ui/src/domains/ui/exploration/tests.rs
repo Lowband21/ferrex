@@ -474,3 +474,257 @@ async fn late_scoped_completion_and_preview_that_drops_keep_cannot_replace_resul
     assert!(state.domains.ui.state.exploration.current.is_none());
     assert!(state.domains.search.state.results.is_empty());
 }
+
+fn considered_page(
+    op: &DiscoveryOperation,
+    first: usize,
+    count: usize,
+    next: Option<String>,
+) -> DiscoveryConsideredPage {
+    DiscoveryConsideredPage {
+        version: 1,
+        proposal_id: op.record.proposal_id,
+        proposal_revision: op.proposal_revision.clone().unwrap(),
+        evidence_revision: "evaluation-fixture-v1".into(),
+        total: 300,
+        next_cursor: next,
+        items: (first..first + count)
+            .map(|i| DiscoveryConsideredCandidate {
+                media_id: MediaID::Movie(MovieID(Uuid::from_u128(
+                    1000 + i as u128,
+                ))),
+                title: format!("Evaluated catalog film {i}"),
+                year: Some(1984),
+                card: None,
+                evidence_hash: format!("identity-bound-evidence-{i}"),
+                judgment: None,
+                estimated_match_probability: None,
+                classified: false,
+                inspected: false,
+                selected: false,
+                uncertain: true,
+                rank: i,
+            })
+            .collect(),
+    }
+}
+
+#[tokio::test]
+async fn considered_paging_bulk_additions_exact_save_and_restore_use_no_inference()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("considered.json");
+    let (mut state, api) = fixture(&path).await;
+    let mut op = start(&mut state, &api).await;
+    let snapshot = DiscoveryEvaluationSnapshot {
+        version: 1,
+        revision: "evaluation-fixture-v1".into(),
+        query_plan_revision: "plan-fixture-v1".into(),
+        evaluated_count: 300,
+        classified_count: 0,
+        inspected_count: 3,
+        complete: true,
+        partial_reason: None,
+    };
+    op.record.proposal.as_mut().unwrap().evaluation = Some(snapshot);
+    op.record.proposal.as_mut().unwrap().request.pipeline =
+        Some(Default::default());
+    op.rule.pipeline = Some(Default::default());
+    state.domains.ui.state.exploration.current = Some(op.clone());
+    api.set_reviewed_operation(op.clone());
+    let mut all = vec![];
+    for page_index in 0..8 {
+        let first = page_index * 40;
+        let count = (300 - first).min(40);
+        let cursor = (page_index > 0).then(|| format!("page-{page_index}"));
+        let next =
+            (first + count < 300).then(|| format!("page-{}", page_index + 1));
+        let page = considered_page(&op, first, count, next);
+        api.set_discovery_considered_page(
+            op.record.proposal_id,
+            cursor.clone(),
+            DiscoveryConsideredSort::Relevance,
+            page,
+        );
+        act(&mut state, Message::BrowseConsidered(cursor)).await;
+        let page = state
+            .domains
+            .ui
+            .state
+            .exploration
+            .considered
+            .as_ref()
+            .unwrap();
+        all.extend(page.items.iter().map(|item| item.media_id));
+        if page_index == 0 {
+            act(&mut state, Message::AddConsideredPage).await;
+        }
+        if page_index == 7 {
+            act(&mut state, Message::AddConsidered(all[299])).await;
+        }
+    }
+    assert_eq!(all.len(), 300);
+    assert_eq!(
+        all.iter().collect::<std::collections::HashSet<_>>().len(),
+        300
+    );
+    assert_eq!(api.discovery_requests().len(), 1);
+    assert!(api.refinement_requests().is_empty());
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .additions
+            .len(),
+        41
+    );
+    assert!(
+        state.domains.ui.state.exploration.considered_cards.len() <= 81,
+        "page cache stays bounded except explicit additions"
+    );
+    let title_page = considered_page(&op, 260, 40, None);
+    api.set_discovery_considered_page(
+        op.record.proposal_id,
+        None,
+        DiscoveryConsideredSort::Title,
+        title_page,
+    );
+    act(
+        &mut state,
+        Message::ConsideredSort(DiscoveryConsideredSort::Title),
+    )
+    .await;
+    assert_eq!(
+        api.discovery_requests().len(),
+        1,
+        "sorting must only read stored results"
+    );
+    act(&mut state, Message::ReviewSave).await;
+    let order = current_ids(&state.domains.ui.state.exploration);
+    let second = order[1];
+    act(&mut state, Message::SaveMember(second)).await;
+    act(&mut state, Message::SaveMember(second)).await;
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .save
+            .as_ref()
+            .unwrap()
+            .reviewed,
+        order,
+        "checkbox changes retain the displayed review order"
+    );
+    act(&mut state, Message::Create).await;
+    let requests = api.live_create_requests();
+    assert_eq!(requests[0].reviewed_media_ids, order);
+    assert_eq!(requests[0].reviewed_media_ids.len(), 44);
+    assert_eq!(
+        requests[0].evidence_revision.as_deref(),
+        Some("evaluation-fixture-v1")
+    );
+    assert!(
+        requests[0].pinned_media_ids.is_empty(),
+        "manual additions never become pins"
+    );
+    restart(&mut state, &path).await;
+    assert!(!state.domains.ui.state.exploration.blocked);
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .receipt
+            .as_ref()
+            .unwrap()
+            .members,
+        order
+    );
+    assert_eq!(
+        api.live_create_requests().len(),
+        1,
+        "reopening performs readback only"
+    );
+    assert_eq!(api.discovery_requests().len(), 1);
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .considered_cards
+            .get(&all[0])
+            .unwrap()
+            .title,
+        "Evaluated catalog film 0",
+        "cross-page additions hydrate before review after restart"
+    );
+}
+
+#[tokio::test]
+async fn mismatched_considered_revision_and_late_pages_cannot_supply_save_members()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, api) =
+        fixture(&dir.path().join("stale-considered.json")).await;
+    let mut op = start(&mut state, &api).await;
+    op.record.proposal.as_mut().unwrap().evaluation =
+        Some(DiscoveryEvaluationSnapshot {
+            version: 1,
+            revision: "evaluation-fixture-v1".into(),
+            query_plan_revision: "plan".into(),
+            evaluated_count: 300,
+            classified_count: 0,
+            inspected_count: 3,
+            complete: true,
+            partial_reason: None,
+        });
+    state.domains.ui.state.exploration.current = Some(op.clone());
+    let mut page = considered_page(&op, 0, 40, None);
+    page.evidence_revision = "superseded".into();
+    let id = page.items[0].media_id;
+    api.set_discovery_considered_page(
+        op.record.proposal_id,
+        None,
+        DiscoveryConsideredSort::Relevance,
+        page.clone(),
+    );
+    act(&mut state, Message::BrowseConsidered(None)).await;
+    assert!(state.domains.ui.state.exploration.considered.is_none());
+    act(&mut state, Message::AddConsidered(id)).await;
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .additions
+            .is_empty()
+    );
+    let epoch = state.domains.ui.state.exploration.epoch;
+    act(
+        &mut state,
+        Message::ConsideredLoaded {
+            epoch,
+            request_id: Uuid::new_v4(),
+            result: Ok(page),
+        },
+    )
+    .await;
+    assert!(state.domains.ui.state.exploration.considered.is_none());
+    assert_eq!(api.discovery_requests().len(), 1);
+}

@@ -730,6 +730,27 @@ impl ApiService for ApiClientAdapter {
             .map_err(map_collection_query_error)
     }
 
+    async fn discovery_considered_page(
+        &self,
+        proposal_id: Uuid,
+        page_size: usize,
+        cursor: Option<String>,
+        sort:ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryConsideredPage,
+    > {
+        self.client
+            .discovery_considered_page(proposal_id, page_size, cursor, sort)
+            .await
+            .map_err(map_collection_query_error)
+    }
+    async fn discovery_pipeline_capabilities(&self) -> RepositoryResult<ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities>{
+        self.client
+            .discovery_pipeline_capabilities()
+            .await
+            .map_err(map_collection_query_error)
+    }
+
     async fn start_discovery(
         &self,
         request: ferrex_core::api::types::semantic_discovery::DiscoveryRequest,
