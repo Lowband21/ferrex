@@ -40,7 +40,6 @@ const WEB_CHARACTERS: u32 = 3000;
 // The server's stop condition is checked between turns and performs a final
 // turn after stopping. Reserve three turns including that final generation.
 const WEB_RESERVED_TURNS: u32 = 3;
-const RECEIPT_404_BACKOFF_MS: [u64; 3] = [1000, 4000, 15000];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveryReadOnlyTool {
@@ -134,21 +133,16 @@ pub(super) struct Quote {
 pub(super) struct PaidResponse {
     pub value: Value,
     pub quote: Quote,
-    // Set only after the research POST's exact generation receipt confirms
-    // the pinned serving route. Chat/Decisions cannot use this compatibility
-    // path, and the receipt never replaces aggregate POST usage accounting.
-    research_receipt_verified: bool,
+    // Set only after the research POST's documented server-tools routing
+    // metadata confirms the pinned serving route. Chat/Decisions cannot use
+    // this compatibility path. Aggregate POST usage remains cost authority.
+    research_metadata_verified: bool,
 }
 
 #[async_trait]
 trait RouterTransport: Send + Sync {
     async fn get(&self, path: &str)
     -> IntelligenceProviderResult<HttpResponse>;
-    async fn get_authenticated(
-        &self,
-        path: &str,
-        key: &str,
-    ) -> IntelligenceProviderResult<HttpResponse>;
     async fn post(
         &self,
         path: &str,
@@ -175,21 +169,6 @@ impl RouterTransport for ReqwestRouterTransport {
         read_response(
             self.client
                 .get(format!("{API_ROOT}/{path}"))
-                .send()
-                .await
-                .map_err(http_error)?,
-        )
-        .await
-    }
-    async fn get_authenticated(
-        &self,
-        path: &str,
-        key: &str,
-    ) -> IntelligenceProviderResult<HttpResponse> {
-        read_response(
-            self.client
-                .get(format!("{API_ROOT}/{path}"))
-                .bearer_auth(key.trim())
                 .send()
                 .await
                 .map_err(http_error)?,
@@ -497,16 +476,15 @@ impl RouterClient {
                                 "router returned an error envelope in a successful response",
                             ));
                         }
-                        let research_receipt_verified = if research {
-                            self.verify_research_identity(&value, &quote)
-                                .await?
+                        let research_metadata_verified = if research {
+                            verify_research_identity(&value, &quote)?
                         } else {
                             false
                         };
                         return Ok(PaidResponse {
                             value,
                             quote,
-                            research_receipt_verified,
+                            research_metadata_verified,
                         });
                     }
                     if transient_status(response.status) && attempt < retries {
@@ -537,93 +515,6 @@ impl RouterClient {
             }
         }
         unreachable!("bounded attempt loop always returns")
-    }
-
-    async fn verify_research_identity(
-        &self,
-        value: &Value,
-        quote: &Quote,
-    ) -> IntelligenceProviderResult<bool> {
-        let strict_error = match verify_response_identity(value, quote) {
-            Ok(()) => return Ok(false),
-            Err(error) => error,
-        };
-        // The ChatResult contract does not define a top-level provider for
-        // server-tool aggregation. Never guess a wrapper name or accept an
-        // arbitrary contradiction from the request pin alone. This alternate
-        // requires the research-only request context, exact selected metadata,
-        // no reported fallback, and an authenticated receipt for this exact ID.
-        if !value
-            .get("provider")
-            .and_then(Value::as_str)
-            .is_some_and(|name| {
-                !name.eq_ignore_ascii_case(&quote.provider_name)
-            })
-            || !value
-                .get("model")
-                .and_then(Value::as_str)
-                .is_some_and(|model| model_matches_quote(model, quote))
-            || !selected_metadata_matches(value, quote)
-        {
-            return Err(strict_error);
-        }
-        let id = value
-            .get("id")
-            .and_then(Value::as_str)
-            .filter(|id| valid_generation_id(id))
-            .ok_or_else(|| {
-                malformed(
-                    "research attribution omitted a bounded generation ID",
-                )
-            })?;
-        // At most four reads of the same exact ID, only retrying HTTP 404.
-        // Availability timing is not guaranteed by the API. Every read/backoff
-        // shares execute's remaining deadline/cancellation and bounded reader.
-        // This path never returns to the inference POST attempt loop.
-        for attempt in 0..=RECEIPT_404_BACKOFF_MS.len() {
-            let response = self
-                .transport
-                .get_authenticated(
-                    &format!("v1/generation?id={id}"),
-                    &self.config.api_key,
-                )
-                .await?;
-            let receipt: Option<Value> =
-                serde_json::from_slice(&response.body).ok();
-            if terminal_status(response.status, receipt.as_ref()) {
-                self.budget.stop("provider_credentials_or_credits")?;
-                self.stop.cancel();
-                return Err(IntelligenceProviderError::ProviderStatus {
-                    status: response.status,
-                    message: "generation receipt credentials or credits stopped the shared experiment".into(),
-                });
-            }
-            if response.status == 200
-                && receipt.as_ref().is_some_and(|receipt| {
-                    generation_receipt_matches(receipt, id, quote)
-                })
-            {
-                // Do not reconcile receipt.total_cost: a server-tool aggregate
-                // can report zero native cost while POST usage includes Exa.
-                return Ok(true);
-            }
-            if response.status == 404 && attempt < RECEIPT_404_BACKOFF_MS.len()
-            {
-                tokio::time::sleep(Duration::from_millis(
-                    RECEIPT_404_BACKOFF_MS[attempt],
-                ))
-                .await;
-                continue;
-            }
-            return Err(generation_receipt_error(
-                response.status,
-                receipt.as_ref(),
-                id,
-                quote,
-                attempt + 1,
-            ));
-        }
-        unreachable!("bounded receipt lookup always returns")
     }
 
     async fn quote(
@@ -888,7 +779,7 @@ impl DiscoveryReliabilityProvider {
                 options,
             )
             .await?;
-        if !paid.research_receipt_verified {
+        if !paid.research_metadata_verified {
             verify_response_identity(&paid.value, &paid.quote)?;
         }
         let message = paid
@@ -1052,75 +943,6 @@ fn parse_chat(
     })
 }
 
-fn valid_generation_id(id: &str) -> bool {
-    id.starts_with("gen-")
-        && (5..=128).contains(&id.len())
-        && id
-            .bytes()
-            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
-}
-
-fn generation_receipt_matches(
-    receipt: &Value,
-    id: &str,
-    quote: &Quote,
-) -> bool {
-    let Some(data) = receipt.get("data").and_then(Value::as_object) else {
-        return false;
-    };
-    if data.get("id").and_then(Value::as_str) != Some(id)
-        || data.get("model").and_then(Value::as_str)
-            != Some(quote.model_snapshot.as_str())
-        || !data
-            .get("provider_name")
-            .and_then(Value::as_str)
-            .is_some_and(|name| name.eq_ignore_ascii_case(&quote.provider_name))
-        || data.get("cancelled") == Some(&Value::Bool(true))
-        || data
-            .get("response_cache_source_id")
-            .is_some_and(|id| !id.is_null())
-    {
-        return false;
-    }
-    // Aggregate generation receipts may leave the engine unknown. Retain
-    // configured Exa as request provenance; it is not billing/engine proof.
-    if data.get("web_search_engine").is_some_and(|engine| {
-        !engine.is_null() && engine.as_str() != Some("exa")
-    }) {
-        return false;
-    }
-    if let Some(attempts) =
-        data.get("provider_responses").filter(|v| !v.is_null())
-    {
-        let Some(attempts) = attempts.as_array() else {
-            return false;
-        };
-        if attempts.len() > 1
-            || attempts.iter().any(|attempt| {
-                !attempt.is_object()
-                    || attempt.get("status").and_then(Value::as_u64)
-                        != Some(200)
-                    || attempt.get("provider_name").is_some_and(|name| {
-                        !name.as_str().is_some_and(|name| {
-                            name.eq_ignore_ascii_case(&quote.provider_name)
-                        })
-                    })
-                    || attempt.get("model_permaslug").is_some_and(|model| {
-                        !model.as_str().is_some_and(|model| {
-                            model.trim_end_matches(":free")
-                                == quote
-                                    .model_snapshot
-                                    .trim_end_matches(":free")
-                        })
-                    })
-            })
-        {
-            return false;
-        }
-    }
-    true
-}
-
 fn value_kind(value: Option<&Value>) -> &'static str {
     match value {
         None => "missing",
@@ -1133,44 +955,95 @@ fn value_kind(value: Option<&Value>) -> &'static str {
     }
 }
 
-fn generation_receipt_error(
-    status: u16,
-    receipt: Option<&Value>,
-    id: &str,
+fn verify_research_identity(
+    value: &Value,
     quote: &Quote,
-    attempts_count: usize,
-) -> IntelligenceProviderError {
-    let data = receipt.and_then(|receipt| receipt.get("data"));
-    let field = |name: &str| data.and_then(|data| data.get(name));
-    let attempts = field("provider_responses").and_then(Value::as_array);
-    // Safe diagnostics reveal only shapes and equality results, never raw
-    // generation IDs, provider text, keys, source snippets or response content.
-    let diagnostic = json!({
-        "http_status":status,
-        "get_attempts":attempts_count,
-        "receipt_field":value_kind(receipt),
-        "data_field":value_kind(data),
-        "id_field":value_kind(field("id")),
-        "id_matches":field("id").and_then(Value::as_str).map(|value| value == id),
-        "model_field":value_kind(field("model")),
-        "model_matches":field("model").and_then(Value::as_str).map(|model| model == quote.model_snapshot),
-        "provider_field":value_kind(field("provider_name")),
-        "provider_matches":field("provider_name").and_then(Value::as_str).map(|name| name.eq_ignore_ascii_case(&quote.provider_name)),
-        "cancelled_true":field("cancelled") == Some(&Value::Bool(true)),
-        "response_cache_source_present":field("response_cache_source_id").is_some_and(|id| !id.is_null()),
-        "engine_field":value_kind(field("web_search_engine")),
-        "engine_is_exa":field("web_search_engine").and_then(Value::as_str).map(|engine| engine == "exa"),
-        "attempts_field":value_kind(field("provider_responses")),
-        "attempts_count":attempts.map(Vec::len),
-        "attempts":attempts.into_iter().flatten().take(4).map(|attempt| json!({
-            "status_is_200":attempt.get("status").and_then(Value::as_u64).map(|status| status == 200),
-            "provider_matches":attempt.get("provider_name").and_then(Value::as_str).map(|name| name.eq_ignore_ascii_case(&quote.provider_name)),
-            "model_matches":attempt.get("model_permaslug").and_then(Value::as_str).map(|model| model.trim_end_matches(":free") == quote.model_snapshot.trim_end_matches(":free"))
-        })).collect::<Vec<_>>()
-    });
-    malformed(&format!(
-        "research generation receipt did not confirm the exact pinned route; receipt={diagnostic}"
-    ))
+) -> IntelligenceProviderResult<bool> {
+    let strict_error = match verify_response_identity(value, quote) {
+        Ok(()) => return Ok(false),
+        Err(error) => error,
+    };
+    // Official ChatResult has no top-level provider field. A research-only
+    // server-tools aggregate may therefore carry an opaque legacy value.
+    // Serving identity comes from documented response metadata, never from
+    // the request pin or a guessed orchestrator name. A generation GET is an
+    // optional audit, not an availability dependency or replacement invoice.
+    if !value
+        .get("provider")
+        .and_then(Value::as_str)
+        .is_some_and(|name| !name.eq_ignore_ascii_case(&quote.provider_name))
+        || !value
+            .get("model")
+            .and_then(Value::as_str)
+            .is_some_and(|model| model_matches_quote(model, quote))
+        || !research_metadata_matches(value, quote)
+    {
+        return Err(strict_error);
+    }
+    Ok(true)
+}
+
+fn research_metadata_matches(value: &Value, quote: &Quote) -> bool {
+    let Some(metadata) =
+        value.get("openrouter_metadata").and_then(Value::as_object)
+    else {
+        return false;
+    };
+    if metadata.get("attempt").and_then(Value::as_u64) != Some(1)
+        || !matches!(
+            metadata.get("strategy").and_then(Value::as_str),
+            Some("direct" | "free" | "alias")
+        )
+        || metadata.get("requested").is_some_and(|requested| {
+            !requested
+                .as_str()
+                .is_some_and(|model| model_matches_quote(model, quote))
+        })
+        || !selected_metadata_matches(value, quote)
+    {
+        return false;
+    }
+    // Defined fields must be well typed even on unselected endpoints. Unknown
+    // endpoint/stage fields remain opaque for the additive metadata contract.
+    let Some(endpoints) = metadata
+        .get("endpoints")
+        .and_then(|endpoints| endpoints.get("available"))
+        .and_then(Value::as_array)
+    else {
+        return false;
+    };
+    if endpoints.iter().any(|endpoint| {
+        !endpoint.get("selected").is_some_and(Value::is_boolean)
+            || !endpoint.get("provider").is_some_and(Value::is_string)
+            || !endpoint.get("model").is_some_and(Value::is_string)
+    }) {
+        return false;
+    }
+    if let Some(attempts) = metadata.get("attempts") {
+        let Some(attempts) = attempts.as_array() else {
+            return false;
+        };
+        if attempts.iter().any(|attempt| {
+            attempt.get("status").and_then(Value::as_u64) != Some(200)
+        }) {
+            return false;
+        }
+    }
+    let Some(stages) = metadata.get("pipeline").and_then(Value::as_array)
+    else {
+        return false;
+    };
+    if stages.iter().any(|stage| {
+        !stage.get("type").is_some_and(Value::is_string)
+            || !stage.get("name").is_some_and(Value::is_string)
+            || stage.get("data").is_some_and(|data| !data.is_object())
+    }) {
+        return false;
+    }
+    stages.iter().any(|stage| {
+        stage.get("type").and_then(Value::as_str) == Some("server_tools")
+            && stage.get("name").and_then(Value::as_str) == Some("server-tools")
+    })
 }
 
 pub(super) fn verify_response_identity(
@@ -1292,6 +1165,13 @@ fn attribution_error(
         "model_matches":value.get("model").and_then(Value::as_str)
             .map(|model| model_matches_quote(model, quote)),
         "routing_metadata_field":value_kind(value.get("openrouter_metadata")),
+        "attempt_field":value_kind(value.pointer("/openrouter_metadata/attempt")),
+        "attempt_is_one":value.pointer("/openrouter_metadata/attempt").and_then(Value::as_u64) == Some(1),
+        "research_metadata_matches":research_metadata_matches(value, quote),
+        "pipeline_field":value_kind(value.pointer("/openrouter_metadata/pipeline")),
+        "server_tools_stage_count":value.pointer("/openrouter_metadata/pipeline").and_then(Value::as_array)
+            .into_iter().flatten().filter(|stage| stage.get("type").and_then(Value::as_str) == Some("server_tools")
+                && stage.get("name").and_then(Value::as_str) == Some("server-tools")).count(),
         "selected_endpoint_count":selected.len(),
         "selected_provider_matches":selected.iter().take(4).map(|endpoint| endpoint.get("provider").and_then(Value::as_str)
             .is_some_and(|name| name.eq_ignore_ascii_case(&quote.provider_name))).collect::<Vec<_>>(),
@@ -1446,7 +1326,7 @@ mod tests {
     struct FakeTransport {
         replies: Mutex<VecDeque<Reply>>,
         posts: Mutex<Vec<String>>,
-        authenticated_gets: Mutex<Vec<String>>,
+        gets: Mutex<Vec<String>>,
     }
     impl FakeTransport {
         async fn next_reply(&self) -> IntelligenceProviderResult<HttpResponse> {
@@ -1472,8 +1352,9 @@ mod tests {
     impl RouterTransport for FakeTransport {
         async fn get(
             &self,
-            _: &str,
+            path: &str,
         ) -> IntelligenceProviderResult<HttpResponse> {
+            self.gets.lock().await.push(path.into());
             Ok(HttpResponse { status:200, body:serde_json::to_vec(&json!({"data":{"endpoints":[{
                 "name":format!("TypeSafe | {JEV_SNAPSHOT}"),"tag":"typesafe","provider_name":"TypeSafe","status":0,
                 "pricing":{"prompt":"0.000000042","completion":"0"},"context_length":32000,"max_completion_tokens":28800,
@@ -1488,14 +1369,6 @@ mod tests {
             self.posts.lock().await.push(path.into());
             self.next_reply().await
         }
-        async fn get_authenticated(
-            &self,
-            path: &str,
-            _: &str,
-        ) -> IntelligenceProviderResult<HttpResponse> {
-            self.authenticated_gets.lock().await.push(path.into());
-            self.next_reply().await
-        }
     }
     fn provider(
         directory: &tempfile::TempDir,
@@ -1504,7 +1377,7 @@ mod tests {
         let transport = Arc::new(FakeTransport {
             replies: Mutex::new(replies.into()),
             posts: Mutex::new(Vec::new()),
-            authenticated_gets: Mutex::new(Vec::new()),
+            gets: Mutex::new(Vec::new()),
         });
         let config = DiscoveryReliabilityProviderConfig {
             api_key: "fake-server-only-key".into(),
@@ -1664,12 +1537,6 @@ mod tests {
             "usage":{"cost":0.014,"server_tool_use":{"web_search_requests":2}}})
     }
 
-    fn generation_receipt() -> Value {
-        json!({"data":{"id":"gen-research-fixture","provider_name":"Nvidia",
-            "model":research_quote().model_snapshot,"provider_responses":null,
-            "web_search_engine":null,"total_cost":0,"cancelled":false}})
-    }
-
     fn research_request() -> DiscoveryResearchRequest {
         DiscoveryResearchRequest {
             identity: "Movie:exact-dune-1984-fixture".into(),
@@ -1697,78 +1564,157 @@ mod tests {
     }
 
     #[test]
-    fn generation_receipt_requires_exact_identity_and_no_conflicting_attempts()
-    {
+    fn research_metadata_requires_exact_route_and_documented_server_tools() {
         let quote = research_quote();
-        let id = "gen-research-fixture";
-        let valid = generation_receipt();
-        assert!(generation_receipt_matches(&valid, id, &quote));
-        for (field, value) in [
-            ("id", json!("gen-other")),
-            ("provider_name", json!("Other")),
-            ("model", json!(super::super::SUPER_MODEL)),
-            ("web_search_engine", json!("native")),
-            ("cancelled", json!(true)),
-            ("response_cache_source_id", json!("gen-other")),
+        let valid = research_response();
+        assert_eq!(verify_research_identity(&valid, &quote).unwrap(), true);
+        assert!(verify_response_identity(&valid, &quote).is_err());
+        // data is explicitly optional/free form, so do not invent an SDK-mode
+        // key contract. Other well-typed opaque stages/endpoints are harmless.
+        let mut no_data = valid.clone();
+        no_data["openrouter_metadata"]["pipeline"][0]
+            .as_object_mut()
+            .unwrap()
+            .remove("data");
+        assert!(research_metadata_matches(&no_data, &quote));
+        no_data["openrouter_metadata"]["pipeline"]
+            .as_array_mut().unwrap().push(json!({"type":"future-plugin","name":"opaque","data":{"new_key":true}}));
+        no_data["openrouter_metadata"]["endpoints"]["available"]
+            .as_array_mut().unwrap().push(json!({"provider":"Other","model":"other-model","selected":false}));
+        assert!(research_metadata_matches(&no_data, &quote));
+
+        for (pointer, replacement) in [
+            ("/model", json!("other-model")),
+            ("/provider", json!(42)),
+            ("/openrouter_metadata", Value::Null),
+            ("/openrouter_metadata/attempt", Value::Null),
+            ("/openrouter_metadata/attempt", json!(2)),
+            ("/openrouter_metadata/attempt", json!("1")),
+            ("/openrouter_metadata/strategy", json!("fallback")),
+            ("/openrouter_metadata/strategy", json!("fusion")),
+            ("/openrouter_metadata/strategy", json!("bodybuilder")),
+            ("/openrouter_metadata/strategy", Value::Null),
+            ("/openrouter_metadata/endpoints/available", json!([])),
+            (
+                "/openrouter_metadata/endpoints/available/0/selected",
+                json!("true"),
+            ),
+            (
+                "/openrouter_metadata/endpoints/available/0/provider",
+                json!("Other"),
+            ),
+            (
+                "/openrouter_metadata/endpoints/available/0/model",
+                json!("other-model"),
+            ),
+            ("/openrouter_metadata/pipeline", Value::Null),
+            ("/openrouter_metadata/pipeline", json!([])),
+            ("/openrouter_metadata/pipeline/0/type", json!("plugin")),
+            ("/openrouter_metadata/pipeline/0/name", json!("web-search")),
+            (
+                "/openrouter_metadata/pipeline/0/data",
+                json!("not-a-record"),
+            ),
         ] {
             let mut wrong = valid.clone();
-            wrong["data"][field] = value;
-            assert!(!generation_receipt_matches(&wrong, id, &quote), "{field}");
+            *wrong.pointer_mut(pointer).unwrap() = replacement;
+            assert!(
+                verify_research_identity(&wrong, &quote).is_err(),
+                "{pointer}"
+            );
         }
-        let attempt = json!({"provider_name":"Nvidia","model_permaslug":quote.model_snapshot,"status":200});
-        let mut attempted = valid.clone();
-        attempted["data"]["provider_responses"] = json!([attempt.clone()]);
-        assert!(generation_receipt_matches(&attempted, id, &quote));
-        attempted["data"]["provider_responses"] =
-            json!([attempt.clone(), attempt]);
-        assert!(!generation_receipt_matches(&attempted, id, &quote));
-        for wrong in [
-            json!([{"provider_name":"Other","status":200}]),
-            json!([{"model_permaslug":"other-model","status":200}]),
-            json!([{"provider_name":"Nvidia","status":500}]),
-            json!({"not_an_array":true}),
+        for (field, replacement) in [
+            ("attempts", Value::Null),
+            ("attempts", json!([{}])),
+            (
+                "attempts",
+                json!([{"provider":"Nvidia","model":super::super::SUPER_MODEL}]),
+            ),
+            (
+                "attempts",
+                json!([{"provider":"Other","model":super::super::SUPER_MODEL,"status":200}]),
+            ),
+            (
+                "attempts",
+                json!([{"provider":"Nvidia","model":"other-model","status":200}]),
+            ),
+            (
+                "attempts",
+                json!([{"provider":"Nvidia","model":super::super::SUPER_MODEL,"status":500}]),
+            ),
+            ("requested", json!("other-model")),
+            ("requested", json!(false)),
         ] {
-            attempted["data"]["provider_responses"] = wrong;
-            assert!(!generation_receipt_matches(&attempted, id, &quote));
+            let mut wrong = valid.clone();
+            wrong["openrouter_metadata"][field] = replacement;
+            assert!(
+                verify_research_identity(&wrong, &quote).is_err(),
+                "{field}"
+            );
         }
-        assert!(valid_generation_id(id));
-        assert!(!valid_generation_id("gen-x&redirect=elsewhere"));
-        assert!(!valid_generation_id(&format!("gen-{}", "a".repeat(125))));
+        let mut attempted = valid.clone();
+        let attempt = json!({"provider":"Nvidia","model":super::super::SUPER_MODEL,"status":200});
+        attempted["openrouter_metadata"]["attempts"] = json!([attempt.clone()]);
+        assert!(research_metadata_matches(&attempted, &quote));
+        attempted["openrouter_metadata"]["attempts"] =
+            json!([attempt.clone(), attempt]);
+        assert!(!research_metadata_matches(&attempted, &quote));
+        let mut ambiguous = valid.clone();
+        let endpoint =
+            ambiguous["openrouter_metadata"]["endpoints"]["available"][0]
+                .clone();
+        ambiguous["openrouter_metadata"]["endpoints"]["available"]
+            .as_array_mut()
+            .unwrap()
+            .push(endpoint);
+        assert!(!research_metadata_matches(&ambiguous, &quote));
+        let mut missing = valid.clone();
+        missing["openrouter_metadata"]
+            .as_object_mut()
+            .unwrap()
+            .remove("attempt");
+        assert!(verify_research_identity(&missing, &quote).is_err());
     }
 
     #[tokio::test]
-    async fn receipt_backed_research_preserves_post_cost_and_chat_stays_strict()
-    {
-        let directory = tempfile::tempdir().unwrap();
-        let (provider, transport) = research_provider(
-            &directory,
-            vec![
-                Reply::Json(200, research_response()),
-                Reply::Json(404, json!({"error":{"code":404}})),
-                Reply::Json(200, generation_receipt()),
-            ],
-        )
-        .await;
-        let result = provider
-            .research(research_request(), Default::default())
-            .await
-            .unwrap();
-        assert_eq!(result.identity, research_request().identity);
-        assert_eq!(result.sources.len(), 1);
-        assert_eq!(result.usage["cost"], json!(0.014));
-        assert_eq!(transport.posts.lock().await.len(), 1);
-        assert_eq!(
-            *transport.authenticated_gets.lock().await,
-            [
-                "v1/generation?id=gen-research-fixture",
-                "v1/generation?id=gen-research-fixture"
-            ]
-        );
-        let snapshot = provider.budget_snapshot().unwrap();
-        assert_eq!(snapshot.reservations, 1);
-        assert_eq!(snapshot.settled_microusd, 14000);
-        assert_eq!(snapshot.outstanding_microusd, 0);
-
+    async fn metadata_backed_research_has_no_get_preserves_post_cost_and_chat_stays_strict()
+     {
+        for known_cost in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut value = research_response();
+            if !known_cost {
+                value["usage"]["cost"] = Value::Null;
+            }
+            let (provider, transport) =
+                research_provider(&directory, vec![Reply::Json(200, value)])
+                    .await;
+            let result = provider
+                .research(research_request(), Default::default())
+                .await
+                .unwrap();
+            assert_eq!(result.identity, research_request().identity);
+            assert_eq!(result.sources.len(), 1);
+            assert_eq!(
+                result.usage["cost"],
+                if known_cost {
+                    json!(0.014)
+                } else {
+                    Value::Null
+                }
+            );
+            assert_eq!(transport.posts.lock().await.len(), 1);
+            assert!(transport.gets.lock().await.is_empty());
+            let snapshot = provider.budget_snapshot().unwrap();
+            assert_eq!(snapshot.reservations, 1);
+            assert_eq!(
+                snapshot.settled_microusd,
+                if known_cost { 14000 } else { 0 }
+            );
+            assert_eq!(
+                snapshot.outstanding_microusd,
+                if known_cost { 0 } else { 14000 }
+            );
+        }
         let directory = tempfile::tempdir().unwrap();
         let (provider, transport) = research_provider(
             &directory,
@@ -1791,92 +1737,29 @@ mod tests {
             )
             .await;
         assert!(result.is_err());
-        assert!(transport.authenticated_gets.lock().await.is_empty());
+        assert!(transport.gets.lock().await.is_empty());
+        assert_eq!(transport.posts.lock().await.len(), 1);
         assert_eq!(provider.budget_snapshot().unwrap().settled_microusd, 14000);
     }
 
     #[tokio::test]
-    async fn unavailable_receipt_fails_closed_and_auth_errors_stop_paid_work() {
-        for (status, receipt, terminal) in [
-            (404, json!({"error":{"code":404}}), false),
-            (200, json!({"data":{"id":"gen-other"}}), false),
-            (402, json!({"error":{"code":402}}), true),
-            (200, json!({"error":{"code":402}}), true),
-        ] {
+    async fn malformed_research_metadata_is_charged_once_without_redispatch() {
+        for known_cost in [true, false] {
             let directory = tempfile::tempdir().unwrap();
-            let expected_gets = if status == 404 { 4 } else { 1 };
-            let mut replies = vec![Reply::Json(200, research_response())];
-            for _ in 0..expected_gets {
-                replies.push(Reply::Json(status, receipt.clone()));
+            let mut value = research_response();
+            value["openrouter_metadata"]["pipeline"] = json!([]);
+            if !known_cost {
+                value["usage"]["cost"] = Value::Null;
             }
             let (provider, transport) =
-                research_provider(&directory, replies).await;
+                research_provider(&directory, vec![Reply::Json(200, value)])
+                    .await;
             assert!(
                 provider
                     .research(research_request(), Default::default())
                     .await
                     .is_err()
             );
-            let snapshot = provider.budget_snapshot().unwrap();
-            assert_eq!(snapshot.settled_microusd, 14000);
-            assert_eq!(snapshot.outstanding_microusd, 0);
-            assert_eq!(snapshot.stopped_reason.is_some(), terminal);
-            assert_eq!(
-                transport.authenticated_gets.lock().await.len(),
-                expected_gets
-            );
-            if terminal {
-                assert!(
-                    provider
-                        .research(research_request(), Default::default())
-                        .await
-                        .is_err()
-                );
-                assert_eq!(transport.posts.lock().await.len(), 1);
-                assert!(
-                    SharedDiscoveryBudget::open(
-                        &directory.path().join("budget.json")
-                    )
-                    .unwrap()
-                    .snapshot()
-                    .unwrap()
-                    .stopped_reason
-                    .is_some()
-                );
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn cancellation_during_receipt_keeps_settled_or_unknown_post_charge()
-    {
-        for known_cost in [true, false] {
-            let directory = tempfile::tempdir().unwrap();
-            let notified = Arc::new(tokio::sync::Notify::new());
-            let mut value = research_response();
-            if !known_cost {
-                value["usage"]["cost"] = Value::Null;
-            }
-            let (provider, transport) = research_provider(
-                &directory,
-                vec![Reply::Json(200, value), Reply::Wait(notified.clone())],
-            )
-            .await;
-            let token = CancellationToken::new();
-            let options = IntelligenceProviderRequestOptions {
-                cancellation_token: Some(token.clone()),
-                ..Default::default()
-            };
-            let runner = provider.clone();
-            let run = tokio::spawn(async move {
-                runner.research(research_request(), options).await
-            });
-            notified.notified().await;
-            token.cancel();
-            assert!(matches!(
-                run.await.unwrap(),
-                Err(IntelligenceProviderError::Cancelled { .. })
-            ));
             let snapshot = provider.budget_snapshot().unwrap();
             assert_eq!(snapshot.reservations, 1);
             assert_eq!(
@@ -1887,101 +1770,10 @@ mod tests {
                 snapshot.outstanding_microusd,
                 if known_cost { 0 } else { 14000 }
             );
+            assert!(snapshot.stopped_reason.is_none());
             assert_eq!(transport.posts.lock().await.len(), 1);
-            assert_eq!(transport.authenticated_gets.lock().await.len(), 1);
+            assert!(transport.gets.lock().await.is_empty());
         }
-    }
-
-    #[tokio::test]
-    async fn receipt_backoff_shares_cancellation_and_deadline_without_redispatch()
-     {
-        for known_cost in [true, false] {
-            for cancel in [true, false] {
-                let directory = tempfile::tempdir().unwrap();
-                let mut value = research_response();
-                if !known_cost {
-                    value["usage"]["cost"] = Value::Null;
-                }
-                let (provider, transport) = research_provider(
-                    &directory,
-                    vec![
-                        Reply::Json(200, value),
-                        Reply::Json(404, json!({"error":{"code":404}})),
-                    ],
-                )
-                .await;
-                let token = CancellationToken::new();
-                let options = IntelligenceProviderRequestOptions {
-                    cancellation_token: Some(token.clone()),
-                    timeout: Some(Duration::from_millis(40)),
-                    ..Default::default()
-                };
-                let runner = provider.clone();
-                let run = tokio::spawn(async move {
-                    runner.research(research_request(), options).await
-                });
-                if cancel {
-                    tokio::time::timeout(Duration::from_secs(1), async {
-                        while transport
-                            .authenticated_gets
-                            .lock()
-                            .await
-                            .is_empty()
-                        {
-                            tokio::task::yield_now().await;
-                        }
-                    })
-                    .await
-                    .unwrap();
-                    token.cancel();
-                }
-                let error = run.await.unwrap().unwrap_err();
-                if cancel {
-                    assert!(matches!(
-                        error,
-                        IntelligenceProviderError::Cancelled { .. }
-                    ));
-                } else {
-                    assert!(matches!(
-                        error,
-                        IntelligenceProviderError::Timeout { .. }
-                    ));
-                }
-                let snapshot = provider.budget_snapshot().unwrap();
-                assert_eq!(snapshot.reservations, 1);
-                assert_eq!(
-                    snapshot.settled_microusd,
-                    if known_cost { 14000 } else { 0 }
-                );
-                assert_eq!(
-                    snapshot.outstanding_microusd,
-                    if known_cost { 0 } else { 14000 }
-                );
-                assert_eq!(transport.posts.lock().await.len(), 1);
-                assert_eq!(transport.authenticated_gets.lock().await.len(), 1);
-            }
-        }
-    }
-
-    #[test]
-    fn receipt_diagnostic_is_bounded_and_omits_raw_strings() {
-        let marker = "DO_NOT_LOG_PRIVATE_KEY_OR_REQUEST_TEXT";
-        let receipt = json!({"data":{"id":marker,"provider_name":marker,"model":marker,
-            "web_search_engine":marker,"provider_responses":(0..8).map(|_| json!({
-                "provider_name":marker,"model_permaslug":marker,"status":500})).collect::<Vec<_>>()},
-            "untrusted_content":marker});
-        let error = generation_receipt_error(
-            404,
-            Some(&receipt),
-            "gen-research-fixture",
-            &research_quote(),
-            4,
-        )
-        .to_string();
-        assert!(!error.contains(marker));
-        assert!(error.contains("\"http_status\":404"));
-        assert!(error.contains("\"get_attempts\":4"));
-        assert!(error.len() < 1400);
     }
 
     #[test]
@@ -2004,7 +1796,7 @@ mod tests {
             "evidence_fields":{"description":"Advisory annotation, interpreted by server"}},
             "required":["media_id"],"additionalProperties":false});
         let paid = |content: Value| PaidResponse {
-            research_receipt_verified: false,
+            research_metadata_verified: false,
             value: json!({"model":"fixture-model","provider":"fixture-provider",
                 "choices":[{"finish_reason":"stop","message":{"role":"assistant",
                     "content":serde_json::to_string(&content).unwrap()}}],"usage":{"cost":0}}),
