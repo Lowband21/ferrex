@@ -133,12 +133,21 @@ pub(super) struct Quote {
 pub(super) struct PaidResponse {
     pub value: Value,
     pub quote: Quote,
+    // Set only after the research POST's exact generation receipt confirms
+    // the pinned serving route. Chat/Decisions cannot use this compatibility
+    // path, and the receipt never replaces aggregate POST usage accounting.
+    research_receipt_verified: bool,
 }
 
 #[async_trait]
 trait RouterTransport: Send + Sync {
     async fn get(&self, path: &str)
     -> IntelligenceProviderResult<HttpResponse>;
+    async fn get_authenticated(
+        &self,
+        path: &str,
+        key: &str,
+    ) -> IntelligenceProviderResult<HttpResponse>;
     async fn post(
         &self,
         path: &str,
@@ -165,6 +174,21 @@ impl RouterTransport for ReqwestRouterTransport {
         read_response(
             self.client
                 .get(format!("{API_ROOT}/{path}"))
+                .send()
+                .await
+                .map_err(http_error)?,
+        )
+        .await
+    }
+    async fn get_authenticated(
+        &self,
+        path: &str,
+        key: &str,
+    ) -> IntelligenceProviderResult<HttpResponse> {
+        read_response(
+            self.client
+                .get(format!("{API_ROOT}/{path}"))
+                .bearer_auth(key.trim())
                 .send()
                 .await
                 .map_err(http_error)?,
@@ -472,7 +496,17 @@ impl RouterClient {
                                 "router returned an error envelope in a successful response",
                             ));
                         }
-                        return Ok(PaidResponse { value, quote });
+                        let research_receipt_verified = if research {
+                            self.verify_research_identity(&value, &quote)
+                                .await?
+                        } else {
+                            false
+                        };
+                        return Ok(PaidResponse {
+                            value,
+                            quote,
+                            research_receipt_verified,
+                        });
                     }
                     if transient_status(response.status) && attempt < retries {
                         tokio::time::sleep(Duration::from_millis(
@@ -502,6 +536,76 @@ impl RouterClient {
             }
         }
         unreachable!("bounded attempt loop always returns")
+    }
+
+    async fn verify_research_identity(
+        &self,
+        value: &Value,
+        quote: &Quote,
+    ) -> IntelligenceProviderResult<bool> {
+        let strict_error = match verify_response_identity(value, quote) {
+            Ok(()) => return Ok(false),
+            Err(error) => error,
+        };
+        // The ChatResult contract does not define a top-level provider for
+        // server-tool aggregation. Never guess a wrapper name or accept an
+        // arbitrary contradiction from the request pin alone. This alternate
+        // requires the research-only request context, exact selected metadata,
+        // no reported fallback, and an authenticated receipt for this exact ID.
+        if !value
+            .get("provider")
+            .and_then(Value::as_str)
+            .is_some_and(|name| {
+                !name.eq_ignore_ascii_case(&quote.provider_name)
+            })
+            || !value
+                .get("model")
+                .and_then(Value::as_str)
+                .is_some_and(|model| model_matches_quote(model, quote))
+            || !selected_metadata_matches(value, quote)
+        {
+            return Err(strict_error);
+        }
+        let id = value
+            .get("id")
+            .and_then(Value::as_str)
+            .filter(|id| valid_generation_id(id))
+            .ok_or_else(|| {
+                malformed(
+                    "research attribution omitted a bounded generation ID",
+                )
+            })?;
+        // This read-only GET has no retry and shares execute's remaining
+        // deadline/cancellation. The client's bounded output reader applies.
+        let response = self
+            .transport
+            .get_authenticated(
+                &format!("v1/generation?id={id}"),
+                &self.config.api_key,
+            )
+            .await?;
+        let receipt: Option<Value> =
+            serde_json::from_slice(&response.body).ok();
+        if terminal_status(response.status, receipt.as_ref()) {
+            self.budget.stop("provider_credentials_or_credits")?;
+            self.stop.cancel();
+            return Err(IntelligenceProviderError::ProviderStatus {
+                status: response.status,
+                message: "generation receipt credentials or credits stopped the shared experiment".into(),
+            });
+        }
+        if response.status != 200
+            || !receipt.as_ref().is_some_and(|receipt| {
+                generation_receipt_matches(receipt, id, quote)
+            })
+        {
+            return Err(malformed(
+                "research generation receipt did not confirm the exact pinned route",
+            ));
+        }
+        // Do not reconcile receipt.total_cost: a server-tool aggregate can
+        // report zero native generation cost while POST usage includes Exa.
+        Ok(true)
     }
 
     async fn quote(
@@ -766,7 +870,9 @@ impl DiscoveryReliabilityProvider {
                 options,
             )
             .await?;
-        verify_response_identity(&paid.value, &paid.quote)?;
+        if !paid.research_receipt_verified {
+            verify_response_identity(&paid.value, &paid.quote)?;
+        }
         let message = paid
             .value
             .pointer("/choices/0/message")
@@ -926,6 +1032,75 @@ fn parse_chat(
         provider: paid.quote.provider_name,
         usage: paid.value.get("usage").cloned().unwrap_or(Value::Null),
     })
+}
+
+fn valid_generation_id(id: &str) -> bool {
+    id.starts_with("gen-")
+        && (5..=128).contains(&id.len())
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+fn generation_receipt_matches(
+    receipt: &Value,
+    id: &str,
+    quote: &Quote,
+) -> bool {
+    let Some(data) = receipt.get("data").and_then(Value::as_object) else {
+        return false;
+    };
+    if data.get("id").and_then(Value::as_str) != Some(id)
+        || data.get("model").and_then(Value::as_str)
+            != Some(quote.model_snapshot.as_str())
+        || !data
+            .get("provider_name")
+            .and_then(Value::as_str)
+            .is_some_and(|name| name.eq_ignore_ascii_case(&quote.provider_name))
+        || data.get("cancelled") == Some(&Value::Bool(true))
+        || data
+            .get("response_cache_source_id")
+            .is_some_and(|id| !id.is_null())
+    {
+        return false;
+    }
+    // Aggregate generation receipts may leave the engine unknown. Retain
+    // configured Exa as request provenance; it is not billing/engine proof.
+    if data.get("web_search_engine").is_some_and(|engine| {
+        !engine.is_null() && engine.as_str() != Some("exa")
+    }) {
+        return false;
+    }
+    if let Some(attempts) =
+        data.get("provider_responses").filter(|v| !v.is_null())
+    {
+        let Some(attempts) = attempts.as_array() else {
+            return false;
+        };
+        if attempts.len() > 1
+            || attempts.iter().any(|attempt| {
+                !attempt.is_object()
+                    || attempt.get("status").and_then(Value::as_u64)
+                        != Some(200)
+                    || attempt.get("provider_name").is_some_and(|name| {
+                        !name.as_str().is_some_and(|name| {
+                            name.eq_ignore_ascii_case(&quote.provider_name)
+                        })
+                    })
+                    || attempt.get("model_permaslug").is_some_and(|model| {
+                        !model.as_str().is_some_and(|model| {
+                            model.trim_end_matches(":free")
+                                == quote
+                                    .model_snapshot
+                                    .trim_end_matches(":free")
+                        })
+                    })
+            })
+        {
+            return false;
+        }
+    }
+    true
 }
 
 pub(super) fn verify_response_identity(
@@ -1212,6 +1387,27 @@ mod tests {
     struct FakeTransport {
         replies: Mutex<VecDeque<Reply>>,
         posts: Mutex<Vec<String>>,
+        authenticated_gets: Mutex<Vec<String>>,
+    }
+    impl FakeTransport {
+        async fn next_reply(&self) -> IntelligenceProviderResult<HttpResponse> {
+            let reply = self
+                .replies
+                .lock()
+                .await
+                .pop_front()
+                .expect("scripted transport exhausted");
+            match reply {
+                Reply::Json(status, value) => Ok(HttpResponse {
+                    status,
+                    body: serde_json::to_vec(&value).unwrap(),
+                }),
+                Reply::Wait(notify) => {
+                    notify.notify_one();
+                    std::future::pending().await
+                }
+            }
+        }
     }
     #[async_trait]
     impl RouterTransport for FakeTransport {
@@ -1231,22 +1427,15 @@ mod tests {
             _: Value,
         ) -> IntelligenceProviderResult<HttpResponse> {
             self.posts.lock().await.push(path.into());
-            let reply = self
-                .replies
-                .lock()
-                .await
-                .pop_front()
-                .expect("scripted transport exhausted");
-            match reply {
-                Reply::Json(status, value) => Ok(HttpResponse {
-                    status,
-                    body: serde_json::to_vec(&value).unwrap(),
-                }),
-                Reply::Wait(notify) => {
-                    notify.notify_one();
-                    std::future::pending().await
-                }
-            }
+            self.next_reply().await
+        }
+        async fn get_authenticated(
+            &self,
+            path: &str,
+            _: &str,
+        ) -> IntelligenceProviderResult<HttpResponse> {
+            self.authenticated_gets.lock().await.push(path.into());
+            self.next_reply().await
         }
     }
     fn provider(
@@ -1256,6 +1445,7 @@ mod tests {
         let transport = Arc::new(FakeTransport {
             replies: Mutex::new(replies.into()),
             posts: Mutex::new(Vec::new()),
+            authenticated_gets: Mutex::new(Vec::new()),
         });
         let config = DiscoveryReliabilityProviderConfig {
             api_key: "fake-server-only-key".into(),
@@ -1390,6 +1580,248 @@ mod tests {
             "usage":{"cost":0.00002,"input_tokens":400}})
     }
 
+    fn research_quote() -> Quote {
+        Quote {
+            checked_at: Instant::now(),
+            model_snapshot: "nvidia/nemotron-3-super-120b-a12b-20230311:free"
+                .into(),
+            provider_name: "Nvidia".into(),
+            prompt: 0.0,
+            completion: 0.0,
+            context_length: 1000000,
+            max_completion: 8192,
+        }
+    }
+
+    fn research_response() -> Value {
+        json!({"id":"gen-research-fixture","model":super::super::SUPER_MODEL,
+            "provider":"opaque-server-tool-aggregate",
+            "openrouter_metadata":{"attempt":1,"strategy":"free","endpoints":{"available":[
+                {"provider":"Nvidia","model":super::super::SUPER_MODEL,"selected":true}]},
+                "pipeline":[{"type":"server_tools","name":"server-tools","data":{"mode":"sdk"}}]},
+            "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"Advisory prose.",
+                "annotations":[{"type":"url_citation","url_citation":{"url":"https://example.com/film-effects",
+                    "content":"Extractive page evidence about this exact film."}}]}}],
+            "usage":{"cost":0.014,"server_tool_use":{"web_search_requests":2}}})
+    }
+
+    fn generation_receipt() -> Value {
+        json!({"data":{"id":"gen-research-fixture","provider_name":"Nvidia",
+            "model":research_quote().model_snapshot,"provider_responses":null,
+            "web_search_engine":null,"total_cost":0,"cancelled":false}})
+    }
+
+    fn research_request() -> DiscoveryResearchRequest {
+        DiscoveryResearchRequest {
+            identity: "Movie:exact-dune-1984-fixture".into(),
+            evidence_hash: "a".repeat(64),
+            criteria: request().criteria,
+            state: json!({"title":"Dune","year":1984,"missing_information":["production evidence"]}),
+        }
+    }
+
+    async fn research_provider(
+        directory: &tempfile::TempDir,
+        replies: Vec<Reply>,
+    ) -> (DiscoveryReliabilityProvider, Arc<FakeTransport>) {
+        let (provider, transport) = provider(directory, replies);
+        let settings = &provider.inner.config.research;
+        provider.inner.quotes.lock().await.insert(
+            format!("{}:{}:true", settings.model, settings.provider),
+            research_quote(),
+        );
+        (provider, transport)
+    }
+
+    #[test]
+    fn generation_receipt_requires_exact_identity_and_no_conflicting_attempts()
+    {
+        let quote = research_quote();
+        let id = "gen-research-fixture";
+        let valid = generation_receipt();
+        assert!(generation_receipt_matches(&valid, id, &quote));
+        for (field, value) in [
+            ("id", json!("gen-other")),
+            ("provider_name", json!("Other")),
+            ("model", json!(super::super::SUPER_MODEL)),
+            ("web_search_engine", json!("native")),
+            ("cancelled", json!(true)),
+            ("response_cache_source_id", json!("gen-other")),
+        ] {
+            let mut wrong = valid.clone();
+            wrong["data"][field] = value;
+            assert!(!generation_receipt_matches(&wrong, id, &quote), "{field}");
+        }
+        let attempt = json!({"provider_name":"Nvidia","model_permaslug":quote.model_snapshot,"status":200});
+        let mut attempted = valid.clone();
+        attempted["data"]["provider_responses"] = json!([attempt.clone()]);
+        assert!(generation_receipt_matches(&attempted, id, &quote));
+        attempted["data"]["provider_responses"] =
+            json!([attempt.clone(), attempt]);
+        assert!(!generation_receipt_matches(&attempted, id, &quote));
+        for wrong in [
+            json!([{"provider_name":"Other","status":200}]),
+            json!([{"model_permaslug":"other-model","status":200}]),
+            json!([{"provider_name":"Nvidia","status":500}]),
+            json!({"not_an_array":true}),
+        ] {
+            attempted["data"]["provider_responses"] = wrong;
+            assert!(!generation_receipt_matches(&attempted, id, &quote));
+        }
+        assert!(valid_generation_id(id));
+        assert!(!valid_generation_id("gen-x&redirect=elsewhere"));
+        assert!(!valid_generation_id(&format!("gen-{}", "a".repeat(125))));
+    }
+
+    #[tokio::test]
+    async fn receipt_backed_research_preserves_post_cost_and_chat_stays_strict()
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, transport) = research_provider(
+            &directory,
+            vec![
+                Reply::Json(200, research_response()),
+                Reply::Json(200, generation_receipt()),
+            ],
+        )
+        .await;
+        let result = provider
+            .research(research_request(), Default::default())
+            .await
+            .unwrap();
+        assert_eq!(result.identity, research_request().identity);
+        assert_eq!(result.sources.len(), 1);
+        assert_eq!(result.usage["cost"], json!(0.014));
+        assert_eq!(transport.posts.lock().await.len(), 1);
+        assert_eq!(
+            *transport.authenticated_gets.lock().await,
+            ["v1/generation?id=gen-research-fixture"]
+        );
+        let snapshot = provider.budget_snapshot().unwrap();
+        assert_eq!(snapshot.settled_microusd, 14000);
+        assert_eq!(snapshot.outstanding_microusd, 0);
+
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, transport) = research_provider(
+            &directory,
+            vec![Reply::Json(200, research_response())],
+        )
+        .await;
+        let result = provider
+            .complete_chat_turn(
+                DiscoveryChatTurnRequest {
+                    stage: DiscoveryGenerationStage::Selection,
+                    profile: DiscoveryModelProfile::Super,
+                    messages: vec![
+                        json!({"role":"user","content":"bounded chat"}),
+                    ],
+                    tools: vec![],
+                    response_schema: None,
+                    validation_schema: None,
+                },
+                Default::default(),
+            )
+            .await;
+        assert!(result.is_err());
+        assert!(transport.authenticated_gets.lock().await.is_empty());
+        assert_eq!(provider.budget_snapshot().unwrap().settled_microusd, 14000);
+    }
+
+    #[tokio::test]
+    async fn unavailable_receipt_fails_closed_and_auth_errors_stop_paid_work() {
+        for (status, receipt, terminal) in [
+            (404, json!({"error":{"code":404}}), false),
+            (200, json!({"data":{"id":"gen-other"}}), false),
+            (402, json!({"error":{"code":402}}), true),
+            (200, json!({"error":{"code":402}}), true),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let (provider, transport) = research_provider(
+                &directory,
+                vec![
+                    Reply::Json(200, research_response()),
+                    Reply::Json(status, receipt),
+                ],
+            )
+            .await;
+            assert!(
+                provider
+                    .research(research_request(), Default::default())
+                    .await
+                    .is_err()
+            );
+            let snapshot = provider.budget_snapshot().unwrap();
+            assert_eq!(snapshot.settled_microusd, 14000);
+            assert_eq!(snapshot.outstanding_microusd, 0);
+            assert_eq!(snapshot.stopped_reason.is_some(), terminal);
+            assert_eq!(transport.authenticated_gets.lock().await.len(), 1);
+            if terminal {
+                assert!(
+                    provider
+                        .research(research_request(), Default::default())
+                        .await
+                        .is_err()
+                );
+                assert_eq!(transport.posts.lock().await.len(), 1);
+                assert!(
+                    SharedDiscoveryBudget::open(
+                        &directory.path().join("budget.json")
+                    )
+                    .unwrap()
+                    .snapshot()
+                    .unwrap()
+                    .stopped_reason
+                    .is_some()
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_receipt_keeps_settled_or_unknown_post_charge()
+    {
+        for known_cost in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let notified = Arc::new(tokio::sync::Notify::new());
+            let mut value = research_response();
+            if !known_cost {
+                value["usage"]["cost"] = Value::Null;
+            }
+            let (provider, transport) = research_provider(
+                &directory,
+                vec![Reply::Json(200, value), Reply::Wait(notified.clone())],
+            )
+            .await;
+            let token = CancellationToken::new();
+            let options = IntelligenceProviderRequestOptions {
+                cancellation_token: Some(token.clone()),
+                ..Default::default()
+            };
+            let runner = provider.clone();
+            let run = tokio::spawn(async move {
+                runner.research(research_request(), options).await
+            });
+            notified.notified().await;
+            token.cancel();
+            assert!(matches!(
+                run.await.unwrap(),
+                Err(IntelligenceProviderError::Cancelled { .. })
+            ));
+            let snapshot = provider.budget_snapshot().unwrap();
+            assert_eq!(snapshot.reservations, 1);
+            assert_eq!(
+                snapshot.settled_microusd,
+                if known_cost { 14000 } else { 0 }
+            );
+            assert_eq!(
+                snapshot.outstanding_microusd,
+                if known_cost { 0 } else { 14000 }
+            );
+            assert_eq!(transport.posts.lock().await.len(), 1);
+            assert_eq!(transport.authenticated_gets.lock().await.len(), 1);
+        }
+    }
+
     #[test]
     fn strict_wire_and_advisory_local_schemas_preserve_identity_and_old_hashes()
     {
@@ -1410,6 +1842,7 @@ mod tests {
             "evidence_fields":{"description":"Advisory annotation, interpreted by server"}},
             "required":["media_id"],"additionalProperties":false});
         let paid = |content: Value| PaidResponse {
+            research_receipt_verified: false,
             value: json!({"model":"fixture-model","provider":"fixture-provider",
                 "choices":[{"finish_reason":"stop","message":{"role":"assistant",
                     "content":serde_json::to_string(&content).unwrap()}}],"usage":{"cost":0}}),
