@@ -125,6 +125,9 @@ impl OpenAiCompatibleProvider {
     pub fn new(
         config: OpenAiCompatibleProviderConfig,
     ) -> IntelligenceProviderResult<Self> {
+        if let Some(model) = config.default_model.as_deref() {
+            reject_openrouter_astra(&config, model)?;
+        }
         let transport = ReqwestOpenAiTransport::new(
             config.request_timeout,
             config.max_output_bytes,
@@ -143,7 +146,7 @@ impl OpenAiCompatibleProvider {
         &self,
         requested: Option<&str>,
     ) -> IntelligenceProviderResult<String> {
-        requested
+        let model = requested
             .map(str::trim)
             .filter(|model| !model.is_empty())
             .map(ToOwned::to_owned)
@@ -151,7 +154,9 @@ impl OpenAiCompatibleProvider {
             .ok_or_else(|| IntelligenceProviderError::NotConfigured {
                 message: "FERREX_INTELLIGENCE_MODEL is not configured"
                     .to_string(),
-            })
+            })?;
+        reject_openrouter_astra(&self.config, &model)?;
+        Ok(model)
     }
 
     fn endpoint(&self, path: &str) -> IntelligenceProviderResult<String> {
@@ -240,6 +245,9 @@ impl IntelligenceModelProvider for OpenAiCompatibleProvider {
         &self,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<Vec<IntelligenceModelStatus>> {
+        if let Some(model) = self.config.default_model.as_deref() {
+            reject_openrouter_astra(&self.config, model)?;
+        }
         let response: OpenAiModelsResponse =
             self.get_json(MODELS_PATH, &options).await?;
         let default_model = self.config.default_model.as_deref();
@@ -519,6 +527,30 @@ impl IntelligenceModelProvider for OpenAiCompatibleProvider {
             }
         }
     }
+}
+
+fn reject_openrouter_astra(
+    config: &OpenAiCompatibleProviderConfig,
+    model: &str,
+) -> IntelligenceProviderResult<()> {
+    let is_router = config.provider_name.eq_ignore_ascii_case("openrouter")
+        || url::Url::parse(&config.base_url)
+            .ok()
+            .and_then(|url| url.host_str().map(ToOwned::to_owned))
+            .is_some_and(|host| {
+                host.eq_ignore_ascii_case("openrouter.ai")
+                    || host.to_ascii_lowercase().ends_with(".openrouter.ai")
+            });
+    let model = model.to_ascii_lowercase();
+    if is_router
+        && (model.starts_with("openai/gpt-6-astra")
+            || model.starts_with("gpt-6-astra"))
+    {
+        return Err(IntelligenceProviderError::InvalidRequest {
+            message: "Astra OpenRouter dispatch is disabled; legacy records remain readable".into(),
+        });
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1365,6 +1397,35 @@ fn openai_tool_choice(force_action: Option<&str>) -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[tokio::test]
+    async fn openrouter_astra_is_rejected_before_generic_provider_http_or_probe()
+     {
+        let transport = FakeTransport::new(vec![]);
+        let config = OpenAiCompatibleProviderConfig {
+            base_url: "https://openrouter.ai/api/v1".into(),
+            default_model: Some("openai/gpt-6-astra".into()),
+            ..Default::default()
+        };
+        assert!(OpenAiCompatibleProvider::new(config.clone()).is_err());
+        let provider =
+            OpenAiCompatibleProvider::with_transport(config, transport.clone());
+        assert!(provider.discover_models(Default::default()).await.is_err());
+        let mut request = chat_request();
+        request.model = Some("openai/gpt-6-astra-20260922".into());
+        assert!(
+            provider
+                .complete_chat(request, Default::default())
+                .await
+                .is_err()
+        );
+        assert!(transport.requests().is_empty());
+        let direct = OpenAiCompatibleProviderConfig {
+            base_url: "https://api.openai.com/v1".into(),
+            default_model: None,
+            ..Default::default()
+        };
+        assert!(reject_openrouter_astra(&direct, "gpt-6-astra").is_ok());
+    }
     #[tokio::test]
     async fn streamed_provider_envelopes_are_bounded_before_json_decoding() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};

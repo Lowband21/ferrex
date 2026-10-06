@@ -311,6 +311,12 @@ fn criteria(plan: &DiscoveryQueryPlan) -> Vec<DiscoveryCriterion> {
         .map(|c| DiscoveryCriterion {
             id: c.id.clone(),
             question: c.question.clone(),
+            scope: c.scope.clone(),
+            positive_criteria: c.positive_criteria.clone(),
+            negative_criteria: c.negative_criteria.clone(),
+            required_fields: c.required_fields.iter().map(|field| {
+                serde_json::to_value(field).unwrap().as_str().unwrap().to_owned()
+            }).collect(),
         })
         .collect()
 }

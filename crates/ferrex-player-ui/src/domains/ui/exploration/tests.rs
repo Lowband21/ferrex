@@ -388,6 +388,7 @@ async fn selected_refinement_rejects_changed_outside_order_and_excluded_choices(
     let parent = start(&mut state, &api).await;
     let ids = ids();
     let request = DiscoveryRefinementRequest {
+        continue_evaluation: false,
         reviewed_media_ids: None,
         request_id: Uuid::new_v4(),
         base_proposal_id: parent.record.proposal_id,

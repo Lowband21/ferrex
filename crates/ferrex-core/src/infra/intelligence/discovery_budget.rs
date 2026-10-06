@@ -1,4 +1,4 @@
-//! Shared, crash-safe accounting for the explicitly funded discovery experiment.
+//! Shared, crash-safe accounting against current OpenRouter funds.
 //!
 //! Every physical HTTP attempt has its own reservation. A response without cost,
 //! a dropped future, or a process crash keeps that reservation charged. The lock
@@ -19,9 +19,35 @@ use crate::domain::intelligence::{
     IntelligenceProviderError, IntelligenceProviderResult,
 };
 
-pub const DISCOVERY_EXPERIMENT_LIMIT_MICROUSD: u64 = 10_000_000;
-const LEDGER_VERSION: u32 = 1;
+const LEDGER_VERSION: u32 = 2;
 const EXPERIMENT: &str = "discover-reliability-initial-v1";
+const MAX_OUTSTANDING_ATTEMPTS: usize = 64;
+#[cfg(test)]
+const DISCOVERY_EXPERIMENT_LIMIT_MICROUSD: u64 = 10_000_000;
+
+/// Authenticated provider observations, never a model-authored spending limit.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryProviderFunds {
+    pub account_balance_microusd: u64,
+    pub key_remaining_microusd: Option<u64>,
+    pub key_limit_microusd: Option<u64>,
+    pub key_usage_microusd: u64,
+    pub account_usage_microusd: u64,
+    pub checked_at: String,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct FundsObservation {
+    ticket: u64,
+    settled_through: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct FundsAuthority {
+    ticket: u64,
+    settled_through: u64,
+    funds: DiscoveryProviderFunds,
+}
 
 #[derive(Debug, Clone)]
 pub struct SharedDiscoveryBudget {
@@ -40,6 +66,12 @@ pub struct DiscoveryBudgetSnapshot {
     pub remaining_microusd: u64,
     pub reservations: usize,
     pub stopped_reason: Option<String>,
+    /// Current admission authority. Historical settled cost is audit-only;
+    /// it is already included in the provider's reported remaining balance.
+    #[serde(default)]
+    pub provider_funds: Option<DiscoveryProviderFunds>,
+    #[serde(default)]
+    pub pending_microusd: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -49,6 +81,12 @@ struct Ledger {
     limit_microusd: u64,
     stopped_reason: Option<String>,
     entries: BTreeMap<Uuid, Entry>,
+    #[serde(default)]
+    sequence: u64,
+    #[serde(default)]
+    observation_ticket: u64,
+    #[serde(default)]
+    funds_authority: Option<FundsAuthority>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -60,6 +98,8 @@ struct Entry {
     dispatched: bool,
     created_at: String,
     response_id: Option<String>,
+    #[serde(default)]
+    settled_sequence: u64,
 }
 
 impl Default for Ledger {
@@ -67,9 +107,14 @@ impl Default for Ledger {
         Self {
             version: LEDGER_VERSION,
             experiment: EXPERIMENT.into(),
-            limit_microusd: DISCOVERY_EXPERIMENT_LIMIT_MICROUSD,
+            // The old local $10 field is retained only for lossless migration.
+            // Admission requires an authenticated funds observation.
+            limit_microusd: 0,
             stopped_reason: None,
             entries: BTreeMap::new(),
+            sequence: 0,
+            observation_ticket: 0,
+            funds_authority: None,
         }
     }
 }
@@ -92,16 +137,41 @@ impl Ledger {
         let charged = settled
             .checked_add(outstanding)
             .ok_or_else(|| internal("budget accounting overflow"))?;
+        let limit = self.funds_authority.as_ref().map_or(0, |authority| {
+            authority
+                .funds
+                .account_balance_microusd
+                .min(authority.funds.key_remaining_microusd.unwrap_or(u64::MAX))
+        });
+        let mut pending = outstanding;
+        for entry in self.entries.values() {
+            if entry.actual_microusd.is_some()
+                && self.funds_authority.as_ref().is_none_or(|authority| {
+                    entry.settled_sequence > authority.settled_through
+                })
+            {
+                pending = pending
+                    .checked_add(entry.actual_microusd.unwrap())
+                    .ok_or_else(|| {
+                    internal("budget accounting overflow")
+                })?;
+            }
+        }
         Ok(DiscoveryBudgetSnapshot {
             version: self.version,
             experiment: self.experiment.clone(),
-            limit_microusd: self.limit_microusd,
+            limit_microusd: limit,
             charged_microusd: charged,
             settled_microusd: settled,
             outstanding_microusd: outstanding,
-            remaining_microusd: self.limit_microusd.saturating_sub(charged),
+            remaining_microusd: limit.saturating_sub(pending),
             reservations: self.entries.len(),
             stopped_reason: self.stopped_reason.clone(),
+            provider_funds: self
+                .funds_authority
+                .as_ref()
+                .map(|a| a.funds.clone()),
+            pending_microusd: pending,
         })
     }
 }
@@ -131,11 +201,31 @@ impl SharedDiscoveryBudget {
         self.with_ledger(|ledger| ledger.snapshot())
     }
 
-    pub fn reserve(
+    /// Capture a settlement fence before issuing the two authenticated GETs.
+    /// A concurrent settlement after this fence remains a local debit until
+    /// the next provider observation. Observations cannot replace a newer one.
+    pub(crate) fn begin_funds_observation(
+        &self,
+    ) -> IntelligenceProviderResult<FundsObservation> {
+        self.with_ledger(|ledger| {
+            ledger.observation_ticket = ledger
+                .observation_ticket
+                .checked_add(1)
+                .ok_or_else(|| internal("accounting sequence overflow"))?;
+            Ok(FundsObservation {
+                ticket: ledger.observation_ticket,
+                settled_through: ledger.sequence,
+            })
+        })
+    }
+
+    pub(crate) fn reserve_authorized(
         &self,
         operation: &str,
         model: &str,
         maximum_microusd: u64,
+        observation: FundsObservation,
+        funds: DiscoveryProviderFunds,
     ) -> IntelligenceProviderResult<Uuid> {
         if operation.is_empty() || operation.len() > 128 || model.len() > 256 {
             return Err(invalid("invalid budget reservation identity"));
@@ -146,10 +236,26 @@ impl SharedDiscoveryBudget {
                     message: format!("paid discovery stopped: {reason}"),
                 });
             }
+            if ledger.funds_authority.as_ref().is_none_or(|a| observation.ticket > a.ticket) {
+                ledger.funds_authority = Some(FundsAuthority {
+                    ticket: observation.ticket, settled_through: observation.settled_through, funds,
+                });
+            }
+            let authority = ledger.funds_authority.as_ref().expect("observed funds");
+            let checked = chrono::DateTime::parse_from_rfc3339(&authority.funds.checked_at)
+                .map_err(|_| invalid("invalid funds observation timestamp"))?;
+            if Utc::now().signed_duration_since(checked).num_seconds() > 30 {
+                return Err(invalid("OpenRouter funds observation expired before admission"));
+            }
+            if ledger.entries.values().filter(|e| e.actual_microusd.is_none()).count() >= MAX_OUTSTANDING_ATTEMPTS {
+                return Err(IntelligenceProviderError::Unavailable {
+                    message: "shared discovery unresolved-attempt bound reached".into(),
+                });
+            }
             if maximum_microusd > ledger.snapshot()?.remaining_microusd {
                 return Err(IntelligenceProviderError::ProviderStatus {
                     status: 402,
-                    message: "shared discovery experiment budget exhausted"
+                    message: "current OpenRouter funds cannot cover shared discovery reservations"
                         .into(),
                 });
             }
@@ -164,10 +270,34 @@ impl SharedDiscoveryBudget {
                     dispatched: false,
                     created_at: Utc::now().to_rfc3339(),
                     response_id: None,
+                    settled_sequence: 0,
                 },
             );
             Ok(id)
         })
+    }
+
+    #[cfg(test)]
+    fn reserve(
+        &self,
+        operation: &str,
+        model: &str,
+        maximum: u64,
+    ) -> IntelligenceProviderResult<Uuid> {
+        self.reserve_authorized(
+            operation,
+            model,
+            maximum,
+            self.begin_funds_observation()?,
+            DiscoveryProviderFunds {
+                account_balance_microusd: 10_000_000,
+                key_remaining_microusd: Some(10_000_000),
+                key_limit_microusd: Some(10_000_000),
+                key_usage_microusd: 0,
+                account_usage_microusd: 0,
+                checked_at: Utc::now().to_rfc3339(),
+            },
+        )
     }
 
     /// Persist dispatch before sending bytes. A crash after this point is
@@ -233,9 +363,17 @@ impl SharedDiscoveryBudget {
                 entry.response_id = Some(response_id.into());
             }
             entry.actual_microusd = actual_microusd;
-            if actual_microusd
-                .is_some_and(|actual| actual > entry.reserved_microusd)
-            {
+            if actual_microusd.is_some() {
+                ledger.sequence = ledger
+                    .sequence
+                    .checked_add(1)
+                    .ok_or_else(|| internal("accounting sequence overflow"))?;
+                let sequence = ledger.sequence;
+                entry_mut(ledger, id)?.settled_sequence = sequence;
+            }
+            if actual_microusd.is_some_and(|actual| {
+                actual > ledger.entries[&id].reserved_microusd
+            }) {
                 // Persist the real charge and fail closed for all later requests.
                 ledger.stopped_reason = Some(
                     "provider cost exceeded conservative reservation".into(),
@@ -276,13 +414,15 @@ impl SharedDiscoveryBudget {
             }
             Err(error) => return Err(io_error(error)),
         };
-        if ledger.version != LEDGER_VERSION
-            || ledger.experiment != EXPERIMENT
-            || ledger.limit_microusd != DISCOVERY_EXPERIMENT_LIMIT_MICROUSD
-        {
+        if ledger.version == 1 && ledger.experiment == EXPERIMENT {
+            // Retain every entry, actual charge, unresolved reservation and stop.
+            ledger.version = LEDGER_VERSION;
+        }
+        if ledger.version != LEDGER_VERSION || ledger.experiment != EXPERIMENT {
             return Err(invalid("shared budget ledger policy mismatch"));
         }
-        let result = action(&mut ledger)?;
+        // Persist refreshed authority even when admission is refused.
+        let result = action(&mut ledger);
         let bytes = serde_json::to_vec_pretty(&ledger)
             .map_err(|_| internal("could not serialize discovery budget"))?;
         let temporary =
@@ -301,7 +441,7 @@ impl SharedDiscoveryBudget {
             let _ = fs::remove_file(&temporary);
         }
         write_result?;
-        Ok(result)
+        result
     }
 }
 
@@ -373,6 +513,123 @@ fn io_error(_: std::io::Error) -> IntelligenceProviderError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn funds(balance: u64, key: Option<u64>) -> DiscoveryProviderFunds {
+        DiscoveryProviderFunds {
+            account_balance_microusd: balance,
+            key_remaining_microusd: key,
+            key_limit_microusd: key,
+            key_usage_microusd: 4_000_000,
+            account_usage_microusd: 17_000_000,
+            checked_at: Utc::now().to_rfc3339(),
+        }
+    }
+
+    #[test]
+    fn legacy_history_is_preserved_without_deducting_settled_cost_twice() {
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("budget.json");
+        let settled = Uuid::new_v4();
+        let unknown = Uuid::new_v4();
+        let original = serde_json::json!({"version":1,"experiment":EXPERIMENT,"limit_microusd":10_000_000,
+            "stopped_reason":null,"entries":{
+                (settled.to_string()):{"operation":"historical","model":"legacy","reserved_microusd":9_000_000,"actual_microusd":9_000_000,"dispatched":true,"created_at":"2026-01-01","response_id":"old-settled"},
+                (unknown.to_string()):{"operation":"historical","model":"legacy","reserved_microusd":3_000_000,"actual_microusd":null,"dispatched":true,"created_at":"2026-01-01","response_id":null}}});
+        fs::write(&path, serde_json::to_vec(&original).unwrap()).unwrap();
+        let budget = SharedDiscoveryBudget::open(&path).unwrap();
+        let id = budget
+            .reserve_authorized(
+                "current",
+                "luna",
+                2_000_000,
+                budget.begin_funds_observation().unwrap(),
+                funds(20_000_000, Some(6_000_000)),
+            )
+            .unwrap();
+        budget.mark_dispatched(id).unwrap();
+        budget.reconcile(id, Some(1_000_000), None).unwrap();
+        let snapshot = budget.snapshot().unwrap();
+        assert_eq!(snapshot.settled_microusd, 10_000_000);
+        assert_eq!(snapshot.pending_microusd, 4_000_000);
+        assert_eq!(snapshot.remaining_microusd, 2_000_000);
+        let restarted = SharedDiscoveryBudget::open(&path).unwrap();
+        restarted
+            .reserve_authorized(
+                "new",
+                "super",
+                0,
+                restarted.begin_funds_observation().unwrap(),
+                funds(19_000_000, Some(5_000_000)),
+            )
+            .unwrap();
+        let snapshot = restarted.snapshot().unwrap();
+        assert_eq!(snapshot.remaining_microusd, 2_000_000);
+        assert_eq!(snapshot.pending_microusd, 3_000_000);
+        let persisted: serde_json::Value =
+            serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(
+            persisted["entries"][settled.to_string()]["actual_microusd"],
+            9_000_000
+        );
+        assert!(
+            persisted["entries"][unknown.to_string()]["actual_microusd"]
+                .is_null()
+        );
+    }
+
+    #[test]
+    fn concurrent_observation_keeps_new_settlement_and_cannot_replace_newer_funds()
+     {
+        let directory = tempfile::tempdir().unwrap();
+        let budget =
+            SharedDiscoveryBudget::open(directory.path().join("budget.json"))
+                .unwrap();
+        let id = budget
+            .reserve_authorized(
+                "first",
+                "luna",
+                4_000_000,
+                budget.begin_funds_observation().unwrap(),
+                funds(30_000_000, None),
+            )
+            .unwrap();
+        budget.mark_dispatched(id).unwrap();
+        let old = budget.begin_funds_observation().unwrap();
+        let newer = budget.begin_funds_observation().unwrap();
+        budget.reconcile(id, Some(3_000_000), None).unwrap();
+        budget
+            .reserve_authorized(
+                "next",
+                "luna",
+                0,
+                newer,
+                funds(5_000_000, Some(5_000_000)),
+            )
+            .unwrap();
+        assert!(
+            budget
+                .reserve_authorized(
+                    "stale",
+                    "luna",
+                    3_000_000,
+                    old,
+                    funds(30_000_000, None)
+                )
+                .is_err()
+        );
+        assert_eq!(budget.snapshot().unwrap().remaining_microusd, 2_000_000);
+        let observed = budget.begin_funds_observation().unwrap();
+        budget
+            .reserve_authorized(
+                "fresh",
+                "luna",
+                0,
+                observed,
+                funds(2_000_000, None),
+            )
+            .unwrap();
+        assert_eq!(budget.snapshot().unwrap().remaining_microusd, 2_000_000);
+    }
 
     #[test]
     fn budget_subprocess_worker() {

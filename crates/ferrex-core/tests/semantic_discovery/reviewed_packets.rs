@@ -132,6 +132,7 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
             .title
             .clone();
         let request = DiscoveryRefinementRequest {
+            continue_evaluation: false,
             reviewed_media_ids: None,
             request_id: Uuid::new_v4(),
             base_proposal_id: parent.id,

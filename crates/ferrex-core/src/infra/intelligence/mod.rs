@@ -5,8 +5,7 @@ mod discovery_provider;
 mod openai_compatible;
 
 pub use discovery_budget::{
-    DISCOVERY_EXPERIMENT_LIMIT_MICROUSD, DiscoveryBudgetSnapshot,
-    SharedDiscoveryBudget,
+    DiscoveryBudgetSnapshot, DiscoveryProviderFunds, SharedDiscoveryBudget,
 };
 pub use discovery_provider::*;
 

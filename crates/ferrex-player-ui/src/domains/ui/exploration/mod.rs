@@ -1839,6 +1839,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 }
             }
             let request = DiscoveryRefinementRequest {
+                continue_evaluation: false,
                 request_id: Uuid::now_v7(),
                 base_proposal_id: op.record.proposal_id,
                 base_revision,

@@ -25,7 +25,7 @@ use crate::{
         IntelligenceProviderResult, validate_json_schema,
     },
     infra::intelligence::discovery_budget::{
-        SharedDiscoveryBudget, usd_to_microusd,
+        DiscoveryProviderFunds, SharedDiscoveryBudget, usd_to_microusd,
     },
 };
 
@@ -144,8 +144,11 @@ pub(super) struct PaidResponse {
 
 #[async_trait]
 trait RouterTransport: Send + Sync {
-    async fn get(&self, path: &str)
-    -> IntelligenceProviderResult<HttpResponse>;
+    async fn get(
+        &self,
+        path: &str,
+        key: Option<&str>,
+    ) -> IntelligenceProviderResult<HttpResponse>;
     async fn post(
         &self,
         path: &str,
@@ -157,6 +160,7 @@ trait RouterTransport: Send + Sync {
 struct HttpResponse {
     status: u16,
     body: Vec<u8>,
+    retry_after: Option<Duration>,
 }
 
 struct ReqwestRouterTransport {
@@ -168,15 +172,15 @@ impl RouterTransport for ReqwestRouterTransport {
     async fn get(
         &self,
         path: &str,
+        key: Option<&str>,
     ) -> IntelligenceProviderResult<HttpResponse> {
-        read_response(
-            self.client
-                .get(format!("{API_ROOT}/{path}"))
-                .send()
-                .await
-                .map_err(http_error)?,
-        )
-        .await
+        let request = self.client.get(format!("{API_ROOT}/{path}"));
+        let request = if let Some(key) = key {
+            request.bearer_auth(key.trim())
+        } else {
+            request
+        };
+        read_response(request.send().await.map_err(http_error)?).await
     }
     async fn post(
         &self,
@@ -210,6 +214,11 @@ async fn read_response(
         return Err(malformed("router response exceeds bounded output size"));
     }
     let status = response.status().as_u16();
+    let retry_after = response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(parse_retry_after);
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(http_error)? {
         if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
@@ -222,6 +231,7 @@ async fn read_response(
     Ok(HttpResponse {
         status,
         body: bytes,
+        retry_after,
     })
 }
 
@@ -300,26 +310,20 @@ impl RouterClient {
         &self,
         stage: DiscoveryGenerationStage,
         profile: DiscoveryModelProfile,
-    ) -> DiscoveryStageSettings {
+    ) -> IntelligenceProviderResult<DiscoveryStageSettings> {
         let configured = match stage {
             DiscoveryGenerationStage::Planning => &self.config.planning,
             DiscoveryGenerationStage::Selection => &self.config.selection,
         };
-        match profile {
-            DiscoveryModelProfile::Astra | DiscoveryModelProfile::Luna => {
-                DiscoveryStageSettings {
-                    model: if profile == DiscoveryModelProfile::Luna {
-                        LUNA_MODEL
-                    } else {
-                        ASTRA_MODEL
-                    }
-                    .into(),
-                    provider: "openai".into(),
-                    max_output_tokens: configured.max_output_tokens,
-                }
-            }
+        Ok(match profile {
+            DiscoveryModelProfile::Astra => return Err(astra_disabled()),
+            DiscoveryModelProfile::Luna => DiscoveryStageSettings {
+                model: LUNA_MODEL.into(),
+                provider: "openai".into(),
+                max_output_tokens: configured.max_output_tokens,
+            },
             DiscoveryModelProfile::Super => configured.clone(),
-        }
+        })
     }
 
     pub(super) async fn execute(
@@ -332,6 +336,14 @@ impl RouterClient {
         research: bool,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<PaidResponse> {
+        if astra_model(lookup_model)
+            || body
+                .get("model")
+                .and_then(Value::as_str)
+                .is_some_and(astra_model)
+        {
+            return Err(astra_disabled());
+        }
         let timeout = options
             .timeout
             .unwrap_or(self.config.request_timeout)
@@ -430,10 +442,14 @@ impl RouterClient {
             if self.stop.is_cancelled() {
                 return Err(stopped());
             }
-            let id = self.budget.reserve(
+            let observation = self.budget.begin_funds_observation()?;
+            let funds = self.funds().await?;
+            let id = self.budget.reserve_authorized(
                 operation,
                 &quote.model_snapshot,
                 reserve,
+                observation,
+                funds,
             )?;
             if token.is_cancelled() {
                 self.budget.release_before_dispatch(id)?;
@@ -453,6 +469,8 @@ impl RouterClient {
                 Ok(response) => {
                     let raw: Option<Value> =
                         serde_json::from_slice(&response.body).ok();
+                    let in_flight =
+                        in_flight_exhaustion(response.status, raw.as_ref());
                     let terminal =
                         terminal_status(response.status, raw.as_ref());
                     if terminal {
@@ -467,6 +485,11 @@ impl RouterClient {
                         .filter(|v| !v.is_null())
                         .map(parse_cost)
                         .transpose()?;
+                    // This specific documented router rejection happens before
+                    // provider dispatch. It can release its conservative hold;
+                    // unknown inference/transport costs remain reserved.
+                    let cost_result =
+                        cost_result.or_else(|| in_flight.then_some(0));
                     self.budget.reconcile(
                         id,
                         cost_result,
@@ -479,7 +502,7 @@ impl RouterClient {
                             status: response.status, message: "provider credentials or credits stopped the shared experiment".into(),
                         });
                     }
-                    if (200..300).contains(&response.status) {
+                    if (200..300).contains(&response.status) && !in_flight {
                         let value = raw.ok_or_else(|| {
                             malformed("router returned malformed JSON")
                         })?;
@@ -499,10 +522,14 @@ impl RouterClient {
                             research_metadata_verified,
                         });
                     }
-                    if transient_status(response.status) && attempt < retries {
-                        tokio::time::sleep(Duration::from_millis(
-                            250 * (1 << attempt),
-                        ))
+                    if (in_flight || transient_status(response.status))
+                        && attempt < retries
+                    {
+                        tokio::time::sleep(
+                            response.retry_after.unwrap_or_else(|| {
+                                Duration::from_millis(250 * (1 << attempt))
+                            }),
+                        )
                         .await;
                         continue;
                     }
@@ -539,6 +566,9 @@ impl RouterClient {
         provider: &str,
         chat: bool,
     ) -> IntelligenceProviderResult<Quote> {
+        if astra_model(model) {
+            return Err(astra_disabled());
+        }
         let key = format!("{model}:{provider}:{chat}");
         if let Some(quote) = self
             .quotes
@@ -552,7 +582,7 @@ impl RouterClient {
         }
         let response = self
             .transport
-            .get(&format!("v1/models/{model}/endpoints"))
+            .get(&format!("v1/models/{model}/endpoints"), None)
             .await?;
         if response.status != 200 {
             let raw: Option<Value> =
@@ -624,9 +654,7 @@ impl RouterClient {
         // Independent comparison settings cannot silently route to the more
         // expensive service tiers. Explicit paid Super stays in its reviewed
         // price envelope; free Super remains strictly zero-price generation.
-        let ceiling = if model == ASTRA_MODEL {
-            (0.00001, 0.00005, 0.0000125)
-        } else if model == LUNA_MODEL {
+        let ceiling = if model == LUNA_MODEL {
             (0.0000001, 0.0000005, 0.000000125)
         } else if model.ends_with(":free") {
             (0.0, 0.0, 0.0)
@@ -649,8 +677,8 @@ impl RouterClient {
                 ));
             }
         }
-        // Luna is currently limited to no-tool chat packets, whose conservative
-        // token bound is below its documented 272K long-context price tier.
+        // Bounded text/tool transcripts, including the research server loop,
+        // remain below Luna's documented 272K long-context price tier.
         // Reject a new/malformed lower tier rather than silently underreserve.
         if model == LUNA_MODEL {
             if let Some(overrides) = endpoint.pointer("/pricing/overrides") {
@@ -661,7 +689,14 @@ impl RouterClient {
                     tier.get("min_prompt_tokens")
                         .and_then(Value::as_u64)
                         .is_none_or(|minimum| {
-                            minimum <= MAX_REQUEST_BYTES as u64 + 1024
+                            minimum
+                                <= MAX_REQUEST_BYTES as u64
+                                    + 1024
+                                    + u64::from(
+                                        WEB_TOTAL_RESULTS * WEB_CHARACTERS,
+                                    ) * 4
+                                    + u64::from(WEB_TOTAL_RESULTS) * 1024
+                                    + 8192 * u64::from(WEB_RESERVED_TURNS) * 4
                         })
                 }) {
                     return Err(IntelligenceProviderError::ProviderRejectedOptions { message: "pinned Luna price tier intersects bounded comparison input".into() });
@@ -678,6 +713,9 @@ impl RouterClient {
             .ok_or_else(|| {
                 malformed("pinned endpoint omitted actual model snapshot")
             })?;
+        if astra_model(&snapshot) {
+            return Err(astra_disabled());
+        }
         if model == "typesafe/jev-1.13" && snapshot != JEV_SNAPSHOT {
             return Err(IntelligenceProviderError::ProviderRejectedOptions { message: "Jev snapshot changed; calibration requires a new explicit revision".into() });
         }
@@ -706,6 +744,63 @@ impl RouterClient {
         self.quotes.lock().await.insert(key, quote.clone());
         Ok(quote)
     }
+
+    async fn funds(
+        &self,
+    ) -> IntelligenceProviderResult<DiscoveryProviderFunds> {
+        let key = self.funds_endpoint("v1/key", &self.config.api_key).await?;
+        let credits = self
+            .funds_endpoint(
+                "v1/credits",
+                self.config
+                    .credits_api_key
+                    .as_deref()
+                    .unwrap_or(&self.config.api_key),
+            )
+            .await?;
+        let funds = parse_funds(&key, &credits)?;
+        if funds.account_balance_microusd == 0
+            || funds.key_remaining_microusd == Some(0)
+        {
+            self.budget.stop("provider_credentials_or_credits")?;
+            self.stop.cancel();
+            return Err(IntelligenceProviderError::ProviderStatus {
+                status: 402,
+                message:
+                    "OpenRouter account credits or key limit are exhausted"
+                        .into(),
+            });
+        }
+        Ok(funds)
+    }
+
+    async fn funds_endpoint(
+        &self,
+        path: &str,
+        key: &str,
+    ) -> IntelligenceProviderResult<Value> {
+        let response = self.transport.get(path, Some(key)).await?;
+        let value: Option<Value> = serde_json::from_slice(&response.body).ok();
+        if terminal_status(response.status, value.as_ref()) {
+            self.budget.stop("provider_credentials_or_credits")?;
+            self.stop.cancel();
+        }
+        if response.status != 200 {
+            return Err(IntelligenceProviderError::ProviderStatus {
+                status: response.status,
+                message: if path == "v1/credits" { "OpenRouter account credits are unavailable; verify credits-read permission or the optional credits credential" } else { "OpenRouter key limits are unavailable" }.into(),
+            });
+        }
+        let value = value.ok_or_else(|| {
+            malformed("OpenRouter funds response is malformed")
+        })?;
+        if value.get("error").is_some() {
+            return Err(malformed(
+                "OpenRouter funds response contains an error",
+            ));
+        }
+        Ok(value)
+    }
 }
 
 impl DiscoveryReliabilityProvider {
@@ -714,34 +809,18 @@ impl DiscoveryReliabilityProvider {
         request: DiscoveryChatTurnRequest,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
+        if request.profile == DiscoveryModelProfile::Astra {
+            return Err(astra_disabled());
+        }
         if request.messages.is_empty()
             || request.messages.len() > 96
             || request.tools.len() > 5
         {
             return Err(invalid("unbounded discovery conversation or tools"));
         }
-        let settings = self.inner.settings(request.stage, request.profile);
+        let settings = self.inner.settings(request.stage, request.profile)?;
         if settings.model == LUNA_MODEL {
-            // The byte-based input reservation covers text, not externally
-            // expanded image/audio/file input or a replayed tool transcript.
-            // Enforce this narrow comparison contract before quote/reserve.
-            if !request.tools.is_empty()
-                || request.messages.iter().any(|message| {
-                    !message.as_object().is_some_and(|fields| {
-                        fields.keys().all(|key| {
-                            matches!(key.as_str(), "role" | "content" | "name")
-                        }) && matches!(
-                            fields.get("role").and_then(Value::as_str),
-                            Some("system" | "user" | "assistant")
-                        ) && fields.get("content").is_some_and(Value::is_string)
-                            && fields.get("name").is_none_or(Value::is_string)
-                    })
-                })
-            {
-                return Err(invalid(
-                    "Luna high-reasoning comparisons require plain text without tools or tool history",
-                ));
-            }
+            validate_luna_transcript(&request.messages)?;
         }
         let allowed: &[&str] = match request.stage {
             DiscoveryGenerationStage::Planning => {
@@ -781,14 +860,31 @@ impl DiscoveryReliabilityProvider {
                 options,
             )
             .await?;
-        parse_chat(
+        let mut response = parse_chat(
             paid,
             &request.tools,
             request
                 .validation_schema
                 .as_ref()
                 .or(request.response_schema.as_ref()),
-        )
+        )?;
+        if settings.model == LUNA_MODEL {
+            // Replay only bounded conversational fields; transport-specific
+            // annotations and hidden reasoning are not a new input modality.
+            if let Some(fields) = response.message.as_object_mut() {
+                fields.retain(|key, _| {
+                    matches!(
+                        key.as_str(),
+                        "role"
+                            | "content"
+                            | "name"
+                            | "tool_calls"
+                            | "tool_call_id"
+                    )
+                });
+            }
+        }
+        Ok(response)
     }
 
     pub async fn research(
@@ -796,10 +892,8 @@ impl DiscoveryReliabilityProvider {
         request: DiscoveryResearchRequest,
         mut options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryResearchResponse> {
-        if self.inner.config.research.model == LUNA_MODEL {
-            return Err(invalid(
-                "Luna research tools are not enabled for bounded comparisons",
-            ));
+        if astra_model(&self.inner.config.research.model) {
+            return Err(astra_disabled());
         }
         super::jev::validate_identity_input(
             &request.identity,
@@ -853,8 +947,8 @@ impl DiscoveryReliabilityProvider {
             return Ok(result);
         }
         let settings = self.inner.config.research.clone();
-        let profile = if settings.model == ASTRA_MODEL {
-            DiscoveryModelProfile::Astra
+        let profile = if settings.model == LUNA_MODEL {
+            DiscoveryModelProfile::Luna
         } else {
             DiscoveryModelProfile::Super
         };
@@ -916,12 +1010,18 @@ fn chat_body(
     messages: &[Value],
     tools: Vec<Value>,
 ) -> Value {
-    let reasoning =
-        if matches!(settings.model.as_str(), ASTRA_MODEL | LUNA_MODEL) {
-            json!({"enabled":true,"effort":"high","exclude":true})
-        } else {
-            json!({"enabled":true,"exclude":true})
-        };
+    let reasoning = if settings.model == LUNA_MODEL
+        && (!tools.is_empty()
+            || messages.iter().any(|m| {
+                m.get("tool_calls").is_some_and(|v| !v.is_null())
+                    || m.get("role").and_then(Value::as_str) == Some("tool")
+            })) {
+        json!({"effort":"none","exclude":true})
+    } else if settings.model == LUNA_MODEL {
+        json!({"enabled":true,"effort":"high","exclude":true})
+    } else {
+        json!({"enabled":true,"exclude":true})
+    };
     json!({"model":settings.model,"messages":messages,"tools":tools,"max_tokens":settings.max_output_tokens,
         "reasoning":reasoning,"stream":false})
 }
@@ -944,6 +1044,110 @@ fn validate_messages(messages: &[Value]) -> IntelligenceProviderResult<()> {
                 "tool reply is missing its exact call identity",
             ));
         }
+    }
+    Ok(())
+}
+
+fn validate_luna_transcript(
+    messages: &[Value],
+) -> IntelligenceProviderResult<()> {
+    let mut pending = BTreeSet::new();
+    for message in messages {
+        let fields = message.as_object().ok_or_else(|| {
+            invalid("Luna transcript requires typed text messages")
+        })?;
+        if !fields.keys().all(|key| {
+            matches!(
+                key.as_str(),
+                "role" | "content" | "name" | "tool_calls" | "tool_call_id"
+            )
+        }) || fields.get("name").is_some_and(|v| !v.is_string())
+        {
+            return Err(invalid(
+                "Luna transcript contains unsupported input fields",
+            ));
+        }
+        let calls = fields.get("tool_calls").filter(|v| !v.is_null());
+        if !fields
+            .get("content")
+            .is_some_and(|v| v.is_string() || (v.is_null() && calls.is_some()))
+        {
+            return Err(invalid(
+                "Luna discovery requires bounded text without remote media",
+            ));
+        }
+        if let Some(calls) = calls {
+            if fields.get("role").and_then(Value::as_str) != Some("assistant") {
+                return Err(invalid(
+                    "Luna function calls require an assistant message",
+                ));
+            }
+            let calls = calls
+                .as_array()
+                .filter(|calls| !calls.is_empty() && calls.len() <= 4)
+                .ok_or_else(|| invalid("Luna tool transcript is unbounded"))?;
+            for call in calls {
+                let id = call
+                    .get("id")
+                    .and_then(Value::as_str)
+                    .filter(|id| !id.is_empty() && id.len() <= 256)
+                    .ok_or_else(|| {
+                        invalid(
+                            "Luna tool transcript has no exact call identity",
+                        )
+                    })?;
+                if call.get("type").and_then(Value::as_str) != Some("function")
+                    || !call.as_object().is_some_and(|fields| {
+                        fields.keys().all(|k| {
+                            matches!(k.as_str(), "id" | "type" | "function")
+                        })
+                    })
+                    || !call
+                        .get("function")
+                        .and_then(Value::as_object)
+                        .is_some_and(|function| {
+                            function.keys().all(|k| {
+                                matches!(k.as_str(), "name" | "arguments")
+                            }) && function
+                                .get("name")
+                                .and_then(Value::as_str)
+                                .is_some_and(|name| {
+                                    !name.is_empty() && name.len() <= 128
+                                })
+                                && function
+                                    .get("arguments")
+                                    .and_then(Value::as_str)
+                                    .is_some_and(|text| {
+                                        serde_json::from_str::<Value>(text)
+                                            .is_ok_and(|v| v.is_object())
+                                    })
+                        })
+                    || !pending.insert(id.to_owned())
+                {
+                    return Err(invalid(
+                        "Luna tool transcript contains an invalid function call",
+                    ));
+                }
+            }
+        }
+        if fields.get("role").and_then(Value::as_str) == Some("tool") {
+            let id = fields
+                .get("tool_call_id")
+                .and_then(Value::as_str)
+                .ok_or_else(|| {
+                    invalid("Luna tool response has no call identity")
+                })?;
+            if !pending.remove(id) {
+                return Err(invalid(
+                    "Luna tool response is outside its assistant transcript",
+                ));
+            }
+        }
+    }
+    if !pending.is_empty() {
+        return Err(invalid(
+            "Luna transcript contains unanswered function calls",
+        ));
     }
     Ok(())
 }
@@ -1380,6 +1584,98 @@ fn parse_cost(value: &Value) -> IntelligenceProviderResult<u64> {
 fn cancelled() -> IntelligenceProviderError {
     IntelligenceProviderError::Cancelled { message: "discovery provider request cancelled; dispatched cost remains reserved".into() }
 }
+fn astra_model(model: &str) -> bool {
+    let model = model.to_ascii_lowercase();
+    model.starts_with(ASTRA_MODEL) || model.starts_with("gpt-6-astra")
+}
+fn astra_disabled() -> IntelligenceProviderError {
+    invalid(
+        "Astra OpenRouter dispatch is disabled; legacy profile records remain readable",
+    )
+}
+
+fn parse_retry_after(value: &str) -> Option<Duration> {
+    if value.len() > 128 {
+        return None;
+    }
+    if let Ok(seconds) = value.parse::<u64>() {
+        return Some(Duration::from_secs(seconds));
+    }
+    chrono::DateTime::parse_from_rfc2822(value)
+        .ok()
+        .map(|date| {
+            Duration::from_secs(
+                date.signed_duration_since(Utc::now()).num_seconds().max(0)
+                    as u64,
+            )
+        })
+}
+
+fn parse_funds(
+    key: &Value,
+    credits: &Value,
+) -> IntelligenceProviderResult<DiscoveryProviderFunds> {
+    let number = |value: Option<&Value>| -> IntelligenceProviderResult<u64> {
+        let value = value.ok_or_else(|| {
+            malformed("OpenRouter funds observation omitted a required amount")
+        })?;
+        parse_cost(value)
+    };
+    let available = |value: Option<&Value>| -> IntelligenceProviderResult<u64> {
+        let value = value.ok_or_else(|| {
+            malformed("OpenRouter funds observation omitted a required amount")
+        })?;
+        let amount = parse_nonnegative(value)?;
+        usd_to_microusd(amount)?; // validates the representable finite bound
+        Ok((amount * 1_000_000.0).floor() as u64)
+    };
+    let nullable =
+        |value: Option<&Value>| -> IntelligenceProviderResult<Option<u64>> {
+            match value {
+                Some(value) if value.is_null() => Ok(None),
+                Some(value) => available(Some(value)).map(Some),
+                None => Err(malformed(
+                    "OpenRouter key response omitted nullable limit fields",
+                )),
+            }
+        };
+    let limit = nullable(key.pointer("/data/limit"))?;
+    let remaining = nullable(key.pointer("/data/limit_remaining"))?;
+    if limit.is_some() != remaining.is_some()
+        || limit
+            .zip(remaining)
+            .is_some_and(|(limit, remaining)| remaining > limit)
+    {
+        return Err(malformed(
+            "OpenRouter key limit observation is contradictory",
+        ));
+    }
+    let purchased = available(credits.pointer("/data/total_credits"))?;
+    let usage = number(credits.pointer("/data/total_usage"))?;
+    Ok(DiscoveryProviderFunds {
+        account_balance_microusd: purchased.saturating_sub(usage),
+        key_remaining_microusd: remaining,
+        key_limit_microusd: limit,
+        key_usage_microusd: number(key.pointer("/data/usage"))?,
+        account_usage_microusd: usage,
+        checked_at: Utc::now().to_rfc3339(),
+    })
+}
+
+fn in_flight_exhaustion(status: u16, raw: Option<&Value>) -> bool {
+    effective_status(status, raw) == 402
+        && raw
+            .and_then(|v| v.pointer("/error/metadata/limit_source"))
+            .and_then(Value::as_str)
+            == Some("openrouter_in_flight_budget")
+}
+
+fn effective_status(status: u16, raw: Option<&Value>) -> u16 {
+    raw.and_then(|v| v.pointer("/error/code"))
+        .and_then(Value::as_u64)
+        .and_then(|code| u16::try_from(code).ok())
+        .unwrap_or(status)
+}
 fn stopped() -> IntelligenceProviderError {
     IntelligenceProviderError::Unavailable {
         message: "shared paid discovery experiment stopped".into(),
@@ -1389,30 +1685,21 @@ fn transient_status(status: u16) -> bool {
     matches!(status, 429 | 500 | 502 | 503 | 504 | 524 | 529)
 }
 fn terminal_status(status: u16, raw: Option<&Value>) -> bool {
-    let effective_status = raw
-        .and_then(|v| v.pointer("/error/code"))
-        .and_then(Value::as_u64)
-        .and_then(|code| u16::try_from(code).ok())
-        .unwrap_or(status);
+    let effective_status = effective_status(status, raw);
+    if in_flight_exhaustion(status, raw) {
+        return false;
+    }
     if matches!(effective_status, 401 | 402 | 403) {
         return true;
     }
+    // 429 is a rate/capacity limit, not credit exhaustion. Only documented
+    // credit-limit provenance can make an unusual 429 terminal.
     effective_status == 429
-        && raw
-            .and_then(|v| v.pointer("/error/message"))
-            .and_then(Value::as_str)
-            .is_some_and(|m| {
-                let m = m.to_ascii_lowercase();
-                [
-                    "credit",
-                    "quota",
-                    "key limit",
-                    "spending limit",
-                    "key_limit",
-                ]
-                .iter()
-                .any(|needle| m.contains(needle))
-            })
+        && matches!(
+            raw.and_then(|v| v.pointer("/error/metadata/limit_source"))
+                .and_then(Value::as_str),
+            Some("openrouter_key_limit" | "openrouter_credits")
+        )
 }
 #[derive(Clone, Copy)]
 enum RouterFailurePhase {
@@ -1535,13 +1822,14 @@ fn status_error(
         // this fixed, sanitized diagnostic in the runtime journal as well.
         tracing::warn!(diagnostic = %diagnostic, "bounded router status failure");
     }
-    if status == 429 {
+    let effective = effective_status(status, value);
+    if effective == 429 {
         IntelligenceProviderError::RateLimited {
             message: format!(
                 "router rate limit reached; diagnostic={diagnostic}"
             ),
         }
-    } else if transient_status(status) {
+    } else if transient_status(effective) {
         IntelligenceProviderError::Unavailable {
             message: format!(
                 "router returned transient HTTP {status}; diagnostic={diagnostic}"
@@ -1549,7 +1837,7 @@ fn status_error(
         }
     } else {
         IntelligenceProviderError::ProviderStatus {
-            status,
+            status: effective,
             message: format!(
                 "router rejected bounded discovery request; diagnostic={diagnostic}"
             ),
@@ -1567,6 +1855,7 @@ mod tests {
 
     enum Reply {
         Json(u16, Value),
+        RetryAfter(u16, Value, Duration),
         Wait(Arc<tokio::sync::Notify>),
     }
     struct FakeTransport {
@@ -1576,6 +1865,8 @@ mod tests {
         endpoint_status: Mutex<u16>,
         endpoint_manifest: Mutex<Option<Value>>,
         bodies: Mutex<Vec<Value>>,
+        funds_gets: Mutex<Vec<String>>,
+        funds_replies: Mutex<VecDeque<Reply>>,
     }
     impl FakeTransport {
         async fn next_reply(&self) -> IntelligenceProviderResult<HttpResponse> {
@@ -1589,6 +1880,12 @@ mod tests {
                 Reply::Json(status, value) => Ok(HttpResponse {
                     status,
                     body: serde_json::to_vec(&value).unwrap(),
+                    retry_after: None,
+                }),
+                Reply::RetryAfter(status, value, delay) => Ok(HttpResponse {
+                    status,
+                    body: serde_json::to_vec(&value).unwrap(),
+                    retry_after: Some(delay),
                 }),
                 Reply::Wait(notify) => {
                     notify.notify_one();
@@ -1602,16 +1899,42 @@ mod tests {
         async fn get(
             &self,
             path: &str,
+            key: Option<&str>,
         ) -> IntelligenceProviderResult<HttpResponse> {
+            if path == "v1/key" || path == "v1/credits" {
+                assert!(key.is_some());
+                self.funds_gets.lock().await.push(path.into());
+                if let Some(Reply::Json(status, value)) =
+                    self.funds_replies.lock().await.pop_front()
+                {
+                    return Ok(HttpResponse {
+                        status,
+                        body: serde_json::to_vec(&value).unwrap(),
+                        retry_after: None,
+                    });
+                }
+                let value = if path == "v1/key" {
+                    json!({"data":{"limit":10.0,"limit_remaining":10.0,"usage":0.0}})
+                } else {
+                    json!({"data":{"total_credits":25.0,"total_usage":0.0}})
+                };
+                return Ok(HttpResponse {
+                    status: 200,
+                    body: serde_json::to_vec(&value).unwrap(),
+                    retry_after: None,
+                });
+            }
+            assert!(key.is_none());
             self.gets.lock().await.push(path.into());
             let status = *self.endpoint_status.lock().await;
             if let Some(value) = self.endpoint_manifest.lock().await.clone() {
                 return Ok(HttpResponse {
                     status,
                     body: serde_json::to_vec(&value).unwrap(),
+                    retry_after: None,
                 });
             }
-            Ok(HttpResponse { status, body:serde_json::to_vec(&json!({"data":{"endpoints":[{
+            Ok(HttpResponse { status, retry_after: None, body:serde_json::to_vec(&json!({"data":{"endpoints":[{
                 "name":format!("TypeSafe | {JEV_SNAPSHOT}"),"tag":"typesafe","provider_name":"TypeSafe","status":0,
                 "pricing":{"prompt":"0.000000042","completion":"0"},"context_length":32000,"max_completion_tokens":28800,
                 "supported_parameters":[]}]}})).unwrap() })
@@ -1638,9 +1961,12 @@ mod tests {
             endpoint_status: Mutex::new(200),
             endpoint_manifest: Mutex::new(None),
             bodies: Mutex::new(Vec::new()),
+            funds_gets: Mutex::new(Vec::new()),
+            funds_replies: Mutex::new(VecDeque::new()),
         });
         let config = DiscoveryReliabilityProviderConfig {
             api_key: "fake-server-only-key".into(),
+            credits_api_key: None,
             budget_ledger: directory.path().join("budget.json"),
             research_cache: directory.path().join("research"),
             planning: Default::default(),
@@ -1668,6 +1994,7 @@ mod tests {
             criteria: vec![DiscoveryCriterion {
                 id: "practical".into(),
                 question: "Is this practical-effects science fiction?".into(),
+                ..Default::default()
             }],
             state: json!({"title":"The Thing","release_year":1982,"missing_information":["effects evidence"]}),
         }
@@ -1704,6 +2031,174 @@ mod tests {
         json!({"id":"gen-luna-fixture","model":"openai/gpt-6-luna-20260922","provider":"OpenAI",
             "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"ok\":true}"}}],
             "usage":{"cost":if known_cost { json!(0.001) } else { Value::Null }}})
+    }
+
+    #[tokio::test]
+    async fn luna_planning_selection_and_extractive_research_use_bounded_tools()
+    {
+        for (stage, name) in [
+            (DiscoveryGenerationStage::Planning, "catalog_facets"),
+            (DiscoveryGenerationStage::Selection, "candidate_details"),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut call = luna_response(true);
+            call["choices"][0]["finish_reason"] = json!("tool_calls");
+            call["choices"][0]["message"] = json!({"role":"assistant","content":null,"annotations":[],
+                "tool_calls":[{"id":"call-1","type":"function","function":{"name":name,"arguments":"{}"}}]});
+            let (provider, transport) = provider(
+                &directory,
+                vec![
+                    Reply::Json(200, call),
+                    Reply::Json(200, luna_response(true)),
+                ],
+            );
+            *transport.endpoint_manifest.lock().await = Some(luna_manifest());
+            let mut input = luna_request(stage);
+            input.tools = vec![DiscoveryReadOnlyTool {
+                name: name.into(),
+                description: "Read authorized metadata".into(),
+                parameters: json!({"type":"object","properties":{},"required":[],"additionalProperties":false}),
+            }];
+            let response = provider
+                .complete_chat_turn(input.clone(), Default::default())
+                .await
+                .unwrap();
+            assert_eq!(response.tool_calls[0].name, name);
+            assert!(response.message.get("annotations").is_none());
+            input.messages.push(response.message);
+            input.messages.push(json!({"role":"tool","tool_call_id":"call-1","content":"bounded authorized tool result"}));
+            input.tools.clear();
+            assert!(
+                provider
+                    .complete_chat_turn(input, Default::default())
+                    .await
+                    .unwrap()
+                    .tool_calls
+                    .is_empty()
+            );
+            let bodies = transport.bodies.lock().await;
+            assert!(bodies.iter().all(|body| body["model"] == LUNA_MODEL
+                && body["reasoning"]["effort"] == "none"
+                && body["provider"]["only"] == json!(["openai"])
+                && body["provider"]["allow_fallbacks"] == false));
+            assert_eq!(provider.budget_snapshot().unwrap().reservations, 2);
+            assert_eq!(transport.funds_gets.lock().await.len(), 4);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let mut receipt = research_response();
+        receipt["model"] = json!(LUNA_MODEL);
+        receipt["openrouter_metadata"]["strategy"] = json!("direct");
+        receipt["openrouter_metadata"]["endpoints"]["available"][0]["model"] =
+            json!(LUNA_MODEL);
+        receipt["openrouter_metadata"]["endpoints"]["available"][0]["provider"] =
+            json!("OpenAI");
+        let (mut provider, transport) =
+            provider(&directory, vec![Reply::Json(200, receipt)]);
+        let inner = Arc::get_mut(&mut provider.inner).unwrap();
+        inner.config.research.model = LUNA_MODEL.into();
+        inner.config.research.provider = "openai".into();
+        *transport.endpoint_manifest.lock().await = Some(luna_manifest());
+        let mut input = research_request();
+        input.criteria.clear();
+        let result = provider
+            .research(input.clone(), Default::default())
+            .await
+            .unwrap();
+        assert_eq!(result.identity, input.identity);
+        assert_eq!(result.evidence_hash, input.evidence_hash);
+        assert_eq!(result.sources.len(), 1);
+        assert!(result.sources[0].excerpt.starts_with("Extractive page"));
+        let cached =
+            provider.research(input, Default::default()).await.unwrap();
+        assert!(cached.cached);
+        assert_eq!(cached.sources, result.sources);
+        assert_eq!(transport.posts.lock().await.len(), 1);
+        let bodies = transport.bodies.lock().await;
+        assert_eq!(bodies[0]["reasoning"]["effort"], "none");
+        assert_eq!(bodies[0]["tools"][0]["parameters"]["engine"], "exa");
+        assert_eq!(bodies[0]["tools"][0]["parameters"]["max_uses"], 2);
+        assert_eq!(
+            provider.budget_snapshot().unwrap().settled_microusd,
+            14_000
+        );
+    }
+
+    #[tokio::test]
+    async fn in_flight_402_honors_retry_after_without_poisoning_shared_funds() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, transport) = provider(
+            &directory,
+            vec![
+                Reply::RetryAfter(
+                    402,
+                    json!({"error":{"code":402,"metadata":{"limit_source":"openrouter_in_flight_budget"}}}),
+                    Duration::from_millis(60),
+                ),
+                Reply::Json(200, response()),
+            ],
+        );
+        let started = Instant::now();
+        provider
+            .classify(request(), Default::default())
+            .await
+            .unwrap();
+        assert!(started.elapsed() >= Duration::from_millis(60));
+        let snapshot = provider.budget_snapshot().unwrap();
+        assert_eq!(snapshot.reservations, 2);
+        assert_eq!(snapshot.outstanding_microusd, 0);
+        assert_eq!(snapshot.settled_microusd, 20);
+        assert!(snapshot.stopped_reason.is_none());
+        assert_eq!(transport.funds_gets.lock().await.len(), 4);
+        assert!(!terminal_status(
+            429,
+            Some(&json!({"error":{"message":"quota exceeded"}}))
+        ));
+    }
+
+    #[tokio::test]
+    async fn funds_authority_failures_prevent_post_and_empty_semantics_never_dispatch()
+     {
+        for (key, credits) in [
+            (
+                json!({"data":{"limit":null,"limit_remaining":null,"usage":0}}),
+                json!({"data":{"total_credits":0,"total_usage":0}}),
+            ),
+            (
+                json!({"data":{"limit":1,"limit_remaining":null,"usage":0}}),
+                json!({"data":{"total_credits":25,"total_usage":0}}),
+            ),
+            (
+                json!({"data":{"limit":1,"limit_remaining":0,"usage":0}}),
+                json!({"data":{"total_credits":25,"total_usage":0}}),
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let (provider, transport) = provider(&directory, vec![]);
+            transport
+                .funds_replies
+                .lock()
+                .await
+                .extend([Reply::Json(200, key), Reply::Json(200, credits)]);
+            assert!(
+                provider
+                    .classify(request(), Default::default())
+                    .await
+                    .is_err()
+            );
+            assert!(transport.posts.lock().await.is_empty());
+            assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
+        }
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, transport) = provider(&directory, vec![]);
+        let mut empty = request();
+        empty.criteria.clear();
+        let response =
+            provider.classify(empty, Default::default()).await.unwrap();
+        assert!(response.criteria.is_empty());
+        assert!(response.match_probability.is_none());
+        assert!(!response.calibrated);
+        assert!(transport.gets.lock().await.is_empty());
+        assert!(transport.funds_gets.lock().await.is_empty());
     }
 
     #[tokio::test]
@@ -1786,9 +2281,10 @@ mod tests {
                 assert_eq!(
                     provider
                         .inner
-                        .settings(stage, DiscoveryModelProfile::Astra)
+                        .settings(stage, DiscoveryModelProfile::Luna)
+                        .unwrap()
                         .model,
-                    ASTRA_MODEL
+                    LUNA_MODEL
                 );
                 assert_eq!(
                     serde_json::from_str::<DiscoveryModelProfile>("\"astra\"")
@@ -1800,40 +2296,61 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn luna_tool_requests_reject_before_quote_reservation_or_dispatch() {
-        for profile in
-            [DiscoveryModelProfile::Luna, DiscoveryModelProfile::Super]
-        {
+    async fn astra_profiles_and_effective_models_never_lookup_reserve_or_dispatch()
+     {
+        for stage in [
+            DiscoveryGenerationStage::Planning,
+            DiscoveryGenerationStage::Selection,
+        ] {
             let directory = tempfile::tempdir().unwrap();
             let (mut provider, transport) = provider(&directory, vec![]);
-            let inner = Arc::get_mut(&mut provider.inner).unwrap();
-            if profile == DiscoveryModelProfile::Super {
-                inner.config.planning.model = LUNA_MODEL.into();
-                inner.config.planning.provider = "openai".into();
-            }
-            let mut request = luna_request(DiscoveryGenerationStage::Planning);
-            request.profile = profile;
-            request.tools.push(DiscoveryReadOnlyTool {name:"catalog_facets".into(),description:"Read eligible facets".into(),
-                parameters:json!({"type":"object","properties":{},"required":[],"additionalProperties":false})});
-            assert!(matches!(
+            let mut input = luna_request(stage);
+            input.profile = DiscoveryModelProfile::Astra;
+            assert!(
                 provider
-                    .complete_chat_turn(request, Default::default())
-                    .await,
-                Err(IntelligenceProviderError::InvalidRequest { .. })
-            ));
+                    .complete_chat_turn(input, Default::default())
+                    .await
+                    .is_err()
+            );
             let inner = Arc::get_mut(&mut provider.inner).unwrap();
-            inner.config.research.model = LUNA_MODEL.into();
-            inner.config.research.provider = "openai".into();
-            assert!(matches!(
+            inner.config.research.model = ASTRA_MODEL.into();
+            assert!(
                 provider
                     .research(research_request(), Default::default())
-                    .await,
-                Err(IntelligenceProviderError::InvalidRequest { .. })
-            ));
+                    .await
+                    .is_err()
+            );
+            assert!(
+                provider
+                    .inner
+                    .execute(
+                        "generation",
+                        ASTRA_MODEL,
+                        "openai",
+                        json!({"model":ASTRA_MODEL}),
+                        4096,
+                        false,
+                        Default::default()
+                    )
+                    .await
+                    .is_err()
+            );
             assert!(transport.gets.lock().await.is_empty());
             assert!(transport.posts.lock().await.is_empty());
             assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
         }
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, _) = provider(&directory, vec![]);
+        let mut config = provider.inner.config.clone();
+        config.selection.model = ASTRA_MODEL.into();
+        config.selection.provider = "openai".into();
+        config.budget_ledger = directory.path().join("must-not-exist.json");
+        assert!(DiscoveryReliabilityProvider::new(config).is_err());
+        assert!(!directory.path().join("must-not-exist.json").exists());
+        assert_eq!(
+            serde_json::from_str::<DiscoveryModelProfile>("\"astra\"").unwrap(),
+            DiscoveryModelProfile::Astra
+        );
     }
 
     #[tokio::test]
@@ -1842,8 +2359,6 @@ mod tests {
             json!({"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/large-image"}}]}),
             json!({"role":"user","content":[{"type":"input_audio","input_audio":{"data":"external-audio","format":"wav"}}]}),
             json!({"role":"user","content":[{"type":"file","file":{"file_id":"external-file"}}]}),
-            json!({"role":"tool","content":"tool result","tool_call_id":"call-1"}),
-            json!({"role":"assistant","content":"text","tool_calls":[{"id":"call-1","type":"function","function":{"name":"candidate_details","arguments":"{}"}}]}),
             json!({"role":"assistant","content":"text","audio":{"id":"external-audio"}}),
             json!({"role":"user","content":null}),
         ] {
@@ -2882,7 +3397,7 @@ mod tests {
                 &directory,
                 vec![Reply::Json(
                     status,
-                    json!({"error":{"code":429,"message":"Key limit exceeded"}}),
+                    json!({"error":{"code":429,"message":"Key limit exceeded","metadata":{"limit_source":"openrouter_key_limit"}}}),
                 )],
             );
             assert!(

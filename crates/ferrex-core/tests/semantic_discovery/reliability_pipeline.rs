@@ -1168,6 +1168,7 @@ async fn observed_super_plan_with_omitted_semantics_stops_before_evaluation_and_
                 .prepare_refinement_request(
                     &f.corpus,
                     DiscoveryRefinementRequest {
+                        continue_evaluation: false,
                         request_id: Uuid::new_v4(),
                         base_proposal_id: parent.id,
                         base_revision: parent_revision.clone(),
@@ -1386,6 +1387,7 @@ async fn stored_300_considered_candidates_allow_exact_35_member_atomic_save_and_
         reviewed
     );
     let refinement = DiscoveryRefinementRequest {
+        continue_evaluation: false,
         request_id: Uuid::new_v4(),
         base_proposal_id: proposal.id,
         base_revision: request.proposal_revision.clone(),
@@ -1548,6 +1550,7 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
         .await
         .unwrap();
     let conflicting = DiscoveryRefinementRequest {
+        continue_evaluation: false,
         request_id: Uuid::new_v4(),
         base_proposal_id: classic.id,
         base_revision: op.proposal_revision.clone().unwrap(),
@@ -1570,6 +1573,7 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
         "A 1991 Keep must surface a conflict with an explicit 80s request"
     );
     let refinement = DiscoveryRefinementRequest {
+        continue_evaluation: false,
         request_id: Uuid::new_v4(),
         base_proposal_id: classic.id,
         base_revision: op.proposal_revision.unwrap(),
@@ -1633,6 +1637,7 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
         .await
         .unwrap();
     let next = DiscoveryRefinementRequest {
+        continue_evaluation: false,
         request_id: Uuid::new_v4(),
         base_proposal_id: refined.id,
         base_revision: op.proposal_revision.unwrap(),
@@ -2485,6 +2490,7 @@ async fn rationale_survives_chunked_selection_refine_readback_and_exact_save(
         .prepare_refinement_request(
             &f.corpus,
             DiscoveryRefinementRequest {
+                continue_evaluation: false,
                 request_id: Uuid::new_v4(),
                 base_proposal_id: parent.id,
                 base_revision: parent_operation.proposal_revision.unwrap(),

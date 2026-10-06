@@ -112,6 +112,7 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
         &proposal,
         &operation.rule,
         DiscoveryRefinementRequest {
+            continue_evaluation: false,
             reviewed_media_ids: None,
             request_id: Uuid::new_v4(),
             base_proposal_id: proposal.id,

@@ -70,6 +70,9 @@ impl Default for DiscoveryStageSettings {
 #[derive(Clone)]
 pub struct DiscoveryReliabilityProviderConfig {
     pub api_key: String,
+    /// Optional distinct management credential for accounts whose credits
+    /// endpoint rejects ordinary inference keys. Never sent to inference.
+    pub credits_api_key: Option<String>,
     pub budget_ledger: PathBuf,
     pub research_cache: PathBuf,
     pub planning: DiscoveryStageSettings,
@@ -165,6 +168,16 @@ impl DiscoveryReliabilityProvider {
             };
         Self::new(DiscoveryReliabilityProviderConfig {
             api_key,
+            credits_api_key: env::var("FERREX_DISCOVERY_CREDITS_API_KEY_FILE")
+                .ok()
+                .map(|path| {
+                    std::fs::read_to_string(path).map_err(|_| {
+                        not_configured(
+                            "credits credential file could not be read",
+                        )
+                    })
+                })
+                .transpose()?,
             budget_ledger,
             research_cache,
             planning: stage("PLANNING")?,
@@ -208,10 +221,7 @@ fn validate_stage_settings(
 ) -> IntelligenceProviderResult<()> {
     if !matches!(
         settings.model.as_str(),
-        SUPER_MODEL
-            | "nvidia/nemotron-3-super-120b-a12b"
-            | ASTRA_MODEL
-            | LUNA_MODEL
+        SUPER_MODEL | "nvidia/nemotron-3-super-120b-a12b" | LUNA_MODEL
     ) || settings.provider.trim().is_empty()
         || settings.provider.len() > 128
         || (settings.model == LUNA_MODEL && settings.provider != "openai")

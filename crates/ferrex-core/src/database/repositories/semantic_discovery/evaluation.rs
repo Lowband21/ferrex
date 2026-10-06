@@ -57,6 +57,23 @@ fn decode(row: EvaluationRow) -> Result<EvaluatedCandidate> {
     })
 }
 impl SemanticDiscoveryRepository {
+    pub fn query_repository(&self) -> super::super::query::PostgresQueryRepository {
+        super::super::query::PostgresQueryRepository::new(self.pool.clone())
+    }
+    pub async fn refresh_discovery_metadata(
+        &self,
+        corpus: &AuthorizedCorpus,
+        id: MediaID,
+        tmdb_id: u64,
+        payload: serde_json::Value,
+    ) -> Result<()> {
+        // Read ownership before accepting provider data for a canonical local
+        // ID; the refresh helper separately fences its exact TMDB identity.
+        self.card_for_id(corpus, &id).await?;
+        crate::database::repository_ports::tmdb_metadata::refresh_metadata_snapshot(
+            &self.pool, kind(id), *id.as_uuid(), tmdb_id, payload,
+        ).await
+    }
     /// An explicit comparison keeps its own immutable snapshot and Save authority.
     /// Copy frozen evidence/judgments exactly; only this run's inspection/selection
     /// flags are reset. No classifier, research or catalog enrichment is invoked.
@@ -500,66 +517,52 @@ impl SemanticDiscoveryRepository {
 }
 
 impl SemanticDiscoveryRepository {
-    /// Attach bounded catalog credits and keywords without modifying canonical
-    /// identity fields or turning supplements into catalog facts.
+    /// Load complete structured provider evidence. A missing snapshot remains
+    /// explicitly incomplete; it never receives a blanket semantic-negative label.
     pub async fn attach_catalog_details(
         &self,
         items: &mut [CorpusWindowItem],
     ) -> Result<()> {
-        let ids: Vec<_> = items
-            .iter()
-            .map(|i| *i.evidence.metadata.media_id.as_uuid())
-            .collect();
-        let rows=sqlx::query!(r#"
-            SELECT kind AS "kind!",id AS "id!",ARRAY(SELECT text FROM unnest(credits) text ORDER BY text LIMIT 24) AS "credits!",
-                ARRAY(SELECT text FROM unnest(keywords) text ORDER BY text LIMIT 48) AS "keywords!" FROM (
-            SELECT 'movie'::text kind,mr.id,
-                ARRAY(SELECT p.name||' ('||c.job||')' FROM movie_crew c JOIN persons p ON p.id=c.person_id WHERE c.movie_id=mr.id ORDER BY c.job,p.name LIMIT 16)
-                || ARRAY(SELECT p.name||' (cast)' FROM movie_cast c JOIN persons p ON p.id=c.person_id WHERE c.movie_id=mr.id ORDER BY c.order_index NULLS LAST,p.name LIMIT 8) AS credits,
-                ARRAY(SELECT name FROM movie_keywords WHERE movie_id=mr.id ORDER BY name LIMIT 48) AS keywords
-            FROM movie_references mr WHERE mr.id=ANY($1)
-            UNION ALL SELECT 'series',sr.id,
-                ARRAY(SELECT p.name||' ('||c.job||')' FROM series_crew c JOIN persons p ON p.id=c.person_id WHERE c.series_id=sr.id ORDER BY c.job,p.name LIMIT 16)
-                || ARRAY(SELECT p.name||' (cast)' FROM series_cast c JOIN persons p ON p.id=c.person_id WHERE c.series_id=sr.id ORDER BY c.order_index NULLS LAST,p.name LIMIT 8),
-                ARRAY(SELECT name FROM series_keywords WHERE series_id=sr.id ORDER BY name LIMIT 48)
-            FROM series sr WHERE sr.id=ANY($1)) details
-        "#,&ids).fetch_all(&self.pool).await?;
+        use crate::database::repository_ports::tmdb_metadata::load_metadata_snapshot;
+        use crate::query::expression::{metadata_from_snapshot, QueryField, QueryMetadata, QueryValue};
         for item in items {
-            let row = rows.iter().find(|r| {
-                r.id == *item.evidence.metadata.media_id.as_uuid()
-                    && r.kind == kind(item.evidence.metadata.media_id)
-            });
-            let credits = row.map(|r| r.credits.clone()).unwrap_or_default();
-            let keywords = row.map(|r| r.keywords.clone()).unwrap_or_default();
+            let id = item.evidence.metadata.media_id;
+            let payload: Option<serde_json::Value> = load_metadata_snapshot(
+                &self.pool, kind(id), *id.as_uuid(),
+            ).await?;
             let mut missing = Vec::new();
-            if item.evidence.metadata.year.is_none() {
-                missing.push("release_year".into());
+            let mut metadata = match payload.as_ref() {
+                Some(payload) => metadata_from_snapshot(kind(id), payload)
+                    .map_err(|error| MediaError::InvalidMedia(error.to_string()))?,
+                None => {
+                    missing.push("complete_catalog_metadata_not_fetched".to_owned());
+                    QueryMetadata::default()
+                },
+            };
+            let row = &item.evidence.metadata;
+            metadata.known(QueryField::MediaKind, vec![QueryValue::Text(kind(id).into())]);
+            metadata.known(QueryField::Title, vec![QueryValue::Text(row.title.clone())]);
+            if !metadata.fields.contains_key(&QueryField::ReleaseYear) && let Some(year) = row.year {
+                metadata.observed(QueryField::ReleaseYear, vec![QueryValue::Integer(year.into())]);
             }
-            if item
-                .evidence
-                .metadata
-                .summary
-                .as_ref()
-                .is_none_or(|s| s.trim().is_empty())
-            {
-                missing.push("synopsis".into());
+            if !metadata.fields.contains_key(&QueryField::Description) && let Some(summary) = &row.summary {
+                metadata.observed(QueryField::Description, vec![QueryValue::Text(summary.clone())]);
             }
-            if credits.is_empty() {
-                missing.push("credits".into());
+            if !metadata.fields.contains_key(&QueryField::Genre) {
+                metadata.observed(QueryField::Genre, row.genres.iter().cloned().map(QueryValue::Text).collect());
             }
-            if keywords.is_empty() {
-                missing.push("keywords".into());
-            }
-            missing.push(
-                "direct_semantic_criterion_evidence_not_yet_established".into(),
-            );
+            let keywords = metadata.fields.get(&QueryField::Keyword).map(|known| {
+                known.values.iter().filter_map(|value| match value {
+                    QueryValue::Text(text) => Some(text.clone()), _ => None,
+                }).collect()
+            }).unwrap_or_default();
             item.evidence.details = Some(DiscoveryEvidenceDetails {
-                version: 1,
-                credits,
+                version: 2,
+                credits: Vec::new(),
                 keywords,
-                context: Vec::new(),
+                structured_metadata: Some(metadata),
                 missing_information: missing,
-                research_sources: Vec::new(),
+                ..Default::default()
             });
         }
         Ok(())

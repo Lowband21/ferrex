@@ -676,6 +676,7 @@ mod tests {
             },
             Action::RefineDiscovery {
                 request: DiscoveryRefinementRequest {
+                    continue_evaluation: false,
                     reviewed_media_ids: None,
                     request_id: Uuid::new_v4(),
                     base_proposal_id: Uuid::new_v4(),

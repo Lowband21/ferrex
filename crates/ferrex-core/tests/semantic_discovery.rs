@@ -927,6 +927,7 @@ async fn contextual_refinement_retains_scope_and_recovers_original_command(
     assert_eq!(parent.choices.len(), 3);
     let rule = DiscoveryRule::from_request(&parent.request);
     let refinement = DiscoveryRefinementRequest {
+        continue_evaluation: false,
         reviewed_media_ids: None,
         request_id: Uuid::new_v4(),
         base_proposal_id: parent.id,
