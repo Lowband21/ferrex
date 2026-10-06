@@ -1025,6 +1025,7 @@ mod tests {
             is_episode_match: false,
             discovery_facts: Vec::new(),
             discovery_interpretation: None,
+            discovery_selection_rationale: None,
             match_field: ferrex_core::query::types::SearchField::All,
             library_id: None,
         }];

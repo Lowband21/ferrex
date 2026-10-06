@@ -44,6 +44,7 @@ fn fixture() -> State {
                 is_episode_match: false,
                 discovery_facts: vec![],
                 discovery_interpretation: None,
+                discovery_selection_rationale: None,
                 match_field: SearchField::Title,
                 library_id: None,
             }
@@ -280,6 +281,7 @@ fn grouped_fixture() -> State {
         is_episode_match: false,
         discovery_facts: vec![],
         discovery_interpretation: None,
+        discovery_selection_rationale: None,
         match_field: SearchField::Title,
         library_id: Some(series.library_id),
     });
@@ -326,6 +328,7 @@ fn grouped_fixture() -> State {
             is_episode_match: true,
             discovery_facts: vec![],
             discovery_interpretation: None,
+            discovery_selection_rationale: None,
             match_field: SearchField::Title,
             library_id: Some(series.library_id),
         });
@@ -352,6 +355,7 @@ fn discovery_fixture() -> State {
     let choices = state.domains.search.state.results.iter().map(|row| {
         let Media::Movie(movie) = row.media_ref.as_ref().unwrap() else { unreachable!() };
         DiscoveryChoice {
+                selection_rationale: None,
             uncertain: None,
             media_id: MediaID::Movie(movie.id), title: row.title.clone(),
             evidence_reference: row.group_id.clone(),
@@ -821,6 +825,17 @@ fn native_advisory_citation_compatibility() {
                 "Catalog identity verified. No usable catalog details or citations were supplied; thematic fit is unverified.".into()
             }
         };
+        if mode == "cited" {
+            let text = "For this science-fiction evening, the expedition into an unfamiliar landscape is the fit for mystery: its appeal is the gradual encounter with something the characters cannot explain, with curiosity carrying the recommendation more than a promise of constant action. I would place it after a lighter film in the evening, because the atmosphere reads as more unsettling and reflective; that is my interpretation of its fit for this request, while the catalog facts below provide the separate basis you can inspect, and sparse evidence means this suggestion should remain open to your judgement rather than count as a verified thematic match.";
+            assert_eq!(
+                text.chars().count(),
+                DISCOVERY_SELECTION_RATIONALE_MAX_CHARS
+            );
+            choice.selection_rationale = Some(DiscoverySelectionRationale {
+                version: DISCOVERY_SELECTION_RATIONALE_VERSION,
+                text: text.into(),
+            });
+        }
         if mode != "cited" {
             proposal.notices.push("1 suggestions retained with catalog details or limited metadata because usable model citations were unavailable; thematic fit remains unverified".into());
         }
@@ -860,31 +875,98 @@ fn native_advisory_citation_compatibility() {
                 "prose must stay behind explicit disclosure"
             );
         }
-        state = stage(
+        state = inspect_why(
             state,
-            &[
-                Step::Message(DomainMessage::Search(
-                    SearchMessage::ToggleExplanation(group.clone()),
-                )),
-                Step::Frames(4),
-            ],
+            &group,
+            false,
             &evidence.join(format!("{mode}.png")),
             size,
         );
-        let mut ui = iced_test::Simulator::with_size(
-            iced::Settings::default(),
-            size,
-            crate::domains::ui::views::components::view_search_overlay(&state)
+        if mode == "cited" {
+            // Exercise the retained inner-scroll state before a second opening.
+            let key = format!("search-reading:{group}");
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                size,
+                crate::domains::ui::views::components::view_search_overlay(
+                    &state,
+                )
                 .unwrap(),
-        );
-        assert!(
-            ui.find(iced_test::selector::id(format!(
-                "search-explanation:{group}"
-            )))
-            .unwrap()
-            .visible_bounds()
-            .is_some()
-        );
+            );
+            let reading = ui
+                .find(iced_test::selector::id(key.clone()))
+                .unwrap()
+                .visible_bounds()
+                .unwrap();
+            ui.point_at(iced::Point::new(
+                reading.x + reading.width * 0.5,
+                reading.y + reading.height * 0.5,
+            ));
+            ui.simulate([iced::Event::Mouse(
+                iced::mouse::Event::WheelScrolled {
+                    delta: iced::mouse::ScrollDelta::Pixels {
+                        x: 0.,
+                        y: -1000.,
+                    },
+                },
+            )]);
+            let messages: Vec<_> = ui.into_messages().collect();
+            assert!(messages.iter().any(|m| matches!(m, DomainMessage::Search(SearchMessage::CardScrolled(k, y)) if k == &key && *y > 0.)));
+            for message in messages {
+                if let DomainMessage::Search(message) = message {
+                    let _ = crate::domains::search::update::update(
+                        &mut state, message,
+                    );
+                }
+            }
+            assert!(state.domains.search.state.card_scroll_offsets[&key] > 0.);
+            state = stage(
+                state,
+                &[Step::Frames(4)],
+                &evidence.join("cited-catalog.png"),
+                size,
+            );
+            let mut catalog = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                size,
+                crate::domains::ui::views::components::view_search_overlay(
+                    &state,
+                )
+                .unwrap(),
+            );
+            let support = catalog
+                .find(iced_test::selector::id(format!(
+                    "search-explanation:{group}"
+                )))
+                .unwrap();
+            assert!(
+                support
+                    .visible_bounds()
+                    .is_some_and(|bounds| bounds.height + 0.5
+                        >= support.bounds().height.min(24.0)),
+                "the applied inner scroll must retain a readable catalog line"
+            );
+            drop(catalog);
+            let _ = crate::domains::search::update::update(
+                &mut state,
+                SearchMessage::ToggleExplanation(group.clone()),
+            );
+            state = inspect_why(
+                state,
+                &group,
+                false,
+                &evidence.join("cited-reopened.png"),
+                size,
+            );
+            assert!(
+                !state
+                    .domains
+                    .search
+                    .state
+                    .card_scroll_offsets
+                    .contains_key(&key)
+            );
+        }
         assert_eq!(
             serde_json::to_vec(
                 state.domains.search.state.discovery.as_ref().unwrap()
@@ -932,9 +1014,20 @@ fn native_discovery_contract_versions() {
         .collect();
     let generation = state.domains.search.state.generation;
     let size = Size::new(1620., 1080.);
-    for (name, version) in
-        [("v2", Some(2)), ("legacy", None), ("unknown", Some(99))]
-    {
+    state.domains.search.state.discovery.as_mut().unwrap().choices[0].selection_rationale = Some(DiscoverySelectionRationale {
+        version: DISCOVERY_SELECTION_RATIONALE_VERSION,
+        text: "Its unresolved discoveries fit the mysterious side of this science-fiction evening.".into(),
+    });
+    state.domains.search.state.results =
+        crate::domains::search::SearchService::discovery_results(
+            state.domains.search.state.discovery.as_ref().unwrap(),
+        );
+    for (name, version, rationale_version) in [
+        ("v2", Some(2), 1),
+        ("legacy", None, 1),
+        ("unknown", Some(99), 1),
+        ("unknown-rationale", Some(2), 99),
+    ] {
         // Deliberately retain the old projected row bytes as a restored client
         // can; the view must consult the current proposal version again.
         state
@@ -945,6 +1038,18 @@ fn native_discovery_contract_versions() {
             .as_mut()
             .unwrap()
             .selection_contract_version = version;
+        state
+            .domains
+            .search
+            .state
+            .discovery
+            .as_mut()
+            .unwrap()
+            .choices[0]
+            .selection_rationale
+            .as_mut()
+            .unwrap()
+            .version = rationale_version;
         state.domains.search.state.explanation_id = Some(group.clone());
         state.domains.search.state.reset_result_positions();
         let original = serde_json::to_vec(
@@ -964,13 +1069,29 @@ fn native_discovery_contract_versions() {
             .is_ok(),
             version == Some(2)
         );
+        assert_eq!(
+            ui.find(iced_test::selector::id(format!(
+                "search-selection-rationale:{group}"
+            )))
+            .is_ok(),
+            version == Some(2) && rationale_version == 1,
+        );
+        let first = if version == Some(2) && rationale_version == 1 {
+            "search-selection-rationale"
+        } else {
+            "search-rationale-unavailable"
+        };
+        assert!(
+            ui.find(iced_test::selector::id(format!("{first}:{group}")))
+                .unwrap()
+                .visible_bounds()
+                .is_some()
+        );
         assert!(
             ui.find(iced_test::selector::id(format!(
                 "search-catalog-facts:{group}"
             )))
-            .unwrap()
-            .visible_bounds()
-            .is_some()
+            .is_ok()
         );
         assert!(ui.find(iced_test::selector::id("search-result:1")).is_ok());
         assert!(
@@ -1605,6 +1726,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
         year: None, poster_url: None, match_label: "Discovery suggestion".into(), group_id: "missing-card-last".into(),
         is_episode_match: false, discovery_facts: vec!["A retained server-grounded fact".into()],
         discovery_interpretation: Some("This result stays inspectable even without its hydrated media card.".into()),
+        discovery_selection_rationale: None,
         match_field: SearchField::Title, library_id: None,
     });
     let search = &mut state.domains.search.state;
@@ -1643,6 +1765,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
             .results
             .iter()
             .map(|r| DiscoveryChoice {
+                selection_rationale: None,
                 uncertain: None,
                 card: None,
                 media_id: MediaID::Movie(MovieID(uuid::Uuid::new_v4())),
@@ -1716,18 +1839,35 @@ fn inspect_why(
     path: &Path,
     size: Size,
 ) -> State {
-    let retained = {
-        let e = &state.domains.ui.state.exploration;
-        serde_json::to_vec(&(&e.current, &e.preview, &e.journal)).unwrap()
-    };
+    let retained = review_decisions(&state);
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
         crate::domains::ui::views::components::view_search_overlay(&state)
             .unwrap(),
     );
-    ui.click(iced_test::selector::id(format!("search-why:{group}")))
-        .unwrap();
+    let why = format!("search-why:{group}");
+    if ui
+        .find(iced_test::selector::id(why.clone()))
+        .unwrap()
+        .visible_bounds()
+        .is_none()
+        && state
+            .domains
+            .search
+            .state
+            .results
+            .iter()
+            .any(|row| row.group_id == group)
+    {
+        // A completed child retains the parent's outer reading position. Reveal
+        // its main card with real wheel input before clicking the new reason.
+        ui.point_at(iced::Point::new(size.width - 26., size.height * 0.5));
+        ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+            delta: iced::mouse::ScrollDelta::Pixels { x: 0., y: 10000. },
+        })]);
+    }
+    ui.click(iced_test::selector::id(why)).unwrap();
     let mut steps: Vec<_> = ui.into_messages().map(Step::Message).collect();
     steps.push(Step::Frames(4));
     let state = stage(state, &steps, path, size);
@@ -1735,9 +1875,8 @@ fn inspect_why(
         state.domains.search.state.explanation_id.as_deref(),
         Some(group)
     );
-    let e = &state.domains.ui.state.exploration;
     assert_eq!(
-        serde_json::to_vec(&(&e.current, &e.preview, &e.journal)).unwrap(),
+        review_decisions(&state),
         retained,
         "Disclosure must not alter proposal bytes or reviewed decisions"
     );
@@ -1747,19 +1886,94 @@ fn inspect_why(
         crate::domains::ui::views::components::view_search_overlay(&state)
             .unwrap(),
     );
+    let rationale = state
+        .domains
+        .search
+        .state
+        .results
+        .iter()
+        .find(|row| row.group_id == group)
+        .and_then(|row| state.domains.search.state.selection_rationale(row));
+    let first = if rationale.is_some() {
+        "search-selection-rationale"
+    } else {
+        "search-rationale-unavailable"
+    };
+    assert!(
+        ui.find(iced_test::selector::id(format!("{first}:{group}")))
+            .unwrap()
+            .visible_bounds()
+            .is_some(),
+        "the reason or its explicit absence starts visibly"
+    );
     let prefix = if fallback {
         "search-catalog-fallback"
     } else {
         "search-explanation"
     };
+    let support = format!("{prefix}:{group}");
+    let target = ui.find(iced_test::selector::id(support.clone())).unwrap();
+    let minimum_height = target.bounds().height.min(24.0);
+    // Nested f32 viewport intersections may shave a fraction of a pixel from
+    // a bottom-aligned line; still require a full readable line, not a sliver.
+    let mut scroll_diagnostics = None;
+    if !target
+        .visible_bounds()
+        .is_some_and(|bounds| bounds.height + 0.5 >= minimum_height)
+    {
+        let reading_target = ui
+            .find(iced_test::selector::id(format!("search-reading:{group}")))
+            .unwrap();
+        let reading = reading_target.visible_bounds().unwrap();
+        ui.point_at(iced::Point::new(
+            reading.x + reading.width * 0.5,
+            reading.y + reading.height * 0.5,
+        ));
+        let status = ui.simulate([iced::Event::Mouse(
+            iced::mouse::Event::WheelScrolled {
+                delta: iced::mouse::ScrollDelta::Pixels { x: 0., y: -1000. },
+            },
+        )]);
+        scroll_diagnostics = Some((
+            reading_target,
+            status,
+            ui.find(iced_test::selector::id(format!("search-reading:{group}")))
+                .unwrap(),
+        ));
+    }
+    let reached = ui.find(iced_test::selector::id(support)).unwrap();
+    if scroll_diagnostics.is_some() {
+        eprintln!(
+            "Catalog scroll geometry: before={target:?}; after={reached:?}; scroll={scroll_diagnostics:?}"
+        );
+    }
     assert!(
-        ui.find(iced_test::selector::id(format!("{prefix}:{group}")))
-            .unwrap()
+        reached
             .visible_bounds()
-            .is_some()
+            .is_some_and(|bounds| bounds.height + 0.5 >= minimum_height),
+        "Catalog line not readable: before={target:?}; after={reached:?}; scroll={scroll_diagnostics:?}"
     );
     drop(ui);
     state
+}
+
+fn review_decisions(state: &State) -> Vec<u8> {
+    let e = &state.domains.ui.state.exploration;
+    let journal = e.journal.as_ref();
+    serde_json::to_vec(&(
+        &state.domains.search.state.discovery,
+        &e.current,
+        &e.preview,
+        // A non-reviewed fixture may initialize an empty journal on startup;
+        // compare actual decisions, including every pending membership write.
+        journal.map_or(&[][..], |j| j.keeps.as_slice()),
+        journal.map_or(&[][..], |j| j.excluded.as_slice()),
+        journal.map_or(&[][..], |j| j.additions.as_slice()),
+        journal.and_then(|j| j.save.as_ref()),
+        journal.and_then(|j| j.draft.as_ref()),
+        journal.and_then(|j| j.pending.as_ref()),
+    ))
+    .unwrap()
 }
 
 #[test]
@@ -1818,6 +2032,13 @@ fn native_reliability_reviewed_membership() {
     });
     proposal.request.pipeline = Some(Default::default());
     proposal.choices[0].uncertain = Some(true);
+    const PARENT_REASON: &str = "The expedition into a changing environment fits the mysterious side of this science-fiction evening. I would treat it as the more unsettling option.";
+    const CHILD_REASON: &str = "The expedition's unresolved discoveries fit your request for more mystery. This is the comparison's more unsettling pick.";
+    proposal.choices[0].selection_rationale =
+        Some(DiscoverySelectionRationale {
+            version: DISCOVERY_SELECTION_RATIONALE_VERSION,
+            text: PARENT_REASON.into(),
+        });
     // An otherwise valid main pick retains Why even without supplied rationale.
     proposal.choices[1].interpretation.clear();
     proposal.choices[1].facts.clear();
@@ -2199,6 +2420,11 @@ fn native_reliability_reviewed_membership() {
     let child_proposal = child.record.proposal.as_mut().unwrap();
     child_proposal.id = child.record.proposal_id;
     child_proposal.request.request_id = child.request_id;
+    child_proposal.choices[0].selection_rationale =
+        Some(DiscoverySelectionRationale {
+            version: DISCOVERY_SELECTION_RATIONALE_VERSION,
+            text: CHILD_REASON.into(),
+        });
     child_proposal.model =
         ferrex_core::api::types::semantic_discovery::LUNA_COMPARISON_MODEL
             .into();
@@ -2298,6 +2524,18 @@ fn native_reliability_reviewed_membership() {
         parent.record.proposal_id
     );
     assert_eq!(e.journal.as_ref().unwrap().additions, [added_ids[0]]);
+    let row = &state.domains.search.state.results[0];
+    assert_eq!(
+        state.domains.search.state.selection_rationale(row),
+        Some(CHILD_REASON)
+    );
+    state = inspect_why(
+        state,
+        &main_group,
+        false,
+        &evidence.join("06b-child-selection-reason.png"),
+        size,
+    );
     let mut ui = iced_test::Simulator::with_size(
         iced::Settings::default(),
         size,
@@ -2405,6 +2643,11 @@ fn native_reliability_reviewed_membership() {
     assert!(
         state.domains.search.state.explanation_id.is_none(),
         "Cancel does not retain the child's disclosure"
+    );
+    let row = &state.domains.search.state.results[0];
+    assert_eq!(
+        state.domains.search.state.selection_rationale(row),
+        Some(PARENT_REASON)
     );
     assert_eq!(
         state

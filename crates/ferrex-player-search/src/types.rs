@@ -100,6 +100,10 @@ pub struct SearchResponse {
     pub is_episode_match: bool,
     pub discovery_facts: Vec<String>,
     pub discovery_interpretation: Option<String>,
+    /// User-facing model opinion, separate from server-rendered catalog support.
+    pub discovery_selection_rationale: Option<
+        ferrex_core::api::types::semantic_discovery::DiscoverySelectionRationale,
+    >,
     /// Which field matched the search
     pub match_field: SearchField,
     /// Library this result belongs to
@@ -272,6 +276,33 @@ impl SearchState {
         self.discovery
             .as_ref()
             .is_some_and(supports_discovery_contract)
+    }
+
+    /// Recheck both format and exact displayed choice after restoration. A row
+    /// retained from a parent must not supply the reason for a child result.
+    pub fn selection_rationale<'a>(
+        &self,
+        result: &'a SearchResponse,
+    ) -> Option<&'a str> {
+        if !self.supports_discovery_explanations() {
+            return None;
+        }
+        let rationale = result.discovery_selection_rationale.as_ref()?;
+        if !supports_selection_rationale(rationale) {
+            return None;
+        }
+        let current = self.discovery.as_ref()?.choices.iter().any(|choice| {
+            let group_matches = choice.card.as_ref().map_or_else(
+                || choice.media_id.as_uuid().to_string() == result.group_id,
+                |card| card.id == result.group_id,
+            );
+            group_matches
+                && choice.selection_rationale.as_ref().is_some_and(|stored| {
+                    stored.version == rationale.version
+                        && stored.text == rationale.text
+                })
+        });
+        current.then_some(rationale.text.as_str())
     }
 
     pub fn discovery_explanation_notice(&self) -> Option<&'static str> {
@@ -499,6 +530,19 @@ pub(crate) fn supports_discovery_contract(
         }
         _ => false,
     }
+}
+
+pub(crate) fn supports_selection_rationale(
+    rationale: &ferrex_core::api::types::semantic_discovery::DiscoverySelectionRationale,
+) -> bool {
+    use ferrex_core::api::types::semantic_discovery::{
+        DISCOVERY_SELECTION_RATIONALE_MAX_CHARS,
+        DISCOVERY_SELECTION_RATIONALE_VERSION,
+    };
+    rationale.version == DISCOVERY_SELECTION_RATIONALE_VERSION
+        && !rationale.text.trim().is_empty()
+        && rationale.text.chars().count()
+            <= DISCOVERY_SELECTION_RATIONALE_MAX_CHARS
 }
 
 /// Search decision engine that determines execution strategy

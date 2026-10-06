@@ -35,6 +35,7 @@ enum PipelineMode {
     WrongIdentityPaidStop,
     RepeatRetainedKeep,
     BadCitations,
+    BadRationales,
     PageAfter256,
     LongToolWalk,
     ToolBatchBoundary,
@@ -56,6 +57,7 @@ struct PipelineProvider {
     classifications: AtomicUsize,
     researches: AtomicUsize,
     selection_turns: AtomicUsize,
+    rationale_annotations: AtomicUsize,
     active: AtomicUsize,
     peak: AtomicUsize,
     dispatched: Notify,
@@ -69,7 +71,7 @@ struct PipelineProvider {
     research_peak: AtomicUsize,
     research_barrier: Option<tokio::sync::Barrier>,
     revoke_during_research: Mutex<Option<(PgPool, Uuid)>>,
-    mutate_before_correction: Mutex<Option<(PgPool, MediaID)>>,
+    mutate_before_correction: Mutex<Option<(PgPool, Option<MediaID>)>>,
 }
 impl PipelineProvider {
     fn new(mode: PipelineMode) -> Arc<Self> {
@@ -79,6 +81,7 @@ impl PipelineProvider {
             classifications: AtomicUsize::new(0),
             researches: AtomicUsize::new(0),
             selection_turns: AtomicUsize::new(0),
+            rationale_annotations: AtomicUsize::new(0),
             active: AtomicUsize::new(0),
             peak: AtomicUsize::new(0),
             dispatched: Notify::new(),
@@ -445,7 +448,7 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                         .unwrap()
                 };
                 let count=request.response_schema.as_ref().unwrap()["properties"]["items"]["maxItems"].as_u64().unwrap() as usize;
-                let mut items:Vec<_>=candidates.iter().take(count).map(|c|json!({"reference":c["evidence"]["reference"],"identity":c["evidence"]["identity"],"evidence_fields":["year","genres"]})).collect();
+                let mut items:Vec<_>=candidates.iter().take(count).map(|c|json!({"reference":c["evidence"]["reference"],"identity":c["evidence"]["identity"],"evidence_fields":["year","genres"],"rationale":fixture_rationale(&c["evidence"]["identity"]["title"])})).collect();
                 if (matches!(
                     self.mode,
                     PipelineMode::WrongIdentity
@@ -497,6 +500,31 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                             json!({"invented":"advisory-only"});
                     }
                 }
+                if self.mode == PipelineMode::BadRationales {
+                    for item in &mut items {
+                        let annotation = match self
+                            .rationale_annotations
+                            .fetch_add(1, Ordering::Relaxed)
+                        {
+                            0 => Some(json!("界".repeat(640))),
+                            1 => None,
+                            2 => Some(Value::Null),
+                            3 => Some(json!(true)),
+                            4 => Some(json!({"untrusted":"not text"})),
+                            5 => Some(json!("")),
+                            6 => Some(json!("  ")),
+                            _ => Some(json!("界".repeat(641))),
+                        };
+                        match annotation {
+                            Some(value) => item["rationale"] = value,
+                            None => {
+                                item.as_object_mut()
+                                    .unwrap()
+                                    .remove("rationale");
+                            }
+                        }
+                    }
+                }
                 let revoke = self.revoke_after_selection.lock().unwrap().take();
                 if let Some((pool, owner)) = revoke {
                     sqlx::query("UPDATE account_content_policies SET revision=revision+1 WHERE account_id=$1").bind(owner).execute(&pool).await.unwrap();
@@ -504,6 +532,12 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                 let mutation =
                     self.mutate_before_correction.lock().unwrap().take();
                 if let Some((pool, id)) = mutation {
+                    let id = id.unwrap_or_else(|| {
+                        serde_json::from_value(
+                            initial[0]["evidence"]["media_id"].clone(),
+                        )
+                        .unwrap()
+                    });
                     sqlx::query("UPDATE movie_metadata SET overview='Catalog changed before a correction' WHERE movie_id=$1").bind(id.as_uuid()).execute(&pool).await.unwrap();
                 }
                 if self.mode == PipelineMode::InvalidJsonThenCorrect
@@ -964,18 +998,29 @@ async fn research_route_404_stops_further_research_but_retains_reviewable_uncert
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
+    compact_fixture_evidence(&pool, &mut f).await;
     for mode in [
         PipelineMode::MissingResearchRoute,
         PipelineMode::MissingToolResearchRoute,
         PipelineMode::MissingParallelResearchRoute,
     ] {
-        opt_in(&mut f, 1, mode == PipelineMode::MissingResearchRoute);
+        let count = if mode == PipelineMode::MissingParallelResearchRoute {
+            4
+        } else {
+            1
+        };
+        opt_in(&mut f, count, mode == PipelineMode::MissingResearchRoute);
         f.request.request_id = Uuid::new_v4();
         let provider = PipelineProvider::new(mode);
         let runtime = pipeline_manager(&pool, provider.clone());
         let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
-        assert_eq!(proposal.choices.len(), 1);
-        assert_eq!(proposal.choices[0].uncertain, Some(true));
+        assert_eq!(proposal.choices.len(), count);
+        assert!(
+            proposal
+                .choices
+                .iter()
+                .all(|choice| choice.uncertain == Some(true))
+        );
         assert_eq!(
             provider.researches.load(Ordering::Relaxed),
             1,
@@ -993,6 +1038,7 @@ async fn research_route_404_stops_further_research_but_retains_reviewable_uncert
         let batches = provider.completed_tool_batches.lock().unwrap();
         assert_eq!(batches.len(), 2);
         for batch in batches.iter() {
+            assert_eq!(batch.len(), count);
             let reply: Value =
                 serde_json::from_str(batch[0]["content"].as_str().unwrap())
                     .unwrap();
@@ -1086,7 +1132,8 @@ async fn runtime_fatal_fix_entire_tool_batch_is_validated_before_any_research_di
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
-    opt_in(&mut f, 1, false);
+    opt_in(&mut f, 2, false);
+    compact_fixture_evidence(&pool, &mut f).await;
     let provider = PipelineProvider::new(PipelineMode::InvalidToolBatch);
     let runtime = pipeline_manager(&pool, provider.clone());
     let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
@@ -1901,13 +1948,10 @@ async fn final_selection_fix_repairs_once_on_the_same_packet_and_preserves_catal
             assert!(choice.interpretation.contains("Catalog evidence used."));
             assert!(choice.interpretation.contains("Release year: 2024"));
             assert!(choice.interpretation.contains("Catalog genres: Drama"));
-            assert!(choice.interpretation.starts_with(
-                if choice.uncertain == Some(true) {
-                    "Uncertain match:"
-                } else {
-                    "Estimated semantic match"
-                }
-            ));
+            assert!(
+                choice.interpretation.starts_with("Catalog evidence used.")
+            );
+            assert!(choice.selection_rationale.is_some());
             assert!(
                 !reports[0].to_string().contains(&choice.title),
                 "Audit counts must not retain model/catalog text"
@@ -1994,38 +2038,75 @@ async fn final_selection_fix_rechecks_changed_evidence_before_a_correction(
 ) {
     let mut f = fixture(&pool, 6).await;
     let changed = f.request.reference_media_ids[0];
-    opt_in(&mut f, 4, false);
-    compact_fixture_evidence(&pool, &mut f).await;
-    let provider =
-        PipelineProvider::new(PipelineMode::WrongIdentityThenCorrect);
-    *provider.mutate_before_correction.lock().unwrap() =
-        Some((pool.clone(), changed));
-    let runtime = pipeline_manager(&pool, provider.clone());
-    let prepared = runtime
-        .prepare_discovery(
-            f.corpus.clone(),
-            f.request.clone(),
-            f.repository.clone(),
-            f.access.clone(),
-            None,
-            false,
-        )
-        .await
-        .unwrap();
-    let proposal_id = prepared.proposal_id;
-    assert!(matches!(
-        runtime.execute_discovery(prepared).await,
-        Err(ferrex_core::error::MediaError::Conflict(_))
-    ));
-    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 1);
-    assert!(
-        f.repository
-            .read(&f.corpus, proposal_id)
+    for reference_context in [true, false] {
+        opt_in(&mut f, 4, false);
+        f.request.request_id = Uuid::new_v4();
+        compact_fixture_evidence(&pool, &mut f).await;
+        if reference_context {
+            f.request.reference_media_ids = vec![changed];
+            // This mutation must be caught by the reference fence, even when
+            // the reference is excluded from every selectable packet.
+            f.request.filters.exclude_media_ids = vec![changed];
+        }
+        let provider =
+            PipelineProvider::new(PipelineMode::WrongIdentityThenCorrect);
+        *provider.mutate_before_correction.lock().unwrap() =
+            Some((pool.clone(), reference_context.then_some(changed)));
+        let runtime = pipeline_manager(&pool, provider.clone());
+        let prepared = runtime
+            .prepare_discovery(
+                f.corpus.clone(),
+                f.request.clone(),
+                f.repository.clone(),
+                f.access.clone(),
+                None,
+                false,
+            )
             .await
-            .unwrap()
-            .proposal
-            .is_none()
-    );
+            .unwrap();
+        let proposal_id = prepared.proposal_id;
+        assert!(matches!(
+            runtime.execute_discovery(prepared).await,
+            Err(ferrex_core::error::MediaError::Conflict(_))
+        ));
+        assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 1);
+        assert!(
+            f.repository
+                .read(&f.corpus, proposal_id)
+                .await
+                .unwrap()
+                .proposal
+                .is_none()
+        );
+        let inputs = provider.selection_inputs.lock().unwrap();
+        let packet: Value = serde_json::from_str(
+            inputs[0].messages[1]["content"].as_str().unwrap(),
+        )
+        .unwrap();
+        if reference_context {
+            assert_eq!(
+                packet["reference_context"].as_array().unwrap().len(),
+                1
+            );
+            assert_eq!(
+                packet["reference_context"][0]["title"],
+                "Known Reference"
+            );
+            assert!(
+                packet["initial_candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|candidate| candidate["evidence"]["media_id"]
+                        != json!(changed))
+            );
+        } else {
+            assert!(packet["reference_context"].as_array().unwrap().is_empty());
+            assert!(
+                !packet["initial_candidates"].as_array().unwrap().is_empty()
+            );
+        }
+    }
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -2272,6 +2353,7 @@ async fn frozen_candidate_flags_and_lookups_preserve_media_kind_when_uuids_colli
         .await
         .unwrap();
     let choice = DiscoveryChoice {
+        selection_rationale: None,
         card: None,
         media_id: movie_id,
         title: movie.evidence.metadata.title.clone(),
@@ -2326,4 +2408,313 @@ async fn frozen_candidate_flags_and_lookups_preserve_media_kind_when_uuids_colli
             .inspected
     );
     runtime.abandon_discovery(prepared).await.unwrap();
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn rationale_survives_chunked_selection_refine_readback_and_exact_save(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 40).await;
+    opt_in(&mut f, 30, true);
+    compact_fixture_evidence(&pool, &mut f).await;
+    f.request.prompt = "Reflective character-focused dramas with a practical-effects sensibility".into();
+    f.request.filters.min_year = Some(2024);
+    f.request.filters.max_year = Some(2024);
+    f.request.filters.genres_all = vec!["Drama".into()];
+    let provider = PipelineProvider::new(PipelineMode::Normal);
+    let runtime = pipeline_manager(&pool, provider.clone());
+    let parent = run_pipeline(&f, &runtime, f.request.clone()).await;
+    assert_eq!(parent.choices.len(), 30);
+    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 3);
+    assert!(parent.evaluation.as_ref().unwrap().complete);
+    assert_eq!(
+        parent
+            .choices
+            .iter()
+            .map(|c| c.media_id)
+            .collect::<std::collections::HashSet<_>>()
+            .len(),
+        30
+    );
+    for choice in &parent.choices {
+        let reason = choice.selection_rationale.as_ref().unwrap();
+        assert_eq!(reason.version, DISCOVERY_SELECTION_RATIONALE_VERSION);
+        assert_eq!(reason.text, fixture_rationale(&json!(choice.title)));
+        assert!(choice.interpretation.starts_with("Catalog evidence used."));
+        assert!(!choice.interpretation.contains("Uncertain match:"));
+        assert!(choice.facts.iter().all(|fact| !fact.contains("I selected")));
+    }
+    for input in provider.selection_inputs.lock().unwrap().iter() {
+        let packet: Value = serde_json::from_str(
+            input.messages[1]["content"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert!(packet["target_count_this_round"].as_u64().unwrap() <= 12);
+        assert!(packet["initial_candidates"].as_array().unwrap().len() <= 12);
+        for candidate in packet["initial_candidates"].as_array().unwrap() {
+            let annotations = &candidate["classifier"];
+            assert_eq!(annotations["calibrated"], false);
+            assert_eq!(annotations["criteria"][0]["criterion_id"], "practical");
+            assert_eq!(annotations["criteria"][0]["match_probability"], 0.7);
+            assert_eq!(
+                annotations["criteria"][0]["evidence_sufficiency_probability"],
+                0.9
+            );
+            assert!(annotations["criteria"][0].get("raw").is_none());
+            assert!(annotations.get("raw").is_none());
+        }
+    }
+    let parent_operation = f
+        .repository
+        .operation_for_proposal(&f.corpus, parent.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(
+            parent_operation.record.proposal.as_ref().unwrap()
+        )
+        .unwrap(),
+        serde_json::to_value(&parent).unwrap()
+    );
+    let kept = parent.choices[0].media_id;
+    let excluded = parent.choices[1].media_id;
+    let (effective, context) = f
+        .repository
+        .prepare_refinement_request(
+            &f.corpus,
+            DiscoveryRefinementRequest {
+                request_id: Uuid::new_v4(),
+                base_proposal_id: parent.id,
+                base_revision: parent_operation.proposal_revision.unwrap(),
+                reviewed_media_ids: None,
+                scope: DiscoveryRefinementScope::Remaining,
+                steering: DiscoverySteering {
+                    target: DiscoveryRefinementTarget::Results,
+                    instruction:
+                        "Keep the reflective tone; vary the rest of the set"
+                            .into(),
+                },
+                keep_media_ids: vec![kept],
+                exclude_media_ids: vec![excluded],
+            },
+        )
+        .await
+        .unwrap();
+    let prepared = runtime
+        .prepare_discovery_with_refinement(
+            f.corpus.clone(),
+            effective,
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+            Some(context),
+        )
+        .await
+        .unwrap();
+    let child = runtime.execute_discovery(prepared).await.unwrap();
+    assert_eq!(child.choices.len(), 30);
+    assert_eq!(
+        child.choices.iter().filter(|c| c.media_id == kept).count(),
+        1
+    );
+    assert!(!child.choices.iter().any(|c| c.media_id == excluded));
+    assert!(
+        child
+            .choices
+            .iter()
+            .find(|c| c.media_id == kept)
+            .unwrap()
+            .selection_rationale
+            .is_none(),
+        "A retained review decision has no new selector reason; never borrow its stale parent rationale"
+    );
+    assert!(
+        child
+            .choices
+            .iter()
+            .filter(|c| c.media_id != kept)
+            .all(|c| c.selection_rationale.is_some())
+    );
+    assert_eq!(
+        child.query_plan.as_ref().unwrap().hard_filters.min_year,
+        Some(2024)
+    );
+    assert_eq!(
+        child.query_plan.as_ref().unwrap().hard_filters.max_year,
+        Some(2024)
+    );
+    assert!(
+        child
+            .query_plan
+            .as_ref()
+            .unwrap()
+            .hard_filters
+            .exclude_media_ids
+            .contains(&excluded)
+    );
+    let operation = f
+        .repository
+        .operation_for_proposal(&f.corpus, child.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(operation.record.proposal.as_ref().unwrap())
+            .unwrap(),
+        serde_json::to_value(&child).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(
+            f.repository
+                .read(&f.corpus, child.id)
+                .await
+                .unwrap()
+                .proposal
+                .unwrap()
+        )
+        .unwrap(),
+        serde_json::to_value(&child).unwrap()
+    );
+    let baseline_calls = provider.calls();
+    let reviewed: Vec<_> = child.choices.iter().map(|c| c.media_id).collect();
+    let request = CreateLiveCollectionFromProposalRequest {
+        request_id: Uuid::new_v4(),
+        authority: operation.authority,
+        proposal_id: child.id,
+        proposal_revision: operation.proposal_revision.unwrap(),
+        evidence_revision: Some(
+            child.evaluation.as_ref().unwrap().revision.clone(),
+        ),
+        reviewed_media_ids: reviewed.clone(),
+        rule: operation.rule,
+        title: "Reviewed advisory reasons".into(),
+        refresh_interval_minutes: 60,
+        automatic: false,
+        pinned_media_ids: Vec::new(),
+        excluded_media_ids: Vec::new(),
+    };
+    let collections = LiveCollectionRepository::new(pool.clone());
+    let receipt = collections
+        .create_from_proposal(&f.corpus, request.clone())
+        .await
+        .unwrap();
+    assert_eq!(receipt.members, reviewed);
+    assert!(
+        collections
+            .create_from_proposal(&f.corpus, request)
+            .await
+            .unwrap()
+            .replayed
+    );
+    assert_eq!(
+        collections
+            .state(f.owner, receipt.collection_id)
+            .await
+            .unwrap()
+            .members,
+        reviewed
+    );
+    assert_eq!(
+        provider.calls(),
+        baseline_calls,
+        "Stored review and Save must not generate reasons or rerun inference"
+    );
+    assert_eq!(
+        serde_json::to_value(
+            f.repository
+                .read(&f.corpus, parent.id)
+                .await
+                .unwrap()
+                .proposal
+                .unwrap()
+        )
+        .unwrap(),
+        serde_json::to_value(&parent).unwrap(),
+        "Refine and Save leave the parent's rationale immutable"
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn rationale_annotation_failures_preserve_exact_membership_and_keep_without_correction(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 10).await;
+    let kept = f.request.pinned_media_ids[0];
+    opt_in(&mut f, 9, false);
+    f.request.pinned_media_ids = vec![kept];
+    compact_fixture_evidence(&pool, &mut f).await;
+    let baseline_provider = PipelineProvider::new(PipelineMode::Normal);
+    let baseline_runtime = pipeline_manager(&pool, baseline_provider.clone());
+    let baseline = run_pipeline(&f, &baseline_runtime, f.request.clone()).await;
+    let provider = PipelineProvider::new(PipelineMode::BadRationales);
+    let runtime = pipeline_manager(&pool, provider.clone());
+    let mut request = f.request.clone();
+    request.request_id = Uuid::new_v4();
+    let proposal = run_pipeline(&f, &runtime, request).await;
+    assert_eq!(proposal.choices.len(), 9);
+    assert!(proposal.evaluation.as_ref().unwrap().complete);
+    assert_eq!(
+        provider.selection_turns.load(Ordering::Relaxed),
+        baseline_provider.selection_turns.load(Ordering::Relaxed)
+    );
+    assert_eq!(provider.calls(), baseline_provider.calls());
+    assert_eq!(provider.rationale_annotations.load(Ordering::Relaxed), 8);
+    assert_eq!(
+        proposal
+            .choices
+            .iter()
+            .filter(|c| c.media_id == kept)
+            .count(),
+        1
+    );
+    assert!(
+        proposal
+            .choices
+            .iter()
+            .find(|c| c.media_id == kept)
+            .unwrap()
+            .selection_rationale
+            .is_none()
+    );
+    let reasons: Vec<_> = proposal
+        .choices
+        .iter()
+        .filter_map(|c| c.selection_rationale.as_ref())
+        .collect();
+    assert_eq!(reasons.len(), 1);
+    assert_eq!(
+        reasons[0].text.chars().count(),
+        640,
+        "Bounds count characters, not UTF-8 bytes"
+    );
+    assert_eq!(reasons[0].version, 1);
+    assert!(proposal.choices.iter().all(|c| c.uncertain == Some(true)));
+    let reports = final_validation_reports(&runtime, &proposal, f.owner).await;
+    assert_eq!(
+        reports.len(),
+        baseline_provider.selection_turns.load(Ordering::Relaxed)
+    );
+    assert!(reports.iter().all(|report| report["rejected_count"] == 0
+        && report["missing_keep_count"] == 0));
+    assert_eq!(
+        proposal
+            .choices
+            .iter()
+            .map(|c| c.media_id)
+            .collect::<Vec<_>>(),
+        baseline
+            .choices
+            .iter()
+            .map(|c| c.media_id)
+            .collect::<Vec<_>>()
+    );
+    let recovered = f
+        .repository
+        .operation_for_proposal(&f.corpus, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(recovered.record.proposal.unwrap()).unwrap(),
+        serde_json::to_value(&proposal).unwrap()
+    );
 }

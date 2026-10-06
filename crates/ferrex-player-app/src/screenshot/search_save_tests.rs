@@ -210,6 +210,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
                 is_episode_match: matches!(&media, Media::Episode(_)),
                 discovery_facts: Vec::new(),
                 discovery_interpretation: None,
+                discovery_selection_rationale: None,
                 match_field: SearchField::All,
                 library_id: None,
             }
@@ -843,6 +844,7 @@ fn search_save_origin_cannot_cross_api_or_logout_authority() {
             is_episode_match: false,
             discovery_facts: Vec::new(),
             discovery_interpretation: None,
+            discovery_selection_rationale: None,
             match_field: SearchField::All,
             library_id: None,
         }];

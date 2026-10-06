@@ -124,6 +124,7 @@ fn operation(
             .iter()
             .enumerate()
             .map(|(i, id)| DiscoveryChoice {
+                selection_rationale: None,
                 uncertain: None,
                 media_id: *id,
                 title: format!("Catalog title {i}"),

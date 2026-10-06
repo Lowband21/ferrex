@@ -23,6 +23,9 @@ const SELECTOR_TOOL_TURNS_TOTAL: usize = 128;
 const SELECTOR_CALLS_PER_TURN: usize = 4;
 const SELECTOR_TOOL_CALLS_TOTAL: usize = 512;
 const SELECTOR_MODEL_DISPATCHES_TOTAL: usize = 256;
+// Leave room for complete identity assertions and concise answer-level reasons
+// within the existing default 4096-token generation bound.
+const SELECTOR_OUTPUT_CHUNK: usize = 12;
 const EVIDENCE_UNAVAILABLE: &str =
     "Discovery evidence temporarily unavailable: ";
 
@@ -442,8 +445,19 @@ fn evidence_packet(e: &DiscoveryEvidence) -> Value {
         "additional_source_count":d.research_sources.len().saturating_sub(3)})).unwrap_or(Value::Null);
     value
 }
-fn candidate_packet(c: &EvaluatedCandidate) -> Value {
-    let annotation=c.judgment.as_ref().filter(|j|j.evidence_hash==c.evidence_hash).map(|j|json!({"match_probability":j.match_probability,"evidence_sufficient":j.evidence_sufficient,"calibrated":j.calibrated,"model_snapshot":j.model_snapshot,"rubric_revision":j.rubric_revision}));
+fn candidate_packet(
+    c: &EvaluatedCandidate,
+    plan: &DiscoveryQueryPlan,
+) -> Value {
+    let annotation = c
+        .judgment
+        .as_ref()
+        .filter(|j| {
+            j.evidence_hash == c.evidence_hash
+                && j.media_id == c.evidence.metadata.media_id
+                && j.query_plan_version == plan.version
+        })
+        .map(|j| selection::advisory_classifier_packet(j, Some(plan)));
     let mut packet = evidence_packet(&c.evidence);
     if let Some(details) = packet["details"].as_object_mut() {
         for (field, limit) in
@@ -461,9 +475,13 @@ fn candidate_packet(c: &EvaluatedCandidate) -> Value {
 fn pack_candidates(
     mut candidates: Vec<EvaluatedCandidate>,
     byte_limit: usize,
+    plan: &DiscoveryQueryPlan,
 ) -> Result<Vec<EvaluatedCandidate>> {
     while serde_json::to_vec(
-        &candidates.iter().map(candidate_packet).collect::<Vec<_>>(),
+        &candidates
+            .iter()
+            .map(|c| candidate_packet(c, plan))
+            .collect::<Vec<_>>(),
     )?
     .len()
         > byte_limit
@@ -472,7 +490,10 @@ fn pack_candidates(
         candidates.pop();
     }
     if serde_json::to_vec(
-        &candidates.iter().map(candidate_packet).collect::<Vec<_>>(),
+        &candidates
+            .iter()
+            .map(|c| candidate_packet(c, plan))
+            .collect::<Vec<_>>(),
     )?
     .len()
         > byte_limit
@@ -554,14 +575,10 @@ fn plan_schema() -> Value {
 }
 fn selection_schema(count: usize) -> Value {
     json!({"type":"object","additionalProperties":false,"required":["items"],"properties":{"items":{"type":"array","maxItems":count,"items":{"type":"object","additionalProperties":false,"required":["reference","identity"],"properties":{
-    "reference":{"type":"string","maxLength":160},"identity":{"type":"object","additionalProperties":false,"required":["title","year","media_kind"],"properties":{"title":{"type":"string","maxLength":120},"year":{"type":["integer","null"]},"media_kind":{"type":"string","enum":["movie","series"]}}},"evidence_fields":{"description":"Optional advisory annotation. Prefer usable field names year, genres, summary, runtime_minutes. Annotation formatting never changes the selected identity."}}}}}})
+    "reference":{"type":"string","maxLength":160},"identity":{"type":"object","additionalProperties":false,"required":["title","year","media_kind"],"properties":{"title":{"type":"string","maxLength":120},"year":{"type":["integer","null"]},"media_kind":{"type":"string","enum":["movie","series"]}}},"evidence_fields":{"description":"Optional advisory annotation. Prefer usable field names year, genres, summary, runtime_minutes. Annotation formatting never changes the selected identity."},"rationale":{"description":"Optional local advisory interpretation; missing or malformed text never changes identity or required Keeps."}}}}}})
 }
 fn selection_wire_schema(count: usize) -> Value {
-    let mut wire = selection_schema(count);
-    let item = &mut wire["properties"]["items"]["items"];
-    item["required"] = json!(["reference", "identity", "evidence_fields"]);
-    item["properties"]["evidence_fields"] = json!({"type":["array","null"],"maxItems":4,"items":{"type":"string"},"description":"Nullable advisory field-name annotation; exact identity remains authoritative."});
-    wire
+    selection::selection_wire_schema(&selection_schema(count))
 }
 impl IntelligenceRunManager {
     async fn pipeline_chat(
@@ -1345,7 +1362,7 @@ impl IntelligenceRunManager {
                 .find(|c| c.evidence.metadata.media_id == *id)
                 .unwrap();
             chosen_evidence.push(c.evidence.clone());
-            choices.push(DiscoveryChoice{card:None,media_id:*id,title:c.evidence.metadata.title.clone(),evidence_reference:c.evidence.reference.clone(),facts:facts(&c.evidence),interpretation:"Retained reviewed choice; semantic suitability remains as previously reviewed".into(),uncertain:Some(c.uncertain)});
+            choices.push(DiscoveryChoice{selection_rationale:None,card:None,media_id:*id,title:c.evidence.metadata.title.clone(),evidence_reference:c.evidence.reference.clone(),facts:facts(&c.evidence),interpretation:"Retained reviewed choice; semantic suitability remains as previously reviewed".into(),uncertain:Some(c.uncertain)});
         }
         let mut selector_model = None;
         if !paid_stopped {
@@ -1729,13 +1746,14 @@ impl IntelligenceRunManager {
             && deadline.saturating_duration_since(Instant::now())
                 > Duration::from_secs(15)
         {
-            let chunk = (request.target_count - choices.len()).min(48);
+            let chunk = (request.target_count - choices.len())
+                .min(SELECTOR_OUTPUT_CHUNK);
             let seed = run
                 .repository
                 .evaluated_window(
                     run.proposal_id,
                     initial_offset,
-                    24,
+                    chunk,
                     DiscoveryConsideredSort::Relevance,
                 )
                 .await?;
@@ -1754,7 +1772,7 @@ impl IntelligenceRunManager {
                         .any(|s| s.media_id == c.evidence.metadata.media_id)
                 })
                 .collect();
-            let seed = pack_candidates(seed, 12 * 1024)?;
+            let seed = pack_candidates(seed, 12 * 1024, plan)?;
             initial_offset += seed
                 .last()
                 .and_then(|last| {
@@ -1783,10 +1801,15 @@ impl IntelligenceRunManager {
                 message(
                     "user",
                     serde_json::to_string(
-                        &json!({"query_plan":selection_plan_packet(plan),"target_count_this_round":chunk,"total_requested_count":request.target_count,"already_selected_media_ids":selected_ids,"reference_context":references.iter().map(selection::model_evidence).collect::<Vec<_>>(),"initial_candidates":seed.iter().map(candidate_packet).collect::<Vec<_>>(),"corpus_is_browsable":true}),
+                        &json!({"query_plan":selection_plan_packet(plan),"target_count_this_round":chunk,"total_requested_count":request.target_count,"already_selected_media_ids":selected_ids,"reference_context":references.iter().map(selection::model_evidence).collect::<Vec<_>>(),"initial_candidates":seed.iter().map(|c|candidate_packet(c,plan)).collect::<Vec<_>>(),"corpus_is_browsable":true}),
                     )?,
                 ),
             ];
+            let instruction = messages[0]["content"].as_str().unwrap();
+            messages[0]["content"] = json!(format!(
+                "{instruction} {}",
+                selection::RATIONALE_INSTRUCTION
+            ));
             let mut chunk_tool_turns = 0usize;
             let mut repairing_final = false;
             let mut correction_rejection_summary = None;
@@ -1981,13 +2004,6 @@ impl IntelligenceRunManager {
                         }
                         let candidate=run.repository.evaluated_for_ids(run.proposal_id,&[choice.media_id]).await?.into_iter().next().ok_or_else(||invalid("Selected identity has no persisted evaluation"))?;
                         choice.uncertain = Some(candidate.uncertain);
-                        let certainty = if candidate.uncertain {
-                            "Uncertain match: available evidence does not establish every requested semantic criterion."
-                        } else {
-                            "Estimated semantic match on the supplied evidence; personal suitability remains for you to judge."
-                        };
-                        choice.interpretation =
-                            format!("{certainty} {}", choice.interpretation);
                         chosen_evidence.push(candidate.evidence);
                         choices.push(choice);
                     }
@@ -2039,7 +2055,7 @@ impl IntelligenceRunManager {
                 {
                     let fetched_count = fetched_ids.len();
                     candidates =
-                        pack_candidates(candidates, tool_packet_budget)?;
+                        pack_candidates(candidates, tool_packet_budget, plan)?;
                     let advanced = candidates
                         .last()
                         .and_then(|c| {
@@ -2066,7 +2082,7 @@ impl IntelligenceRunManager {
                             inspected.push(c.evidence.clone());
                         }
                     }
-                    messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&json!({"candidates":candidates.iter().map(candidate_packet).collect::<Vec<_>>(),"next_offset":call.arguments["offset"].as_u64().map(|o|o+advanced as u64),"evidence_status":status}))?}));
+                    messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&json!({"candidates":candidates.iter().map(|c|candidate_packet(c,plan)).collect::<Vec<_>>(),"next_offset":call.arguments["offset"].as_u64().map(|o|o+advanced as u64),"evidence_status":status}))?}));
                 }
             }
         }

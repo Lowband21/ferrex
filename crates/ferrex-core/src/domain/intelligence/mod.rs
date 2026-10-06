@@ -233,6 +233,10 @@ pub struct IntelligenceChatCompletionRequest {
     pub model: Option<String>,
     pub messages: Vec<IntelligenceChatMessage>,
     pub response_schema: IntelligenceJsonSchema,
+    /// Optional server-owned validation schema for advisory output fields. This
+    /// descriptor is local only; providers receive response_schema on the wire.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation_schema: Option<IntelligenceJsonSchema>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub temperature: Option<f32>,
     /// Explicit hosted generation bounds; absent for legacy/local callers.
@@ -267,6 +271,7 @@ impl IntelligenceChatCompletionRequest {
             model: None,
             messages,
             response_schema,
+            validation_schema: None,
             temperature: Some(0.0),
             generation: None,
         }
@@ -853,6 +858,25 @@ pub mod fake {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rationale_local_schema_omission_preserves_historical_chat_request_bytes()
+    {
+        let wire = json!({
+            "messages":[{"role":"user","content":"Frozen authorized evidence"}],
+            "response_schema":{"name":"selection","schema":{"type":"object"},"strict":true},
+            "temperature":0.0
+        });
+        let request: IntelligenceChatCompletionRequest =
+            serde_json::from_value(wire.clone()).unwrap();
+        assert!(request.validation_schema.is_none());
+        assert_eq!(serde_json::to_value(&request).unwrap(), wire);
+        assert_eq!(
+            crate::application::lab_selection::canonical_hash(&request)
+                .unwrap(),
+            crate::application::lab_selection::canonical_hash(&wire).unwrap()
+        );
+    }
 
     #[test]
     fn schema_validation_accepts_required_object_subset() {

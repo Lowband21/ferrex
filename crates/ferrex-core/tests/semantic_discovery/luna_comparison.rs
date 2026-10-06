@@ -104,7 +104,8 @@ impl DiscoveryPipelineProvider for LunaProvider {
             .take(count)
             .map(|candidate| {
                 json!({"reference":candidate["reference"],
-                "identity":candidate["identity"],"evidence_fields":["year"]})
+                "identity":candidate["identity"],"evidence_fields":["year"],
+                "rationale":fixture_rationale(&candidate["identity"]["title"])})
             })
             .collect();
         let valid = json!({"items":items});

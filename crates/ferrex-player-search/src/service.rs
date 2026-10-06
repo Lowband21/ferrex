@@ -120,6 +120,7 @@ impl SearchService {
                         is_episode_match: false,
                         discovery_facts: Vec::new(),
                         discovery_interpretation: None,
+                        discovery_selection_rationale: None,
                         match_field: SearchField::Title,
                         library_id: None,
                     }
@@ -129,6 +130,11 @@ impl SearchService {
                 result.discovery_interpretation =
                     crate::types::supports_discovery_contract(proposal)
                         .then(|| choice.interpretation.clone());
+                result.discovery_selection_rationale =
+                    crate::types::supports_discovery_contract(proposal)
+                        .then(|| choice.selection_rationale.clone())
+                        .flatten()
+                        .filter(crate::types::supports_selection_rationale);
                 result
             })
             .collect()
@@ -153,6 +159,7 @@ impl SearchService {
                 is_episode_match: false,
                 discovery_facts: Vec::new(),
                 discovery_interpretation: None,
+                discovery_selection_rationale: None,
                 match_field: SearchField::Title,
                 library_id: None,
             }
@@ -316,6 +323,7 @@ fn convert_card(
         is_episode_match,
         discovery_facts: Vec::new(),
         discovery_interpretation: None,
+        discovery_selection_rationale: None,
     }
 }
 

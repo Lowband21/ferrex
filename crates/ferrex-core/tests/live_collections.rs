@@ -151,6 +151,7 @@ async fn proposal(
         choices: candidates
             .iter()
             .map(|e| DiscoveryChoice {
+                selection_rationale: None,
                 uncertain: None,
                 media_id: e.metadata.media_id,
                 title: e.metadata.title.clone(),

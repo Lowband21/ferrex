@@ -938,6 +938,44 @@ fn result_card<'a>(
     // Explicit evidence replaces the synopsis in this bounded reading surface,
     // so opening Why reveals evidence instead of appending it below the fold.
     if discovery && expanded {
+        let rationale = considered_id
+            .is_none()
+            .then(|| state.domains.search.state.selection_rationale(result))
+            .flatten();
+        let mut reason = column![
+            row![
+                text("Selection reason").size(14.0 * scale),
+                text("Model interpretation").size(12.0 * scale).color(MUTED),
+            ]
+            .spacing(8.0 * scale)
+            .align_y(Alignment::Center),
+        ]
+        .spacing(5.0 * scale);
+        if let Some(rationale) = rationale {
+            reason =
+                reason.push(container(text(rationale).size(15.0 * scale)).id(
+                    iced::widget::Id::from(format!(
+                        "search-selection-rationale:{}",
+                        result.group_id
+                    )),
+                ));
+        } else {
+            reason = reason.push(
+                container(text(if considered_id.is_some() {
+                    "This classified alternative has no final selection reason."
+                } else {
+                    "No selection reason is available for this result."
+                }).size(14.0 * scale).color(MUTED))
+                    .id(iced::widget::Id::from(format!("search-rationale-unavailable:{}", result.group_id))),
+            );
+        }
+        copy = copy.push(reason).push(
+            container(text("Catalog support").size(14.0 * scale).color(MUTED))
+                .id(iced::widget::Id::from(format!(
+                    "search-catalog-support:{}",
+                    result.group_id
+                ))),
+        );
         if !result.discovery_facts.is_empty() {
             copy = copy.push(
                 container(
@@ -1193,13 +1231,14 @@ fn catalog_fallback(result: &SearchResponse) -> String {
     }
     if !details.is_empty() {
         format!(
-            "Catalog details only; a specific match explanation is unavailable. Thematic fit is unverified. {}",
+            "Catalog details only; thematic fit is unverified. {}",
             details.join("; ")
         )
     } else if !result.discovery_facts.is_empty() {
-        "A specific match explanation is unavailable. Catalog facts are shown above; thematic fit is unverified.".into()
+        "Only the catalog facts above are available; thematic fit is unverified.".into()
     } else {
-        "A specific match explanation is unavailable. No usable catalog details are available; thematic fit is unverified.".into()
+        "No usable catalog details are available; thematic fit is unverified."
+            .into()
     }
 }
 

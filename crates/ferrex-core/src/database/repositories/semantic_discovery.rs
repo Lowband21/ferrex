@@ -421,6 +421,7 @@ impl SemanticDiscoveryRepository {
             .candidates
             .iter()
             .map(|e| DiscoveryChoice {
+                selection_rationale: None,
                 uncertain: None,
                 card: None,
                 media_id: e.metadata.media_id,

@@ -477,3 +477,126 @@ async fn catalog_display_disagreement_is_diagnosed_without_a_model_retry(
             .is_none()
     );
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn selector_reason_is_separate_from_catalog_facts_and_survives_stored_review_save(
+    pool: PgPool,
+) {
+    use ferrex_core::{
+        api::types::live_collections::CreateLiveCollectionFromProposalRequest,
+        database::repositories::live_collections::LiveCollectionRepository,
+    };
+    let mut f = fixture(&pool, 10).await;
+    f.request.target_count = 2;
+    let provider = ScriptedProvider::new(vec![Step::Intent, Step::PickAll]);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let proposal = runtime.execute_discovery(prepared).await.unwrap();
+    assert_eq!(proposal.choices.len(), 2);
+    assert_eq!(
+        provider.calls.lock().unwrap().len(),
+        2,
+        "Reasons use the existing final call, not an explanation generation"
+    );
+    let calls = provider.calls.lock().unwrap().clone();
+    let selected = selection_from_packet(&calls[1], 2);
+    for choice in &proposal.choices {
+        let reason = choice.selection_rationale.as_ref().unwrap();
+        let item = selected["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["reference"] == choice.evidence_reference)
+            .unwrap();
+        assert_eq!(reason.version, 1);
+        assert_eq!(reason.text, item["rationale"].as_str().unwrap());
+        assert!(choice.interpretation.contains("Catalog"));
+        assert!(!choice.interpretation.contains(&reason.text));
+        assert!(choice.facts.iter().all(|fact| !fact.contains(&reason.text)));
+    }
+    let operation = f
+        .repository
+        .operation_for_proposal(&f.corpus, proposal.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(operation.record.proposal.as_ref().unwrap())
+            .unwrap(),
+        serde_json::to_value(&proposal).unwrap()
+    );
+    assert_eq!(
+        serde_json::to_value(
+            f.repository
+                .read(&f.corpus, proposal.id)
+                .await
+                .unwrap()
+                .proposal
+                .unwrap()
+        )
+        .unwrap(),
+        serde_json::to_value(&proposal).unwrap()
+    );
+    let reviewed: Vec<_> = proposal
+        .choices
+        .iter()
+        .map(|choice| choice.media_id)
+        .collect();
+    let request = CreateLiveCollectionFromProposalRequest {
+        request_id: Uuid::new_v4(),
+        authority: operation.authority,
+        proposal_id: proposal.id,
+        proposal_revision: operation.proposal_revision.unwrap(),
+        evidence_revision: None,
+        reviewed_media_ids: reviewed.clone(),
+        rule: operation.rule,
+        title: "Separate model reasons".into(),
+        refresh_interval_minutes: 60,
+        automatic: false,
+        pinned_media_ids: Vec::new(),
+        excluded_media_ids: Vec::new(),
+    };
+    let collections = LiveCollectionRepository::new(pool.clone());
+    let receipt = collections
+        .create_from_proposal(&f.corpus, request.clone())
+        .await
+        .unwrap();
+    assert_eq!(receipt.members, reviewed);
+    assert!(
+        collections
+            .create_from_proposal(&f.corpus, request)
+            .await
+            .unwrap()
+            .replayed
+    );
+    assert_eq!(
+        collections
+            .state(f.owner, receipt.collection_id)
+            .await
+            .unwrap()
+            .members,
+        reviewed
+    );
+    assert_eq!(provider.calls.lock().unwrap().len(), 2);
+    assert_eq!(
+        serde_json::to_value(
+            f.repository
+                .read(&f.corpus, proposal.id)
+                .await
+                .unwrap()
+                .proposal
+                .unwrap()
+        )
+        .unwrap(),
+        serde_json::to_value(&proposal).unwrap()
+    );
+}

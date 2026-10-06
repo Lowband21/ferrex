@@ -374,7 +374,10 @@ impl IntelligenceModelProvider for OpenAiCompatibleProvider {
                     }
                     match parse_chat_json_completion(
                         response,
-                        &request.response_schema,
+                        request
+                            .validation_schema
+                            .as_ref()
+                            .unwrap_or(&request.response_schema),
                         self.config.max_output_bytes,
                         attempts,
                     ) {
@@ -1488,6 +1491,98 @@ mod tests {
             "model": "gemma-4-12b",
             "choices": [{"message": {"content": content}}]
         })
+    }
+
+    #[tokio::test]
+    async fn rationale_uses_strict_wire_and_advisory_local_schema() {
+        let wire = IntelligenceJsonSchema::new(
+            "selection_wire",
+            json!({"type":"object","required":["reference","selection_rationale"],
+            "additionalProperties":false,"properties":{
+                "reference":{"type":"string"},
+                "selection_rationale":{"type":"string","minLength":1,"maxLength":640}
+            }}),
+        );
+        let local = IntelligenceJsonSchema::new(
+            "server_local_only",
+            json!({"type":"object","required":["reference"],
+            "additionalProperties":false,"properties":{
+                "reference":{"type":"string"},
+                "selection_rationale":{"description":"Advisory model interpretation, checked by server"}
+            }}),
+        );
+        for content in [
+            json!({"reference":"C1"}),
+            json!({"reference":"C1","selection_rationale":null}),
+            json!({"reference":"C1","selection_rationale":{"malformed":true}}),
+            json!({"reference":"C1","selection_rationale":"query-specific interpretation"}),
+        ] {
+            let (provider, transport) =
+                provider_with(vec![FakeResponse::Response {
+                    status: 200,
+                    body: chat_body(&serde_json::to_string(&content).unwrap()),
+                }]);
+            let mut request = IntelligenceChatCompletionRequest::new(
+                vec![IntelligenceChatMessage::user("Frozen evidence")],
+                wire.clone(),
+            );
+            let before = bounded_chat_request_bytes(&request, false).unwrap();
+            request.validation_schema = Some(local.clone());
+            assert_eq!(
+                bounded_chat_request_bytes(&request, false).unwrap(),
+                before
+            );
+            let completion = provider
+                .complete_chat(request, Default::default())
+                .await
+                .unwrap();
+            assert_eq!(completion.content, content);
+            assert_eq!(completion.attempts, 1);
+            let requests = transport.requests();
+            assert_eq!(requests.len(), 1);
+            let body = requests[0].body.as_ref().unwrap();
+            assert_eq!(
+                body.pointer("/response_format/json_schema/schema"),
+                Some(&wire.schema)
+            );
+            assert!(body.get("validation_schema").is_none());
+            assert!(
+                !serde_json::to_string(body)
+                    .unwrap()
+                    .contains("server_local_only")
+            );
+        }
+
+        // Local advisory acceptance still enforces the independent identity
+        // shape and never authorizes arbitrary output fields.
+        for content in [
+            json!({"selection_rationale":"query-specific interpretation"}),
+            json!({"reference":42,"selection_rationale":"reason"}),
+            json!({"reference":"C1","unapproved":"field"}),
+        ] {
+            let (provider, transport) =
+                provider_with(vec![FakeResponse::Response {
+                    status: 200,
+                    body: chat_body(&serde_json::to_string(&content).unwrap()),
+                }]);
+            let mut request = IntelligenceChatCompletionRequest::new(
+                vec![IntelligenceChatMessage::user("Frozen evidence")],
+                wire.clone(),
+            );
+            request.validation_schema = Some(local.clone());
+            let options = IntelligenceProviderRequestOptions {
+                max_retries: Some(0),
+                ..Default::default()
+            };
+            assert!(matches!(
+                provider.complete_chat(request, options).await,
+                Err(IntelligenceProviderError::RetryExhausted {
+                    attempts: 1,
+                    ..
+                })
+            ));
+            assert_eq!(transport.requests().len(), 1);
+        }
     }
 
     #[tokio::test]

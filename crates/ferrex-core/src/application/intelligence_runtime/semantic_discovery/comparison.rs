@@ -16,19 +16,13 @@ const LUNA_PACKET_CANDIDATES: usize = 48;
 const LUNA_PACKET_BYTES: usize = 56 * 1024;
 
 fn luna_wire_schema(schema: &IntelligenceJsonSchema) -> Value {
-    let mut wire = schema.schema.clone();
-    let item = &mut wire["properties"]["items"]["items"];
-    item["required"] = json!(["reference", "identity", "evidence_fields"]);
-    item["properties"]["evidence_fields"] = json!({
-        "type":["array","null"], "maxItems":4,
-        "items":{"type":"string","enum":["year","genres","summary","runtime_minutes"]}
-    });
-    wire
+    selection::selection_wire_schema(&schema.schema)
 }
 
 fn luna_turn_request(
     messages: &[IntelligenceChatMessage],
     schema: &IntelligenceJsonSchema,
+    validation_schema: Option<&IntelligenceJsonSchema>,
 ) -> Result<DiscoveryChatTurnRequest> {
     Ok(DiscoveryChatTurnRequest {
         stage: DiscoveryGenerationStage::Selection,
@@ -39,7 +33,9 @@ fn luna_turn_request(
             .collect::<std::result::Result<Vec<_>, _>>()?,
         tools: Vec::new(),
         response_schema: Some(luna_wire_schema(schema)),
-        validation_schema: Some(schema.schema.clone()),
+        validation_schema: Some(
+            validation_schema.unwrap_or(schema).schema.clone(),
+        ),
     })
 }
 
@@ -88,11 +84,14 @@ fn luna_messages(
                 ));
             }
             candidate["evidence_hash"] = json!(row.evidence_hash);
-            candidate["advisory_classifier"] = json!({
-                "match_probability":row.judgment.as_ref().and_then(|judgment|judgment.match_probability),
-                "evidence_sufficient":row.judgment.as_ref().and_then(|judgment|judgment.evidence_sufficient),
-                "uncertain":row.uncertain,"calibrated":false,
-            });
+            candidate["advisory_classifier"] = row
+                .judgment
+                .as_ref()
+                .map(|judgment| {
+                    selection::advisory_classifier_packet(judgment, Some(plan))
+                })
+                .unwrap_or(Value::Null);
+            candidate["uncertain"] = json!(row.uncertain);
             if let Some(details) = &row.evidence.details {
                 candidate["catalog_details"] = json!({
                     "credits":details.credits.iter().take(8).map(|s|bounded(s,160)).collect::<Vec<_>>(),
@@ -315,8 +314,12 @@ impl IntelligenceRunManager {
                 context.base_proposal.eligibility.is_some(),
             )?;
             let messages = luna_messages(context, messages, &rows)?;
-            if serde_json::to_vec(&luna_turn_request(&messages, &schema)?)?
-                .len()
+            if serde_json::to_vec(&luna_turn_request(
+                &messages,
+                &schema,
+                Some(&schema),
+            )?)?
+            .len()
                 <= LUNA_PACKET_BYTES
             {
                 context.evidence_revision =
@@ -388,13 +391,14 @@ impl IntelligenceRunManager {
         let provider = run.reliability.as_ref().ok_or_else(|| {
             invalid_request("Luna comparison has no shared-budget provider")
         })?;
-        let turn =
-            luna_turn_request(&request.messages, &request.response_schema)
-                .map_err(|_| {
-                    invalid_request(
-                        "Luna comparison messages could not be encoded",
-                    )
-                })?;
+        let turn = luna_turn_request(
+            &request.messages,
+            &request.response_schema,
+            request.validation_schema.as_ref(),
+        )
+        .map_err(|_| {
+            invalid_request("Luna comparison messages could not be encoded")
+        })?;
         let response = provider.chat(turn, options).await?;
         // The real adapter checks the pinned endpoint and receipt. Also keep this
         // boundary strict for injected providers and prevent accidental routing drift.

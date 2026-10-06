@@ -1,5 +1,6 @@
 //! Catalog identity assertions are checked in code, never forced by the schema.
-//! The model may cite packet fields, but cannot author displayed factual prose.
+//! Model-authored selection reasons are advisory; catalog factual prose stays
+//! server rendered and independent from annotation quality.
 use super::*;
 use serde::{Deserialize, Serialize};
 
@@ -46,6 +47,10 @@ struct ModelChoice {
     // Only recognized, usable field names reach rendering; arbitrary values do not.
     #[serde(default)]
     evidence_fields: Value,
+    // An answer-level interpretation is independent of the exact selection.
+    // Missing or malformed text cannot remove a valid choice or a required Keep.
+    #[serde(default)]
+    rationale: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -87,6 +92,84 @@ pub(super) fn model_evidence(evidence: &DiscoveryEvidence) -> Value {
 
 pub(super) const CORRECTION_MESSAGE_BYTES: usize = 6144;
 
+pub(super) const RATIONALE_INSTRUCTION: &str = "For each selected item, give rationale as 1–2 concise, spoiler-free sentences explaining why this exact candidate fits the user's requested qualities or serves a useful role in the set. Aim for 20–45 words; 640 characters is a safety ceiling. Tie the reason to the supplied request and semantic criteria, using only this candidate's supplied evidence and clearly stating material evidence limits. A release year, match score, genre list or generic uncertainty statement alone is not a selection reason. Do not invent production facts, reveal plot events or twists, quote source excerpts, or provide hidden reasoning traces. This is an advisory answer-level interpretation, not verified factual text. Prefer fewer complete relevant items over truncated output, while preserving every required Keep.";
+
+/// Hosted output is constrained, while local advisory annotations remain
+/// permissive. A malformed reason never changes identity/eligibility policy.
+pub(super) fn selection_wire_schema(local: &Value) -> Value {
+    let mut wire = local.clone();
+    let item = &mut wire["properties"]["items"]["items"];
+    item["required"] =
+        json!(["reference", "identity", "evidence_fields", "rationale"]);
+    item["properties"]["evidence_fields"] = json!({
+        "type":["array","null"],"maxItems":4,
+        "items":{"type":"string"},
+        "description":"Nullable advisory field-name annotation; exact identity remains authoritative."
+    });
+    item["properties"]["rationale"] = json!({
+        "type":"string","minLength":1,
+        "maxLength":DISCOVERY_SELECTION_RATIONALE_MAX_CHARS,
+        "description":"Concise spoiler-free answer-level interpretation of this candidate's fit or role for the request and material evidence limits; not a factual citation or hidden reasoning trace."
+    });
+    wire
+}
+
+fn validated_rationale(
+    annotation: &Value,
+) -> Option<DiscoverySelectionRationale> {
+    let text = annotation.as_str()?.trim();
+    if text.is_empty()
+        || text.chars().count() > DISCOVERY_SELECTION_RATIONALE_MAX_CHARS
+        || text.chars().any(char::is_control)
+    {
+        return None;
+    }
+    Some(DiscoverySelectionRationale {
+        version: DISCOVERY_SELECTION_RATIONALE_VERSION,
+        text: text.to_string(),
+    })
+}
+
+/// Expose independent probabilities already bound to this candidate/plan.
+/// Raw provider answers/prose stay in the snapshot, outside the final prompt.
+pub(super) fn advisory_classifier_packet(
+    judgment: &DiscoveryClassifierJudgment,
+    plan: Option<&DiscoveryQueryPlan>,
+) -> Value {
+    let probability = |value: &Value| {
+        value
+            .as_f64()
+            .filter(|p| p.is_finite() && (0.0..=1.0).contains(p))
+    };
+    let criteria: Vec<_> = judgment.raw["criteria"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .take(8)
+        .filter_map(|criterion| {
+            let id = criterion["criterion_id"].as_str()?;
+            if id.chars().count() > 64
+                || plan.is_some_and(|plan| {
+                    !plan.semantic_criteria.iter().any(|c| c.id == id)
+                })
+            {
+                return None;
+            }
+            Some(json!({
+                "criterion_id":id,
+                "match_probability":probability(&criterion["match_probability"]),
+                "evidence_sufficiency_probability":probability(&criterion["evidence_sufficiency_probability"]),
+            }))
+        })
+        .collect();
+    json!({
+        "match_probability":judgment.match_probability,
+        "evidence_sufficient":judgment.evidence_sufficient,
+        "calibrated":false,"model_snapshot":judgment.model_snapshot,
+        "rubric_revision":judgment.rubric_revision,"criteria":criteria,
+    })
+}
+
 fn candidate_packet(evidence: &DiscoveryEvidence, compact: bool) -> Value {
     let mut packet = model_evidence(evidence);
     if compact {
@@ -124,7 +207,8 @@ pub(super) fn selection_input(
                                 "year":{"type":["integer","null"]},
                                 "media_kind":{"type":"string","enum":["movie","series"]}
                             }},
-                        "evidence_fields":{"description":"Optional annotation. Prefer distinct usable field names: year, genres, summary, runtime_minutes. Annotation formatting never changes the selected identity."}
+                        "evidence_fields":{"description":"Optional annotation. Prefer distinct usable field names: year, genres, summary, runtime_minutes. Annotation formatting never changes the selected identity."},
+                        "rationale":{"description":"Optional local advisory interpretation. Missing or malformed text never changes the selected identity or required Keeps."}
                     }
                 }
             }}
@@ -143,6 +227,9 @@ pub(super) fn selection_input(
             "coverage":coverage
         }))?),
     ];
+    let mut messages = messages;
+    messages[0].content.push(' ');
+    messages[0].content.push_str(RATIONALE_INSTRUCTION);
     Ok((schema, messages))
 }
 
@@ -477,6 +564,7 @@ fn validate_selection(
                 }
                 used.insert(item.reference.clone());
                 choices.push(DiscoveryChoice {
+                    selection_rationale: validated_rationale(&item.rationale),
                     uncertain: None,
                     card: None,
                     media_id: evidence.metadata.media_id,

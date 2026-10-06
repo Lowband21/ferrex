@@ -363,6 +363,28 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
             DomainUpdateResult::task(Task::none())
         }
 
+        SearchMessage::ToggleExplanation(id) => {
+            let opening = state.explanation_target_exists(&id)
+                && state.domains.search.state.explanation_id.as_ref()
+                    != Some(&id);
+            let key = format!("search-reading:{id}");
+            let result =
+                update_data_domain(state, SearchMessage::ToggleExplanation(id));
+            if !opening {
+                return result;
+            }
+            // The synopsis and disclosure share a bounded reading viewport.
+            // A previous synopsis offset must not hide the new reason's start.
+            state.domains.search.state.card_scroll_offsets.remove(&key);
+            DomainUpdateResult::task(Task::batch([
+                result.task,
+                snap_to(
+                    iced::widget::Id::from(key),
+                    RelativeOffset { x: 0.0, y: 0.0 },
+                ),
+            ]))
+        }
+
         message @ SearchMessage::ResultsReceived { .. } => {
             let (identity, append) = match &message {
                 SearchMessage::ResultsReceived {

@@ -186,10 +186,29 @@ impl IntelligenceModelProvider for ScriptedProvider {
                         }
                     }
                 }
+                for (item, rationale) in
+                    selection["items"].as_array_mut().unwrap().iter_mut().zip([
+                        None,
+                        Some(Value::Null),
+                        Some(json!(true)),
+                        Some(json!({"not":"answer text"})),
+                        Some(json!("")),
+                        Some(json!("  ")),
+                        Some(json!("x".repeat(641))),
+                        Some(json!(fixture_rationale(&json!("Drama 8")))),
+                    ])
+                {
+                    match rationale {
+                        Some(value) => item["rationale"] = value,
+                        None => {
+                            item.as_object_mut().unwrap().remove("rationale");
+                        }
+                    }
+                }
                 if wrong_identity {
                     selection["items"][1]["identity"]["year"] = json!(1951);
                 }
-                request.response_schema.validate(&selection).expect(
+                request.validation_schema.as_ref().unwrap_or(&request.response_schema).validate(&selection).expect(
                     "Advisory annotations must pass the provider schema too",
                 );
                 selection
@@ -261,8 +280,15 @@ fn selection_from_packet(
             .unwrap() as usize,
     );
     json!({"items":packet["candidates"].as_array().unwrap().iter().take(count).map(|candidate| {
-        json!({"reference":candidate["reference"], "identity":candidate["identity"], "evidence_fields":["genres"]})
+        json!({"reference":candidate["reference"], "identity":candidate["identity"], "evidence_fields":["genres"],"rationale":fixture_rationale(&candidate["identity"]["title"])})
     }).collect::<Vec<_>>()})
+}
+
+fn fixture_rationale(title: &Value) -> String {
+    format!(
+        "I selected {} for the character-focused drama in your request. The supplied catalog gives a useful tone cue, but does not establish every requested quality.",
+        title.as_str().unwrap()
+    )
 }
 
 struct Fixture {

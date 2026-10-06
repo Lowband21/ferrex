@@ -113,6 +113,10 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
         model: NEMOTRON_MODEL.into(),
         choices: vec![
             DiscoveryChoice {
+                selection_rationale: Some(DiscoverySelectionRationale {
+                    version: DISCOVERY_SELECTION_RATIONALE_VERSION,
+                    text: "Its quieter search for a signal fits this reflective science-fiction evening.".into(),
+                }),
                 uncertain: None,
                 media_id: card.media_id,
                 title: card.title.clone(),
@@ -122,6 +126,7 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
                 card: Some(card),
             },
             DiscoveryChoice {
+                selection_rationale: None,
                 uncertain: None,
                 media_id: missing,
                 title: "Returned without a card".into(),
@@ -161,6 +166,10 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
             version == Some(2)
         );
         assert_eq!(
+            projected[0].discovery_selection_rationale.is_some(),
+            version == Some(2)
+        );
+        assert_eq!(
             serde_json::to_vec(&proposal).unwrap(),
             retained,
             "Projection must not rewrite history"
@@ -190,6 +199,48 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
     state.discovery = Some(proposal.clone());
     assert!(state.supports_discovery_explanations());
     assert!(state.discovery_explanation_notice().is_none());
+    let parent_row = SearchService::discovery_results(&proposal).remove(0);
+    assert_eq!(
+        state.selection_rationale(&parent_row),
+        Some(
+            "Its quieter search for a signal fits this reflective science-fiction evening."
+        )
+    );
+    // Restored row data cannot supply an old reason for the same identity in a
+    // changed child snapshot, or bypass an unsupported rationale version.
+    proposal.choices[0]
+        .selection_rationale
+        .as_mut()
+        .unwrap()
+        .text =
+        "The unresolved signal makes this the more mysterious choice.".into();
+    state.discovery = Some(proposal.clone());
+    assert!(state.selection_rationale(&parent_row).is_none());
+    let child_row = SearchService::discovery_results(&proposal).remove(0);
+    assert_eq!(
+        state.selection_rationale(&child_row),
+        Some("The unresolved signal makes this the more mysterious choice.")
+    );
+    for (version, text, visible) in [
+        (99, "Future interpretation".into(), false),
+        (1, " ".into(), false),
+        (1, "é".repeat(DISCOVERY_SELECTION_RATIONALE_MAX_CHARS), true),
+        (
+            1,
+            "é".repeat(DISCOVERY_SELECTION_RATIONALE_MAX_CHARS + 1),
+            false,
+        ),
+    ] {
+        proposal.choices[0].selection_rationale =
+            Some(DiscoverySelectionRationale { version, text });
+        let retained = serde_json::to_vec(&proposal).unwrap();
+        state.discovery = Some(proposal.clone());
+        assert!(state.selection_rationale(&child_row).is_none());
+        let projected = SearchService::discovery_results(&proposal);
+        assert_eq!(state.selection_rationale(&projected[0]).is_some(), visible);
+        assert_eq!(projected.len(), rows.len());
+        assert_eq!(serde_json::to_vec(&proposal).unwrap(), retained);
+    }
     assert!(
         SearchService::discovery_results(&proposal)[1]
             .discovery_interpretation

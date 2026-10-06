@@ -56,6 +56,7 @@ fn request() -> DiscoveryRequest {
 
 fn choice(evidence: &DiscoveryEvidence) -> ModelChoice {
     ModelChoice {
+        rationale: Value::Null,
         reference: evidence.reference.clone(),
         identity: SelectionIdentity::for_evidence(evidence),
         evidence_fields: json!(["genres"]),

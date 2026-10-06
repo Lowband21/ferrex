@@ -460,6 +460,16 @@ impl IntelligenceRunManager {
     ) -> IntelligenceChatCompletionRequest {
         let mut request =
             IntelligenceChatCompletionRequest::new(messages, schema);
+        if request.response_schema.schema["properties"]["items"]["items"]
+            ["properties"]
+            .get("rationale")
+            .is_some()
+        {
+            request.validation_schema = Some(request.response_schema.clone());
+            request.response_schema.schema = selection::selection_wire_schema(
+                &request.response_schema.schema,
+            );
+        }
         request.model = run
             .comparison
             .as_ref()
