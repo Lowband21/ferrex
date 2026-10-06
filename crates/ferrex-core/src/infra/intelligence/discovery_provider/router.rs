@@ -40,7 +40,7 @@ const WEB_CHARACTERS: u32 = 3000;
 // The server's stop condition is checked between turns and performs a final
 // turn after stopping. Reserve three turns including that final generation.
 const WEB_RESERVED_TURNS: u32 = 3;
-const RECEIPT_404_BACKOFF_MS: [u64; 3] = [250, 750, 2000];
+const RECEIPT_404_BACKOFF_MS: [u64; 3] = [1000, 4000, 15000];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveryReadOnlyTool {
@@ -1687,7 +1687,7 @@ mod tests {
         Arc::get_mut(&mut provider.inner)
             .unwrap()
             .config
-            .request_timeout = Duration::from_secs(10);
+            .request_timeout = Duration::from_secs(60);
         let settings = &provider.inner.config.research;
         provider.inner.quotes.lock().await.insert(
             format!("{}:{}:true", settings.model, settings.provider),
