@@ -28,6 +28,7 @@ pub use router::{
 pub const JEV_SNAPSHOT: &str = "typesafe/jev-1.13-20260917";
 pub const SUPER_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b:free";
 pub const ASTRA_MODEL: &str = "openai/gpt-6-astra";
+pub const LUNA_MODEL: &str = "openai/gpt-6-luna";
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
@@ -41,6 +42,7 @@ pub enum DiscoveryGenerationStage {
 pub enum DiscoveryModelProfile {
     Super,
     Astra,
+    Luna,
 }
 
 /// Routing is chosen by server configuration, never by a model or browser DTO.
@@ -202,9 +204,13 @@ fn validate_stage_settings(
 ) -> IntelligenceProviderResult<()> {
     if !matches!(
         settings.model.as_str(),
-        SUPER_MODEL | "nvidia/nemotron-3-super-120b-a12b" | ASTRA_MODEL
+        SUPER_MODEL
+            | "nvidia/nemotron-3-super-120b-a12b"
+            | ASTRA_MODEL
+            | LUNA_MODEL
     ) || settings.provider.trim().is_empty()
         || settings.provider.len() > 128
+        || (settings.model == LUNA_MODEL && settings.provider != "openai")
         || !(256..=8192).contains(&settings.max_output_tokens)
     {
         return Err(invalid(

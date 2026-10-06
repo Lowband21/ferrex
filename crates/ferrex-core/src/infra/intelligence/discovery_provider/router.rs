@@ -16,8 +16,8 @@ use tokio_util::sync::CancellationToken;
 use super::{
     ASTRA_MODEL, DiscoveryGenerationStage, DiscoveryModelProfile,
     DiscoveryReliabilityProvider, DiscoveryReliabilityProviderConfig,
-    DiscoveryStageSettings, JEV_SNAPSHOT, invalid, json_bytes, malformed,
-    validate_stage_settings,
+    DiscoveryStageSettings, JEV_SNAPSHOT, LUNA_MODEL, invalid, json_bytes,
+    malformed, validate_stage_settings,
 };
 use crate::{
     domain::intelligence::{
@@ -125,6 +125,9 @@ pub(super) struct Quote {
     pub model_snapshot: String,
     pub provider_name: String,
     prompt: f64,
+    // Cache writes can cost more than uncached input. Reserve at the larger
+    // rate without raising the provider's normal-route prompt price limit.
+    input_billing_rate: f64,
     completion: f64,
     context_length: u64,
     max_completion: u64,
@@ -302,14 +305,20 @@ impl RouterClient {
             DiscoveryGenerationStage::Planning => &self.config.planning,
             DiscoveryGenerationStage::Selection => &self.config.selection,
         };
-        if profile == DiscoveryModelProfile::Astra {
-            DiscoveryStageSettings {
-                model: ASTRA_MODEL.into(),
-                provider: "openai".into(),
-                max_output_tokens: configured.max_output_tokens,
+        match profile {
+            DiscoveryModelProfile::Astra | DiscoveryModelProfile::Luna => {
+                DiscoveryStageSettings {
+                    model: if profile == DiscoveryModelProfile::Luna {
+                        LUNA_MODEL
+                    } else {
+                        ASTRA_MODEL
+                    }
+                    .into(),
+                    provider: "openai".into(),
+                    max_output_tokens: configured.max_output_tokens,
+                }
             }
-        } else {
-            configured.clone()
+            DiscoveryModelProfile::Super => configured.clone(),
         }
     }
 
@@ -388,7 +397,7 @@ impl RouterClient {
             turns
         };
         let reserve = usd_to_microusd(
-            (input_bound as f64 * quote.prompt
+            (input_bound as f64 * quote.input_billing_rate
                 + f64::from(output_tokens) * quote.completion)
                 * f64::from(billed_evaluations)
                 + if research {
@@ -397,9 +406,12 @@ impl RouterClient {
                     0.0
                 },
         )?;
+        // Scale through nano-dollars so reviewed decimal rates such as Luna's
+        // 0.0000001 become exactly 0.10/M on the wire, rather than a floating
+        // undercut of 0.09999999999999999 that excludes the quoted endpoint.
         body["provider"] = json!({"only":[provider],"allow_fallbacks":false,
             "require_parameters": operation != "classify",
-            "max_price":{"prompt":quote.prompt * 1_000_000.0,"completion":quote.completion * 1_000_000.0}});
+            "max_price":{"prompt":quote.prompt * 1_000_000_000.0 / 1000.0,"completion":quote.completion * 1_000_000_000.0 / 1000.0}});
         if research {
             body["stop_server_tools_when"] = json!([
                 {"type":"step_count_is","step_count":2},
@@ -572,6 +584,15 @@ impl RouterClient {
             }) {
                 return Err(IntelligenceProviderError::ProviderRejectedOptions { message: "pinned endpoint lacks reasoning or bounded tool support".into() });
             }
+            if model == LUNA_MODEL
+                && !["response_format", "structured_outputs"].iter().all(
+                    |required| {
+                        params.iter().any(|p| p.as_str() == Some(required))
+                    },
+                )
+            {
+                return Err(IntelligenceProviderError::ProviderRejectedOptions { message: "pinned Luna endpoint lacks strict structured output support".into() });
+            }
         }
         let price = |name: &str| {
             endpoint
@@ -581,20 +602,61 @@ impl RouterClient {
         };
         let prompt = price("prompt")?;
         let completion = price("completion")?;
+        let cache_write = match endpoint.pointer("/pricing/input_cache_write") {
+            Some(value) => parse_nonnegative(value)?,
+            None if model == LUNA_MODEL => {
+                return Err(malformed(
+                    "pinned Luna endpoint omitted cache-write pricing",
+                ));
+            }
+            None => prompt,
+        };
         // Independent comparison settings cannot silently route to the more
         // expensive service tiers. Explicit paid Super stays in its reviewed
         // price envelope; free Super remains strictly zero-price generation.
         let ceiling = if model == ASTRA_MODEL {
-            (0.00001, 0.00005)
+            (0.00001, 0.00005, 0.0000125)
+        } else if model == LUNA_MODEL {
+            (0.0000001, 0.0000005, 0.000000125)
         } else if model.ends_with(":free") {
-            (0.0, 0.0)
+            (0.0, 0.0, 0.0)
         } else if model.starts_with("typesafe/") {
-            (0.000000042, 0.0)
+            (0.000000042, 0.0, 0.000000042)
         } else {
-            (0.000001, 0.000002)
+            (0.000001, 0.000002, 0.00000125)
         };
-        if prompt > ceiling.0 || completion > ceiling.1 {
+        if prompt > ceiling.0
+            || completion > ceiling.1
+            || cache_write > ceiling.2
+        {
             return Err(IntelligenceProviderError::ProviderRejectedOptions { message: "pinned provider pricing exceeds approved comparison envelope".into() });
+        }
+        let input_billing_rate = prompt.max(cache_write);
+        if let Some(value) = endpoint.pointer("/pricing/input_cache_read") {
+            if parse_nonnegative(value)? > input_billing_rate {
+                return Err(malformed(
+                    "pinned provider cache-read pricing exceeds bounded input rate",
+                ));
+            }
+        }
+        // Luna is currently limited to no-tool chat packets, whose conservative
+        // token bound is below its documented 272K long-context price tier.
+        // Reject a new/malformed lower tier rather than silently underreserve.
+        if model == LUNA_MODEL {
+            if let Some(overrides) = endpoint.pointer("/pricing/overrides") {
+                let overrides = overrides.as_array().ok_or_else(|| {
+                    malformed("pinned Luna pricing overrides are malformed")
+                })?;
+                if overrides.iter().any(|tier| {
+                    tier.get("min_prompt_tokens")
+                        .and_then(Value::as_u64)
+                        .is_none_or(|minimum| {
+                            minimum <= MAX_REQUEST_BYTES as u64 + 1024
+                        })
+                }) {
+                    return Err(IntelligenceProviderError::ProviderRejectedOptions { message: "pinned Luna price tier intersects bounded comparison input".into() });
+                }
+            }
         }
         let snapshot = endpoint
             .get("name")
@@ -618,6 +680,7 @@ impl RouterClient {
                 .unwrap_or(provider)
                 .into(),
             prompt,
+            input_billing_rate,
             completion,
             context_length: endpoint
                 .get("context_length")
@@ -647,6 +710,29 @@ impl DiscoveryReliabilityProvider {
         {
             return Err(invalid("unbounded discovery conversation or tools"));
         }
+        let settings = self.inner.settings(request.stage, request.profile);
+        if settings.model == LUNA_MODEL {
+            // The byte-based input reservation covers text, not externally
+            // expanded image/audio/file input or a replayed tool transcript.
+            // Enforce this narrow comparison contract before quote/reserve.
+            if !request.tools.is_empty()
+                || request.messages.iter().any(|message| {
+                    !message.as_object().is_some_and(|fields| {
+                        fields.keys().all(|key| {
+                            matches!(key.as_str(), "role" | "content" | "name")
+                        }) && matches!(
+                            fields.get("role").and_then(Value::as_str),
+                            Some("system" | "user" | "assistant")
+                        ) && fields.get("content").is_some_and(Value::is_string)
+                            && fields.get("name").is_none_or(Value::is_string)
+                    })
+                })
+            {
+                return Err(invalid(
+                    "Luna high-reasoning comparisons require plain text without tools or tool history",
+                ));
+            }
+        }
         let allowed: &[&str] = match request.stage {
             DiscoveryGenerationStage::Planning => {
                 &["catalog_facets", "filter_preview"]
@@ -666,7 +752,6 @@ impl DiscoveryReliabilityProvider {
             }
         }
         validate_messages(&request.messages)?;
-        let settings = self.inner.settings(request.stage, request.profile);
         let tools: Vec<_> = request.tools.iter().map(|tool| json!({"type":"function", "function": {
             "name":tool.name,"description":tool.description,"parameters":tool.parameters}})).collect();
         let mut body =
@@ -701,6 +786,11 @@ impl DiscoveryReliabilityProvider {
         request: DiscoveryResearchRequest,
         mut options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryResearchResponse> {
+        if self.inner.config.research.model == LUNA_MODEL {
+            return Err(invalid(
+                "Luna research tools are not enabled for bounded comparisons",
+            ));
+        }
         super::jev::validate_identity_input(
             &request.identity,
             &request.evidence_hash,
@@ -816,11 +906,12 @@ fn chat_body(
     messages: &[Value],
     tools: Vec<Value>,
 ) -> Value {
-    let reasoning = if settings.model == ASTRA_MODEL {
-        json!({"enabled":true,"effort":"high","exclude":true})
-    } else {
-        json!({"enabled":true,"exclude":true})
-    };
+    let reasoning =
+        if matches!(settings.model.as_str(), ASTRA_MODEL | LUNA_MODEL) {
+            json!({"enabled":true,"effort":"high","exclude":true})
+        } else {
+            json!({"enabled":true,"exclude":true})
+        };
     json!({"model":settings.model,"messages":messages,"tools":tools,"max_tokens":settings.max_output_tokens,
         "reasoning":reasoning,"stream":false})
 }
@@ -1327,6 +1418,8 @@ mod tests {
         replies: Mutex<VecDeque<Reply>>,
         posts: Mutex<Vec<String>>,
         gets: Mutex<Vec<String>>,
+        endpoint_manifest: Mutex<Option<Value>>,
+        bodies: Mutex<Vec<Value>>,
     }
     impl FakeTransport {
         async fn next_reply(&self) -> IntelligenceProviderResult<HttpResponse> {
@@ -1355,6 +1448,12 @@ mod tests {
             path: &str,
         ) -> IntelligenceProviderResult<HttpResponse> {
             self.gets.lock().await.push(path.into());
+            if let Some(value) = self.endpoint_manifest.lock().await.clone() {
+                return Ok(HttpResponse {
+                    status: 200,
+                    body: serde_json::to_vec(&value).unwrap(),
+                });
+            }
             Ok(HttpResponse { status:200, body:serde_json::to_vec(&json!({"data":{"endpoints":[{
                 "name":format!("TypeSafe | {JEV_SNAPSHOT}"),"tag":"typesafe","provider_name":"TypeSafe","status":0,
                 "pricing":{"prompt":"0.000000042","completion":"0"},"context_length":32000,"max_completion_tokens":28800,
@@ -1364,9 +1463,10 @@ mod tests {
             &self,
             path: &str,
             _: &str,
-            _: Value,
+            body: Value,
         ) -> IntelligenceProviderResult<HttpResponse> {
             self.posts.lock().await.push(path.into());
+            self.bodies.lock().await.push(body);
             self.next_reply().await
         }
     }
@@ -1378,6 +1478,8 @@ mod tests {
             replies: Mutex::new(replies.into()),
             posts: Mutex::new(Vec::new()),
             gets: Mutex::new(Vec::new()),
+            endpoint_manifest: Mutex::new(None),
+            bodies: Mutex::new(Vec::new()),
         });
         let config = DiscoveryReliabilityProviderConfig {
             api_key: "fake-server-only-key".into(),
@@ -1412,6 +1514,262 @@ mod tests {
             state: json!({"title":"The Thing","release_year":1982,"missing_information":["effects evidence"]}),
         }
     }
+    fn luna_manifest() -> Value {
+        json!({"data":{"endpoints":[{
+            "name":"OpenAI | openai/gpt-6-luna-20260922", "tag":"openai", "provider_name":"OpenAI", "status":0,
+            "pricing":{"prompt":"0.0000001", "completion":"0.0000005", "input_cache_write":"0.000000125", "input_cache_read":"0.00000001",
+                "overrides":[{"min_prompt_tokens":272000,"prompt":"0.0000002","completion":"0.00000075"}]},
+            "context_length":1050000, "max_completion_tokens":128000,
+            "supported_parameters":["reasoning","tools","max_tokens","response_format","structured_outputs"]
+        }]}})
+    }
+
+    fn luna_request(
+        stage: DiscoveryGenerationStage,
+    ) -> DiscoveryChatTurnRequest {
+        DiscoveryChatTurnRequest {
+            stage,
+            profile: DiscoveryModelProfile::Luna,
+            messages: vec![
+                json!({"role":"user","content":"bounded frozen packet ".repeat(1800)}),
+            ],
+            tools: vec![],
+            response_schema: Some(
+                json!({"type":"object","properties":{"ok":{"type":"boolean"}},
+                "required":["ok"],"additionalProperties":false}),
+            ),
+            validation_schema: None,
+        }
+    }
+
+    fn luna_response(known_cost: bool) -> Value {
+        json!({"id":"gen-luna-fixture","model":"openai/gpt-6-luna-20260922","provider":"OpenAI",
+            "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"ok\":true}"}}],
+            "usage":{"cost":if known_cost { json!(0.001) } else { Value::Null }}})
+    }
+
+    #[tokio::test]
+    async fn luna_no_tool_comparisons_pin_normal_route_and_cover_cache_write_cost()
+     {
+        for stage in [
+            DiscoveryGenerationStage::Planning,
+            DiscoveryGenerationStage::Selection,
+        ] {
+            for known_cost in [true, false] {
+                let directory = tempfile::tempdir().unwrap();
+                let (provider, transport) = provider(
+                    &directory,
+                    vec![Reply::Json(200, luna_response(known_cost))],
+                );
+                *transport.endpoint_manifest.lock().await =
+                    Some(luna_manifest());
+                let request = luna_request(stage);
+                let result = provider
+                    .complete_chat_turn(request.clone(), Default::default())
+                    .await
+                    .unwrap();
+                assert_eq!(result.model_snapshot, "openai/gpt-6-luna-20260922");
+                let bodies = transport.bodies.lock().await;
+                assert_eq!(bodies.len(), 1);
+                assert_eq!(bodies[0]["model"], json!(LUNA_MODEL));
+                assert_eq!(bodies[0]["provider"]["only"], json!(["openai"]));
+                assert_eq!(
+                    bodies[0]["provider"]["allow_fallbacks"],
+                    json!(false)
+                );
+                assert_eq!(
+                    bodies[0]["provider"]["require_parameters"],
+                    json!(true)
+                );
+                assert_eq!(
+                    bodies[0]["provider"]["max_price"],
+                    json!({"prompt":0.1,"completion":0.5})
+                );
+                assert_eq!(
+                    bodies[0]["reasoning"],
+                    json!({"enabled":true,"effort":"high","exclude":true})
+                );
+                assert_eq!(bodies[0]["tools"], json!([]));
+                assert_eq!(
+                    bodies[0]["response_format"]["json_schema"]["strict"],
+                    json!(true)
+                );
+                assert_eq!(
+                    bodies[0]["response_format"]["json_schema"]["schema"],
+                    request.response_schema.unwrap()
+                );
+                let mut before_routing = bodies[0].clone();
+                before_routing.as_object_mut().unwrap().remove("provider");
+                let input_bound =
+                    serde_json::to_vec(&before_routing).unwrap().len() + 1024;
+                let expected = usd_to_microusd(
+                    input_bound as f64 * 0.000000125 + 4096.0 * 0.0000005,
+                )
+                .unwrap();
+                let plain = usd_to_microusd(
+                    input_bound as f64 * 0.0000001 + 4096.0 * 0.0000005,
+                )
+                .unwrap();
+                assert!(expected > plain);
+                let snapshot = provider.budget_snapshot().unwrap();
+                assert_eq!(snapshot.reservations, 1);
+                assert_eq!(
+                    snapshot.settled_microusd,
+                    if known_cost { 1000 } else { 0 }
+                );
+                assert_eq!(
+                    snapshot.outstanding_microusd,
+                    if known_cost { 0 } else { expected }
+                );
+                assert_eq!(
+                    *transport.gets.lock().await,
+                    vec![format!("v1/models/{LUNA_MODEL}/endpoints")]
+                );
+                assert_eq!(
+                    provider
+                        .inner
+                        .settings(stage, DiscoveryModelProfile::Astra)
+                        .model,
+                    ASTRA_MODEL
+                );
+                assert_eq!(
+                    serde_json::from_str::<DiscoveryModelProfile>("\"astra\"")
+                        .unwrap(),
+                    DiscoveryModelProfile::Astra
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn luna_tool_requests_reject_before_quote_reservation_or_dispatch() {
+        for profile in
+            [DiscoveryModelProfile::Luna, DiscoveryModelProfile::Super]
+        {
+            let directory = tempfile::tempdir().unwrap();
+            let (mut provider, transport) = provider(&directory, vec![]);
+            let inner = Arc::get_mut(&mut provider.inner).unwrap();
+            if profile == DiscoveryModelProfile::Super {
+                inner.config.planning.model = LUNA_MODEL.into();
+                inner.config.planning.provider = "openai".into();
+            }
+            let mut request = luna_request(DiscoveryGenerationStage::Planning);
+            request.profile = profile;
+            request.tools.push(DiscoveryReadOnlyTool {name:"catalog_facets".into(),description:"Read eligible facets".into(),
+                parameters:json!({"type":"object","properties":{},"required":[],"additionalProperties":false})});
+            assert!(matches!(
+                provider
+                    .complete_chat_turn(request, Default::default())
+                    .await,
+                Err(IntelligenceProviderError::InvalidRequest { .. })
+            ));
+            let inner = Arc::get_mut(&mut provider.inner).unwrap();
+            inner.config.research.model = LUNA_MODEL.into();
+            inner.config.research.provider = "openai".into();
+            assert!(matches!(
+                provider
+                    .research(research_request(), Default::default())
+                    .await,
+                Err(IntelligenceProviderError::InvalidRequest { .. })
+            ));
+            assert!(transport.gets.lock().await.is_empty());
+            assert!(transport.posts.lock().await.is_empty());
+            assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn luna_non_text_or_tool_history_rejects_before_paid_work() {
+        for message in [
+            json!({"role":"user","content":[{"type":"image_url","image_url":{"url":"https://example.com/large-image"}}]}),
+            json!({"role":"user","content":[{"type":"input_audio","input_audio":{"data":"external-audio","format":"wav"}}]}),
+            json!({"role":"user","content":[{"type":"file","file":{"file_id":"external-file"}}]}),
+            json!({"role":"tool","content":"tool result","tool_call_id":"call-1"}),
+            json!({"role":"assistant","content":"text","tool_calls":[{"id":"call-1","type":"function","function":{"name":"candidate_details","arguments":"{}"}}]}),
+            json!({"role":"assistant","content":"text","audio":{"id":"external-audio"}}),
+            json!({"role":"user","content":null}),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let (provider, transport) = provider(&directory, vec![]);
+            let mut request = luna_request(DiscoveryGenerationStage::Planning);
+            request.messages = vec![message];
+            assert!(matches!(
+                provider
+                    .complete_chat_turn(request, Default::default())
+                    .await,
+                Err(IntelligenceProviderError::InvalidRequest { .. })
+            ));
+            assert!(transport.gets.lock().await.is_empty());
+            assert!(transport.posts.lock().await.is_empty());
+            assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn luna_bad_prices_capabilities_or_route_fail_before_paid_dispatch() {
+        let mut missing_cache = luna_manifest();
+        missing_cache["data"]["endpoints"][0]["pricing"]
+            .as_object_mut()
+            .unwrap()
+            .remove("input_cache_write");
+        let mut missing_schema = luna_manifest();
+        missing_schema["data"]["endpoints"][0]["supported_parameters"] =
+            json!(["reasoning", "tools", "max_tokens"]);
+        let mut bads = vec![missing_cache, missing_schema];
+        for (pointer, replacement) in [
+            ("/data/endpoints/0/tag", json!("openai/fast")),
+            ("/data/endpoints/0/tag", json!("openai/flex")),
+            ("/data/endpoints/0/pricing/prompt", json!("0.0000002")),
+            ("/data/endpoints/0/pricing/completion", json!("0.000001")),
+            (
+                "/data/endpoints/0/pricing/input_cache_write",
+                json!("0.0000002"),
+            ),
+            ("/data/endpoints/0/pricing/input_cache_write", json!(-1)),
+            ("/data/endpoints/0/pricing/input_cache_write", json!("NaN")),
+            ("/data/endpoints/0/pricing/input_cache_write", json!("inf")),
+            ("/data/endpoints/0/pricing/input_cache_write", Value::Null),
+            (
+                "/data/endpoints/0/pricing/input_cache_read",
+                json!("0.0000002"),
+            ),
+            (
+                "/data/endpoints/0/pricing/overrides",
+                json!([{"min_prompt_tokens":1024,"prompt":"0.0000002"}]),
+            ),
+            ("/data/endpoints/0/pricing/overrides", json!([{}])),
+        ] {
+            let mut bad = luna_manifest();
+            *bad.pointer_mut(pointer).unwrap() = replacement;
+            bads.push(bad);
+        }
+        for manifest in bads {
+            let directory = tempfile::tempdir().unwrap();
+            let (provider, transport) = provider(&directory, vec![]);
+            *transport.endpoint_manifest.lock().await = Some(manifest);
+            assert!(
+                provider
+                    .complete_chat_turn(
+                        luna_request(DiscoveryGenerationStage::Planning),
+                        Default::default()
+                    )
+                    .await
+                    .is_err()
+            );
+            assert_eq!(transport.gets.lock().await.len(), 1);
+            assert!(transport.posts.lock().await.is_empty());
+            assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
+        }
+        assert!(
+            validate_stage_settings(&DiscoveryStageSettings {
+                model: LUNA_MODEL.into(),
+                provider: "openai/fast".into(),
+                max_output_tokens: 4096
+            })
+            .is_err()
+        );
+    }
+
     #[test]
     fn optional_provider_requires_one_exact_selected_route_and_no_fallbacks() {
         let quote = Quote {
@@ -1420,6 +1778,7 @@ mod tests {
                 .into(),
             provider_name: "Nvidia".into(),
             prompt: 0.0,
+            input_billing_rate: 0.0,
             completion: 0.0,
             context_length: 1000000,
             max_completion: 8192,
@@ -1490,6 +1849,7 @@ mod tests {
             model_snapshot: "fixture-model".into(),
             provider_name: "fixture-provider".into(),
             prompt: 0.0,
+            input_billing_rate: 0.0,
             completion: 0.0,
             context_length: 32000,
             max_completion: 4096,
@@ -1519,6 +1879,7 @@ mod tests {
                 .into(),
             provider_name: "Nvidia".into(),
             prompt: 0.0,
+            input_billing_rate: 0.0,
             completion: 0.0,
             context_length: 1000000,
             max_completion: 8192,
@@ -1805,6 +2166,7 @@ mod tests {
                 model_snapshot: "fixture-model".into(),
                 provider_name: "fixture-provider".into(),
                 prompt: 0.0,
+                input_billing_rate: 0.0,
                 completion: 0.0,
                 context_length: 32000,
                 max_completion: 2048,

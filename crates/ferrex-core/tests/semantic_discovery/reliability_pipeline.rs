@@ -38,6 +38,7 @@ struct PipelineProvider {
     dispatched: Notify,
     revoke_after_selection: Mutex<Option<(PgPool, Uuid)>>,
     mutate_reference_after_planning: Mutex<Option<(PgPool, MediaID)>>,
+    planning_inputs: Mutex<Vec<Value>>,
 }
 impl PipelineProvider {
     fn new(mode: PipelineMode) -> Arc<Self> {
@@ -52,6 +53,7 @@ impl PipelineProvider {
             dispatched: Notify::new(),
             revoke_after_selection: Mutex::new(None),
             mutate_reference_after_planning: Mutex::new(None),
+            planning_inputs: Mutex::new(Vec::new()),
         })
     }
     fn calls(&self) -> usize {
@@ -148,6 +150,11 @@ impl DiscoveryPipelineProvider for PipelineProvider {
         }
         match request.stage {
             DiscoveryGenerationStage::Planning => {
+                let data: Value = serde_json::from_str(
+                    request.messages[1]["content"].as_str().unwrap(),
+                )
+                .unwrap();
+                self.planning_inputs.lock().unwrap().push(data.clone());
                 if self.mode == PipelineMode::PendingPlan {
                     return std::future::pending().await;
                 }
@@ -178,10 +185,6 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                         usage: json!({"total_tokens":10}),
                     });
                 }
-                let data: Value = serde_json::from_str(
-                    request.messages[1]["content"].as_str().unwrap(),
-                )
-                .unwrap();
                 let original: DiscoveryRequest =
                     serde_json::from_value(data["request"].clone()).unwrap();
                 let explicit = original.filters.clone();
@@ -749,10 +752,30 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
     }
     sqlx::query("UPDATE movie_genres SET genre_id=878,name='Science Fiction' WHERE library_id=$1").bind(library).execute(&pool).await.unwrap();
     f.corpus = f.access.resolve_corpus(f.owner).await.unwrap();
-    f.request.prompt = "classic sci-fi from before CGI".into();
     let provider = PipelineProvider::new(PipelineMode::Normal);
-    let runtime = pipeline_manager(&pool, provider);
+    let runtime = pipeline_manager(&pool, provider.clone());
+    let generic = run_pipeline(&f, &runtime, f.request.clone()).await;
+    let input = provider.planning_inputs.lock().unwrap()[0].clone();
+    assert_eq!(input["immutable_explicit_filters"]["genres_all"], json!([]));
+    assert!(input["immutable_explicit_filters"]["min_year"].is_null());
+    assert!(input["immutable_explicit_filters"]["max_year"].is_null());
+    assert_eq!(generic.coverage.eligible_works, 8);
+
+    f.request.request_id = Uuid::new_v4();
+    f.request.prompt = "classic sci-fi from before CGI".into();
     let classic = run_pipeline(&f, &runtime, f.request.clone()).await;
+    let input = provider.planning_inputs.lock().unwrap()[1].clone();
+    let explicit: HardFilters =
+        serde_json::from_value(input["immutable_explicit_filters"].clone())
+            .unwrap();
+    assert_eq!(explicit.genres_all, vec!["Science Fiction"]);
+    assert!(explicit.min_year.is_none() && explicit.max_year.is_none());
+    assert!(
+        !input["code_recognized_clauses"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(classic.coverage.eligible_works, 5);
     assert!(
         classic.choices.iter().all(|c| c
@@ -821,6 +844,13 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
         .await
         .unwrap();
     let refined = runtime.execute_discovery(prepared).await.unwrap();
+    let input = provider.planning_inputs.lock().unwrap()[2].clone();
+    let explicit: HardFilters =
+        serde_json::from_value(input["immutable_explicit_filters"].clone())
+            .unwrap();
+    assert_eq!(explicit.min_year, Some(1980));
+    assert_eq!(explicit.max_year, Some(1989));
+    assert!(explicit.exclude_media_ids.contains(&dune));
     assert_eq!(
         refined.eligibility.as_ref().unwrap().filters.min_year,
         Some(1980)
@@ -875,6 +905,34 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
             .year
             .is_some_and(|y| (1980..=1989).contains(&y)))
     );
+    let input = provider.planning_inputs.lock().unwrap()[3].clone();
+    let explicit: HardFilters =
+        serde_json::from_value(input["immutable_explicit_filters"].clone())
+            .unwrap();
+    assert_eq!(explicit.min_year, Some(1980));
+    assert_eq!(explicit.max_year, Some(1989));
+
+    let before_conflict = provider.calls();
+    let mut conflicting = f.request.clone();
+    conflicting.request_id = Uuid::new_v4();
+    conflicting.prompt = "Science fiction released in the 80s and 90s".into();
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            conflicting,
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(matches!(
+        runtime.execute_discovery(prepared).await,
+        Err(ferrex_core::error::MediaError::Conflict(_))
+    ));
+    assert_eq!(provider.calls(), before_conflict);
+    assert_eq!(provider.planning_inputs.lock().unwrap().len(), 4);
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
