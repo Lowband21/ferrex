@@ -32,10 +32,17 @@ pub struct ExplorationState {
     pub preview: Option<DiscoveryOperation>,
     pub receipt: Option<CreatedLiveCollectionReceipt>,
     pub profiles: Vec<DiscoveryProviderProfile>,
+    pub pipeline_capabilities: Option<DiscoveryPipelineCapabilities>,
     pub loading: bool,
     pub busy: bool,
     pub blocked: bool,
     pub error: Option<String>,
+    pub considered: Option<DiscoveryConsideredPage>,
+    pub considered_loading: bool,
+    considered_request: Option<Uuid>,
+    pub considered_history: Vec<Option<String>>,
+    pub considered_cards: std::collections::HashMap<MediaID, DiscoveryConsideredCandidate>,
+    pub considered_detail: Option<MediaID>,
     started: Option<Instant>,
     view_generation: Option<u64>,
     cancel_sent: bool,
@@ -51,10 +58,17 @@ impl Default for ExplorationState {
             preview: None,
             receipt: None,
             profiles: vec![],
+            pipeline_capabilities: None,
             loading: false,
             busy: false,
             blocked: false,
             error: None,
+            considered: None,
+            considered_loading: false,
+            considered_request: None,
+            considered_history: vec![],
+            considered_cards: Default::default(),
+            considered_detail: None,
             started: None,
             view_generation: None,
             cancel_sent: false,
@@ -96,6 +110,8 @@ pub struct Restored {
     preview: Option<DiscoveryOperation>,
     receipt: Option<CreatedLiveCollectionReceipt>,
     profiles: Vec<DiscoveryProviderProfile>,
+    pipeline_capabilities: Option<DiscoveryPipelineCapabilities>,
+    considered_cards: std::collections::HashMap<MediaID, DiscoveryConsideredCandidate>,
 }
 
 #[derive(Clone)]
@@ -118,6 +134,21 @@ pub enum Message {
         id: Uuid,
     },
     Start,
+    Pipeline(u8),
+    Classifier(bool),
+    RequestedCount(String),
+    BrowseConsidered(Option<String>),
+    CloseConsidered,
+    PreviousConsidered,
+    ConsideredLoaded {
+        epoch: Uuid,
+        request_id: Uuid,
+        result: Result<DiscoveryConsideredPage, String>,
+    },
+    AddConsidered(MediaID),
+    AddConsideredPage,
+    InspectConsidered(MediaID),
+    EditInterpretation,
     Resume,
     DiscardSaved,
     RetryRestore,
@@ -262,6 +293,20 @@ fn restore_from_store(
                 None
             };
             let profiles = api.discovery_profiles().await.unwrap_or_default();
+            let pipeline_capabilities = api.discovery_pipeline_capabilities().await.ok();
+            let mut considered_cards = std::collections::HashMap::new();
+            if !journal.additions.is_empty() {
+                let op = current.as_ref().ok_or("The reviewed results are unavailable.")?;
+                let snapshot = op.record.proposal.as_ref().and_then(|p| p.evaluation.as_ref()).ok_or("The considered titles are unavailable.")?;
+                for ids in journal.additions.chunks(40) {
+                    network::verify(&api, &grant).await?;
+                    let page = api.discovery_considered_identities(op.record.proposal_id, ids.to_vec()).await.map_err(|_| "Could not restore the added titles. Reconnect and try again.".to_owned())?;
+                    if page.version != 1 || page.proposal_id != op.record.proposal_id || op.proposal_revision.as_ref() != Some(&page.proposal_revision) || page.evidence_revision != snapshot.revision || ids.iter().any(|id| !page.items.iter().any(|item| item.media_id == *id)) {
+                        return Err("The added titles no longer match these results.".into());
+                    }
+                    for item in page.items { considered_cards.insert(item.media_id, item); }
+                }
+            }
             network::verify(&api, &grant).await?;
             Ok(Restored {
                 journal,
@@ -269,6 +314,8 @@ fn restore_from_store(
                 preview,
                 receipt,
                 profiles,
+                pipeline_capabilities,
+                considered_cards,
             })
         },
         move |result| scoped(scope.clone(), Message::Loaded { epoch, result }),
@@ -528,11 +575,49 @@ fn begin(state: &mut State, command: Command) -> Task<DomainMessage> {
 }
 
 fn current_ids(e: &ExplorationState) -> Vec<MediaID> {
-    e.current
+    let mut ids: Vec<_> = e.current
         .as_ref()
         .and_then(|op| op.record.proposal.as_ref())
         .map(|p| p.choices.iter().map(|c| c.media_id).collect())
-        .unwrap_or_default()
+        .unwrap_or_default();
+    if let Some(journal) = &e.journal {
+        for id in &journal.additions {
+            if !ids.contains(id) {
+                ids.push(*id);
+            }
+        }
+    }
+    ids
+}
+
+fn browse_considered(state: &mut State, cursor: Option<String>) -> Task<DomainMessage> {
+    let Some((scope, grant)) = authority(state) else { return Task::none(); };
+    let e = &mut state.domains.ui.state.exploration;
+    if !e.can_edit() || e.considered_loading { return Task::none(); }
+    let Some(op) = e.current.as_ref() else { return Task::none(); };
+    if op.record.proposal.as_ref().and_then(|p| p.evaluation.as_ref()).is_none() { return Task::none(); }
+    let proposal_id = op.record.proposal_id;
+    let api = state.api_service.clone();
+    let epoch = e.epoch;
+    let request_id = Uuid::new_v4();
+    e.considered_loading = true;
+    e.considered_request = Some(request_id);
+    e.error = None;
+    let journal = e.journal.as_mut().unwrap();
+    journal.considered_open = true;
+    journal.considered_cursor = cursor.clone();
+    Task::batch([
+        persist(state),
+        Task::perform(async move {
+            let result = async {
+                network::verify(&api, &grant).await?;
+                let page = api.discovery_considered_page(proposal_id, 40, cursor, DiscoveryConsideredSort::Relevance).await.map_err(|err| err.to_string())?;
+                network::verify(&api, &grant).await?;
+                Ok(page)
+            }.await;
+            Message::ConsideredLoaded { epoch, request_id, result }
+        }, move |msg| scoped(scope.clone(), msg)),
+    ])
 }
 fn toggle(ids: &mut Vec<MediaID>, id: MediaID) {
     if let Some(index) = ids.iter().position(|item| *item == id) {
@@ -551,6 +636,115 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         return Task::none();
     }
     match msg {
+        Message::Pipeline(mode) => {
+            let e = &mut state.domains.ui.state.exploration;
+            if e.loading || e.pending().is_some() || e.preview.is_some() { return Task::none(); }
+            if mode != 0 && !e.pipeline_capabilities.as_ref().is_some_and(|c| c.enabled) { return Task::none(); }
+            if let Some(journal) = e.journal.as_mut() {
+                journal.pipeline = match mode {
+                    1 => Some(DiscoveryPipelineOptions::default()),
+                    2 => Some(DiscoveryPipelineOptions { planner_profile: DiscoveryPipelineProfile::Astra, selector_profile: DiscoveryPipelineProfile::Astra, ..Default::default() }),
+                    _ => None,
+                };
+            }
+            persist(state)
+        }
+        Message::Classifier(enabled) => {
+            let e = &mut state.domains.ui.state.exploration;
+            if e.pending().is_none() && e.preview.is_none() && let Some(options) = e.journal.as_mut().and_then(|j| j.pipeline.as_mut()) {
+                options.classifier_enabled = enabled;
+            }
+            persist(state)
+        }
+        Message::RequestedCount(value) => {
+            let e = &mut state.domains.ui.state.exploration;
+            if e.pending().is_none() && value.len() <= 5 && value.chars().all(|c| c.is_ascii_digit()) && let Some(journal) = e.journal.as_mut() {
+                journal.requested_count = value;
+            }
+            persist(state)
+        }
+        Message::BrowseConsidered(cursor) => {
+            let e = &mut state.domains.ui.state.exploration;
+            if e.can_edit() && !e.considered_loading && let Some(page) = &e.considered {
+                if cursor == page.next_cursor && cursor.is_some() {
+                    e.considered_history.push(e.journal.as_ref().unwrap().considered_cursor.clone());
+                }
+            }
+            browse_considered(state, cursor)
+        }
+        Message::PreviousConsidered => {
+            let e = &mut state.domains.ui.state.exploration;
+            if !e.can_edit() || e.considered_loading { return Task::none(); }
+            let Some(cursor) = e.considered_history.pop() else { return Task::none(); };
+            browse_considered(state, cursor)
+        }
+        Message::CloseConsidered => {
+            if let Some(journal) = state.domains.ui.state.exploration.journal.as_mut() { journal.considered_open = false; }
+            persist(state)
+        }
+        Message::ConsideredLoaded { epoch, request_id, result } => {
+            let e = &mut state.domains.ui.state.exploration;
+            if e.epoch != epoch || e.considered_request != Some(request_id) { return Task::none(); }
+            e.considered_loading = false;
+            e.considered_request = None;
+            match result {
+                Ok(page) => {
+                    let Some(op) = e.current.as_ref() else { return Task::none(); };
+                    if op.record.proposal_id != page.proposal_id || op.proposal_revision.as_ref() != Some(&page.proposal_revision) || page.version != 1 || op.record.proposal.as_ref().and_then(|p| p.evaluation.as_ref()).is_none_or(|snapshot| snapshot.revision != page.evidence_revision) {
+                        e.error = Some("These considered titles belong to different results. Reopen the current results.".into());
+                        return Task::none();
+                    }
+                    for item in &page.items { e.considered_cards.insert(item.media_id, item.clone()); }
+                    e.considered = Some(page);
+                }
+                Err(error) => e.error = Some(error),
+            }
+            Task::none()
+        }
+        Message::AddConsidered(id) => {
+            let e = &mut state.domains.ui.state.exploration;
+            if !e.can_edit() || !e.considered_cards.contains_key(&id) || e.is_excluded(id) { return Task::none(); }
+            let choices: Vec<_> = e.current.as_ref().and_then(|op| op.record.proposal.as_ref()).map(|p| p.choices.iter().map(|c| c.media_id).collect()).unwrap_or_default();
+            let journal = e.journal.as_mut().unwrap();
+            if let Some(save) = journal.save.as_mut() {
+                toggle(&mut save.reviewed, id);
+                save.pinned.retain(|id| save.reviewed.contains(id));
+                if !choices.contains(&id) && save.reviewed.contains(&id) && !journal.additions.contains(&id) { journal.additions.push(id); }
+            } else if !choices.contains(&id) {
+                toggle(&mut journal.additions, id);
+            }
+            persist(state)
+        }
+        Message::AddConsideredPage => {
+            let e = &mut state.domains.ui.state.exploration;
+            if !e.can_edit() { return Task::none(); }
+            let Some(page) = &e.considered else { return Task::none(); };
+            let ids: Vec<_> = page.items.iter().map(|item| item.media_id).collect();
+            let choices: Vec<_> = e.current.as_ref().and_then(|op| op.record.proposal.as_ref()).map(|p| p.choices.iter().map(|c| c.media_id).collect()).unwrap_or_default();
+            let journal = e.journal.as_mut().unwrap();
+            for id in ids {
+                if journal.excluded.contains(&id) { continue; }
+                if !choices.contains(&id) && !journal.additions.contains(&id) { journal.additions.push(id); }
+                if let Some(save) = journal.save.as_mut() && !save.reviewed.contains(&id) { save.reviewed.push(id); }
+            }
+            persist(state)
+        }
+        Message::InspectConsidered(id) => {
+            let e = &mut state.domains.ui.state.exploration;
+            if e.considered_cards.contains_key(&id) {
+                e.considered_detail = (e.considered_detail != Some(id)).then_some(id);
+            }
+            Task::none()
+        }
+        Message::EditInterpretation => {
+            let e = &mut state.domains.ui.state.exploration;
+            if !e.can_edit() { return Task::none(); }
+            let instruction = e.current.as_ref().and_then(|op| op.record.proposal.as_ref()).and_then(|p| p.query_plan.as_ref()).map(|plan| plan.assumptions.iter().map(|a| a.interpretation.as_str()).collect::<Vec<_>>().join("; ")).unwrap_or_default();
+            let journal = e.journal.as_mut().unwrap();
+            journal.save = None;
+            journal.draft = Some(RefinementDraft { target: DiscoveryRefinementTarget::Results, scope: DiscoveryRefinementScope::Remaining, instruction });
+            Task::batch([persist(state), iced::widget::operation::focus(view::REFINEMENT_INPUT)])
+        }
         Message::Loaded { epoch, result } => {
             let e = &mut state.domains.ui.state.exploration;
             if e.epoch != epoch {
@@ -569,6 +763,8 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     e.preview = restored.preview;
                     e.receipt = restored.receipt;
                     e.profiles = restored.profiles;
+                    e.pipeline_capabilities = restored.pipeline_capabilities;
+                    e.considered_cards = restored.considered_cards;
                 }
             }
             let start =
@@ -579,7 +775,8 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             if state.domains.search.state.query.trim().is_empty() {
                 show_results(state, true);
             }
-            run_pending(state, false, false)
+            let cursor = state.domains.ui.state.exploration.journal.as_ref().filter(|j| j.considered_open).map(|j| j.considered_cursor.clone());
+            Task::batch([run_pending(state, false, false), cursor.map_or_else(Task::none, |cursor| browse_considered(state, cursor))])
         }
         Message::Persisted { epoch, result } => {
             let e = &mut state.domains.ui.state.exploration;
@@ -669,7 +866,11 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 filters: hard,
                 reference_media_ids: vec![],
                 pinned_media_ids: vec![],
-                target_count: 8,
+                target_count: match state.domains.ui.state.exploration.journal.as_ref().unwrap().requested_count.parse::<usize>() {
+                    Ok(count) if (1..=10000).contains(&count) => count,
+                    _ => { state.domains.ui.state.exploration.error = Some("Choose a number of titles from 1 to 10000.".into()); return Task::none(); }
+                },
+                pipeline: state.domains.ui.state.exploration.journal.as_ref().unwrap().pipeline.clone(),
                 use_watch_history: false,
                 language: None,
             };
@@ -844,8 +1045,16 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     target: draft.target.clone(),
                     instruction: draft.instruction.trim().into(),
                 },
-                keep_media_ids: journal.keeps.clone(),
+                keep_media_ids: {
+                    let mut retained = journal.keeps.clone();
+                    for id in &journal.additions {
+                        let editable = matches!(&draft.scope, DiscoveryRefinementScope::Selection { media_ids } if media_ids.contains(id));
+                        if !editable && !journal.excluded.contains(id) && !retained.contains(id) { retained.push(*id); }
+                    }
+                    retained
+                },
                 exclude_media_ids: exclusions,
+                reviewed_media_ids: (!journal.additions.is_empty()).then(|| ids.clone()),
             };
             begin(state, Command::Refine(request))
         }
@@ -899,6 +1108,13 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             journal.save = None;
             journal.scroll_y = 0.0;
             journal.selected = None;
+            journal.additions.clear();
+            journal.considered_cursor = None;
+            e.considered = None;
+            e.considered_cards.clear();
+            e.considered_history.clear();
+            e.considered_request = None;
+            e.considered_loading = false;
             e.current = Some(preview);
             show_results(state, false);
             persist(state)
@@ -964,6 +1180,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         }
         Message::SaveMember(id) => {
             let e = &mut state.domains.ui.state.exploration;
+            let order = current_ids(e);
             if e.can_edit()
                 && current_ids(e).contains(&id)
                 && !e.is_excluded(id)
@@ -971,6 +1188,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     e.journal.as_mut().and_then(|j| j.save.as_mut())
             {
                 toggle(&mut save.reviewed, id);
+                save.reviewed.sort_by_key(|id| order.iter().position(|item| item == id).unwrap_or(order.len()));
                 save.pinned.retain(|id| save.reviewed.contains(id));
             }
             persist(state)
@@ -1026,11 +1244,9 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             let Some(revision) = op.proposal_revision.clone() else {
                 return Task::none();
             };
-            let reviewed = current_ids(e)
-                .into_iter()
-                .filter(|id| {
-                    save.reviewed.contains(id) && !journal.excluded.contains(id)
-                })
+            let eligible_ids = current_ids(e);
+            let reviewed = save.reviewed.iter().copied()
+                .filter(|id| eligible_ids.contains(id) && !journal.excluded.contains(id))
                 .collect::<Vec<_>>();
             if reviewed.is_empty() {
                 return Task::none();
@@ -1040,6 +1256,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 authority: op.authority.clone(),
                 proposal_id: op.record.proposal_id,
                 proposal_revision: revision,
+                evidence_revision: op.record.proposal.as_ref().and_then(|p| p.evaluation.as_ref()).map(|s| s.revision.clone()),
                 reviewed_media_ids: reviewed,
                 rule: op.rule.clone(),
                 title: save.title.trim().into(),
@@ -1184,6 +1401,14 @@ fn finish(
                 journal.excluded = op.rule.filters.exclude_media_ids.clone();
                 journal.draft = None;
                 journal.save = None;
+                journal.additions.clear();
+                journal.considered_open = false;
+                journal.considered_cursor = None;
+                e.considered = None;
+                e.considered_cards.clear();
+                e.considered_history.clear();
+                e.considered_request = None;
+                e.considered_loading = false;
                 e.current = Some(op.clone());
                 e.preview = None;
                 e.receipt = None;
@@ -1237,8 +1462,9 @@ fn validate_retention(
         .proposal
         .as_ref()
         .ok_or("The refinement results are unavailable.")?;
-    let retained = parent.choices.iter().filter(|choice| request.keep_media_ids.contains(&choice.media_id)
-        || matches!(&request.scope, DiscoveryRefinementScope::Selection { media_ids } if !media_ids.contains(&choice.media_id))).map(|choice| choice.media_id).collect::<Vec<_>>();
+    let parent_ids = request.reviewed_media_ids.clone().unwrap_or_else(|| parent.choices.iter().map(|choice| choice.media_id).collect());
+    let retained = parent_ids.into_iter().filter(|id| request.keep_media_ids.contains(id)
+        || matches!(&request.scope, DiscoveryRefinementScope::Selection { media_ids } if !media_ids.contains(id))).collect::<Vec<_>>();
     let actual: Vec<_> = result
         .choices
         .iter()

@@ -42,6 +42,7 @@ impl SearchService {
         let hard_filters = discovery_filters(&filters)?;
         api.start_discovery(
             ferrex_core::api::types::semantic_discovery::DiscoveryRequest {
+                pipeline: None,
                 request_id: uuid::Uuid::now_v7(),
                 prompt: prompt.into(),
                 library_ids: filters

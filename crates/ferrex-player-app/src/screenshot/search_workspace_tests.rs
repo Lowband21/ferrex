@@ -352,6 +352,7 @@ fn discovery_fixture() -> State {
     let choices = state.domains.search.state.results.iter().map(|row| {
         let Media::Movie(movie) = row.media_ref.as_ref().unwrap() else { unreachable!() };
         DiscoveryChoice {
+            uncertain: None,
             media_id: MediaID::Movie(movie.id), title: row.title.clone(),
             evidence_reference: row.group_id.clone(),
             facts: vec![format!("Year: {}", row.year.unwrap()), "Genre: Science Fiction".into()],
@@ -364,6 +365,8 @@ fn discovery_fixture() -> State {
         }
     }).collect();
     let proposal = DiscoveryProposal {
+        query_plan: None,
+        evaluation: None,
         eligibility: None,
         selection_contract_version: Some(2),
         id: uuid::Uuid::new_v4(),
@@ -373,6 +376,7 @@ fn discovery_fixture() -> State {
         policy_revision: 1,
         corpus_revision: 1,
         request: DiscoveryRequest {
+            pipeline: None,
             request_id: uuid::Uuid::new_v4(),
             prompt: "An evening of science fiction".into(),
             library_ids: vec![],
@@ -533,6 +537,7 @@ fn reviewed_fixture() -> State {
     proposal.notices.clear();
     let request_id = proposal.request.request_id;
     let rule = DiscoveryRule {
+        pipeline: None,
         version: 1,
         prompt: proposal.request.prompt.clone(),
         library_ids: vec![],
@@ -1605,6 +1610,8 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
     search.selected_index = Some(search.results.len() - 1);
     search.window_scroll_offset = 0.0;
     search.discovery = Some(DiscoveryProposal {
+        query_plan: None,
+        evaluation: None,
         eligibility: None,
         selection_contract_version: Some(2),
         id: uuid::Uuid::new_v4(),
@@ -1614,6 +1621,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
         policy_revision: 1,
         corpus_revision: 1,
         request: DiscoveryRequest {
+            pipeline: None,
             request_id: uuid::Uuid::new_v4(),
             prompt: search.query.clone(),
             library_ids: vec![],
@@ -1634,6 +1642,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
             .results
             .iter()
             .map(|r| DiscoveryChoice {
+                uncertain: None,
                 card: None,
                 media_id: MediaID::Movie(MovieID(uuid::Uuid::new_v4())),
                 title: r.title.clone(),

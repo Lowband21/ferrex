@@ -134,7 +134,86 @@ fn choice_title(state: &State, id: MediaID) -> String {
         .and_then(|op| op.record.proposal.as_ref())
         .and_then(|p| p.choices.iter().find(|c| c.media_id == id))
         .map(|c| c.title.clone())
+        .or_else(|| state.domains.ui.state.exploration.considered_cards.get(&id).map(|c| c.title.clone()))
         .unwrap_or_else(|| "Title unavailable".into())
+}
+
+/// These preferences only affect the next explicitly invoked Discover request.
+pub fn controls(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
+    let e = &state.domains.ui.state.exploration;
+    let journal = e.journal.as_ref()?;
+    let enabled = !e.loading && !e.blocked && e.pending().is_none() && e.preview.is_none();
+    let experimental = enabled && e.pipeline_capabilities.as_ref().is_some_and(|c| c.enabled);
+    let super_mode = journal.pipeline.as_ref().is_some_and(|p| matches!(p.selector_profile, ferrex_core::api::types::semantic_discovery::DiscoveryPipelineProfile::Super));
+    let astra_mode = journal.pipeline.as_ref().is_some_and(|p| matches!(p.selector_profile, ferrex_core::api::types::semantic_discovery::DiscoveryPipelineProfile::Astra));
+    let mut controls = row![
+        action("Current", Message::Pipeline(0), enabled, journal.pipeline.is_none(), scale),
+        action("Evaluate · Super", Message::Pipeline(1), experimental, super_mode, scale),
+        action("Evaluate · Astra", Message::Pipeline(2), experimental, astra_mode, scale),
+        text("Titles").size(13.0 * scale).color(MUTED),
+        text_input("12", &journal.requested_count).id("discovery-requested-count").style(input_style).size(14.0 * scale).padding(6.0 * scale).width(72.0 * scale).on_input_maybe(enabled.then_some(|value| message(Message::RequestedCount(value)))),
+    ].spacing(8.0 * scale).align_y(Alignment::Center);
+    if let Some(options) = &journal.pipeline {
+        controls = controls.push(check(options.classifier_enabled).label("Jev").text_size(13.0 * scale).on_toggle_maybe(enabled.then_some(|enabled| message(Message::Classifier(enabled)))));
+    }
+    Some(container(controls.wrap()).id("discovery-pipeline-controls").into())
+}
+
+pub fn interpretation(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
+    let e = &state.domains.ui.state.exploration;
+    let proposal = e.displayed()?.record.proposal.as_ref()?;
+    let plan = proposal.query_plan.as_ref().filter(|p| p.version == 1)?;
+    let mut content = column![row![text("Working interpretation").size(15.0 * scale).color(FOCUS), action("Edit", Message::EditInterpretation, e.can_edit(), false, scale)].spacing(12.0 * scale).align_y(Alignment::Center)].spacing(6.0 * scale);
+    for assumption in &plan.assumptions {
+        content = content.push(text(&assumption.interpretation).size(14.0 * scale).color(MUTED));
+    }
+    for conflict in &plan.conflicts {
+        content = content.push(text(conflict).size(14.0 * scale).color(COPPER));
+    }
+    if let Some(evaluation) = &proposal.evaluation {
+        content = content.push(text(format!("{} evaluated · {} classified · {} inspected for picks", evaluation.evaluated_count, evaluation.classified_count, evaluation.inspected_count)).size(13.0 * scale).color(MUTED));
+        if !evaluation.complete {
+            content = content.push(text(evaluation.partial_reason.as_deref().unwrap_or("Evaluation is incomplete.")).size(14.0 * scale).color(COPPER));
+        }
+    }
+    Some(container(content).id("discovery-working-interpretation").into())
+}
+
+pub fn considered(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
+    let e = &state.domains.ui.state.exploration;
+    let journal = e.journal.as_ref()?;
+    if !journal.considered_open || !is_showing(state) { return None; }
+    let mut content = column![row![text("Also considered").size(20.0 * scale).color(WHITE), action("Close", Message::CloseConsidered, true, false, scale)].spacing(12.0 * scale).align_y(Alignment::Center)].spacing(10.0 * scale);
+    if e.considered_loading { content = content.push(text("Loading considered titles…").size(14.0 * scale).color(MUTED)); }
+    if let Some(page) = &e.considered {
+        content = content.push(row![text(format!("{} evaluated titles · sorted by relevance", page.total)).size(13.0 * scale).color(MUTED), action("Add this page", Message::AddConsideredPage, e.can_edit() && !e.considered_loading, true, scale)].spacing(12.0 * scale).align_y(Alignment::Center).wrap());
+        content = content.push(text("A title omitted from the picks may still be a good match. Evidence can be incomplete.").size(13.0 * scale).color(MUTED));
+        for item in &page.items {
+            let id = item.media_id;
+            let added = journal.save.as_ref().map_or_else(|| journal.additions.contains(&id), |s| s.reviewed.contains(&id));
+            let mut status = vec![];
+            if item.classified { status.push("classified"); }
+            if item.inspected { status.push("inspected for picks"); }
+            if item.selected { status.push("model pick"); }
+            if item.uncertain { status.push("uncertain fit"); }
+            let probability = item.estimated_match_probability.filter(|p| p.is_finite() && (0.0..=1.0).contains(p)).map(|p| format!("Estimated match: {:.0}% · ", p * 100.0)).unwrap_or_default();
+            let year = item.year.map(|y| y.to_string()).unwrap_or_else(|| "Year unavailable".into());
+            let mut candidate = column![row![text(format!("{} · {year}", item.title)).size(16.0 * scale).color(WHITE).width(Length::Fill), container(action(if item.selected { "In picks" } else if added { "Remove addition" } else { "Add" }, Message::AddConsidered(id), e.can_edit() && !item.selected && !journal.excluded.contains(&id), added, scale)).id(iced::widget::Id::from(format!("considered-add:{id}"))), action("Inspect", Message::InspectConsidered(id), true, false, scale)].spacing(8.0 * scale).align_y(Alignment::Center).wrap(), text(format!("{probability}{}", status.join(" · "))).size(13.0 * scale).color(if item.uncertain { COPPER } else { MUTED })].spacing(5.0 * scale);
+            if e.considered_detail == Some(id) {
+                let summary = item.card.as_ref().and_then(|card| match &card.media {
+                    crate::infra::api_types::Media::Movie(movie) => movie.details.overview.as_deref(),
+                    crate::infra::api_types::Media::Series(series) => series.details.overview.as_deref(),
+                    _ => None,
+                }).map(|s| s.chars().take(360).collect::<String>()).unwrap_or_else(|| "Catalog synopsis unavailable; fit remains uncertain.".into());
+                candidate = candidate.push(text(summary).size(14.0 * scale).color(MUTED));
+            }
+            content = content.push(container(candidate).id(iced::widget::Id::from(format!("considered-candidate:{id}"))).padding([6.0 * scale, 0.0]));
+        }
+        content = content.push(row![action("Previous", Message::PreviousConsidered, !e.considered_loading && !e.considered_history.is_empty(), false, scale), action("Next", Message::BrowseConsidered(page.next_cursor.clone()), !e.considered_loading && page.next_cursor.is_some(), false, scale)].spacing(8.0 * scale));
+    } else if !e.considered_loading {
+        content = content.push(action("Load titles", Message::BrowseConsidered(journal.considered_cursor.clone()), e.can_edit(), false, scale));
+    }
+    Some(container(content).id("discovery-considered-pool").into())
 }
 pub fn is_showing(state: &State) -> bool {
     let e = &state.domains.ui.state.exploration;
@@ -304,6 +383,9 @@ pub fn card_actions(
         ),
     ]
     .spacing(8.0 * scale);
+    if e.displayed().and_then(|op| op.record.proposal.as_ref()).and_then(|p| p.choices.iter().find(|c| c.media_id == id)).is_some_and(|c| c.uncertain == Some(true)) {
+        actions = actions.push(text("Uncertain fit").size(13.0 * scale).color(COPPER));
+    }
     if e.journal
         .as_ref()
         .and_then(|j| j.draft.as_ref())
@@ -369,6 +451,12 @@ pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
         )
     ]
     .spacing(10.0 * scale);
+    if e.current.as_ref().and_then(|op| op.record.proposal.as_ref()).is_some_and(|p| p.evaluation.is_some()) {
+        actions = actions.push(action("Also considered", Message::BrowseConsidered(journal.considered_cursor.clone()), e.can_edit() && !e.considered_loading, false, scale));
+        if !journal.additions.is_empty() {
+            actions = actions.push(text(format!("{} added", journal.additions.len())).size(14.0 * scale).color(FOCUS));
+        }
+    }
     if e.profiles.iter().any(|p| p.id == "local") {
         actions = actions.push(action(
             "Compare Local",
@@ -475,6 +563,14 @@ pub fn inspector(
                     ]
                     .spacing(5.0 * scale),
                 );
+        }
+        for id in journal.additions.iter().filter(|id| !journal.excluded.contains(id) && !choices.iter().any(|choice| choice.media_id == **id)) {
+            let id = *id;
+            let reviewed = save.reviewed.contains(&id);
+            content = content.push(column![
+                check(reviewed).label(format!("{} · added", choice_title(state, id))).text_size(14.0 * scale).on_toggle_maybe(enabled.then_some(move |_| message(Message::SaveMember(id)))),
+                check(save.pinned.contains(&id)).label("Pin through refreshes").text_size(13.0 * scale).on_toggle_maybe((enabled && reviewed).then_some(move |_| message(Message::SavePin(id)))),
+            ].spacing(5.0 * scale));
         }
         content = content.push(text("Rule").size(15.0 * scale).color(WHITE));
         content = content

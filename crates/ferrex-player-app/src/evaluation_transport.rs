@@ -555,6 +555,7 @@ mod tests {
     }
     fn discovery() -> DiscoveryRequest {
         DiscoveryRequest {
+            pipeline: None,
             request_id: Uuid::new_v4(),
             prompt: "Exact approved fixture prompt".into(),
             library_ids: vec![],
@@ -629,6 +630,7 @@ mod tests {
         let mut c = command();
         c.action = Action::StartDiscovery {
             request: DiscoveryRequest {
+                pipeline: None,
                 request_id: Uuid::new_v4(),
                 prompt: "fixture".into(),
                 library_ids: vec![],
@@ -674,6 +676,7 @@ mod tests {
             },
             Action::RefineDiscovery {
                 request: DiscoveryRefinementRequest {
+                    reviewed_media_ids: None,
                     request_id: Uuid::new_v4(),
                     base_proposal_id: Uuid::new_v4(),
                     base_revision: "opaque-reviewed-revision".into(),

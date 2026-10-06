@@ -19,6 +19,10 @@ use uuid::Uuid;
 const VERSION: u32 = 1;
 const MAX_BYTES: u64 = 1024 * 1024;
 
+fn default_requested_count() -> String {
+    "12".into()
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RefinementDraft {
     pub target: DiscoveryRefinementTarget,
@@ -82,6 +86,18 @@ pub struct Journal {
     pub tab_offsets: [f32; 2],
     #[serde(default)]
     pub card_offsets: HashMap<String, f32>,
+    #[serde(default)]
+    pub pipeline: Option<DiscoveryPipelineOptions>,
+    #[serde(default = "default_requested_count")]
+    pub requested_count: String,
+    /// Explicit additions are transient reviewed membership, separate from Keeps
+    /// and collection pins. Cards always come from fresh authorized readback.
+    #[serde(default)]
+    pub additions: Vec<MediaID>,
+    #[serde(default)]
+    pub considered_cursor: Option<String>,
+    #[serde(default)]
+    pub considered_open: bool,
 }
 
 impl Journal {
@@ -103,6 +119,11 @@ impl Journal {
             series_tab: false,
             tab_offsets: [0.0; 2],
             card_offsets: HashMap::new(),
+            pipeline: None,
+            requested_count: default_requested_count(),
+            additions: vec![],
+            considered_cursor: None,
+            considered_open: false,
         }
     }
     pub fn validate(
@@ -119,7 +140,7 @@ impl Journal {
         if self.server_url != server_url || self.authority != *authority {
             return Err("Access changed. Start a new exploration with the current library.".into());
         }
-        if self.keeps.len() > 256
+        if self.keeps.len() > 10000
             || self.excluded.len() > 256
             || self.keeps.iter().any(|id| self.excluded.contains(id))
             || self
@@ -130,6 +151,9 @@ impl Journal {
             || self.scroll_y < 0.0
             || self.tab_offsets.iter().any(|v| !v.is_finite() || *v < 0.0)
             || self.card_offsets.len() > 256
+            || self.additions.len() > 10000
+            || self.requested_count.len() > 5
+            || self.considered_cursor.as_ref().is_some_and(|c| c.len() > 4096)
             || self
                 .card_offsets
                 .values()
@@ -140,7 +164,7 @@ impl Journal {
                 .is_some_and(|d| d.instruction.len() > 512)
             || self.save.as_ref().is_some_and(|s| {
                 s.title.len() > 512
-                    || s.reviewed.len() > 256
+                    || s.reviewed.len() > 10000
                     || s.pinned.iter().any(|id| !s.reviewed.contains(id))
             })
         {
@@ -369,6 +393,7 @@ mod tests {
         journal.pending = Some(Pending {
             cancel_requested: false,
             command: Command::Discover(DiscoveryRequest {
+                pipeline: None,
                 request_id: Uuid::new_v4(),
                 prompt: "A thoughtful evening".into(),
                 library_ids: vec![],

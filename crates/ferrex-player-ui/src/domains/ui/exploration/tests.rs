@@ -90,6 +90,7 @@ fn operation(
         ..Default::default()
     };
     let rule = DiscoveryRule {
+        pipeline: None,
         version: 1,
         prompt: request.prompt.clone(),
         library_ids: request.library_ids.clone(),
@@ -101,6 +102,8 @@ fn operation(
         steering: vec![],
     };
     let proposal = DiscoveryProposal {
+        query_plan: None,
+        evaluation: None,
         id: Uuid::new_v4(),
         run_id: Uuid::new_v4(),
         owner_id: grant.owner_id,
@@ -120,6 +123,7 @@ fn operation(
             .iter()
             .enumerate()
             .map(|(i, id)| DiscoveryChoice {
+                uncertain: None,
                 media_id: *id,
                 title: format!("Catalog title {i}"),
                 evidence_reference: format!("m{i}"),
@@ -382,6 +386,7 @@ async fn selected_refinement_rejects_changed_outside_order_and_excluded_choices(
     let parent = start(&mut state, &api).await;
     let ids = ids();
     let request = DiscoveryRefinementRequest {
+        reviewed_media_ids: None,
         request_id: Uuid::new_v4(),
         base_proposal_id: parent.record.proposal_id,
         base_revision: parent.proposal_revision.clone().unwrap(),

@@ -84,6 +84,8 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
     let missing =
         ferrex_model::MediaID::Movie(ferrex_model::MovieID(Uuid::new_v4()));
     let mut proposal = DiscoveryProposal {
+        query_plan: None,
+        evaluation: None,
         eligibility: None,
         selection_contract_version: Some(2),
         id: Uuid::new_v4(),
@@ -93,6 +95,7 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
         policy_revision: 1,
         corpus_revision: 1,
         request: DiscoveryRequest {
+            pipeline: None,
             request_id: Uuid::new_v4(),
             prompt: "A quiet science fiction evening".into(),
             library_ids: vec![],
@@ -110,6 +113,7 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
         model: NEMOTRON_MODEL.into(),
         choices: vec![
             DiscoveryChoice {
+                uncertain: None,
                 media_id: card.media_id,
                 title: card.title.clone(),
                 evidence_reference: "first".into(),
@@ -118,6 +122,7 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
                 card: Some(card),
             },
             DiscoveryChoice {
+                uncertain: None,
                 media_id: missing,
                 title: "Returned without a card".into(),
                 evidence_reference: "last".into(),
