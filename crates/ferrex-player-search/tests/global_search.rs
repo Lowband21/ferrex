@@ -207,6 +207,22 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
             "Its quieter search for a signal fits this reflective science-fiction evening."
         )
     );
+    // Version 2 plans use the same signed selection/evidence contracts. After
+    // restoration they must retain the final model's reason and catalog facts.
+    for (plan_version, visible) in [(1, true), (2, true), (99, false)] {
+        proposal.query_plan.as_mut().unwrap().version = plan_version;
+        let restored: DiscoveryProposal =
+            serde_json::from_slice(&serde_json::to_vec(&proposal).unwrap())
+                .unwrap();
+        let projected = SearchService::discovery_results(&restored);
+        state.discovery = Some(restored);
+        assert_eq!(state.supports_discovery_explanations(), visible);
+        assert_eq!(state.selection_rationale(&projected[0]).is_some(), visible);
+        assert_eq!(projected[1].discovery_interpretation.is_some(), visible);
+        assert_eq!(projected[1].discovery_facts, rows[1].discovery_facts);
+        assert_eq!(projected.len(), rows.len());
+    }
+    proposal.query_plan.as_mut().unwrap().version = 2;
     // Restored row data cannot supply an old reason for the same identity in a
     // changed child snapshot, or bypass an unsupported rationale version.
     proposal.choices[0]

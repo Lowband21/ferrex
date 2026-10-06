@@ -522,7 +522,7 @@ pub(crate) fn supports_discovery_contract(
             proposal
                 .query_plan
                 .as_ref()
-                .is_some_and(|plan| plan.version == 1)
+                .is_some_and(|plan| matches!(plan.version, 1 | 2))
                 && proposal
                     .evaluation
                     .as_ref()
