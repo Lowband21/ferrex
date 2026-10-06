@@ -133,6 +133,33 @@ impl SearchService {
             })
             .collect()
     }
+    /// Project an authorized stored candidate through the same hydrated card
+    /// path as the main picks. This does not grant reviewed membership.
+    pub fn considered_result(
+        candidate: &ferrex_core::api::types::semantic_discovery::DiscoveryConsideredCandidate,
+    ) -> SearchResponse {
+        let group = format!("considered:{}", candidate.media_id);
+        let mut result = if let Some(card) = candidate.card.clone() {
+            convert_card(card, None, group, false)
+        } else {
+            SearchResponse {
+                media_ref: None,
+                title: candidate.title.clone(),
+                subtitle: Some("Details unavailable".into()),
+                year: candidate.year,
+                poster_url: None,
+                match_label: String::new(),
+                group_id: group,
+                is_episode_match: false,
+                discovery_facts: Vec::new(),
+                discovery_interpretation: None,
+                match_field: SearchField::Title,
+                library_id: None,
+            }
+        };
+        result.match_label = "Classified alternative".into();
+        result
+    }
     pub fn has_network(&self) -> bool {
         self.api_service.is_some()
     }

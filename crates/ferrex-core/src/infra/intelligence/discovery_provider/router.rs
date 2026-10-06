@@ -506,7 +506,11 @@ impl RouterClient {
                         .await;
                         continue;
                     }
-                    return Err(status_error(response.status));
+                    return Err(status_error(
+                        response.status,
+                        RouterFailurePhase::InferenceDispatch,
+                        raw.as_ref(),
+                    ));
                 }
                 Err(error) => {
                     // Transport failures can happen after provider dispatch.
@@ -551,7 +555,13 @@ impl RouterClient {
             .get(&format!("v1/models/{model}/endpoints"))
             .await?;
         if response.status != 200 {
-            return Err(status_error(response.status));
+            let raw: Option<Value> =
+                serde_json::from_slice(&response.body).ok();
+            return Err(status_error(
+                response.status,
+                RouterFailurePhase::CapabilityLookup,
+                raw.as_ref(),
+            ));
         }
         let value: Value =
             serde_json::from_slice(&response.body).map_err(|_| {
@@ -1385,19 +1395,145 @@ fn terminal_status(status: u16, raw: Option<&Value>) -> bool {
                 .any(|needle| m.contains(needle))
             })
 }
-fn status_error(status: u16) -> IntelligenceProviderError {
+#[derive(Clone, Copy)]
+enum RouterFailurePhase {
+    CapabilityLookup,
+    InferenceDispatch,
+}
+
+fn status_diagnostic(
+    status: u16,
+    phase: RouterFailurePhase,
+    value: Option<&Value>,
+) -> Value {
+    // OpenRouter documents this canonical error-type field. Exact allowlisting
+    // is deliberate: unknown type strings, provider metadata and message text
+    // can contain a credential or private candidate/request data.
+    let error_type = match value
+        .and_then(|v| v.pointer("/error/metadata/error_type"))
+        .and_then(Value::as_str)
+    {
+        Some(
+            kind @ ("context_length_exceeded"
+            | "max_tokens_exceeded"
+            | "token_limit_exceeded"
+            | "string_too_long"
+            | "authentication"
+            | "permission_denied"
+            | "payment_required"
+            | "rate_limit_exceeded"
+            | "provider_overloaded"
+            | "provider_unavailable"
+            | "invalid_request"
+            | "invalid_prompt"
+            | "not_found"
+            | "precondition_failed"
+            | "payload_too_large"
+            | "unprocessable"
+            | "content_policy_violation"
+            | "refusal"
+            | "invalid_image"
+            | "image_too_large"
+            | "image_too_small"
+            | "unsupported_image_format"
+            | "image_not_found"
+            | "image_download_failed"
+            | "server"
+            | "timeout"
+            | "unmapped"),
+        ) => kind,
+        _ => "unknown",
+    };
+    let error_code = value
+        .and_then(|v| v.pointer("/error/code"))
+        .and_then(Value::as_u64)
+        .filter(|code| (100..=599).contains(code));
+    // Message categories are advisory pattern hints, never routing authority.
+    // The original message is never copied, including for an unknown format.
+    let message = value
+        .and_then(|v| v.pointer("/error/message"))
+        .and_then(Value::as_str)
+        .filter(|text| text.len() <= 4096)
+        .map(|text| text.trim().to_ascii_lowercase());
+    let message_category = match message.as_deref() {
+        Some(text) if text.starts_with("no endpoints found") => {
+            if [
+                "data policy",
+                "provider allowlist",
+                "provider whitelist",
+                "allowed providers",
+            ]
+            .iter()
+            .any(|pattern| text.contains(pattern))
+            {
+                "routing_policy"
+            } else if ["max_price", "max price", "price limit"]
+                .iter()
+                .any(|pattern| text.contains(pattern))
+            {
+                "routing_max_price"
+            } else if text.contains("parameter")
+                || text.contains("support tool use")
+            {
+                "routing_parameters"
+            } else {
+                "routing_no_endpoints"
+            }
+        }
+        Some(text) if text.starts_with("no providers available") => {
+            "routing_no_endpoints"
+        }
+        Some(text)
+            if text.starts_with("model not found")
+                || text.ends_with("is not a valid model id") =>
+        {
+            "model_not_found"
+        }
+        _ => "unknown",
+    };
+    json!({
+        "phase":match phase {
+            RouterFailurePhase::CapabilityLookup => "capability_lookup",
+            RouterFailurePhase::InferenceDispatch => "inference_dispatch",
+        },
+        "http_status":status,
+        "error_code":error_code,
+        "error_type":error_type,
+        "message_category":message_category,
+        "usage_present":value.and_then(|v| v.get("usage")).is_some_and(Value::is_object),
+        "cost_present":value.and_then(|v| v.pointer("/usage/cost")).is_some_and(|cost| !cost.is_null()),
+    })
+}
+
+fn status_error(
+    status: u16,
+    phase: RouterFailurePhase,
+    value: Option<&Value>,
+) -> IntelligenceProviderError {
+    let diagnostic = status_diagnostic(status, phase, value);
+    if status == 404 {
+        // A friendly research fallback can consume the error, so retain only
+        // this fixed, sanitized diagnostic in the runtime journal as well.
+        tracing::warn!(diagnostic = %diagnostic, "bounded router status failure");
+    }
     if status == 429 {
         IntelligenceProviderError::RateLimited {
-            message: "router rate limit reached".into(),
+            message: format!(
+                "router rate limit reached; diagnostic={diagnostic}"
+            ),
         }
     } else if transient_status(status) {
         IntelligenceProviderError::Unavailable {
-            message: format!("router returned transient HTTP {status}"),
+            message: format!(
+                "router returned transient HTTP {status}; diagnostic={diagnostic}"
+            ),
         }
     } else {
         IntelligenceProviderError::ProviderStatus {
             status,
-            message: "router rejected bounded discovery request".into(),
+            message: format!(
+                "router rejected bounded discovery request; diagnostic={diagnostic}"
+            ),
         }
     }
 }
@@ -1418,6 +1554,7 @@ mod tests {
         replies: Mutex<VecDeque<Reply>>,
         posts: Mutex<Vec<String>>,
         gets: Mutex<Vec<String>>,
+        endpoint_status: Mutex<u16>,
         endpoint_manifest: Mutex<Option<Value>>,
         bodies: Mutex<Vec<Value>>,
     }
@@ -1448,13 +1585,14 @@ mod tests {
             path: &str,
         ) -> IntelligenceProviderResult<HttpResponse> {
             self.gets.lock().await.push(path.into());
+            let status = *self.endpoint_status.lock().await;
             if let Some(value) = self.endpoint_manifest.lock().await.clone() {
                 return Ok(HttpResponse {
-                    status: 200,
+                    status,
                     body: serde_json::to_vec(&value).unwrap(),
                 });
             }
-            Ok(HttpResponse { status:200, body:serde_json::to_vec(&json!({"data":{"endpoints":[{
+            Ok(HttpResponse { status, body:serde_json::to_vec(&json!({"data":{"endpoints":[{
                 "name":format!("TypeSafe | {JEV_SNAPSHOT}"),"tag":"typesafe","provider_name":"TypeSafe","status":0,
                 "pricing":{"prompt":"0.000000042","completion":"0"},"context_length":32000,"max_completion_tokens":28800,
                 "supported_parameters":[]}]}})).unwrap() })
@@ -1478,6 +1616,7 @@ mod tests {
             replies: Mutex::new(replies.into()),
             posts: Mutex::new(Vec::new()),
             gets: Mutex::new(Vec::new()),
+            endpoint_status: Mutex::new(200),
             endpoint_manifest: Mutex::new(None),
             bodies: Mutex::new(Vec::new()),
         });
@@ -2104,6 +2243,158 @@ mod tests {
             assert!(transport.gets.lock().await.is_empty());
             assert!(transport.posts.lock().await.is_empty());
             assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
+        }
+    }
+
+    fn diagnostic_from_404(error: IntelligenceProviderError) -> Value {
+        match error {
+            IntelligenceProviderError::ProviderStatus {
+                status: 404,
+                message,
+            } => {
+                let (_, diagnostic) =
+                    message.split_once("; diagnostic=").unwrap();
+                serde_json::from_str(diagnostic).unwrap()
+            }
+            other => {
+                panic!("expected unchanged ProviderStatus404, got {other:?}")
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn research_404_phase_preserves_pins_charges_and_no_retry() {
+        let (_, input) = canonical_evidence_requests();
+        let failure = json!({"error":{"code":404,
+            "message":"No endpoints found that match your data policy.",
+            "metadata":{"error_type":"not_found"}}});
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, transport) = provider(&directory, vec![]);
+        *transport.endpoint_status.lock().await = 404;
+        *transport.endpoint_manifest.lock().await = Some(failure.clone());
+        let diagnostic = diagnostic_from_404(
+            provider
+                .research(input.clone(), Default::default())
+                .await
+                .unwrap_err(),
+        );
+        assert_eq!(diagnostic["phase"], "capability_lookup");
+        assert_eq!(diagnostic["http_status"], 404);
+        assert_eq!(diagnostic["error_code"], 404);
+        assert_eq!(diagnostic["error_type"], "not_found");
+        assert_eq!(diagnostic["message_category"], "routing_policy");
+        assert_eq!(diagnostic["usage_present"], false);
+        assert!(transport.posts.lock().await.is_empty());
+        assert_eq!(transport.gets.lock().await.len(), 1);
+        assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
+        assert!(provider.budget_snapshot().unwrap().stopped_reason.is_none());
+
+        for known_cost in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut failure = failure.clone();
+            failure["usage"] = json!({"cost":if known_cost { json!(0.007) } else { Value::Null }});
+            let (provider, transport) =
+                research_provider(&directory, vec![Reply::Json(404, failure)])
+                    .await;
+            let diagnostic = diagnostic_from_404(
+                provider
+                    .research(input.clone(), Default::default())
+                    .await
+                    .unwrap_err(),
+            );
+            assert_eq!(diagnostic["phase"], "inference_dispatch");
+            assert_eq!(diagnostic["error_code"], 404);
+            assert_eq!(diagnostic["error_type"], "not_found");
+            assert_eq!(diagnostic["message_category"], "routing_policy");
+            assert_eq!(diagnostic["usage_present"], true);
+            assert_eq!(diagnostic["cost_present"], known_cost);
+            assert!(transport.gets.lock().await.is_empty());
+            assert_eq!(
+                *transport.posts.lock().await,
+                vec!["v1/chat/completions"]
+            );
+            let bodies = transport.bodies.lock().await;
+            assert_eq!(bodies.len(), 1);
+            assert_eq!(bodies[0]["model"], super::super::SUPER_MODEL);
+            assert_eq!(bodies[0]["provider"]["only"], json!(["nvidia"]));
+            assert_eq!(bodies[0]["provider"]["allow_fallbacks"], false);
+            assert_eq!(bodies[0]["provider"]["require_parameters"], true);
+            assert_eq!(
+                bodies[0]["provider"]["max_price"],
+                json!({"prompt":0.0,"completion":0.0})
+            );
+            assert_eq!(bodies[0]["tools"][0]["type"], "openrouter:web_search");
+            assert_eq!(bodies[0]["tools"][0]["parameters"]["engine"], "exa");
+            let snapshot = provider.budget_snapshot().unwrap();
+            assert_eq!(snapshot.reservations, 1);
+            assert_eq!(
+                snapshot.settled_microusd,
+                if known_cost { 7000 } else { 0 }
+            );
+            assert_eq!(
+                snapshot.outstanding_microusd,
+                if known_cost { 0 } else { 14000 }
+            );
+            assert!(snapshot.stopped_reason.is_none());
+            assert!(
+                fs::read_dir(&provider.inner.config.research_cache)
+                    .unwrap()
+                    .next()
+                    .is_none()
+            );
+        }
+    }
+
+    #[test]
+    fn status_diagnostics_never_surface_unknown_or_private_provider_text() {
+        let secret = "SENSITIVE_API_KEY_123";
+        let candidate = "PRIVATE_CANDIDATE_TITLE_1984";
+        for (prefix, category) in [
+            ("No endpoints found", "routing_no_endpoints"),
+            (
+                "No endpoints found that support required parameters",
+                "routing_parameters",
+            ),
+            (
+                "No endpoints found that match your data policy",
+                "routing_policy",
+            ),
+            ("No endpoints found below max_price", "routing_max_price"),
+            ("Model not found", "model_not_found"),
+            ("A future arbitrary error", "unknown"),
+        ] {
+            let value = json!({"error":{"code":format!("404 {secret}"),
+                "message":format!("{prefix}: {candidate}, Authorization: Bearer {secret}"),
+                "metadata":{"error_type":format!("not_found {secret}"),
+                    "provider_name":secret,"provider_code":candidate,"raw":secret}},
+                "model":candidate,"provider":secret,"openrouter_metadata":{"summary":secret},
+                "usage":{"cost":null,"private_field":candidate}});
+            for phase in [
+                RouterFailurePhase::CapabilityLookup,
+                RouterFailurePhase::InferenceDispatch,
+            ] {
+                let error = status_error(404, phase, Some(&value));
+                let diagnostic = diagnostic_from_404(error.clone());
+                assert_eq!(diagnostic["error_code"], Value::Null);
+                assert_eq!(diagnostic["error_type"], "unknown");
+                assert_eq!(diagnostic["message_category"], category);
+                let visible = format!("{error:?}");
+                assert!(!visible.contains(secret));
+                assert!(!visible.contains(candidate));
+                assert!(visible.len() < 512);
+            }
+        }
+        for invalid_code in [json!(-1), json!(600), json!(404.5), json!([])] {
+            let diagnostic = status_diagnostic(
+                404,
+                RouterFailurePhase::InferenceDispatch,
+                Some(
+                    &json!({"error":{"code":invalid_code,"message":"x".repeat(4097),"metadata":{"error_type":42}}}),
+                ),
+            );
+            assert_eq!(diagnostic["error_code"], Value::Null);
+            assert_eq!(diagnostic["error_type"], "unknown");
+            assert_eq!(diagnostic["message_category"], "unknown");
         }
     }
 

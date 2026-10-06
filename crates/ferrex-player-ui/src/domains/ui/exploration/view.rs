@@ -294,22 +294,37 @@ pub fn interpretation(
     )
 }
 
+/// The section is part of the accepted result scroll, never a separate drawer.
 pub fn considered(
     state: &State,
     scale: f32,
 ) -> Option<Element<'_, DomainMessage>> {
     let e = &state.domains.ui.state.exploration;
     let journal = e.journal.as_ref()?;
-    if !journal.considered_open || !is_showing(state) {
+    if !is_showing(state)
+        || e.preview.is_some()
+        || e.current
+            .as_ref()?
+            .record
+            .proposal
+            .as_ref()?
+            .evaluation
+            .as_ref()?
+            .classified_count
+            == 0
+    {
         return None;
     }
     let mut content = column![
-        row![
-            text("Also considered").size(20.0 * scale).color(WHITE),
-            action("Close", Message::CloseConsidered, true, false, scale)
-        ]
-        .spacing(12.0 * scale)
-        .align_y(Alignment::Center)
+        iced::widget::rule::horizontal(1).style(|_| {
+            iced::widget::rule::Style {
+                color: MUTED.scale_alpha(0.25),
+                radius: 0.0.into(),
+                fill_mode: iced::widget::rule::FillMode::Full,
+                snap: true,
+            }
+        }),
+        text("Also considered").size(14.0 * scale).color(MUTED),
     ]
     .spacing(10.0 * scale);
     if e.considered_loading {
@@ -319,157 +334,22 @@ pub fn considered(
                 .color(MUTED),
         );
     }
-    if let Some(page) = &e.considered {
-        content = content.push(
-            row![
-                text(format!("{} evaluated titles", page.total))
-                    .size(13.0 * scale)
-                    .color(MUTED),
-                action(
-                    "Add this page",
-                    Message::AddConsideredPage,
-                    e.can_edit() && !e.considered_loading,
-                    true,
-                    scale
-                )
-            ]
-            .spacing(12.0 * scale)
-            .align_y(Alignment::Center)
-            .wrap(),
-        );
-        content = content.push(row![action("Relevance", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Relevance), !e.considered_loading, journal.considered_sort == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Relevance, scale), action("Title", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Title), !e.considered_loading, journal.considered_sort == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Title, scale), action("Year", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Year), !e.considered_loading, journal.considered_sort == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Year, scale)].spacing(8.0 * scale).wrap());
-        content = content.push(text("A title omitted from the picks may still be a good match. Evidence can be incomplete.").size(13.0 * scale).color(MUTED));
-        if page.items.iter().any(|item| {
-            item.judgment
-                .as_ref()
-                .is_some_and(|judgment| !judgment.calibrated)
-        }) {
-            content = content.push(text("Estimated match scores are advisory; calibration is pending.").size(13.0 * scale).color(MUTED));
-        }
-        for item in &page.items {
-            let id = item.media_id;
-            let added = journal.save.as_ref().map_or_else(
-                || journal.additions.contains(&id),
-                |s| s.reviewed.contains(&id),
-            );
-            let mut status = vec![];
-            if item.classified {
-                status.push("classified");
-            }
-            if item.inspected {
-                status.push("inspected for picks");
-            }
-            if item.selected {
-                status.push("model pick");
-            }
-            if item.uncertain {
-                status.push("uncertain fit");
-            }
-            let probability = item
-                .estimated_match_probability
-                .filter(|p| p.is_finite() && (0.0..=1.0).contains(p))
-                .map(|p| format!("Estimated match: {:.0}% · ", p * 100.0))
-                .unwrap_or_default();
-            let year = item
-                .year
-                .map(|y| y.to_string())
-                .unwrap_or_else(|| "Year unavailable".into());
-            let mut candidate = column![
-                row![
-                    text(format!("{} · {year}", item.title))
-                        .size(16.0 * scale)
-                        .color(WHITE)
-                        .width(Length::Fill),
-                    container(action(
-                        if item.selected {
-                            "In picks"
-                        } else if journal.save.is_some() && added {
-                            "Remove from save"
-                        } else if journal.save.is_some() {
-                            "Add to save"
-                        } else if added {
-                            "Remove addition"
-                        } else {
-                            "Add"
-                        },
-                        Message::AddConsidered(id),
-                        e.can_edit()
-                            && !item.selected
-                            && !journal.excluded.contains(&id),
-                        added,
-                        scale
-                    ))
-                    .id(iced::widget::Id::from(format!("considered-add:{id}"))),
-                    action(
-                        "Inspect",
-                        Message::InspectConsidered(id),
-                        true,
-                        false,
-                        scale
-                    )
-                ]
-                .spacing(8.0 * scale)
-                .align_y(Alignment::Center)
-                .wrap(),
-                text(format!("{probability}{}", status.join(" · ")))
-                    .size(13.0 * scale)
-                    .color(if item.uncertain { COPPER } else { MUTED })
-            ]
-            .spacing(5.0 * scale);
-            if journal.additions.contains(&id) && journal.save.is_none() {
-                candidate = candidate.push(card_actions(state, id, scale));
-            }
-            if e.considered_detail == Some(id) {
-                let summary = item
-                    .card
-                    .as_ref()
-                    .and_then(|card| match &card.media {
-                        crate::infra::api_types::Media::Movie(movie) => {
-                            movie.details.overview.as_deref()
-                        }
-                        crate::infra::api_types::Media::Series(series) => {
-                            series.details.overview.as_deref()
-                        }
-                        _ => None,
-                    })
-                    .map(|s| s.chars().take(360).collect::<String>())
-                    .unwrap_or_else(|| {
-                        "Catalog synopsis unavailable; fit remains uncertain."
-                            .into()
-                    });
-                candidate = candidate
-                    .push(text(summary).size(14.0 * scale).color(MUTED));
-            }
+    if e.considered.is_some() {
+        let visible = e.considered_results.iter().any(|(id, _)| {
+            !e.is_excluded(*id)
+                && crate::domains::search::types::SearchMediaTab::for_id(*id)
+                    == state.domains.search.state.media_tab
+        });
+        if !visible && !e.considered_loading {
             content = content.push(
-                container(candidate)
-                    .id(iced::widget::Id::from(format!(
-                        "considered-candidate:{id}"
-                    )))
-                    .padding([6.0 * scale, 0.0]),
+                text("No other classified titles on this page.")
+                    .size(14.0 * scale)
+                    .color(MUTED),
             );
         }
-        content = content.push(
-            row![
-                action(
-                    "Previous",
-                    Message::PreviousConsidered,
-                    !e.considered_loading && !e.considered_history.is_empty(),
-                    false,
-                    scale
-                ),
-                action(
-                    "Next",
-                    Message::BrowseConsidered(page.next_cursor.clone()),
-                    !e.considered_loading && page.next_cursor.is_some(),
-                    false,
-                    scale
-                )
-            ]
-            .spacing(8.0 * scale),
-        );
     } else if !e.considered_loading {
         content = content.push(action(
-            "Load titles",
+            "Retry loading titles",
             Message::BrowseConsidered(journal.considered_cursor.clone()),
             e.can_edit(),
             false,
@@ -477,6 +357,109 @@ pub fn considered(
         ));
     }
     Some(container(content).id("discovery-considered-pool").into())
+}
+
+pub fn considered_navigation(
+    state: &State,
+    scale: f32,
+) -> Option<Element<'_, DomainMessage>> {
+    let e = &state.domains.ui.state.exploration;
+    let page = e.considered.as_ref()?;
+    let journal = e.journal.as_ref()?;
+    let visible = e.considered_results.iter().any(|(id, _)| {
+        !e.is_excluded(*id)
+            && crate::domains::search::types::SearchMediaTab::for_id(*id)
+                == state.domains.search.state.media_tab
+    });
+    let mut navigation = row![
+        action("Add this page", Message::AddConsideredPage, visible && e.can_edit() && !e.considered_loading, false, scale),
+        action("Relevance", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Relevance), !e.considered_loading, journal.considered_sort == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Relevance, scale),
+        action("Title", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Title), !e.considered_loading, journal.considered_sort == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Title, scale),
+        action("Year", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Year), !e.considered_loading, journal.considered_sort == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Year, scale),
+    ].spacing(8.0 * scale);
+    if !e.considered_history.is_empty() || page.next_cursor.is_some() {
+        navigation = navigation
+            .push(action(
+                "Previous alternatives",
+                Message::PreviousConsidered,
+                !e.considered_loading && !e.considered_history.is_empty(),
+                false,
+                scale,
+            ))
+            .push(action(
+                "Next alternatives",
+                Message::BrowseConsidered(page.next_cursor.clone()),
+                !e.considered_loading && page.next_cursor.is_some(),
+                false,
+                scale,
+            ));
+    }
+    Some(navigation.wrap().into())
+}
+
+pub fn considered_confidence(
+    state: &State,
+    id: MediaID,
+    scale: f32,
+) -> Element<'_, DomainMessage> {
+    let item = state.domains.ui.state.exploration.considered_cards.get(&id);
+    let probability = item
+        .and_then(|item| item.estimated_match_probability)
+        .filter(|p| p.is_finite() && (0.0..=1.0).contains(p));
+    let mut label = probability
+        .map(|p| format!("Estimated match · {:.0}%", p * 100.0))
+        .unwrap_or_else(|| "Match confidence unavailable".into());
+    if probability.is_some()
+        && item.is_none_or(|item| {
+            item.judgment.as_ref().is_none_or(|j| !j.calibrated)
+        })
+    {
+        label.push_str(" · uncalibrated");
+    }
+    if item.is_some_and(|item| item.uncertain) {
+        label.push_str(" · evidence uncertain");
+    }
+    container(text(label).size(13.0 * scale).color(FOCUS))
+        .id(iced::widget::Id::from(format!(
+            "considered-confidence:{id}"
+        )))
+        .into()
+}
+
+pub fn considered_actions(
+    state: &State,
+    id: MediaID,
+    scale: f32,
+) -> Element<'_, DomainMessage> {
+    let e = &state.domains.ui.state.exploration;
+    let Some(journal) = &e.journal else {
+        return column![].into();
+    };
+    let added = journal.save.as_ref().map_or_else(
+        || journal.additions.contains(&id),
+        |save| save.reviewed.contains(&id),
+    );
+    let label = match (journal.save.is_some(), added) {
+        (true, true) => "Remove from save",
+        (true, false) => "Add to save",
+        (false, true) => "Remove addition",
+        (false, false) => "Add to review",
+    };
+    let mut actions = row![
+        container(action(
+            label,
+            Message::AddConsidered(id),
+            e.can_edit() && !e.is_excluded(id),
+            added,
+            scale
+        ))
+        .id(iced::widget::Id::from(format!("considered-add:{id}")))
+    ]
+    .spacing(8.0 * scale);
+    if journal.additions.contains(&id) && journal.save.is_none() {
+        actions = actions.push(card_actions(state, id, scale));
+    }
+    actions.wrap().into()
 }
 pub fn is_showing(state: &State) -> bool {
     let e = &state.domains.ui.state.exploration;
@@ -724,13 +707,6 @@ pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
         .and_then(|op| op.record.proposal.as_ref())
         .is_some_and(|p| p.evaluation.is_some())
     {
-        actions = actions.push(action(
-            "Also considered",
-            Message::BrowseConsidered(journal.considered_cursor.clone()),
-            e.can_edit() && !e.considered_loading,
-            false,
-            scale,
-        ));
         if !journal.additions.is_empty() {
             actions = actions.push(
                 text(format!("{} added", journal.additions.len()))

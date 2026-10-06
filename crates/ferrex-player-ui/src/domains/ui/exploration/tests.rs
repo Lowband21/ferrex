@@ -500,7 +500,7 @@ fn considered_page(
                 evidence_hash: format!("identity-bound-evidence-{i}"),
                 judgment: None,
                 estimated_match_probability: None,
-                classified: false,
+                classified: true,
                 inspected: false,
                 selected: false,
                 uncertain: true,
@@ -522,7 +522,7 @@ async fn considered_paging_bulk_additions_exact_save_and_restore_use_no_inferenc
         revision: "evaluation-fixture-v1".into(),
         query_plan_revision: "plan-fixture-v1".into(),
         evaluated_count: 300,
-        classified_count: 0,
+        classified_count: 300,
         inspected_count: 3,
         complete: true,
         partial_reason: None,
@@ -767,7 +767,7 @@ async fn mismatched_considered_revision_and_late_pages_cannot_supply_save_member
             revision: "evaluation-fixture-v1".into(),
             query_plan_revision: "plan".into(),
             evaluated_count: 300,
-            classified_count: 0,
+            classified_count: 300,
             inspected_count: 3,
             complete: true,
             partial_reason: None,
@@ -810,3 +810,5 @@ async fn mismatched_considered_revision_and_late_pages_cannot_supply_save_member
     assert!(state.domains.ui.state.exploration.considered.is_none());
     assert_eq!(api.discovery_requests().len(), 1);
 }
+
+mod inline_considered;

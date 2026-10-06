@@ -400,11 +400,6 @@ fn workspace(
             .wrap(),
         );
     }
-    if let Some(considered) =
-        crate::domains::ui::exploration::view::considered(state, scale)
-    {
-        body = body.push(considered);
-    }
     if search.visible_result_indices().is_empty()
         && !search.query.trim().is_empty()
         && !search.is_searching
@@ -470,6 +465,7 @@ fn workspace(
                 result,
                 index,
                 end,
+                None,
                 discovery,
                 sideways,
                 card_width,
@@ -484,6 +480,52 @@ fn workspace(
             );
         }
         body = body.push(cards);
+    }
+    if let Some(considered) =
+        crate::domains::ui::exploration::view::considered(state, scale)
+    {
+        body = body.push(considered);
+        let exploration = &state.domains.ui.state.exploration;
+        let alternatives: Vec<_> = exploration
+            .considered_results
+            .iter()
+            .filter(|(id, _)| {
+                !exploration.is_excluded(*id)
+                    && SearchMediaTab::for_id(*id) == search.media_tab
+            })
+            .collect();
+        for chunk in alternatives.chunks(columns) {
+            let mut cards = row![].spacing(pad);
+            for &&(id, ref result) in chunk {
+                cards = cards.push(
+                    container(result_card(
+                        state,
+                        result,
+                        0,
+                        1,
+                        Some(id),
+                        true,
+                        sideways,
+                        card_width,
+                        bounds.height,
+                        scale,
+                        surfaces,
+                    ))
+                    .width(card_width)
+                    .id(iced::widget::Id::from(format!(
+                        "considered-candidate:{id}"
+                    ))),
+                );
+            }
+            body = body.push(cards);
+        }
+        if let Some(navigation) =
+            crate::domains::ui::exploration::view::considered_navigation(
+                state, scale,
+            )
+        {
+            body = body.push(navigation);
+        }
     }
     if search.next_cursor.is_some() {
         body = body.push(
@@ -726,6 +768,7 @@ fn result_card<'a>(
     result: &'a SearchResponse,
     index: usize,
     end: usize,
+    considered_id: Option<ferrex_model::MediaID>,
     discovery: bool,
     sideways: bool,
     width: f32,
@@ -736,7 +779,8 @@ fn result_card<'a>(
     if result.is_episode_match {
         return episode_card(state, result, index, scale, surfaces);
     }
-    let selected = state.domains.search.state.selected_index == Some(index);
+    let selected = considered_id.is_none()
+        && state.domains.search.state.selected_index == Some(index);
     let has_episodes = end > index + 1;
     let episode_count = result
         .subtitle
@@ -950,7 +994,17 @@ fn result_card<'a>(
     ]
     .spacing(10.0 * scale)
     .height(Length::Fill);
-    if reviewed
+    if let Some(id) = considered_id {
+        reading_content = reading_content
+            .push(
+                crate::domains::ui::exploration::view::considered_confidence(
+                    state, id, scale,
+                ),
+            )
+            .push(crate::domains::ui::exploration::view::considered_actions(
+                state, id, scale,
+            ));
+    } else if reviewed
         && let Some(id) = crate::domains::ui::exploration::row_id(state, result)
     {
         reading_content = reading_content.push(

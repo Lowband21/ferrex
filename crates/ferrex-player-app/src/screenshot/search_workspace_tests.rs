@@ -1803,7 +1803,12 @@ fn native_reliability_reviewed_membership() {
             card: Some(card),
             evidence_hash: format!("native-evidence-{media_id}"),
             judgment: None,
-            estimated_match_probability: None,
+            // Scripted estimates test presentation only, never model quality.
+            estimated_match_probability: match items.len() {
+                0 => Some(0.82),
+                2 => Some(0.67),
+                _ => None,
+            },
             classified: true,
             inspected: false,
             selected: false,
@@ -1839,12 +1844,6 @@ fn native_reliability_reviewed_membership() {
             max_evaluated_candidates: 4096,
             max_requested_count: 10000,
         });
-    state = stage(
-        state,
-        &[Step::Input("click \"Evaluate · Super\""), Step::Frames(4)],
-        &evidence.join("01-interpretation.png"),
-        size,
-    );
     for item in &page.items {
         state
             .domains
@@ -1855,19 +1854,115 @@ fn native_reliability_reviewed_membership() {
             .insert(item.media_id, item.clone());
     }
     state.domains.ui.state.exploration.considered = Some(page);
-    state
-        .domains
-        .ui
-        .state
-        .exploration
-        .journal
-        .as_mut()
-        .unwrap()
-        .considered_open = true;
+    state.domains.ui.state.exploration.project_considered();
+    // The historical drawer bit stays false: these are automatically inline.
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .considered_open
+    );
     state = stage(
         state,
-        &[Step::Input("click \"Add this page\""), Step::Frames(4)],
-        &evidence.join("02-considered-added.png"),
+        &[Step::Input("click \"Evaluate · Super\""), Step::Frames(4)],
+        &evidence.join("01-main-picks.png"),
+        size,
+    );
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    let primary = ui
+        .find(iced_test::selector::id("search-result:0"))
+        .unwrap()
+        .bounds();
+    let secondary = ui
+        .find(iced_test::selector::id(format!(
+            "considered-candidate:{}",
+            added_ids[0]
+        )))
+        .unwrap()
+        .bounds();
+    assert_eq!(
+        primary.width, secondary.width,
+        "both sections use the actual production card measure"
+    );
+    assert_eq!(
+        primary.height, secondary.height,
+        "both sections use the actual production card height"
+    );
+    let divider = ui
+        .find(iced_test::selector::id("discovery-considered-pool"))
+        .unwrap()
+        .bounds();
+    assert!(
+        divider.y > primary.y + primary.height,
+        "alternatives follow the main picks"
+    );
+    ui.point_at(iced::Point::new(size.width - 26., size.height * 0.5));
+    ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+        delta: iced::mouse::ScrollDelta::Pixels {
+            x: 0.,
+            y: -(divider.y - 210.).max(0.),
+        },
+    })]);
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(messages.iter().any(|message| matches!(message, DomainMessage::Search(SearchMessage::ResultsScrolled(y)) if *y > 0.)));
+    let mut steps: Vec<_> = messages.into_iter().map(Step::Message).collect();
+    steps.push(Step::Frames(4));
+    state = stage(
+        state,
+        &steps,
+        &evidence.join("02-inline-alternatives.png"),
+        size,
+    );
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .additions
+            .is_empty()
+    );
+    // Pointer input reaches the secondary card's explicit Add control. Viewing
+    // and scrolling alone did not include any alternative in reviewed membership.
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    assert!(
+        ui.find(iced_test::selector::id(format!(
+            "considered-confidence:{}",
+            added_ids[0]
+        )))
+        .unwrap()
+        .visible_bounds()
+        .is_some()
+    );
+    ui.click(iced_test::selector::id(format!(
+        "considered-add:{}",
+        added_ids[0]
+    )))
+    .unwrap();
+    let mut steps: Vec<_> = ui.into_messages().map(Step::Message).collect();
+    steps.push(Step::Frames(4));
+    state = stage(
+        state,
+        &steps,
+        &evidence.join("03-explicit-addition.png"),
         size,
     );
     assert_eq!(
@@ -1880,17 +1975,16 @@ fn native_reliability_reviewed_membership() {
             .as_ref()
             .unwrap()
             .additions,
-        added_ids
+        [added_ids[0]]
     );
     state = stage(
         state,
         &[
-            Step::Input("click \"Close\""),
             Step::Input("click \"Refine remaining\""),
             Step::Input("type \"A little more mysterious\""),
             Step::Frames(4),
         ],
-        &evidence.join("03-refine.png"),
+        &evidence.join("04-refine.png"),
         size,
     );
     assert!(
@@ -1915,7 +2009,7 @@ fn native_reliability_reviewed_membership() {
             Step::Input("click \"Review & save\""),
             Step::Frames(4),
         ],
-        &evidence.join("04-reviewed-save.png"),
+        &evidence.join("05-reviewed-save.png"),
         size,
     );
     let reviewed = &state
@@ -1934,11 +2028,11 @@ fn native_reliability_reviewed_membership() {
         reviewed,
         &selected
             .iter()
-            .chain(&added_ids)
+            .chain(&added_ids[..1])
             .copied()
             .collect::<Vec<_>>()
     );
-    assert_eq!(reviewed.len(), 5);
+    assert_eq!(reviewed.len(), 3);
     assert!(
         state
             .domains

@@ -38,8 +38,11 @@ pub struct ExplorationState {
     pub blocked: bool,
     pub error: Option<String>,
     pub considered: Option<DiscoveryConsideredPage>,
+    pub considered_results:
+        Vec<(MediaID, ferrex_player_search::types::SearchResponse)>,
     pub considered_loading: bool,
     considered_request: Option<Uuid>,
+    considered_skipped: std::collections::HashSet<Option<String>>,
     pub considered_history: Vec<Option<String>>,
     pub considered_cards:
         std::collections::HashMap<MediaID, DiscoveryConsideredCandidate>,
@@ -65,8 +68,10 @@ impl Default for ExplorationState {
             blocked: false,
             error: None,
             considered: None,
+            considered_results: vec![],
             considered_loading: false,
             considered_request: None,
+            considered_skipped: Default::default(),
             considered_history: vec![],
             considered_cards: Default::default(),
             considered_detail: None,
@@ -101,6 +106,38 @@ impl ExplorationState {
     }
     pub fn is_selected(&self, id: MediaID) -> bool {
         self.journal.as_ref().and_then(|j| j.draft.as_ref()).is_some_and(|draft| matches!(&draft.scope, DiscoveryRefinementScope::Selection { media_ids } if media_ids.contains(&id)))
+    }
+    pub fn is_secondary_candidate(
+        &self,
+        item: &DiscoveryConsideredCandidate,
+    ) -> bool {
+        item.classified
+            && !item.selected
+            && self
+                .current
+                .as_ref()
+                .and_then(|op| op.record.proposal.as_ref())
+                .is_some_and(|proposal| {
+                    !proposal
+                        .choices
+                        .iter()
+                        .any(|choice| choice.media_id == item.media_id)
+                })
+    }
+    pub fn project_considered(&mut self) {
+        self.considered_results = self
+            .considered
+            .as_ref()
+            .map(|page| {
+                page.items
+                    .iter()
+                    .filter(|item| self.is_secondary_candidate(item))
+                    .map(|item| {
+                        (item.media_id, SearchService::considered_result(item))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
     }
 }
 
@@ -634,7 +671,7 @@ fn browse_considered(
         .proposal
         .as_ref()
         .and_then(|p| p.evaluation.as_ref())
-        .is_none()
+        .is_none_or(|snapshot| snapshot.classified_count == 0)
     {
         return Task::none();
     }
@@ -677,6 +714,14 @@ fn browse_considered(
             move |msg| scoped(scope.clone(), msg),
         ),
     ])
+}
+fn ensure_considered(state: &mut State) -> Task<DomainMessage> {
+    let e = &state.domains.ui.state.exploration;
+    if e.considered.is_some() || !e.can_edit() || !view::is_showing(state) {
+        return Task::none();
+    }
+    let cursor = e.journal.as_ref().and_then(|j| j.considered_cursor.clone());
+    browse_considered(state, cursor)
 }
 fn toggle(ids: &mut Vec<MediaID>, id: MediaID) {
     if let Some(index) = ids.iter().position(|item| *item == id) {
@@ -742,6 +787,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         }
         Message::BrowseConsidered(cursor) => {
             let e = &mut state.domains.ui.state.exploration;
+            e.considered_skipped.clear();
             if e.can_edit()
                 && !e.considered_loading
                 && let Some(page) = &e.considered
@@ -762,6 +808,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             let Some(cursor) = e.considered_history.pop() else {
                 return Task::none();
             };
+            e.considered_skipped.clear();
             browse_considered(state, cursor)
         }
         Message::ConsideredSort(sort) => {
@@ -771,7 +818,9 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             }
             e.journal.as_mut().unwrap().considered_sort = sort;
             e.considered_history.clear();
+            e.considered_skipped.clear();
             e.considered = None;
+            e.considered_results.clear();
             browse_considered(state, None)
         }
         Message::CloseConsidered => {
@@ -821,6 +870,32 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     }
                     e.considered_detail = None;
                     e.considered = Some(page);
+                    e.project_considered();
+                    // Selected and unclassified rows are never displayed as
+                    // alternatives. Advance empty pages without requiring an
+                    // opening gesture, retaining the server's stored cursor.
+                    if e.considered_results.is_empty()
+                        && let Some(page) = &e.considered
+                        && let Some(next) = page.next_cursor.clone()
+                    {
+                        let cursor = e
+                            .journal
+                            .as_ref()
+                            .unwrap()
+                            .considered_cursor
+                            .clone();
+                        if page.items.is_empty()
+                            || cursor.as_ref() == Some(&next)
+                            || e.considered_skipped
+                                .contains(&Some(next.clone()))
+                            || e.considered_skipped.len() >= page.total
+                        {
+                            e.error = Some("The stored candidates could not advance. Reload these results.".into());
+                            return Task::none();
+                        }
+                        e.considered_skipped.insert(cursor);
+                        return browse_considered(state, Some(next));
+                    }
                 }
                 Err(error) => e.error = Some(error),
             }
@@ -890,8 +965,17 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             let Some(page) = &e.considered else {
                 return Task::none();
             };
-            let ids: Vec<_> =
-                page.items.iter().map(|item| item.media_id).collect();
+            let ids: Vec<_> = page
+                .items
+                .iter()
+                .filter(|item| e.is_secondary_candidate(item))
+                .filter(|item| {
+                    crate::domains::search::types::SearchMediaTab::for_id(
+                        item.media_id,
+                    ) == state.domains.search.state.media_tab
+                })
+                .map(|item| item.media_id)
+                .collect();
             let choices: Vec<_> = e
                 .current
                 .as_ref()
@@ -992,20 +1076,9 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             if state.domains.search.state.query.trim().is_empty() {
                 show_results(state, true);
             }
-            let cursor = state
-                .domains
-                .ui
-                .state
-                .exploration
-                .journal
-                .as_ref()
-                .filter(|j| j.considered_open)
-                .map(|j| j.considered_cursor.clone());
             Task::batch([
                 run_pending(state, false, false),
-                cursor.map_or_else(Task::none, |cursor| {
-                    browse_considered(state, cursor)
-                }),
+                ensure_considered(state),
             ])
         }
         Message::Persisted { epoch, result } => {
@@ -1132,7 +1205,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         }
         Message::Resume => {
             show_results(state, true);
-            Task::none()
+            ensure_considered(state)
         }
         Message::Keep(id) | Message::Exclude(id) => {
             let keep = matches!(msg, Message::Keep(_));
@@ -1384,13 +1457,15 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             journal.additions.clear();
             journal.considered_cursor = None;
             e.considered = None;
+            e.considered_results.clear();
             e.considered_cards.clear();
             e.considered_history.clear();
+            e.considered_skipped.clear();
             e.considered_request = None;
             e.considered_loading = false;
             e.current = Some(preview);
             show_results(state, false);
-            persist(state)
+            Task::batch([persist(state), ensure_considered(state)])
         }
         Message::Cancel => cancel(state),
         Message::CheckStatus => run_pending(state, false, false),
@@ -1574,7 +1649,7 @@ fn cancel(state: &mut State) -> Task<DomainMessage> {
     if e.preview.take().is_some() {
         e.journal.as_mut().unwrap().preview_request = None;
         show_results(state, true);
-        return persist(state);
+        return Task::batch([persist(state), ensure_considered(state)]);
     }
     Task::none()
 }
@@ -1694,8 +1769,10 @@ fn finish(
                 journal.considered_open = false;
                 journal.considered_cursor = None;
                 e.considered = None;
+                e.considered_results.clear();
                 e.considered_cards.clear();
                 e.considered_history.clear();
+                e.considered_skipped.clear();
                 e.considered_request = None;
                 e.considered_loading = false;
                 e.current = Some(op.clone());
@@ -1735,7 +1812,7 @@ fn finish(
     if display {
         show_results(state, matches!(outcome, Outcome::Created(_)));
     }
-    persist(state)
+    Task::batch([persist(state), ensure_considered(state)])
 }
 
 fn validate_retention(
