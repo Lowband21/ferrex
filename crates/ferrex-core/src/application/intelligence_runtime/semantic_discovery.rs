@@ -215,11 +215,15 @@ impl IntelligenceRunManager {
                     "Comparison requires its explicitly configured profile",
                 ));
             }
-        } else if self.config.default_model.as_deref() != Some(NEMOTRON_MODEL)
+        } else if !(self.config.default_model.as_deref()
+            == Some(NEMOTRON_MODEL)
+            || (request.pipeline.is_some()
+                && self.config.default_model.as_deref()
+                    == Some(crate::infra::intelligence::LUNA_MODEL)))
             || self.config.provider_name != "openrouter"
         {
             return Err(invalid(
-                "Semantic discovery requires explicit OpenRouter/Nvidia Nemotron configuration",
+                "Semantic discovery requires an explicitly configured supported OpenRouter model",
             ));
         }
         validate_discovery_request(&request)?;
@@ -266,7 +270,7 @@ impl IntelligenceRunManager {
                 .map(|context| context.model.clone())
                 .or_else(|| self.config.default_model.clone()),
             caps: Default::default(),
-            metadata: json!({"semantic_discovery":{"request_id":request.request_id,"selection_contract_version":DISCOVERY_SELECTION_CONTRACT_VERSION,"phases":phases,"profile":match comparison.as_ref().map(|context| context.request.profile){Some(DiscoveryComparisonProfile::Local)=>"local",Some(DiscoveryComparisonProfile::Luna)=>"luna",None=>"super"},"policy_revision":corpus.policy_revision(),"corpus_revision":corpus.corpus_revision(),"use_watch_history":request.use_watch_history,"background":background}}),
+            metadata: json!({"semantic_discovery":{"request_id":request.request_id,"selection_contract_version":DISCOVERY_SELECTION_CONTRACT_VERSION,"phases":phases,"profile":match comparison.as_ref().map(|context| context.request.profile){Some(DiscoveryComparisonProfile::Local)=>"local",Some(DiscoveryComparisonProfile::Luna)=>"luna",None=>match request.pipeline.as_ref().map(|pipeline| pipeline.planner_profile){Some(DiscoveryPipelineProfile::Luna)=>"luna",Some(DiscoveryPipelineProfile::Astra)=>"unsupported_astra",_=>"super"}},"policy_revision":corpus.policy_revision(),"corpus_revision":corpus.corpus_revision(),"use_watch_history":request.use_watch_history,"background":background}}),
         };
         let run_id = match self
             .create_queued_run(

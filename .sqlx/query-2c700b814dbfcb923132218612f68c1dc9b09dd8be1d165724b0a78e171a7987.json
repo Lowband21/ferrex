@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT proposal,request,refinement,comparison FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2 AND (status='succeeded' OR (status IN ('failed','cancelled') AND proposal->'query_plan'->>'version'='2' AND proposal->'evaluation'->>'complete'='false')) AND NOT background",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "proposal",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "request",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "refinement",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "comparison",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "2c700b814dbfcb923132218612f68c1dc9b09dd8be1d165724b0a78e171a7987"
+}

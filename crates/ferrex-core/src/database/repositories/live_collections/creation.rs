@@ -127,7 +127,7 @@ impl LiveCollectionRepository {
             tx.commit().await?;
             return Ok(receipt);
         }
-        let stored = sqlx::query!("SELECT proposal,request,refinement,comparison FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2 AND status='succeeded' AND NOT background", request.proposal_id, corpus.account_id())
+        let stored = sqlx::query!("SELECT proposal,request,refinement,comparison FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2 AND (status='succeeded' OR (status IN ('failed','cancelled') AND proposal->'query_plan'->>'version'='2' AND proposal->'evaluation'->>'complete'='false')) AND NOT background", request.proposal_id, corpus.account_id())
             .fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::NotFound("Reviewed discovery proposal".into()))?;
         let proposal: DiscoveryProposal =
             serde_json::from_value(stored.proposal.ok_or_else(conflict)?)?;
@@ -169,7 +169,7 @@ impl LiveCollectionRepository {
         repository
             .revalidate_proposal_in_transaction(&mut tx, corpus, &proposal)
             .await?;
-        repository.revalidate_reviewed_in_transaction(
+        repository.revalidate_reviewed_for_save_in_transaction(
             &mut tx, corpus, &proposal, &request.reviewed_media_ids, request.evidence_revision.as_deref(),
         ).await?;
         if request.automatic && proposal.request.pipeline.is_some() {

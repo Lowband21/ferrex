@@ -245,12 +245,31 @@ impl PostgresQueryRepository {
                     .await?;
             let last = rows.last().unwrap();
             after = Some((last.kind.clone(), last.id));
-            for row in rows {
+            for mut row in rows {
                 if let Some((_, m)) =
                     metadata.iter().find(|(id, _)| *id == row.media_id())
                 {
                     if expression.evaluate(m).truth == TruthValue::True {
-                        matches.push((row, m.clone()));
+                        // Keep only the bounded sort projection across pages.
+                        // Full credits and JSON snapshots are needed only while
+                        // evaluating this window, even for a 100000-work query.
+                        row.payload = None;
+                        let mut sort_metadata = QueryMetadata::default();
+                        for field in [
+                            QueryField::Title,
+                            QueryField::ReleaseDate,
+                            QueryField::FirstAirDate,
+                            QueryField::Rating,
+                            QueryField::RuntimeMinutes,
+                            QueryField::Resolution,
+                        ] {
+                            if let Some(values) = m.fields.get(&field) {
+                                sort_metadata
+                                    .fields
+                                    .insert(field, values.clone());
+                            }
+                        }
+                        matches.push((row, sort_metadata));
                     }
                 }
             }

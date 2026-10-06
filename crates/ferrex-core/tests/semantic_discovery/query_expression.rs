@@ -275,7 +275,7 @@ async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
         },
         query::discovery_logic::*,
     };
-    let mut f = fixture(&pool, 35).await;
+    let mut f = fixture(&pool, 36).await;
     f.request.prompt =
         "Verified director films or personally reviewed serious roles".into();
     f.request.filters = HardFilters::default();
@@ -303,7 +303,11 @@ async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
     let now = chrono::Utc::now().timestamp();
     for (index, (id, tmdb, title)) in rows.iter().enumerate() {
         let director = if index == 34 { 8 } else { 7 };
-        let payload = json!({"title":title,"crew":[{"id":director,"name":"Director","job":"Director","department":"Directing"}],"metadata_coverage":[{"field":"crew","scope":"movie","fetched_at":now}]});
+        let payload = if index == 35 {
+            json!({"title":title})
+        } else {
+            json!({"title":title,"crew":[{"id":director,"name":"Director","job":"Director","department":"Directing"}],"metadata_coverage":[{"field":"crew","scope":"movie","fetched_at":now}]})
+        };
         sqlx::query("INSERT INTO media_metadata_snapshots(media_kind,media_id,tmdb_id,payload,fetched_at) VALUES('movie',$1,$2,$3,now())")
             .bind(id).bind(tmdb).bind(payload).execute(&pool).await.unwrap();
     }
@@ -318,9 +322,11 @@ async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
                 .unwrap(),
             },
             DiscoveryDeterministicFilter {
-                id: "movie".into(),
-                expression: compile_builder("eq('media_kind','movie')")
-                    .unwrap(),
+                id: "other_director".into(),
+                expression: compile_builder(
+                    "credit(person=8,kind='crew',job='Director')",
+                )
+                .unwrap(),
             },
         ],
         expression: DiscoveryPlanExpression::Any {
@@ -330,7 +336,9 @@ async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
                 },
                 DiscoveryPlanExpression::All {
                     expressions: vec![
-                        DiscoveryPlanExpression::Filter { id: "movie".into() },
+                        DiscoveryPlanExpression::Filter {
+                            id: "other_director".into(),
+                        },
                         DiscoveryPlanExpression::Criterion {
                             id: "serious".into(),
                         },
@@ -346,7 +354,7 @@ async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
             },
             DiscoveryClauseMapping {
                 clause: "Personally reviewed serious roles".into(),
-                filter_ids: vec!["movie".into()],
+                filter_ids: vec!["other_director".into()],
                 criterion_ids: vec!["serious".into()],
             },
         ],
@@ -434,8 +442,28 @@ async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
             .iter()
             .filter(|item| !item.details.as_ref().unwrap().deterministic_match)
             .count(),
-        1
+        2
     );
+    let all_ids = ids;
+    let ids: Vec<_> = evidence
+        .iter()
+        .filter(|item| {
+            plan.logic
+                .as_ref()
+                .unwrap()
+                .has_supported_deterministic_branch(
+                    item.details
+                        .as_ref()
+                        .unwrap()
+                        .structured_metadata
+                        .as_ref()
+                        .unwrap(),
+                )
+        })
+        .map(|item| item.metadata.media_id)
+        .collect();
+    assert_eq!(ids.len(), 35);
+    let unknown_id = *all_ids.iter().find(|id| !ids.contains(id)).unwrap();
     let snapshot = f
         .repository
         .finalize_evaluation(
@@ -463,9 +491,9 @@ async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
         reference_context: vec![],
         choices: vec![],
         coverage: DiscoveryCoverage {
-            scanned_works: 35,
+            scanned_works: 36,
             eligible_works: 35,
-            candidate_works: 35,
+            candidate_works: 36,
             complete: true,
         },
         notices: vec![],
@@ -494,6 +522,26 @@ async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
         pinned_media_ids: vec![ids[0]],
         excluded_media_ids: vec![],
     };
+    let considered = f
+        .repository
+        .considered_page(
+            &f.corpus,
+            proposal.id,
+            DiscoveryConsideredPageRequest {
+                cursor: None,
+                page_size: 48,
+                sort: DiscoveryConsideredSort::Title,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(considered.items.len(), 36);
+    assert!(
+        considered
+            .items
+            .iter()
+            .any(|item| item.media_id == unknown_id && item.uncertain)
+    );
     let collections = LiveCollectionRepository::new(pool.clone());
     let receipt = collections
         .create_from_proposal(&f.corpus, request.clone())
@@ -509,6 +557,78 @@ async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
             .members,
         ids
     );
+
+    let mut unsupported = request.clone();
+    unsupported.request_id = Uuid::new_v4();
+    unsupported.reviewed_media_ids.push(unknown_id);
+    let error = collections
+        .create_from_proposal(&f.corpus, unsupported)
+        .await
+        .unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("complete deterministic query branch"),
+        "{error}"
+    );
+
+    // Interruption after persisted evaluation remains reviewable. Only an
+    // authorized read finalizes/signs progress; an active run cannot be saved.
+    let mut progress = proposal.clone();
+    progress.evaluation = None;
+    progress.coverage.complete = false;
+    for status in ["running", "failed", "cancelled"] {
+        sqlx::query("UPDATE semantic_discovery_runs SET status=$2,proposal=$3 WHERE id=$1")
+            .bind(proposal.id).bind(status).bind(serde_json::to_value(&progress).unwrap())
+            .execute(&pool).await.unwrap();
+        let recovered = f
+            .repository
+            .operation_for_proposal(&f.corpus, proposal.id)
+            .await
+            .unwrap();
+        let mut reviewed = request.clone();
+        reviewed.request_id = Uuid::new_v4();
+        reviewed.proposal_revision = recovered.proposal_revision.unwrap();
+        reviewed.rule = recovered.rule;
+        if status == "running" {
+            assert!(
+                collections
+                    .create_from_proposal(&f.corpus, reviewed)
+                    .await
+                    .is_err()
+            );
+        } else {
+            let recovered = recovered.record.proposal.unwrap();
+            assert!(!recovered.evaluation.as_ref().unwrap().complete);
+            reviewed.evidence_revision =
+                Some(recovered.evaluation.unwrap().revision);
+            let saved = collections
+                .create_from_proposal(&f.corpus, reviewed)
+                .await
+                .unwrap();
+            assert_eq!(saved.members, ids);
+        }
+    }
+    progress.query_plan = None;
+    sqlx::query("UPDATE semantic_discovery_runs SET status='failed',proposal=$2 WHERE id=$1")
+        .bind(proposal.id).bind(serde_json::to_value(&progress).unwrap()).execute(&pool).await.unwrap();
+    let historical = f
+        .repository
+        .operation_for_proposal(&f.corpus, proposal.id)
+        .await
+        .unwrap();
+    let mut unsigned = request.clone();
+    unsigned.request_id = Uuid::new_v4();
+    unsigned.proposal_revision = historical.proposal_revision.unwrap();
+    unsigned.rule = historical.rule;
+    assert!(
+        collections
+            .create_from_proposal(&f.corpus, unsigned)
+            .await
+            .is_err()
+    );
+    sqlx::query("UPDATE semantic_discovery_runs SET status='succeeded',proposal=$2 WHERE id=$1")
+        .bind(proposal.id).bind(serde_json::to_value(&proposal).unwrap()).execute(&pool).await.unwrap();
 
     // Rich snapshots must remain fenced until the Save transaction commits.
     let mut tx = pool.begin().await.unwrap();
@@ -555,6 +675,37 @@ async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
         provider.calls.lock().unwrap().is_empty(),
         "Save and review must never invoke a model"
     );
+
+    // A newly evaluated refinement may improve rich metadata. Its parent
+    // remains immutable and cannot itself be saved or compared as current.
+    let mut tx = pool.begin().await.unwrap();
+    assert_eq!(
+        f.repository
+            .revalidate_reviewed_for_refinement_in_transaction(
+                &mut tx,
+                &f.corpus,
+                &proposal,
+                &ids,
+                Some(&snapshot.revision),
+            )
+            .await
+            .unwrap()
+            .len(),
+        35
+    );
+    assert!(
+        f.repository
+            .revalidate_reviewed_in_transaction(
+                &mut tx,
+                &f.corpus,
+                &proposal,
+                &ids,
+                Some(&snapshot.revision),
+            )
+            .await
+            .is_err()
+    );
+    tx.rollback().await.unwrap();
 
     // Current account authority is checked even when a prior corpus handle
     // still contains the old library grant.

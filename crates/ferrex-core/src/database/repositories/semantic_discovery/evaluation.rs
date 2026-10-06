@@ -295,8 +295,8 @@ impl SemanticDiscoveryRepository {
             partial_reason,
         })
     }
-    /// Validates every reviewed identity within the Save transaction, including
-    /// manually added evaluated candidates that the selector never inspected.
+    /// Revalidate frozen evidence for display or comparison. Unknown query
+    /// predicates remain visible; only Save requires a supported branch.
     pub async fn revalidate_reviewed_in_transaction(
         &self,
         connection: &mut PgConnection,
@@ -304,6 +304,66 @@ impl SemanticDiscoveryRepository {
         proposal: &DiscoveryProposal,
         ids: &[MediaID],
         evidence_revision: Option<&str>,
+    ) -> Result<Vec<DiscoveryEvidence>> {
+        self.revalidate_reviewed_with_policy(
+            connection,
+            corpus,
+            proposal,
+            ids,
+            evidence_revision,
+            ReviewedEvidencePolicy::Frozen,
+        )
+        .await
+    }
+    /// Publish only the exact rich evidence and complete deterministic branch
+    /// explicitly reviewed by the user, within the atomic Save transaction.
+    pub async fn revalidate_reviewed_for_save_in_transaction(
+        &self,
+        connection: &mut PgConnection,
+        corpus: &AuthorizedCorpus,
+        proposal: &DiscoveryProposal,
+        ids: &[MediaID],
+        evidence_revision: Option<&str>,
+    ) -> Result<Vec<DiscoveryEvidence>> {
+        self.revalidate_reviewed_with_policy(
+            connection,
+            corpus,
+            proposal,
+            ids,
+            evidence_revision,
+            ReviewedEvidencePolicy::Save,
+        )
+        .await
+    }
+    /// Refinement starts a new preview from these authorized frozen identities.
+    /// New rich facts are evaluated and captured by the child, not substituted
+    /// into the parent's frozen evidence or accepted implicitly for Save.
+    pub async fn revalidate_reviewed_for_refinement_in_transaction(
+        &self,
+        connection: &mut PgConnection,
+        corpus: &AuthorizedCorpus,
+        proposal: &DiscoveryProposal,
+        ids: &[MediaID],
+        evidence_revision: Option<&str>,
+    ) -> Result<Vec<DiscoveryEvidence>> {
+        self.revalidate_reviewed_with_policy(
+            connection,
+            corpus,
+            proposal,
+            ids,
+            evidence_revision,
+            ReviewedEvidencePolicy::Refinement,
+        )
+        .await
+    }
+    async fn revalidate_reviewed_with_policy(
+        &self,
+        connection: &mut PgConnection,
+        corpus: &AuthorizedCorpus,
+        proposal: &DiscoveryProposal,
+        ids: &[MediaID],
+        evidence_revision: Option<&str>,
+        policy: ReviewedEvidencePolicy,
     ) -> Result<Vec<DiscoveryEvidence>> {
         if !crate::application::discovery_refinement::unique_works(ids) {
             return Err(MediaError::InvalidMedia(
@@ -375,23 +435,26 @@ impl SemanticDiscoveryRepository {
             .iter()
             .map(|item| (item.metadata.media_id, item))
             .collect();
-        if ids.iter().any(|id| !evidence_by_id.contains_key(id))
-        {
+        if ids.iter().any(|id| !evidence_by_id.contains_key(id)) {
             return Err(MediaError::Conflict(
                 "Reviewed membership is outside this evaluation snapshot"
                     .into(),
             ));
         }
-        let needs_rich_revalidation = proposal
-            .query_plan
-            .as_ref()
-            .is_some_and(|plan| plan.version >= 2)
-            || evidence.iter().any(|item| {
-                item.details
-                    .as_ref()
-                    .and_then(|details| details.structured_metadata.as_ref())
-                    .is_some()
-            });
+        let needs_rich_revalidation = policy
+            != ReviewedEvidencePolicy::Refinement
+            && (proposal
+                .query_plan
+                .as_ref()
+                .is_some_and(|plan| plan.version >= 2)
+                || evidence.iter().any(|item| {
+                    item.details
+                        .as_ref()
+                        .and_then(|details| {
+                            details.structured_metadata.as_ref()
+                        })
+                        .is_some()
+                }));
         if needs_rich_revalidation {
             // The caller already fences canonical media tables. Rich snapshots
             // need the same transaction-long fence before publishing membership.
@@ -421,14 +484,17 @@ impl SemanticDiscoveryRepository {
                 if !current.iter().any(|i|i.evidence.metadata.media_id==*id && i.evidence.metadata_hash==original.metadata_hash && crate::application::intelligence_runtime::semantic_discovery::matches_hard_filters(proposal.eligibility.as_ref().map(|e|&e.filters).unwrap_or(&proposal.request.filters),&i.evidence.metadata)) {
                     return Err(MediaError::Conflict("Reviewed metadata, authorization, availability or hard filters changed; prepare again".into()));
                 }
-                revalidate_rich_reviewed_evidence(
-                    proposal,
-                    original,
-                    rich_current
-                        .iter()
-                        .find(|(media_id, _)| media_id == id)
-                        .map(|(_, metadata)| metadata),
-                )?;
+                if needs_rich_revalidation {
+                    revalidate_rich_reviewed_evidence(
+                        proposal,
+                        original,
+                        rich_current
+                            .iter()
+                            .find(|(media_id, _)| media_id == id)
+                            .map(|(_, metadata)| metadata),
+                        policy == ReviewedEvidencePolicy::Save,
+                    )?;
+                }
             }
         }
         Ok(evidence)
@@ -747,11 +813,19 @@ impl SemanticDiscoveryRepository {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewedEvidencePolicy {
+    Frozen,
+    Save,
+    Refinement,
+}
+
 /// Save uses the exact server-owned evidence projection, without new inference.
 fn revalidate_rich_reviewed_evidence(
     proposal: &DiscoveryProposal,
     original: &DiscoveryEvidence,
     current: Option<&crate::query::expression::QueryMetadata>,
+    enforce_query: bool,
 ) -> Result<()> {
     use crate::query::expression::QueryField;
     let plan = proposal
@@ -775,7 +849,7 @@ fn revalidate_rich_reviewed_evidence(
             "Reviewed structured metadata or completeness changed; prepare again".into(),
         ));
     }
-    if let Some(plan) = plan {
+    if let Some(plan) = plan.filter(|_| enforce_query) {
         let logic = plan.logic.as_ref().ok_or_else(|| {
             MediaError::Conflict(
                 "Reviewed query logic is missing; prepare again".into(),

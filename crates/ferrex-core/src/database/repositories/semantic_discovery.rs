@@ -540,7 +540,7 @@ impl SemanticDiscoveryRepository {
             .await?;
         let reviewed_evidence = match &request.reviewed_media_ids {
             Some(ids) => {
-                self.revalidate_reviewed_in_transaction(
+                self.revalidate_reviewed_for_refinement_in_transaction(
                     &mut tx,
                     corpus,
                     &parent,
@@ -585,7 +585,7 @@ impl SemanticDiscoveryRepository {
         self.revalidate_proposal_in_transaction(&mut tx, corpus, &parent)
             .await?;
         if let Some(ids) = &context.request.reviewed_media_ids {
-            self.revalidate_reviewed_in_transaction(
+            self.revalidate_reviewed_for_refinement_in_transaction(
                 &mut tx,
                 corpus,
                 &parent,

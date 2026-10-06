@@ -2549,6 +2549,7 @@ mod tests {
             completion: 0.0,
             context_length: 1000000,
             max_completion: 8192,
+        minimum_price_tier: None,
         };
         let endpoint = json!({"provider":"Nvidia","model":super::super::SUPER_MODEL,"selected":true});
         let valid = json!({"model":super::super::SUPER_MODEL,"openrouter_metadata":{"attempt":1,"strategy":"free",
@@ -2620,6 +2621,7 @@ mod tests {
             completion: 0.0,
             context_length: 32000,
             max_completion: 4096,
+        minimum_price_tier: None,
         };
         let marker = "DO_NOT_LOG_PRIVATE_KEY_OR_REQUEST_TEXT";
         let value = json!({"model":"fixture-model","provider":marker,
@@ -2650,6 +2652,7 @@ mod tests {
             completion: 0.0,
             context_length: 1000000,
             max_completion: 8192,
+        minimum_price_tier: None,
         }
     }
 
@@ -3276,6 +3279,7 @@ mod tests {
                 completion: 0.0,
                 context_length: 32000,
                 max_completion: 2048,
+            minimum_price_tier: None,
             },
         };
         let prefix = super::super::DISCOVERY_FINAL_RESULT_ERROR_PREFIX;
@@ -3420,6 +3424,7 @@ mod tests {
                 completion: 0.0,
                 context_length: 32000,
                 max_completion: 2048,
+            minimum_price_tier: None,
             },
         };
         let advisory = json!({"media_id":"exact-catalog-id","evidence_fields":"malformed advisory"});
