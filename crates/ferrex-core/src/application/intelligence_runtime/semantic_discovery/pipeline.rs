@@ -1656,6 +1656,27 @@ impl IntelligenceRunManager {
         }
         Ok(())
     }
+    async fn checkpoint_pipeline(
+        &self,
+        run: &PreparedDiscoveryRun,
+        plan: &DiscoveryQueryPlan,
+        references: &[DiscoveryEvidence],
+        coverage: &DiscoveryCoverage,
+        choices: &[DiscoveryChoice],
+        evidence: &[DiscoveryEvidence],
+        model: &str,
+    ) -> Result<()> {
+        run.repository.checkpoint_proposal(&DiscoveryProposal {
+            selection_contract_version:Some(3),
+            eligibility:Some(DiscoveryEligibility { version:2, filters:plan.hard_filters.clone(), recognized_clauses:plan.recognized_clauses.clone() }),
+            query_plan:Some(plan.clone()), evaluation:None,
+            id:run.proposal_id, run_id:run.run_id, owner_id:run.corpus.account_id(), server_id:run.corpus.server_id(),
+            policy_revision:run.corpus.policy_revision(), corpus_revision:run.corpus.corpus_revision(),
+            request:run.request.clone(), candidates:evidence.to_vec(), reference_context:references.to_vec(),
+            coverage:coverage.clone(), choices:choices.to_vec(),
+            notices:vec!["Evaluation progress is persisted; Continue can reuse it after interruption".into()], model:model.into(),
+        }).await
+    }
     pub(super) async fn discover_pipeline(
         &self,
         run: &PreparedDiscoveryRun,
@@ -1701,6 +1722,111 @@ impl IntelligenceRunManager {
             .map(|context| context.request.base_proposal_id);
         let mut partial_reason = None;
         let mut notices = Vec::new();
+        // Retained decisions are seeded before the full corpus scan so an
+        // interruption cannot lose a Keep or an accepted manual addition.
+        let retained_choices = if let Some(context) = &run.refinement {
+            run.repository
+                .operation_for_proposal(
+                    &run.corpus,
+                    context.request.base_proposal_id,
+                )
+                .await?
+                .record
+                .proposal
+                .map(|proposal| proposal.choices)
+                .unwrap_or_default()
+        } else {
+            Vec::new()
+        };
+        let mut seed_pins = run
+            .repository
+            .evidence_for_ids(
+                &run.corpus,
+                &request.library_ids,
+                &request.pinned_media_ids,
+                request.use_watch_history,
+            )
+            .await?;
+        if seed_pins.len() != request.pinned_media_ids.len() {
+            return Err(MediaError::Conflict(
+                "A retained identity is no longer authorized or available"
+                    .into(),
+            ));
+        }
+        self.prepare_pipeline_window(
+            run,
+            &plan,
+            &mut seed_pins,
+            deadline,
+            &mut refreshed,
+        )
+        .await?;
+        let mut checkpoint_choices = Vec::new();
+        let mut checkpoint_evidence = Vec::new();
+        for mut item in seed_pins {
+            if !eligible(&request, &item.evidence) {
+                return Err(MediaError::Conflict(
+                    "A Keep violates current hard constraints".into(),
+                ));
+            }
+            item.evidence.reference = format!(
+                "E{}.{}.{}",
+                run.run_id,
+                if matches!(item.evidence.metadata.media_id, MediaID::Movie(_))
+                {
+                    "movie"
+                } else {
+                    "series"
+                },
+                item.evidence.metadata.media_id.as_uuid()
+            );
+            let candidate = EvaluatedCandidate {
+                evidence_hash: canonical_hash(&item.evidence)?,
+                evidence: item.evidence,
+                judgment: None,
+                judgment_history: Vec::new(),
+                lexical_rank: 0,
+                inspected: false,
+                selected: false,
+                uncertain: true,
+                rank: 0,
+            };
+            if candidate_logic(&plan, &candidate, false)
+                .is_some_and(|result| result.truth == TruthValue::False)
+            {
+                return Err(MediaError::Conflict(
+                    "A Keep violates the current query expression".into(),
+                ));
+            }
+            let prior = retained_choices.iter().find(|choice| {
+                choice.media_id == candidate.evidence.metadata.media_id
+            });
+            checkpoint_choices.push(DiscoveryChoice {
+                selection_rationale: prior
+                    .and_then(|choice| choice.selection_rationale.clone()),
+                card: None,
+                media_id: candidate.evidence.metadata.media_id,
+                title: candidate.evidence.metadata.title.clone(),
+                evidence_reference: candidate.evidence.reference.clone(),
+                facts: facts(&candidate.evidence),
+                interpretation: "Retained reviewed choice".into(),
+                uncertain: Some(true),
+            });
+            checkpoint_evidence.push(candidate.evidence.clone());
+            run.repository
+                .store_evaluated(run.proposal_id, &candidate)
+                .await?;
+        }
+        self.checkpoint_pipeline(
+            run,
+            &plan,
+            &references,
+            &coverage,
+            &checkpoint_choices,
+            &checkpoint_evidence,
+            &planner_model,
+        )
+        .await?;
         let themes: Vec<_> = plan
             .semantic_criteria
             .iter()
@@ -1898,6 +2024,17 @@ impl IntelligenceRunManager {
                     .await?;
                 evaluated += 1;
             }
+            coverage.candidate_works = evaluated;
+            self.checkpoint_pipeline(
+                run,
+                &plan,
+                &references,
+                &coverage,
+                &checkpoint_choices,
+                &checkpoint_evidence,
+                &planner_model,
+            )
+            .await?;
             if complete {
                 coverage.complete = true;
                 break;
@@ -2131,6 +2268,16 @@ impl IntelligenceRunManager {
                 }
             }
         }
+        self.checkpoint_pipeline(
+            run,
+            &plan,
+            &references,
+            &coverage,
+            &choices,
+            &chosen_evidence,
+            &planner_model,
+        )
+        .await?;
         let mut selector_model = None;
         if !paid_stopped
             && !plan.semantic_criteria.is_empty()
@@ -2786,6 +2933,19 @@ impl IntelligenceRunManager {
                         choice.uncertain = Some(candidate.uncertain);
                         chosen_evidence.push(candidate.evidence);
                         choices.push(choice);
+                    }
+                    if let Some(mut progress) = run
+                        .repository
+                        .read(&run.corpus, run.proposal_id)
+                        .await?
+                        .proposal
+                    {
+                        progress.choices = choices.clone();
+                        progress.candidates = chosen_evidence.clone();
+                        if let Some(model) = &actual_model {
+                            progress.model = model.clone();
+                        }
+                        run.repository.checkpoint_proposal(&progress).await?;
                     }
                     break;
                 }

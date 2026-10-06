@@ -156,7 +156,7 @@ impl SemanticDiscoveryRepository {
     }
     /// Audit recovery runs before this on startup. Never replay uncertain work.
     pub async fn recover_stale(&self) -> Result<u64> {
-        Ok(sqlx::query!("UPDATE semantic_discovery_runs d SET status='failed',finished_at=now(),error='Interrupted discovery; submit a new request' FROM intelligence_runs r WHERE d.run_id=r.id AND d.status IN ('queued','running') AND r.status NOT IN ('queued','running')").execute(&self.pool).await?.rows_affected())
+        Ok(sqlx::query!("UPDATE semantic_discovery_runs d SET status='failed',finished_at=now(),error='Interrupted discovery; Continue reuses stored progress' FROM intelligence_runs r WHERE d.run_id=r.id AND d.status IN ('queued','running') AND r.status NOT IN ('queued','running')").execute(&self.pool).await?.rows_affected())
     }
     pub async fn mark_running(&self, id: Uuid) -> Result<()> {
         sqlx::query!("UPDATE semantic_discovery_runs SET status='running' WHERE id=$1 AND status='queued'",id).execute(&self.pool).await?;
@@ -177,7 +177,16 @@ impl SemanticDiscoveryRepository {
         } else {
             "failed"
         };
-        sqlx::query!("UPDATE semantic_discovery_runs SET status=$2,proposal=$3,error=$4,finished_at=now() WHERE id=$1 AND status IN ('queued','running')",id,status,payload,error).execute(&self.pool).await?;
+        sqlx::query!("UPDATE semantic_discovery_runs SET status=$2,proposal=COALESCE($3,proposal),error=$4,finished_at=now() WHERE id=$1 AND status IN ('queued','running')",id,status,payload,error).execute(&self.pool).await?;
+        Ok(())
+    }
+    /// Progress is server-owned and may be finalized after cancellation or a
+    /// process restart. It does not authorize saving a changing running record.
+    pub async fn checkpoint_proposal(
+        &self,
+        proposal: &DiscoveryProposal,
+    ) -> Result<()> {
+        sqlx::query!("UPDATE semantic_discovery_runs SET proposal=$2 WHERE id=$1 AND status IN ('queued','running','failed','cancelled')",proposal.id,serde_json::to_value(proposal)?).execute(&self.pool).await?;
         Ok(())
     }
     pub async fn read(
@@ -194,7 +203,31 @@ impl SemanticDiscoveryRepository {
                 "Discovery access changed; prepare a new proposal".into(),
             ));
         }
-        let proposal = row.proposal.map(serde_json::from_value).transpose()?;
+        let mut proposal: Option<DiscoveryProposal> =
+            row.proposal.map(serde_json::from_value).transpose()?;
+        if matches!(row.status.as_str(), "failed" | "cancelled")
+            && let Some(progress) = proposal.as_mut()
+            && progress.evaluation.is_none()
+            && let Some(plan) = &progress.query_plan
+        {
+            let reason =
+                "Interrupted evaluation; Continue reuses persisted progress"
+                    .to_owned();
+            let evaluation = self
+                .finalize_evaluation(
+                    progress.id,
+                    canonical_hash(plan)?,
+                    false,
+                    Some(reason.clone()),
+                    &progress.choices,
+                )
+                .await?;
+            progress.coverage.candidate_works = evaluation.evaluated_count;
+            progress.coverage.complete = false;
+            progress.notices.push(reason);
+            progress.evaluation = Some(evaluation);
+            self.checkpoint_proposal(progress).await?;
+        }
         Ok(DiscoveryRunRecord {
             proposal_id: id,
             run_id: row.run_id,
@@ -491,6 +524,11 @@ impl SemanticDiscoveryRepository {
             .proposal
             .filter(|_| {
                 matches!(operation.record.status, ProposalStatus::Succeeded)
+                    || (request.continue_evaluation
+                        && matches!(
+                            operation.record.status,
+                            ProposalStatus::Failed | ProposalStatus::Cancelled
+                        ))
             })
             .ok_or_else(|| {
                 MediaError::Conflict(

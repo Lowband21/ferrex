@@ -57,7 +57,9 @@ fn decode(row: EvaluationRow) -> Result<EvaluatedCandidate> {
     })
 }
 impl SemanticDiscoveryRepository {
-    pub fn query_repository(&self) -> super::super::query::PostgresQueryRepository {
+    pub fn query_repository(
+        &self,
+    ) -> super::super::query::PostgresQueryRepository {
         super::super::query::PostgresQueryRepository::new(self.pool.clone())
     }
     pub async fn refresh_discovery_metadata(
@@ -244,19 +246,18 @@ impl SemanticDiscoveryRepository {
     ) -> Result<DiscoveryEvaluationSnapshot> {
         let mut tx = self.pool.begin().await?;
         let locked=sqlx::query!("SELECT finalized FROM semantic_discovery_evaluations WHERE proposal_id=$1 FOR UPDATE",proposal_id).fetch_one(&mut *tx).await?;
-        if locked.finalized {
-            return Err(MediaError::Conflict(
-                "Evaluation snapshot already finalized".into(),
-            ));
+        // Recovery can race with another reader of the same interrupted run.
+        // Once frozen, reconstruct its exact snapshot without mutating rows.
+        if !locked.finalized {
+            let selected: Vec<_> =
+                choices.iter().map(|c| *c.media_id.as_uuid()).collect();
+            let selected_kinds: Vec<_> = choices
+                .iter()
+                .map(|c| kind(c.media_id).to_owned())
+                .collect();
+            sqlx::query!("UPDATE semantic_discovery_evaluated_candidates c SET selected=EXISTS(SELECT 1 FROM unnest($2::text[],$3::uuid[]) requested(media_kind,media_id) WHERE requested.media_kind=c.media_kind AND requested.media_id=c.media_id) WHERE proposal_id=$1",proposal_id,&selected_kinds,&selected).execute(&mut *tx).await?;
+            sqlx::query!("WITH ranks AS (SELECT media_kind,media_id,row_number() OVER(ORDER BY match_probability DESC NULLS LAST,lexical_rank DESC,media_kind,media_id) AS rank FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1) UPDATE semantic_discovery_evaluated_candidates c SET relevance_rank=r.rank FROM ranks r WHERE c.proposal_id=$1 AND c.media_kind=r.media_kind AND c.media_id=r.media_id",proposal_id).execute(&mut *tx).await?;
         }
-        let selected: Vec<_> =
-            choices.iter().map(|c| *c.media_id.as_uuid()).collect();
-        let selected_kinds: Vec<_> = choices
-            .iter()
-            .map(|c| kind(c.media_id).to_owned())
-            .collect();
-        sqlx::query!("UPDATE semantic_discovery_evaluated_candidates c SET selected=EXISTS(SELECT 1 FROM unnest($2::text[],$3::uuid[]) requested(media_kind,media_id) WHERE requested.media_kind=c.media_kind AND requested.media_id=c.media_id) WHERE proposal_id=$1",proposal_id,&selected_kinds,&selected).execute(&mut *tx).await?;
-        sqlx::query!("WITH ranks AS (SELECT media_kind,media_id,row_number() OVER(ORDER BY match_probability DESC NULLS LAST,lexical_rank DESC,media_kind,media_id) AS rank FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1) UPDATE semantic_discovery_evaluated_candidates c SET relevance_rank=r.rank FROM ranks r WHERE c.proposal_id=$1 AND c.media_kind=r.media_kind AND c.media_id=r.media_id",proposal_id).execute(&mut *tx).await?;
         let mut hash = Sha256::new();
         hash.update(plan_revision.as_bytes());
         let mut after: Option<(String, Uuid)> = None;
@@ -279,7 +280,9 @@ impl SemanticDiscoveryRepository {
             }
         }
         let revision = hex::encode(hash.finalize());
-        sqlx::query!("UPDATE semantic_discovery_evaluations SET finalized=true,revision=$2,finalized_at=now() WHERE proposal_id=$1",proposal_id,revision).execute(&mut *tx).await?;
+        if !locked.finalized {
+            sqlx::query!("UPDATE semantic_discovery_evaluations SET finalized=true,revision=$2,finalized_at=now() WHERE proposal_id=$1",proposal_id,revision).execute(&mut *tx).await?;
+        }
         tx.commit().await?;
         Ok(DiscoveryEvaluationSnapshot {
             version: 1,
@@ -453,8 +456,15 @@ impl SemanticDiscoveryRepository {
             let id = evidence.metadata.media_id;
             let card = Some(self.card_for_id(corpus, &id).await?);
             items.push(DiscoveryConsideredCandidate {
-                matched_filter_facts: evidence.details.as_ref().map(|d| d.matched_filter_facts.clone()).unwrap_or_default(),
-                deterministic_match: evidence.details.as_ref().is_some_and(|d| d.deterministic_match),
+                matched_filter_facts: evidence
+                    .details
+                    .as_ref()
+                    .map(|d| d.matched_filter_facts.clone())
+                    .unwrap_or_default(),
+                deterministic_match: evidence
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d.deterministic_match),
                 media_id: id,
                 title: evidence.metadata.title,
                 year: evidence.metadata.year,
@@ -526,38 +536,72 @@ impl SemanticDiscoveryRepository {
         items: &mut [CorpusWindowItem],
     ) -> Result<()> {
         use crate::database::repository_ports::tmdb_metadata::load_metadata_snapshot;
-        use crate::query::expression::{metadata_from_snapshot, QueryField, QueryMetadata, QueryValue};
+        use crate::query::expression::{
+            QueryField, QueryMetadata, QueryValue, metadata_from_snapshot,
+        };
         for item in items {
             let id = item.evidence.metadata.media_id;
-            let payload: Option<serde_json::Value> = load_metadata_snapshot(
-                &self.pool, kind(id), *id.as_uuid(),
-            ).await?;
+            let payload: Option<serde_json::Value> =
+                load_metadata_snapshot(&self.pool, kind(id), *id.as_uuid())
+                    .await?;
             let mut missing = Vec::new();
             let mut metadata = match payload.as_ref() {
                 Some(payload) => metadata_from_snapshot(kind(id), payload)
-                    .map_err(|error| MediaError::InvalidMedia(error.to_string()))?,
+                    .map_err(|error| {
+                        MediaError::InvalidMedia(error.to_string())
+                    })?,
                 None => {
-                    missing.push("complete_catalog_metadata_not_fetched".to_owned());
+                    missing.push(
+                        "complete_catalog_metadata_not_fetched".to_owned(),
+                    );
                     QueryMetadata::default()
-                },
+                }
             };
             let row = &item.evidence.metadata;
-            metadata.known(QueryField::MediaKind, vec![QueryValue::Text(kind(id).into())]);
-            metadata.known(QueryField::Title, vec![QueryValue::Text(row.title.clone())]);
-            if !metadata.fields.contains_key(&QueryField::ReleaseYear) && let Some(year) = row.year {
-                metadata.observed(QueryField::ReleaseYear, vec![QueryValue::Integer(year.into())]);
+            metadata.known(
+                QueryField::MediaKind,
+                vec![QueryValue::Text(kind(id).into())],
+            );
+            metadata.known(
+                QueryField::Title,
+                vec![QueryValue::Text(row.title.clone())],
+            );
+            if !metadata.fields.contains_key(&QueryField::ReleaseYear)
+                && let Some(year) = row.year
+            {
+                metadata.observed(
+                    QueryField::ReleaseYear,
+                    vec![QueryValue::Integer(year.into())],
+                );
             }
-            if !metadata.fields.contains_key(&QueryField::Description) && let Some(summary) = &row.summary {
-                metadata.observed(QueryField::Description, vec![QueryValue::Text(summary.clone())]);
+            if !metadata.fields.contains_key(&QueryField::Description)
+                && let Some(summary) = &row.summary
+            {
+                metadata.observed(
+                    QueryField::Description,
+                    vec![QueryValue::Text(summary.clone())],
+                );
             }
             if !metadata.fields.contains_key(&QueryField::Genre) {
-                metadata.observed(QueryField::Genre, row.genres.iter().cloned().map(QueryValue::Text).collect());
+                metadata.observed(
+                    QueryField::Genre,
+                    row.genres.iter().cloned().map(QueryValue::Text).collect(),
+                );
             }
-            let keywords = metadata.fields.get(&QueryField::Keyword).map(|known| {
-                known.values.iter().filter_map(|value| match value {
-                    QueryValue::Text(text) => Some(text.clone()), _ => None,
-                }).collect()
-            }).unwrap_or_default();
+            let keywords = metadata
+                .fields
+                .get(&QueryField::Keyword)
+                .map(|known| {
+                    known
+                        .values
+                        .iter()
+                        .filter_map(|value| match value {
+                            QueryValue::Text(text) => Some(text.clone()),
+                            _ => None,
+                        })
+                        .collect()
+                })
+                .unwrap_or_default();
             item.evidence.details = Some(DiscoveryEvidenceDetails {
                 version: 2,
                 credits: Vec::new(),
@@ -620,8 +664,17 @@ impl SemanticDiscoveryRepository {
                     )
                 })?;
             items.push(DiscoveryConsideredCandidate {
-                matched_filter_facts: candidate.evidence.details.as_ref().map(|d| d.matched_filter_facts.clone()).unwrap_or_default(),
-                deterministic_match: candidate.evidence.details.as_ref().is_some_and(|d| d.deterministic_match),
+                matched_filter_facts: candidate
+                    .evidence
+                    .details
+                    .as_ref()
+                    .map(|d| d.matched_filter_facts.clone())
+                    .unwrap_or_default(),
+                deterministic_match: candidate
+                    .evidence
+                    .details
+                    .as_ref()
+                    .is_some_and(|d| d.deterministic_match),
                 media_id: *id,
                 title: candidate.evidence.metadata.title.clone(),
                 year: candidate.evidence.metadata.year,
