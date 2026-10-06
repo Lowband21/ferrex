@@ -25,6 +25,10 @@ const SELECTOR_MODEL_DISPATCHES_TOTAL: usize = 256;
 const EVIDENCE_UNAVAILABLE: &str =
     "Discovery evidence temporarily unavailable: ";
 
+const RESEARCH_ROUTE_UNAVAILABLE: &str =
+    "Discovery research route unavailable: ";
+const RESEARCH_UNAVAILABLE_NOTICE: &str = "Web research is unavailable; picks use available catalog evidence and uncertainty labels.";
+
 enum SelectorLookup {
     Page { offset: usize, limit: usize },
     Identities(Vec<MediaID>),
@@ -265,6 +269,22 @@ fn evidence_provider_error(error: IntelligenceProviderError) -> MediaError {
     } else {
         provider_error(error)
     }
+}
+fn research_provider_error(error: IntelligenceProviderError) -> MediaError {
+    if matches!(
+        error,
+        IntelligenceProviderError::ProviderStatus { status: 404, .. }
+    ) {
+        invalid(format!(
+            "{RESEARCH_ROUTE_UNAVAILABLE}{}",
+            sanitized_provider_error(&error).message
+        ))
+    } else {
+        evidence_provider_error(error)
+    }
+}
+fn research_route_unavailable(error: &MediaError) -> bool {
+    matches!(error, MediaError::InvalidMedia(message) if message.starts_with(RESEARCH_ROUTE_UNAVAILABLE))
 }
 fn recoverable_evidence_error(error: &MediaError) -> bool {
     matches!(error, MediaError::InvalidMedia(message) if message.starts_with(EVIDENCE_UNAVAILABLE))
@@ -783,6 +803,7 @@ impl IntelligenceRunManager {
         request: &DiscoveryRequest,
         mut candidate: EvaluatedCandidate,
         deadline: Instant,
+        research_unavailable: &std::sync::atomic::AtomicBool,
     ) -> Result<EvaluatedCandidate> {
         self.revalidate_pipeline_evidence(
             run,
@@ -805,6 +826,15 @@ impl IntelligenceRunManager {
                     &candidate.evidence.metadata.media_id,
                 )?;
                 let controls = evidence_options(run, deadline)?;
+                // Another batch job can report 404 while this job awaits its
+                // authority/cache/accounting queries. Recheck at dispatch.
+                if research_unavailable
+                    .load(std::sync::atomic::Ordering::Relaxed)
+                {
+                    return Err(invalid(format!(
+                        "{RESEARCH_ROUTE_UNAVAILABLE}{RESEARCH_UNAVAILABLE_NOTICE}"
+                    )));
+                }
                 let response = time::timeout(
                     controls.timeout.unwrap(),
                     provider.research(
@@ -823,7 +853,7 @@ impl IntelligenceRunManager {
                         "{EVIDENCE_UNAVAILABLE}research stage deadline reached"
                     ))
                 })?
-                .map_err(evidence_provider_error)?;
+                .map_err(research_provider_error)?;
                 if response.identity != identity
                     || response.evidence_hash != candidate.evidence_hash
                 {
@@ -1075,6 +1105,7 @@ impl IntelligenceRunManager {
             }
         }
         let mut research_count = 0usize;
+        let research_unavailable = std::sync::atomic::AtomicBool::new(false);
         if !paid_stopped && settings.classifier_enabled {
             let promising = run
                 .repository
@@ -1102,6 +1133,7 @@ impl IntelligenceRunManager {
                         &request,
                         candidate,
                         deadline - Duration::from_secs(60),
+                        &research_unavailable,
                     )
                     .await
                 {
@@ -1140,10 +1172,19 @@ impl IntelligenceRunManager {
                             return Err(error);
                         }
                         paid_stopped = paid_stop(provider.as_ref(), &error);
-                        partial_reason = Some(format!(
-                            "Research stopped: {}",
-                            redacted_excerpt(&error.to_string(), 256)
-                        ));
+                        if research_route_unavailable(&error) && !paid_stopped {
+                            research_unavailable.store(
+                                true,
+                                std::sync::atomic::Ordering::Relaxed,
+                            );
+                            partial_reason =
+                                Some(RESEARCH_UNAVAILABLE_NOTICE.into());
+                        } else {
+                            partial_reason = Some(format!(
+                                "Research stopped: {}",
+                                redacted_excerpt(&error.to_string(), 256)
+                            ));
+                        }
                         break;
                     }
                 }
@@ -1171,6 +1212,7 @@ impl IntelligenceRunManager {
                     &references,
                     deadline - Duration::from_secs(15),
                     &mut research_count,
+                    &research_unavailable,
                     &mut choices,
                     &mut chosen_evidence,
                 )
@@ -1191,6 +1233,11 @@ impl IntelligenceRunManager {
                     notices.push("The final model did not complete; retained decisions and stored evaluated candidates remain reviewable".into());
                 }
             }
+        }
+        if research_unavailable.load(std::sync::atomic::Ordering::Relaxed)
+            && partial_reason.is_none()
+        {
+            partial_reason = Some(RESEARCH_UNAVAILABLE_NOTICE.into());
         }
         if let Some(context) = &run.refinement {
             crate::application::discovery_refinement::order_refinement_choices(
@@ -1255,6 +1302,7 @@ impl IntelligenceRunManager {
         request: &DiscoveryRequest,
         candidate: EvaluatedCandidate,
         deadline: Instant,
+        research_unavailable: &std::sync::atomic::AtomicBool,
     ) -> Result<Option<String>> {
         if provider.paid_work_stopped() {
             return Err(invalid(
@@ -1262,9 +1310,28 @@ impl IntelligenceRunManager {
             ));
         }
         let mut fallback = candidate.clone();
+        if research_unavailable.load(std::sync::atomic::Ordering::Relaxed) {
+            fallback.uncertain = true;
+            self.revalidate_pipeline_evidence(
+                run,
+                request,
+                std::slice::from_ref(&fallback.evidence),
+            )
+            .await?;
+            run.repository
+                .store_evaluated(run.proposal_id, &fallback)
+                .await?;
+            return Ok(Some(RESEARCH_UNAVAILABLE_NOTICE.into()));
+        }
         let researched = self
             .research_candidate(
-                run, provider, plan, request, candidate, deadline,
+                run,
+                provider,
+                plan,
+                request,
+                candidate,
+                deadline,
+                research_unavailable,
             )
             .await;
         let outcome = match researched {
@@ -1297,8 +1364,13 @@ impl IntelligenceRunManager {
             Ok(_) => Ok(None),
             Err(error)
                 if !paid_stop(provider, &error)
-                    && recoverable_evidence_error(&error) =>
+                    && (recoverable_evidence_error(&error)
+                        || research_route_unavailable(&error)) =>
             {
+                if research_route_unavailable(&error) {
+                    research_unavailable
+                        .store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 fallback.uncertain = true;
                 self.revalidate_pipeline_evidence(
                     run,
@@ -1309,7 +1381,11 @@ impl IntelligenceRunManager {
                 run.repository
                     .store_evaluated(run.proposal_id, &fallback)
                     .await?;
-                Ok(Some("Further evidence could not be confirmed; retain the explicit uncertainty label.".into()))
+                Ok(Some(if research_route_unavailable(&error) {
+                    RESEARCH_UNAVAILABLE_NOTICE.into()
+                } else {
+                    "Further evidence could not be confirmed; retain the explicit uncertainty label.".into()
+                }))
             }
             Err(error) => Err(error),
         }
@@ -1324,6 +1400,7 @@ impl IntelligenceRunManager {
         calls: &[crate::infra::intelligence::DiscoveryToolCall],
         deadline: Instant,
         research_count: &mut usize,
+        research_unavailable: &std::sync::atomic::AtomicBool,
         choices: &[DiscoveryChoice],
     ) -> Result<Vec<(Vec<EvaluatedCandidate>, Vec<MediaID>, Option<String>)>>
     {
@@ -1376,6 +1453,10 @@ impl IntelligenceRunManager {
                 statuses[index] = Some("The final-answer time reserve has begun; retain the explicit uncertainty label.".into());
                 continue;
             }
+            if research_unavailable.load(std::sync::atomic::Ordering::Relaxed) {
+                statuses[index] = Some(RESEARCH_UNAVAILABLE_NOTICE.into());
+                continue;
+            }
             if *research_count >= 6 {
                 statuses[index] = Some("Research processing bound reached; retain the explicit uncertainty label.".into());
                 continue;
@@ -1389,8 +1470,14 @@ impl IntelligenceRunManager {
                 let id = candidate.evidence.metadata.media_id;
                 let status = self
                     .selector_research(
-                        run, provider, settings, plan, request, candidate,
+                        run,
+                        provider,
+                        settings,
+                        plan,
+                        request,
+                        candidate,
                         deadline,
+                        research_unavailable,
                     )
                     .await?;
                 Ok::<_, MediaError>((id, status))
@@ -1454,6 +1541,7 @@ impl IntelligenceRunManager {
         references: &[DiscoveryEvidence],
         deadline: Instant,
         research_count: &mut usize,
+        research_unavailable: &std::sync::atomic::AtomicBool,
         choices: &mut Vec<DiscoveryChoice>,
         chosen_evidence: &mut Vec<DiscoveryEvidence>,
     ) -> Result<Option<String>> {
@@ -1666,6 +1754,7 @@ impl IntelligenceRunManager {
                         &response.tool_calls,
                         tool_deadline,
                         research_count,
+                        research_unavailable,
                         choices,
                     )
                     .await?;

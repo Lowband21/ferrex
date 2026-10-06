@@ -32,6 +32,9 @@ enum PipelineMode {
     OverlappingResearch,
     UnavailableResearch,
     UnavailableToolResearch,
+    MissingResearchRoute,
+    MissingToolResearchRoute,
+    MissingParallelResearchRoute,
     UnavailableToolClassifier,
     CancelledToolResearch,
     BudgetStopToolResearch,
@@ -333,6 +336,13 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                         DiscoveryToolCall { id:"valid-research-second".into(),name:"candidate_research".into(),arguments:json!({"reference":reference(1)}) },
                         DiscoveryToolCall { id:"valid-page".into(),name:"candidate_page".into(),arguments:json!({"offset":0,"limit":1}) },
                     ],
+                    PipelineMode::MissingParallelResearchRoute if turn < 2 => (0..4).map(|index| DiscoveryToolCall {
+                        id:format!("queued-route-{turn}-{index}"), name:"candidate_research".into(), arguments:json!({"reference":reference(index)}),
+                    }).collect(),
+                    PipelineMode::MissingResearchRoute
+                    | PipelineMode::MissingToolResearchRoute if turn < 2 => vec![DiscoveryToolCall {
+                        id:format!("missing-route-{turn}"), name:"candidate_research".into(), arguments:json!({"reference":reference(0)}),
+                    }],
                     PipelineMode::UnavailableToolResearch
                     | PipelineMode::UnavailableToolClassifier
                     | PipelineMode::CancelledToolResearch
@@ -385,6 +395,9 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                         | PipelineMode::ParallelResearch
                         | PipelineMode::OverlappingResearch
                         | PipelineMode::UnavailableToolResearch
+                        | PipelineMode::MissingResearchRoute
+                        | PipelineMode::MissingToolResearchRoute
+                        | PipelineMode::MissingParallelResearchRoute
                         | PipelineMode::UnavailableToolClassifier
                         | PipelineMode::CancelledToolResearch
                         | PipelineMode::BudgetStopToolResearch
@@ -446,7 +459,9 @@ impl DiscoveryPipelineProvider for PipelineProvider {
         }
         let insufficient = matches!(
             self.mode,
-            PipelineMode::MissingEvidence | PipelineMode::UnavailableResearch
+            PipelineMode::MissingEvidence
+                | PipelineMode::UnavailableResearch
+                | PipelineMode::MissingResearchRoute
         );
         let criteria = request
             .criteria
@@ -508,6 +523,17 @@ impl DiscoveryPipelineProvider for PipelineProvider {
         ) {
             return Err(IntelligenceProviderError::Unavailable {
                 message: "fixture research unavailable".into(),
+            });
+        }
+        if matches!(
+            self.mode,
+            PipelineMode::MissingResearchRoute
+                | PipelineMode::MissingToolResearchRoute
+                | PipelineMode::MissingParallelResearchRoute
+        ) {
+            return Err(IntelligenceProviderError::ProviderStatus {
+                status: 404,
+                message: "router rejected bounded discovery request".into(),
             });
         }
         if self.mode == PipelineMode::CancelledToolResearch {
@@ -841,6 +867,64 @@ async fn runtime_fatal_fix_ordinary_tool_research_and_reclassification_failures_
             .await
             .unwrap();
         assert_eq!(page.total, 6);
+        assert_eq!(provider.calls(), before_review);
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn research_route_404_stops_further_research_but_retains_reviewable_uncertain_picks(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 6).await;
+    for mode in [
+        PipelineMode::MissingResearchRoute,
+        PipelineMode::MissingToolResearchRoute,
+        PipelineMode::MissingParallelResearchRoute,
+    ] {
+        opt_in(&mut f, 1, mode == PipelineMode::MissingResearchRoute);
+        f.request.request_id = Uuid::new_v4();
+        let provider = PipelineProvider::new(mode);
+        let runtime = pipeline_manager(&pool, provider.clone());
+        let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
+        assert_eq!(proposal.choices.len(), 1);
+        assert_eq!(proposal.choices[0].uncertain, Some(true));
+        assert_eq!(
+            provider.researches.load(Ordering::Relaxed),
+            1,
+            "A 404 must disable subsequent research dispatches in this run"
+        );
+        assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 3);
+        let evaluation = proposal.evaluation.as_ref().unwrap();
+        assert!(!evaluation.complete);
+        assert_eq!(
+            evaluation.partial_reason.as_deref(),
+            Some(
+                "Web research is unavailable; picks use available catalog evidence and uncertainty labels."
+            )
+        );
+        let batches = provider.completed_tool_batches.lock().unwrap();
+        assert_eq!(batches.len(), 2);
+        for batch in batches.iter() {
+            let reply: Value =
+                serde_json::from_str(batch[0]["content"].as_str().unwrap())
+                    .unwrap();
+            assert!(reply.to_string().contains("Web research is unavailable"));
+        }
+        drop(batches);
+        let before_review = provider.calls();
+        let page = f
+            .repository
+            .considered_page(&f.corpus, proposal.id, Default::default())
+            .await
+            .unwrap();
+        assert_eq!(page.total, 6);
+        assert!(
+            page.items
+                .iter()
+                .find(|item| item.media_id == proposal.choices[0].media_id)
+                .unwrap()
+                .uncertain
+        );
         assert_eq!(provider.calls(), before_review);
     }
 }
