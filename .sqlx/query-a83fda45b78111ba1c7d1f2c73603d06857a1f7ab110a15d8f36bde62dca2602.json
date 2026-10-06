@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO semantic_discovery_evaluated_candidates(proposal_id,media_kind,media_id,evidence,evidence_hash,judgment,judgment_history,lexical_rank,match_probability,inspected,selected,uncertain,relevance_rank) SELECT $1,media_kind,media_id,evidence,evidence_hash,judgment,judgment_history,lexical_rank,match_probability,false,false,uncertain,relevance_rank FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a83fda45b78111ba1c7d1f2c73603d06857a1f7ab110a15d8f36bde62dca2602"
+}

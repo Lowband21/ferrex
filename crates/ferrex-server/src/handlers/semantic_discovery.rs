@@ -162,13 +162,16 @@ pub async fn profiles(
     State(state): State<AppState>,
 ) -> AppResult<Json<ApiResponse<Vec<DiscoveryProviderProfile>>>> {
     let mut profiles = Vec::new();
-    if state.discovery_runtime().is_some() {
+    if let Some(runtime) = state.discovery_runtime() {
         profiles.push(DiscoveryProviderProfile {
             id: "super".into(),
             model: NEMOTRON_MODEL.into(),
             is_default: true,
             max_output_tokens: 2500,
         });
+        if let Some(profile) = runtime.luna_discovery_profile() {
+            profiles.push(profile);
+        }
     }
     if let Some(profile) = state
         .local_discovery_runtime()
@@ -190,10 +193,14 @@ pub async fn compare(
     {
         return Ok(Json(ApiResponse::success(start_response(record))));
     }
-    let runtime = state.local_discovery_runtime().ok_or_else(|| {
+    let runtime = match request.profile {
+        DiscoveryComparisonProfile::Local => state.local_discovery_runtime(),
+        DiscoveryComparisonProfile::Luna => state.discovery_runtime(),
+    }
+    .ok_or_else(|| {
         AppError::new(
             StatusCode::SERVICE_UNAVAILABLE,
-            "Local comparison is not configured",
+            "The requested comparison profile is not configured",
         )
     })?;
     let prepared = runtime
@@ -235,10 +242,17 @@ pub async fn cancel(
     let operation = repository(&state)
         .operation_for_proposal(&corpus, id)
         .await?;
-    let runtime = if operation.comparison.is_some() {
-        state.local_discovery_runtime()
-    } else {
-        state.discovery_runtime()
+    let runtime = match operation
+        .comparison
+        .as_ref()
+        .map(|comparison| comparison.request.profile)
+    {
+        Some(DiscoveryComparisonProfile::Local) => {
+            state.local_discovery_runtime()
+        }
+        Some(DiscoveryComparisonProfile::Luna) | None => {
+            state.discovery_runtime()
+        }
     }
     .ok_or_else(|| {
         AppError::new(StatusCode::SERVICE_UNAVAILABLE, "Discovery is disabled")
@@ -288,7 +302,7 @@ pub async fn pipeline_capabilities(
 ) -> AppResult<Json<ApiResponse<DiscoveryPipelineCapabilities>>> {
     let enabled = state.discovery_runtime().is_some()
         && std::env::var("FERREX_DISCOVERY_RELIABILITY_ENABLED")
-            .is_ok_and(|value| matches!(value.as_str(),"1"|"true"));
+            .is_ok_and(|value| matches!(value.as_str(), "1" | "true"));
     Ok(Json(ApiResponse::success(DiscoveryPipelineCapabilities {
         version: 1,
         enabled,
@@ -306,6 +320,15 @@ pub async fn pipeline_capabilities(
     })))
 }
 
-pub async fn considered_identities(State(state):State<AppState>,Extension(corpus):Extension<AuthorizedCorpus>,Path(id):Path<Uuid>,Json(request):Json<DiscoveryConsideredIdentitiesRequest>)->AppResult<Json<ApiResponse<DiscoveryConsideredPage>>>{
-    Ok(Json(ApiResponse::success(repository(&state).considered_identities(&corpus,id,&request.media_ids).await?)))
+pub async fn considered_identities(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<DiscoveryConsideredIdentitiesRequest>,
+) -> AppResult<Json<ApiResponse<DiscoveryConsideredPage>>> {
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .considered_identities(&corpus, id, &request.media_ids)
+            .await?,
+    )))
 }

@@ -90,6 +90,8 @@ struct InnerApiState {
         Option<ferrex_core::api::types::semantic_discovery::DiscoveryRunRecord>,
     discovery_requests:
         Vec<ferrex_core::api::types::semantic_discovery::DiscoveryRequest>,
+    discovery_comparison_requests: Vec<ferrex_core::api::types::semantic_discovery::DiscoveryComparisonRequest>,
+    discovery_profiles: Option<Vec<ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile>>,
     discovery_cancellations: Vec<Uuid>,
     considered_pages: HashMap<(Uuid,Option<String>,String),ferrex_core::api::types::semantic_discovery::DiscoveryConsideredPage>,
     considered_requests: Vec<(Uuid,usize,Option<String>,ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort)>,
@@ -171,6 +173,8 @@ impl TestApiService {
                 considered_pages: HashMap::new(),
                 considered_requests: Vec::new(),
                 pipeline_capabilities: None,
+                discovery_comparison_requests: Vec::new(),
+                discovery_profiles: None,
                 reviewed_operations: HashMap::new(),
                 reviewed_reads: vec![],
                 refinement_requests: vec![],
@@ -239,6 +243,23 @@ impl TestApiService {
     ) -> Vec<ferrex_core::api::types::semantic_discovery::DiscoveryRequest>
     {
         self.inner.read().unwrap().discovery_requests.clone()
+    }
+    pub fn set_discovery_profiles(
+        &self,
+        profiles: Vec<ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile>,
+    ) {
+        self.inner.write().unwrap().discovery_profiles = Some(profiles);
+    }
+    pub fn discovery_comparison_requests(
+        &self,
+    ) -> Vec<
+        ferrex_core::api::types::semantic_discovery::DiscoveryComparisonRequest,
+    > {
+        self.inner
+            .read()
+            .unwrap()
+            .discovery_comparison_requests
+            .clone()
     }
     /// Scripted reviewed-operation responses for isolated native journey tests.
     pub fn set_reviewed_operation(
@@ -1417,7 +1438,21 @@ impl ApiService for TestApiService {
     }
 
     async fn discovery_profiles(&self) -> RepositoryResult<Vec<ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile>>{
-        Ok(vec![ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile { id: "super".into(), model: ferrex_core::api::types::semantic_discovery::NEMOTRON_MODEL.into(), is_default: true, max_output_tokens: 2500 }])
+        Ok(self.inner.read().unwrap().discovery_profiles.clone().unwrap_or_else(|| vec![ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile { id: "super".into(), model: ferrex_core::api::types::semantic_discovery::NEMOTRON_MODEL.into(), is_default: true, max_output_tokens: 2500 }]))
+    }
+    async fn compare_discovery(
+        &self,
+        request: ferrex_core::api::types::semantic_discovery::DiscoveryComparisonRequest,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
+    > {
+        let mut state = self.inner.write().unwrap();
+        state.discovery_comparison_requests.push(request);
+        state.discovery_start.clone().ok_or_else(|| {
+            RepositoryError::QueryFailed(
+                "Fixture comparison unavailable".into(),
+            )
+        })
     }
     async fn read_discovery_operation(
         &self,

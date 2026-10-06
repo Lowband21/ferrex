@@ -57,6 +57,82 @@ fn decode(row: EvaluationRow) -> Result<EvaluatedCandidate> {
     })
 }
 impl SemanticDiscoveryRepository {
+    /// An explicit comparison keeps its own immutable snapshot and Save authority.
+    /// Copy frozen evidence/judgments exactly; only this run's inspection/selection
+    /// flags are reset. No classifier, research or catalog enrichment is invoked.
+    pub async fn copy_frozen_evaluation(
+        &self,
+        corpus: &AuthorizedCorpus,
+        source: &DiscoveryProposal,
+        destination: Uuid,
+    ) -> Result<String> {
+        let snapshot = source.evaluation.as_ref().ok_or_else(|| {
+            MediaError::Conflict(
+                "Comparison source evaluation is missing".into(),
+            )
+        })?;
+        let plan = source.query_plan.as_ref().ok_or_else(|| {
+            MediaError::Conflict(
+                "Comparison source query plan is missing".into(),
+            )
+        })?;
+        let plan_revision = canonical_hash(plan)?;
+        if plan_revision != snapshot.query_plan_revision
+            || source.id == destination
+        {
+            return Err(MediaError::Conflict(
+                "Comparison source plan revision changed".into(),
+            ));
+        }
+        let mut tx = self.pool.begin().await?;
+        sqlx::query!("SET TRANSACTION ISOLATION LEVEL SERIALIZABLE")
+            .execute(&mut *tx)
+            .await?;
+        let locked = sqlx::query!("SELECT revision,finalized FROM semantic_discovery_evaluations WHERE proposal_id=$1 FOR SHARE",source.id).fetch_one(&mut *tx).await?;
+        if !locked.finalized
+            || locked.revision.as_deref() != Some(snapshot.revision.as_str())
+        {
+            return Err(MediaError::Conflict(
+                "Comparison source snapshot revision changed".into(),
+            ));
+        }
+        let included: Vec<_> = source
+            .candidates
+            .iter()
+            .map(|candidate| candidate.metadata.media_id)
+            .collect();
+        self.revalidate_reviewed_in_transaction(
+            &mut tx,
+            corpus,
+            source,
+            &included,
+            Some(&snapshot.revision),
+        )
+        .await?;
+        let mut reference_proof = source.clone();
+        reference_proof.choices.clear();
+        self.revalidate_proposal_in_transaction(
+            &mut tx,
+            corpus,
+            &reference_proof,
+        )
+        .await?;
+        let inserted = sqlx::query!("INSERT INTO semantic_discovery_evaluations(proposal_id,version,query_plan,query_plan_revision) SELECT $1,1,$2,$3 WHERE EXISTS(SELECT 1 FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$4 AND server_id=$5 AND policy_revision=$6 AND corpus_revision=$7 AND comparison->'request'->>'profile'='luna' AND comparison->'request'->>'base_proposal_id'=$8)",destination,serde_json::to_value(plan)?,plan_revision,corpus.account_id(),corpus.server_id(),corpus.policy_revision(),corpus.corpus_revision(),source.id.to_string()).execute(&mut *tx).await?;
+        if inserted.rows_affected() != 1 {
+            return Err(MediaError::Conflict(
+                "Comparison destination authority or parent binding changed"
+                    .into(),
+            ));
+        }
+        let copied = sqlx::query!("INSERT INTO semantic_discovery_evaluated_candidates(proposal_id,media_kind,media_id,evidence,evidence_hash,judgment,judgment_history,lexical_rank,match_probability,inspected,selected,uncertain,relevance_rank) SELECT $1,media_kind,media_id,evidence,evidence_hash,judgment,judgment_history,lexical_rank,match_probability,false,false,uncertain,relevance_rank FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$2",destination,source.id).execute(&mut *tx).await?;
+        if copied.rows_affected() != snapshot.evaluated_count as u64 {
+            return Err(MediaError::Conflict(
+                "Comparison source evaluation membership changed".into(),
+            ));
+        }
+        tx.commit().await?;
+        Ok(plan_revision)
+    }
     pub async fn begin_evaluation(
         &self,
         proposal_id: Uuid,

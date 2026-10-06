@@ -222,7 +222,11 @@ pub struct DiscoveryOperation {
 #[serde(rename_all = "snake_case")]
 pub enum DiscoveryComparisonProfile {
     Local,
+    /// Explicit, bounded comparison of a stored packet through OpenRouter Luna.
+    /// This does not select a pipeline planning or tool-loop profile.
+    Luna,
 }
+pub const LUNA_COMPARISON_MODEL: &str = "openai/gpt-6-luna";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -473,4 +477,6 @@ pub struct DiscoveryPipelineCapabilities {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct DiscoveryConsideredIdentitiesRequest { pub media_ids: Vec<MediaID> }
+pub struct DiscoveryConsideredIdentitiesRequest {
+    pub media_ids: Vec<MediaID>,
+}

@@ -5,7 +5,8 @@ use crate::{
     state::State,
 };
 use ferrex_core::api::types::semantic_discovery::{
-    DiscoveryRefinementScope, DiscoveryRefinementTarget,
+    DiscoveryComparisonProfile, DiscoveryRefinementScope,
+    DiscoveryRefinementTarget,
 };
 use ferrex_model::MediaID;
 use iced::{
@@ -161,7 +162,6 @@ pub fn controls(
     let experimental =
         enabled && e.pipeline_capabilities.as_ref().is_some_and(|c| c.enabled);
     let super_mode = journal.pipeline.as_ref().is_some_and(|p| matches!(p.selector_profile, ferrex_core::api::types::semantic_discovery::DiscoveryPipelineProfile::Super));
-    let astra_mode = journal.pipeline.as_ref().is_some_and(|p| matches!(p.selector_profile, ferrex_core::api::types::semantic_discovery::DiscoveryPipelineProfile::Astra));
     let mut controls = row![
         action(
             "Current",
@@ -178,10 +178,10 @@ pub fn controls(
             scale
         ),
         action(
-            "Evaluate · Astra",
-            Message::Pipeline(2),
-            experimental,
-            astra_mode,
+            "Evaluate · gpt-6-luna",
+            Message::CompareLuna,
+            e.comparison_ready(DiscoveryComparisonProfile::Luna),
+            false,
             scale
         ),
         text("Titles").size(13.0 * scale).color(MUTED),
@@ -294,17 +294,15 @@ pub fn interpretation(
     )
 }
 
-/// The section is part of the accepted result scroll, never a separate drawer.
+/// The section follows the displayed result's picks, including read-only previews.
 pub fn considered(
     state: &State,
     scale: f32,
 ) -> Option<Element<'_, DomainMessage>> {
     let e = &state.domains.ui.state.exploration;
-    let journal = e.journal.as_ref()?;
+    e.journal.as_ref()?;
     if !is_showing(state)
-        || e.preview.is_some()
-        || e.current
-            .as_ref()?
+        || e.displayed()?
             .record
             .proposal
             .as_ref()?
@@ -327,31 +325,31 @@ pub fn considered(
         text("Also considered").size(14.0 * scale).color(MUTED),
     ]
     .spacing(10.0 * scale);
-    if e.considered_loading {
+    if e.displayed_considered_loading() {
         content = content.push(
             text("Loading considered titles…")
                 .size(14.0 * scale)
                 .color(MUTED),
         );
     }
-    if e.considered.is_some() {
-        let visible = e.considered_results.iter().any(|(id, _)| {
-            !e.is_excluded(*id)
+    if e.displayed_considered_page().is_some() {
+        let visible = e.displayed_considered_results().iter().any(|(id, _)| {
+            !e.displayed_considered_excludes(*id)
                 && crate::domains::search::types::SearchMediaTab::for_id(*id)
                     == state.domains.search.state.media_tab
         });
-        if !visible && !e.considered_loading {
+        if !visible && !e.displayed_considered_loading() {
             content = content.push(
                 text("No other classified titles on this page.")
                     .size(14.0 * scale)
                     .color(MUTED),
             );
         }
-    } else if !e.considered_loading {
+    } else if !e.displayed_considered_loading() {
         content = content.push(action(
             "Retry loading titles",
-            Message::BrowseConsidered(journal.considered_cursor.clone()),
-            e.can_edit(),
+            Message::BrowseConsidered(e.displayed_considered_cursor()),
+            e.can_browse_considered(),
             false,
             scale,
         ));
@@ -364,32 +362,37 @@ pub fn considered_navigation(
     scale: f32,
 ) -> Option<Element<'_, DomainMessage>> {
     let e = &state.domains.ui.state.exploration;
-    let page = e.considered.as_ref()?;
-    let journal = e.journal.as_ref()?;
-    let visible = e.considered_results.iter().any(|(id, _)| {
-        !e.is_excluded(*id)
+    let page = e.displayed_considered_page()?;
+    let visible = e.displayed_considered_results().iter().any(|(id, _)| {
+        !e.displayed_considered_excludes(*id)
             && crate::domains::search::types::SearchMediaTab::for_id(*id)
                 == state.domains.search.state.media_tab
     });
     let mut navigation = row![
-        action("Add this page", Message::AddConsideredPage, visible && e.can_edit() && !e.considered_loading, false, scale),
-        action("Relevance", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Relevance), !e.considered_loading, journal.considered_sort == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Relevance, scale),
-        action("Title", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Title), !e.considered_loading, journal.considered_sort == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Title, scale),
-        action("Year", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Year), !e.considered_loading, journal.considered_sort == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Year, scale),
+        action("Add this page", Message::AddConsideredPage, visible && e.can_edit() && !e.displayed_considered_loading(), false, scale),
+        action("Relevance", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Relevance), !e.displayed_considered_loading() && e.can_browse_considered(), e.displayed_considered_sort() == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Relevance, scale),
+        action("Title", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Title), !e.displayed_considered_loading() && e.can_browse_considered(), e.displayed_considered_sort() == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Title, scale),
+        action("Year", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Year), !e.displayed_considered_loading() && e.can_browse_considered(), e.displayed_considered_sort() == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Year, scale),
     ].spacing(8.0 * scale);
-    if !e.considered_history.is_empty() || page.next_cursor.is_some() {
+    if !e.displayed_considered_history().is_empty()
+        || page.next_cursor.is_some()
+    {
         navigation = navigation
             .push(action(
                 "Previous alternatives",
                 Message::PreviousConsidered,
-                !e.considered_loading && !e.considered_history.is_empty(),
+                !e.displayed_considered_loading()
+                    && !e.displayed_considered_history().is_empty()
+                    && e.can_browse_considered(),
                 false,
                 scale,
             ))
             .push(action(
                 "Next alternatives",
                 Message::BrowseConsidered(page.next_cursor.clone()),
-                !e.considered_loading && page.next_cursor.is_some(),
+                !e.displayed_considered_loading()
+                    && page.next_cursor.is_some()
+                    && e.can_browse_considered(),
                 false,
                 scale,
             ));
@@ -402,7 +405,12 @@ pub fn considered_confidence(
     id: MediaID,
     scale: f32,
 ) -> Element<'_, DomainMessage> {
-    let item = state.domains.ui.state.exploration.considered_cards.get(&id);
+    let item = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .displayed_considered_card(id);
     let probability = item
         .and_then(|item| item.estimated_match_probability)
         .filter(|p| p.is_finite() && (0.0..=1.0).contains(p));
@@ -432,6 +440,17 @@ pub fn considered_actions(
     scale: f32,
 ) -> Element<'_, DomainMessage> {
     let e = &state.domains.ui.state.exploration;
+    if e.preview.is_some() {
+        return container(action(
+            "Add to review",
+            Message::AddConsidered(id),
+            false,
+            false,
+            scale,
+        ))
+        .id(iced::widget::Id::from(format!("considered-add:{id}")))
+        .into();
+    }
     let Some(journal) = &e.journal else {
         return column![].into();
     };
@@ -509,7 +528,10 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
             match &pending.command {
                 Command::Discover(_) => "Finding suggestions…",
                 Command::Refine(_) => "Refining…",
-                Command::Compare(_) => "Comparing Local…",
+                Command::Compare(request) => match request.profile {
+                    DiscoveryComparisonProfile::Local => "Comparing Local…",
+                    DiscoveryComparisonProfile::Luna => "Comparing Luna…",
+                },
                 Command::Create(_) => "Saving collection…",
             }
         };
@@ -719,7 +741,7 @@ pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
         actions = actions.push(action(
             "Compare Local",
             Message::CompareLocal,
-            e.can_edit(),
+            e.comparison_ready(DiscoveryComparisonProfile::Local),
             false,
             scale,
         ));

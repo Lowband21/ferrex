@@ -198,13 +198,21 @@ impl IntelligenceRunManager {
         comparison: Option<DiscoveryComparisonContext>,
     ) -> Result<PreparedDiscoveryRun> {
         self.ensure_enabled()?;
-        if comparison.is_some() {
-            if self.local_discovery_profile().is_none()
+        if let Some(context) = &comparison {
+            let profile = match context.request.profile {
+                DiscoveryComparisonProfile::Local => {
+                    self.local_discovery_profile()
+                }
+                DiscoveryComparisonProfile::Luna => {
+                    self.luna_discovery_profile()
+                }
+            };
+            if profile.is_none_or(|profile| profile.model != context.model)
                 || background
                 || refinement.is_some()
             {
                 return Err(invalid(
-                    "Local comparison requires its explicitly configured profile",
+                    "Comparison requires its explicitly configured profile",
                 ));
             }
         } else if self.config.default_model.as_deref() != Some(NEMOTRON_MODEL)
@@ -215,20 +223,19 @@ impl IntelligenceRunManager {
             ));
         }
         validate_discovery_request(&request)?;
-        let reliability = if request.pipeline.is_some() {
+        let luna_comparison = comparison.as_ref().is_some_and(|context| {
+            context.request.profile == DiscoveryComparisonProfile::Luna
+        });
+        let reliability = if (comparison.is_none()
+            && request.pipeline.is_some())
+            || luna_comparison
+        {
             if background {
                 return Err(invalid(
                     "Experimental paid refresh needs its own enabled collection budget policy",
                 ));
             }
-            let mut cache = self
-                .reliability_provider
-                .lock()
-                .map_err(|_| invalid("Discovery provider cache lock failed"))?;
-            if cache.is_none() {
-                *cache=crate::infra::intelligence::DiscoveryReliabilityProvider::from_env().map_err(|e|invalid(sanitized_provider_error(&e).message))?.map(|p|Arc::new(p) as Arc<dyn pipeline::DiscoveryPipelineProvider>);
-            }
-            Some(cache.clone().ok_or_else(||invalid("The reliability pipeline is disabled or has no shared experiment budget"))?)
+            Some(self.discovery_reliability_provider()?)
         } else {
             None
         };
@@ -254,9 +261,12 @@ impl IntelligenceRunManager {
             media_id: None,
             prompt: request.prompt.clone(),
             idempotency_key: None,
-            model: self.config.default_model.clone(),
+            model: comparison
+                .as_ref()
+                .map(|context| context.model.clone())
+                .or_else(|| self.config.default_model.clone()),
             caps: Default::default(),
-            metadata: json!({"semantic_discovery":{"request_id":request.request_id,"selection_contract_version":DISCOVERY_SELECTION_CONTRACT_VERSION,"phases":phases,"profile":if comparison.is_some(){"local"}else{"super"},"policy_revision":corpus.policy_revision(),"corpus_revision":corpus.corpus_revision(),"use_watch_history":request.use_watch_history,"background":background}}),
+            metadata: json!({"semantic_discovery":{"request_id":request.request_id,"selection_contract_version":DISCOVERY_SELECTION_CONTRACT_VERSION,"phases":phases,"profile":match comparison.as_ref().map(|context| context.request.profile){Some(DiscoveryComparisonProfile::Local)=>"local",Some(DiscoveryComparisonProfile::Luna)=>"luna",None=>"super"},"policy_revision":corpus.policy_revision(),"corpus_revision":corpus.corpus_revision(),"use_watch_history":request.use_watch_history,"background":background}}),
         };
         let run_id = match self
             .create_queued_run(
@@ -303,7 +313,7 @@ impl IntelligenceRunManager {
         }
         let token = CancellationToken::new();
         self.register_active(run_id, slot, token.clone());
-        let usage_known = reliability.is_none();
+        let usage_known = reliability.is_none() || luna_comparison;
         Ok(PreparedDiscoveryRun {
             proposal_id,
             run_id,
@@ -450,13 +460,21 @@ impl IntelligenceRunManager {
     ) -> IntelligenceChatCompletionRequest {
         let mut request =
             IntelligenceChatCompletionRequest::new(messages, schema);
-        request.model = self.config.default_model.clone();
+        request.model = run
+            .comparison
+            .as_ref()
+            .map(|context| context.model.clone())
+            .or_else(|| self.config.default_model.clone());
         request.generation = Some(IntelligenceGenerationPolicy {
             max_output_tokens: 2500,
-            provider: if run.comparison.is_some() {
-                "local"
-            } else {
-                NEMOTRON_PROVIDER
+            provider: match run
+                .comparison
+                .as_ref()
+                .map(|context| context.request.profile)
+            {
+                Some(DiscoveryComparisonProfile::Local) => "local",
+                Some(DiscoveryComparisonProfile::Luna) => "openai",
+                None => NEMOTRON_PROVIDER,
             }
             .into(),
             free_only: run.comparison.is_none(),
@@ -472,12 +490,26 @@ impl IntelligenceRunManager {
         references: &[DiscoveryEvidence],
         deadline: Instant,
     ) -> Result<Value> {
+        let messages = if run.comparison.as_ref().is_some_and(|context| {
+            context.request.profile == DiscoveryComparisonProfile::Luna
+        }) {
+            self.luna_comparison_messages(run, messages).await?
+        } else {
+            messages
+        };
         if serde_json::to_vec(&messages)?.len() > 64 * 1024 {
             return Err(invalid("Discovery prompt exceeds its input budget"));
         }
         let remaining = deadline
             .saturating_duration_since(Instant::now())
             .min(self.config.model_timeout);
+        let remaining = if run.comparison.as_ref().is_some_and(|context| {
+            context.request.profile == DiscoveryComparisonProfile::Luna
+        }) {
+            remaining.min(Duration::from_secs(90))
+        } else {
+            remaining
+        };
         if remaining.is_zero() {
             return Err(invalid("Discovery reached its deadline"));
         }
@@ -506,9 +538,8 @@ impl IntelligenceRunManager {
                     &context.base_proposal,
                 )
                 .await?;
-        } else {
-            target_binding::revalidate_references(run, references).await?;
         }
+        target_binding::revalidate_references(run, references).await?;
         let ordinal = run.model_dispatches.reserve()?;
         // Persist before invoking the provider. If either persistence operation
         // fails, no model is called. The event is a conservative upper bound:
@@ -523,10 +554,17 @@ impl IntelligenceRunManager {
         run.repository
             .start_provider_request(run.proposal_id)
             .await?;
-        let response = tokio::select! {_=run.token.cancelled()=>return Err(MediaError::Cancelled("Discovery cancelled".into())),result=time::timeout(remaining,self.provider.complete_chat(request,IntelligenceProviderRequestOptions{timeout:Some(remaining),max_retries:Some(0),cancellation_token:Some(run.token.clone())}))=>result};
+        let response = tokio::select! {_=run.token.cancelled()=>return Err(MediaError::Cancelled("Discovery cancelled".into())),result=time::timeout(remaining,async {
+            let options = IntelligenceProviderRequestOptions{timeout:Some(remaining),max_retries:Some(0),cancellation_token:Some(run.token.clone())};
+            if run.comparison.as_ref().is_some_and(|context| context.request.profile == DiscoveryComparisonProfile::Luna) {
+                self.luna_discovery_completion(run,request,options).await
+            } else {
+                self.provider.complete_chat(request,options).await.map(|response|(response,Value::Null))
+            }
+        })=>result};
         let response =
             response.map_err(|_| invalid("Discovery provider timed out"))?;
-        let response = match response {
+        let (response, receipt) = match response {
             Ok(response) => response,
             Err(error) => {
                 run.usage_known
@@ -548,7 +586,7 @@ impl IntelligenceRunManager {
         self.append_event(run.run_id, IntelligenceRunEventKind::StatusChanged,
             Some(ApiRunStatus::Running), None, None,
             Some("Discovery model response received".into()),
-            json!({"model_dispatch_response":{"ordinal":ordinal,"schema":schema_name}}), None).await?;
+            json!({"model_dispatch_response":{"ordinal":ordinal,"schema":schema_name},"comparison_receipt":receipt}), None).await?;
         let known = run
             .repository
             .finish_provider_usage(
@@ -559,8 +597,12 @@ impl IntelligenceRunManager {
             .await?;
         run.usage_known
             .store(known, std::sync::atomic::Ordering::Relaxed);
-        if Some(response.model.as_str()) != self.config.default_model.as_deref()
-        {
+        let expected_model = run
+            .comparison
+            .as_ref()
+            .map(|context| context.model.as_str())
+            .or(self.config.default_model.as_deref());
+        if Some(response.model.as_str()) != expected_model {
             return Err(invalid(
                 "Provider returned an unexpected discovery model",
             ));

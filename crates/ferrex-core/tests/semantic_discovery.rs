@@ -1263,3 +1263,6 @@ mod eligible_coverage;
 
 #[path = "semantic_discovery/citation_annotations.rs"]
 mod citation_annotations;
+
+#[path = "semantic_discovery/luna_comparison.rs"]
+mod luna_comparison;

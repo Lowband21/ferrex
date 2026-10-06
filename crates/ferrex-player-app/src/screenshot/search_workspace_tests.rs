@@ -1713,6 +1713,11 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
 #[ignore = "native reliability interpretation, considered pool and exact review"]
 fn native_reliability_reviewed_membership() {
     use crate::domains::ui::exploration::{self, Message as Explore};
+    use ferrex_core::api::types::semantic_discovery::{
+        DiscoveryComparisonProfile, DiscoveryComparisonRequest,
+        DiscoveryComparisonResult, DiscoveryConsideredSort,
+    };
+    use uuid::Uuid;
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let evidence =
@@ -2068,4 +2073,288 @@ fn native_reliability_reviewed_membership() {
         1
     );
     let _ = exploration::view::is_showing(&state);
+    // A completed child preview loads its own stored pool without an opening
+    // gesture. Different scripted estimates on shared IDs stress cache binding;
+    // they are presentation fixtures, not live model or classifier receipts.
+    let _ = exploration::update(&mut state, Explore::CloseSave);
+    let parent = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .current
+        .as_ref()
+        .unwrap()
+        .clone();
+    let parent_members: Vec<_> = parent
+        .record
+        .proposal
+        .as_ref()
+        .unwrap()
+        .choices
+        .iter()
+        .map(|choice| choice.media_id)
+        .chain(
+            state
+                .domains
+                .ui
+                .state
+                .exploration
+                .journal
+                .as_ref()
+                .unwrap()
+                .additions
+                .iter()
+                .copied(),
+        )
+        .collect();
+    let mut child = parent.clone();
+    child.request_id = Uuid::now_v7();
+    child.record.proposal_id = Uuid::now_v7();
+    child.proposal_revision = Some("native-child-proposal-v1".into());
+    let child_proposal = child.record.proposal.as_mut().unwrap();
+    child_proposal.id = child.record.proposal_id;
+    child_proposal.request.request_id = child.request_id;
+    child_proposal.model =
+        ferrex_core::api::types::semantic_discovery::LUNA_COMPARISON_MODEL
+            .into();
+    child_proposal.evaluation.as_mut().unwrap().revision =
+        "native-child-evidence-v1".into();
+    child.comparison = Some(DiscoveryComparisonResult {
+        request: DiscoveryComparisonRequest {
+            request_id: child.request_id,
+            base_proposal_id: parent.record.proposal_id,
+            base_revision: parent.proposal_revision.clone().unwrap(),
+            profile: DiscoveryComparisonProfile::Luna,
+        },
+        evidence_revision: "native-scripted-frozen-packet".into(),
+        requested_model: child_proposal.model.clone(),
+        actual_model: Some(child_proposal.model.clone()),
+        elapsed_ms: Some(20),
+        accounted_tokens: 0,
+        usage_known: true,
+        provider_requests: 0,
+    });
+    let mut child_page = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .considered
+        .as_ref()
+        .unwrap()
+        .clone();
+    child_page.proposal_id = child.record.proposal_id;
+    child_page.proposal_revision = child.proposal_revision.clone().unwrap();
+    child_page.evidence_revision = "native-child-evidence-v1".into();
+    child_page.items[2].estimated_match_probability = Some(0.12);
+    let api = std::sync::Arc::new(
+        ferrex_player_ui::infra::testing::TestApiService::new(
+            &state.server_url,
+        ),
+    );
+    let snapshot =
+        ferrex_player_ui::common::messages::ContentTaskAuthority::capture(
+            &state,
+        )
+        .unwrap()
+        .snapshot
+        .unwrap();
+    api.set_content_access_snapshot(Some(snapshot));
+    api.set_discovery_considered_page(
+        child.record.proposal_id,
+        None,
+        DiscoveryConsideredSort::Relevance,
+        child_page,
+    );
+    state.api_service = api.clone();
+    state.domains.ui.state.exploration.preview = Some(child.clone());
+    state
+        .domains
+        .ui
+        .state
+        .exploration
+        .journal
+        .as_mut()
+        .unwrap()
+        .preview_request = Some(child.request_id);
+    state = stage(
+        state,
+        &[
+            Step::Message(exploration::message(Explore::Resume)),
+            Step::Frames(4),
+        ],
+        &evidence.join("06-child-preview-loaded.png"),
+        size,
+    );
+    let e = &state.domains.ui.state.exploration;
+    assert_eq!(
+        e.displayed_considered_page().unwrap().proposal_id,
+        child.record.proposal_id
+    );
+    assert_eq!(
+        e.displayed_considered_card(added_ids[2])
+            .unwrap()
+            .estimated_match_probability,
+        Some(0.12)
+    );
+    assert_eq!(
+        e.considered_cards
+            .get(&added_ids[2])
+            .unwrap()
+            .estimated_match_probability,
+        Some(0.67)
+    );
+    assert_eq!(
+        e.current.as_ref().unwrap().record.proposal_id,
+        parent.record.proposal_id
+    );
+    assert_eq!(e.journal.as_ref().unwrap().additions, [added_ids[0]]);
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    assert!(
+        ui.find(iced_test::selector::id("discovery-considered-pool"))
+            .is_ok()
+    );
+    let target = ui
+        .find(iced_test::selector::id(format!(
+            "considered-add:{}",
+            added_ids[2]
+        )))
+        .unwrap()
+        .bounds();
+    ui.point_at(iced::Point::new(size.width - 26., size.height * 0.5));
+    ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+        delta: iced::mouse::ScrollDelta::Pixels {
+            x: 0.,
+            y: -(target.y - size.height * 0.65).max(0.),
+        },
+    })]);
+    assert!(
+        ui.find(iced_test::selector::id(format!(
+            "considered-confidence:{}",
+            added_ids[2]
+        )))
+        .unwrap()
+        .visible_bounds()
+        .is_some()
+    );
+    ui.click(iced_test::selector::id(format!(
+        "considered-add:{}",
+        added_ids[2]
+    )))
+    .unwrap();
+    let messages: Vec<_> = ui.into_messages().collect();
+    assert!(
+        !messages.iter().any(|message| matches!(
+            message,
+            DomainMessage::Ui(UiMessage::Exploration(Explore::AddConsidered(
+                _
+            )))
+        )),
+        "preview cards cannot change accepted membership"
+    );
+    let mut steps: Vec<_> = messages.into_iter().map(Step::Message).collect();
+    steps.push(Step::Frames(4));
+    state = stage(
+        state,
+        &steps,
+        &evidence.join("06-child-preview-alternatives.png"),
+        size,
+    );
+    let _ = exploration::update(&mut state, Explore::AddConsideredPage);
+    let membership: Vec<_> = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .current
+        .as_ref()
+        .unwrap()
+        .record
+        .proposal
+        .as_ref()
+        .unwrap()
+        .choices
+        .iter()
+        .map(|choice| choice.media_id)
+        .chain(
+            state
+                .domains
+                .ui
+                .state
+                .exploration
+                .journal
+                .as_ref()
+                .unwrap()
+                .additions
+                .iter()
+                .copied(),
+        )
+        .collect();
+    assert_eq!(membership, parent_members);
+    state = stage(
+        state,
+        &[
+            Step::Message(exploration::message(Explore::Cancel)),
+            Step::Frames(4),
+        ],
+        &evidence.join("07-restored-parent-loaded.png"),
+        size,
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .displayed_considered_card(added_ids[2])
+            .unwrap()
+            .estimated_match_probability,
+        Some(0.67)
+    );
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        crate::domains::ui::views::components::view_search_overlay(&state)
+            .unwrap(),
+    );
+    let confidence = ui
+        .find(iced_test::selector::id(format!(
+            "considered-confidence:{}",
+            added_ids[2]
+        )))
+        .unwrap()
+        .bounds();
+    ui.point_at(iced::Point::new(size.width - 26., size.height * 0.5));
+    ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+        delta: iced::mouse::ScrollDelta::Pixels {
+            x: 0.,
+            y: -(confidence.y - size.height * 0.65).max(0.),
+        },
+    })]);
+    assert!(
+        ui.find(iced_test::selector::id(format!(
+            "considered-confidence:{}",
+            added_ids[2]
+        )))
+        .unwrap()
+        .visible_bounds()
+        .is_some()
+    );
+    let mut steps: Vec<_> = ui.into_messages().map(Step::Message).collect();
+    steps.push(Step::Frames(4));
+    state = stage(
+        state,
+        &steps,
+        &evidence.join("07-restored-parent-alternatives.png"),
+        size,
+    );
+    assert!(state.domains.ui.state.exploration.preview.is_none());
+    assert_eq!(api.discovery_considered_requests().len(), 1);
+    assert!(api.discovery_comparison_requests().is_empty());
 }

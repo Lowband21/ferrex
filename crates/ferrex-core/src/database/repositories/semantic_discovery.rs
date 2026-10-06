@@ -376,7 +376,26 @@ impl SemanticDiscoveryRepository {
             packet["eligibility"] = serde_json::to_value(eligibility)?;
         }
         let evidence_revision = canonical_hash(&packet)?;
-        self.revalidate_comparison_packet(corpus, &base).await?;
+        if request.profile == DiscoveryComparisonProfile::Luna
+            && base.evaluation.is_some()
+        {
+            // The runtime next builds and validates a bounded packet from the
+            // full frozen evaluation, not just the stored primary picks.
+            let mut tx = self.pool.begin().await?;
+            self.revalidate_reviewed_in_transaction(
+                &mut tx,
+                corpus,
+                &base,
+                &[],
+                base.evaluation
+                    .as_ref()
+                    .map(|snapshot| snapshot.revision.as_str()),
+            )
+            .await?;
+            tx.commit().await?;
+        } else {
+            self.revalidate_comparison_packet(corpus, &base).await?;
+        }
         Ok(DiscoveryComparisonContext {
             request,
             rule: operation.rule,
@@ -414,6 +433,20 @@ impl SemanticDiscoveryRepository {
         let mut tx = self.pool.begin().await?;
         self.revalidate_proposal_in_transaction(&mut tx, corpus, &proof)
             .await?;
+        if let Some(snapshot) = &base.evaluation {
+            self.revalidate_reviewed_in_transaction(
+                &mut tx,
+                corpus,
+                base,
+                &proof
+                    .choices
+                    .iter()
+                    .map(|choice| choice.media_id)
+                    .collect::<Vec<_>>(),
+                Some(&snapshot.revision),
+            )
+            .await?;
+        }
         tx.commit().await?;
         Ok(())
     }

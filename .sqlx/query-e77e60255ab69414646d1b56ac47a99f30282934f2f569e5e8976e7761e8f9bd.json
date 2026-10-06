@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT revision,finalized FROM semantic_discovery_evaluations WHERE proposal_id=$1 FOR SHARE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "finalized",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true,
+      false
+    ]
+  },
+  "hash": "e77e60255ab69414646d1b56ac47a99f30282934f2f569e5e8976e7761e8f9bd"
+}

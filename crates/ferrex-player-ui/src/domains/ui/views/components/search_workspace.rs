@@ -487,10 +487,10 @@ fn workspace(
         body = body.push(considered);
         let exploration = &state.domains.ui.state.exploration;
         let alternatives: Vec<_> = exploration
-            .considered_results
+            .displayed_considered_results()
             .iter()
             .filter(|(id, _)| {
-                !exploration.is_excluded(*id)
+                !exploration.displayed_considered_excludes(*id)
                     && SearchMediaTab::for_id(*id) == search.media_tab
             })
             .collect();

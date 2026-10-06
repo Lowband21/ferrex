@@ -436,6 +436,9 @@ async fn cancel_before_dispatch_and_revoked_restore_never_publish_content() {
     assert_eq!(api.discovery_requests().len(), 1);
 }
 
+#[path = "tests/luna_comparison.rs"]
+mod luna_comparison;
+
 #[tokio::test]
 async fn late_scoped_completion_and_preview_that_drops_keep_cannot_replace_results()
  {
@@ -486,7 +489,13 @@ fn considered_page(
         version: 1,
         proposal_id: op.record.proposal_id,
         proposal_revision: op.proposal_revision.clone().unwrap(),
-        evidence_revision: "evaluation-fixture-v1".into(),
+        evidence_revision: op
+            .record
+            .proposal
+            .as_ref()
+            .and_then(|proposal| proposal.evaluation.as_ref())
+            .map(|snapshot| snapshot.revision.clone())
+            .unwrap_or_else(|| "evaluation-fixture-v1".into()),
         total: 300,
         next_cursor: next,
         items: (first..first + count)

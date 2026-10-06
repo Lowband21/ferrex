@@ -125,7 +125,7 @@ async fn completed_results_autoload_alternatives_without_changing_reviewed_membe
 }
 
 #[tokio::test]
-async fn preview_hides_parent_alternatives_and_apply_loads_only_its_snapshot() {
+async fn completed_refine_preview_loads_its_own_alternatives_before_apply() {
     let dir = tempfile::tempdir().unwrap();
     let (mut state, api) = fixture(&dir.path().join("preview.json")).await;
     let mut parent = start(&mut state, &api).await;
@@ -140,14 +140,27 @@ async fn preview_hides_parent_alternatives_and_apply_loads_only_its_snapshot() {
     act(&mut state, Message::Resume).await;
     assert!(view::considered(&state, 1.0).is_some());
     let mut child = parent.clone();
-    child.request_id = Uuid::new_v4();
+    act(&mut state, Message::Refine(None)).await;
+    act(&mut state, Message::Instruction("More mysterious".into())).await;
+    let task = update_task(&mut state, Message::SubmitRefinement);
+    let Command::Refine(request) = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .pending()
+        .unwrap()
+        .command
+        .clone()
+    else {
+        panic!()
+    };
+    child.request_id = request.request_id;
+    child.record.proposal.as_mut().unwrap().request.request_id =
+        request.request_id;
     child.record.proposal_id = Uuid::new_v4();
     child.record.proposal.as_mut().unwrap().id = child.record.proposal_id;
     child.proposal_revision = Some("accepted-child".into());
-    state.domains.ui.state.exploration.preview = Some(child.clone());
-    act(&mut state, Message::Resume).await;
-    assert!(view::considered(&state, 1.0).is_none());
-    assert_eq!(api.discovery_considered_requests().len(), 1);
     let page = considered_page(&child, 20, 2, None);
     let new_ids: Vec<_> = page.items.iter().map(|item| item.media_id).collect();
     api.set_discovery_considered_page(
@@ -156,8 +169,39 @@ async fn preview_hides_parent_alternatives_and_apply_loads_only_its_snapshot() {
         DiscoveryConsideredSort::Relevance,
         page,
     );
-    act(&mut state, Message::Apply).await;
+    api.set_reviewed_operation(child.clone());
+    drain(&mut state, task).await;
+    assert!(view::considered(&state, 1.0).is_some());
     assert_eq!(api.discovery_considered_requests().len(), 2);
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .displayed_considered_results()
+            .iter()
+            .map(|(id, _)| *id)
+            .collect::<Vec<_>>(),
+        new_ids
+    );
+    assert_eq!(current_ids(&state.domains.ui.state.exploration), ids()[..3]);
+    act(&mut state, Message::AddConsideredPage).await;
+    act(&mut state, Message::AddConsidered(new_ids[0])).await;
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .additions
+            .is_empty()
+    );
+    act(&mut state, Message::Apply).await;
+    assert_eq!(api.discovery_considered_requests().len(), 3);
     assert_eq!(
         state
             .domains
@@ -183,7 +227,7 @@ async fn preview_hides_parent_alternatives_and_apply_loads_only_its_snapshot() {
             .is_empty()
     );
     assert_eq!(api.discovery_requests().len(), 1);
-    assert!(api.refinement_requests().is_empty());
+    assert_eq!(api.refinement_requests().len(), 1);
 }
 
 #[tokio::test]
@@ -216,4 +260,197 @@ async fn automatic_empty_page_scan_stops_repeating_cursors_without_losing_picks(
     assert_eq!(current_ids(e), ids()[..3]);
     assert!(e.journal.as_ref().unwrap().additions.is_empty());
     assert_eq!(api.discovery_requests().len(), 1);
+}
+
+#[tokio::test]
+async fn preview_cancel_and_apply_fence_late_reads_and_restore_parent_scan() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, api) =
+        fixture(&dir.path().join("preview-races.json")).await;
+    let mut parent = start(&mut state, &api).await;
+    evaluated(&mut parent);
+    state.domains.ui.state.exploration.current = Some(parent.clone());
+    let mut first = considered_page(&parent, 0, 2, Some("parent-next".into()));
+    first.items.iter_mut().for_each(|row| row.selected = true);
+    let parent_page = considered_page(&parent, 10, 2, None);
+    api.set_discovery_considered_page(
+        parent.record.proposal_id,
+        None,
+        DiscoveryConsideredSort::Relevance,
+        first.clone(),
+    );
+    api.set_discovery_considered_page(
+        parent.record.proposal_id,
+        Some("parent-next".into()),
+        DiscoveryConsideredSort::Relevance,
+        parent_page.clone(),
+    );
+    let delayed_parent = update_task(&mut state, Message::Resume);
+    let parent_token = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .considered_request
+        .unwrap();
+    let epoch = state.domains.ui.state.exploration.epoch;
+    let mut child = parent.clone();
+    child.request_id = Uuid::new_v4();
+    child.record.proposal_id = Uuid::new_v4();
+    child.record.proposal.as_mut().unwrap().id = child.record.proposal_id;
+    child.proposal_revision = Some("child-race-revision".into());
+    child
+        .record
+        .proposal
+        .as_mut()
+        .unwrap()
+        .evaluation
+        .as_mut()
+        .unwrap()
+        .revision = "child-race-evidence".into();
+    let child_page = considered_page(&child, 20, 2, None);
+    api.set_discovery_considered_page(
+        child.record.proposal_id,
+        None,
+        DiscoveryConsideredSort::Relevance,
+        child_page.clone(),
+    );
+    state.domains.ui.state.exploration.preview = Some(child.clone());
+    act(&mut state, Message::Resume).await;
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .displayed_considered_page()
+            .unwrap()
+            .proposal_id,
+        child.record.proposal_id
+    );
+    // This parent reply completes only after the child is ready. It must neither
+    // advance with the parent cursor nor replace child cards/confidence/errors.
+    drain(&mut state, delayed_parent).await;
+    act(
+        &mut state,
+        Message::ConsideredLoaded {
+            epoch,
+            request_id: parent_token,
+            result: Err("late parent read".into()),
+        },
+    )
+    .await;
+    assert!(state.domains.ui.state.exploration.error.is_none());
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .displayed_considered_cursor(),
+        None
+    );
+    assert_eq!(
+        api.discovery_considered_requests()
+            .iter()
+            .filter(|(proposal, _, cursor, _)| *proposal
+                == child.record.proposal_id
+                && cursor.is_some())
+            .count(),
+        0
+    );
+    let delayed_child =
+        update_task(&mut state, Message::BrowseConsidered(None));
+    act(&mut state, Message::Cancel).await;
+    assert!(state.domains.ui.state.exploration.preview.is_none());
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .considered
+            .as_ref()
+            .unwrap()
+            .proposal_id,
+        parent.record.proposal_id
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .considered_cursor
+            .as_deref(),
+        Some("parent-next")
+    );
+    drain(&mut state, delayed_child).await;
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .considered
+            .as_ref()
+            .unwrap()
+            .proposal_id,
+        parent.record.proposal_id
+    );
+    state.domains.ui.state.exploration.preview = Some(child.clone());
+    act(&mut state, Message::Resume).await;
+    let delayed_child =
+        update_task(&mut state, Message::BrowseConsidered(None));
+    act(&mut state, Message::Apply).await;
+    drain(&mut state, delayed_child).await;
+    act(
+        &mut state,
+        Message::ConsideredLoaded {
+            epoch,
+            request_id: parent_token,
+            result: Ok(first),
+        },
+    )
+    .await;
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .preview_considered
+            .is_none()
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .considered
+            .as_ref()
+            .unwrap()
+            .proposal_id,
+        child.record.proposal_id
+    );
+    assert!(state.domains.ui.state.exploration.error.is_none());
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .additions
+            .is_empty()
+    );
+    assert_eq!(api.discovery_requests().len(), 1);
+    assert!(api.refinement_requests().is_empty());
+    assert!(api.discovery_comparison_requests().is_empty());
 }
