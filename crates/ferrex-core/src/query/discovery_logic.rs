@@ -342,26 +342,31 @@ pub fn query_plan_json_schema() -> serde_json::Value {
     use serde_json::json;
     let mut schema = super::expression::expression_json_schema();
     schema.as_object_mut().unwrap().remove("$ref");
-    schema["$defs"]["plan_expression"] = json!({"oneOf":[
-        {"type":"object","properties":{"op":{"enum":["all","any"]},"expressions":{"type":"array","minItems":1,"maxItems":64,"items":{"$ref":"#/$defs/plan_expression"}}},"required":["op","expressions"],"additionalProperties":false},
-        {"type":"object","properties":{"op":{"const":"not"},"expression":{"$ref":"#/$defs/plan_expression"}},"required":["op","expression"],"additionalProperties":false},
-        {"type":"object","properties":{"op":{"enum":["filter","criterion"]},"id":{"type":"string","minLength":1,"maxLength":64}},"required":["op","id"],"additionalProperties":false}
+    schema["$defs"]["plan_expression"] = json!({"anyOf":[
+        {"type":"object","properties":{"op":{"type":"string","enum":["all","any"]},"expressions":{"type":"array","minItems":1,"maxItems":64,"items":{"$ref":"#/$defs/plan_expression"}}},"required":["op","expressions"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"type":"string","const":"not"},"expression":{"$ref":"#/$defs/plan_expression"}},"required":["op","expression"],"additionalProperties":false},
+        {"type":"object","properties":{"op":{"type":"string","enum":["filter","criterion"]},"id":{"type":"string","minLength":1,"maxLength":64}},"required":["op","id"],"additionalProperties":false}
     ]});
+    let mut evidence_fields =
+        schema["$defs"]["field"]["enum"].as_array().unwrap().clone();
+    evidence_fields.extend([json!("cast"), json!("crew")]);
+    schema["$defs"]["required_field"] =
+        json!({"type":"string","enum":evidence_fields});
     let strings = json!({"type":"array","items":{"type":"string"}});
-    let hard = json!({"type":"object","properties":{"media_kinds":{"type":"array","items":{"enum":["movie","series"]}},"genres_any":strings,"genres_all":strings,"min_year":{"type":["integer","null"]},"max_year":{"type":["integer","null"]},"max_runtime_minutes":{"type":["integer","null"]},"exclude_media_ids":{"type":"array"},"available_only":{"type":"boolean"}},"additionalProperties":false});
+    let hard = json!({"type":"object","properties":{"media_kinds":{"type":"array","items":{"type":"string","enum":["movie","series"]}},"genres_any":strings,"genres_all":strings,"min_year":{"type":["integer","null"]},"max_year":{"type":["integer","null"]},"max_runtime_minutes":{"type":["integer","null"]},"exclude_media_ids":{"type":"array","items":{"anyOf":[{"type":"object","properties":{"Movie":{"type":"string","format":"uuid"}},"required":["Movie"],"additionalProperties":false},{"type":"object","properties":{"Series":{"type":"string","format":"uuid"}},"required":["Series"],"additionalProperties":false}]}},"available_only":{"type":"boolean"}},"required":["media_kinds","genres_any","genres_all","min_year","max_year","max_runtime_minutes","exclude_media_ids","available_only"],"additionalProperties":false});
     schema["type"] = json!("object");
     schema["properties"] = json!({
-        "version":{"const":2},"explicit_filters":hard,"hard_filters":hard,
-        "semantic_criteria":{"type":"array","maxItems":8,"items":{"type":"object","properties":{"id":{"type":"string"},"question":{"type":"string"},"scope":{"type":"string","minLength":1},"positive_criteria":strings,"negative_criteria":strings,"required_fields":{"type":"array","items":{"type":"string"}}},"required":["id","question","scope","positive_criteria","negative_criteria","required_fields"],"additionalProperties":false}},
+        "version":{"type":"integer","const":2},"explicit_filters":hard,"hard_filters":hard,
+        "semantic_criteria":{"type":"array","maxItems":8,"items":{"type":"object","properties":{"id":{"type":"string"},"question":{"type":"string"},"scope":{"type":"string","minLength":1},"positive_criteria":strings,"negative_criteria":strings,"required_fields":{"type":"array","items":{"$ref":"#/$defs/required_field"}}},"required":["id","question","scope","positive_criteria","negative_criteria","required_fields"],"additionalProperties":false}},
         "assumptions":{"type":"array","items":{"type":"object","properties":{"id":{"type":"string"},"interpretation":{"type":"string"}},"required":["id","interpretation"],"additionalProperties":false}},
         "recognized_clauses":strings,"conflicts":strings,
         "logic":{"type":"object","properties":{
             "result_limit":{"type":["integer","null"],"minimum":1,"maximum":100000},
-            "classification_disposition":{"enum":["deterministic","semantic","mixed"]},
+            "classification_disposition":{"type":"string","enum":["deterministic","semantic","mixed"]},
             "deterministic_filters":{"type":"array","maxItems":128,"items":{"type":"object","properties":{"id":{"type":"string"},"expression":{"$ref":"#/$defs/expression"}},"required":["id","expression"],"additionalProperties":false}},
             "expression":{"$ref":"#/$defs/plan_expression"},
             "clause_mappings":{"type":"array","items":{"type":"object","properties":{"clause":{"type":"string"},"filter_ids":strings,"criterion_ids":strings},"required":["clause","filter_ids","criterion_ids"],"additionalProperties":false}}
-        },"required":["deterministic_filters","expression","clause_mappings","classification_disposition"],"additionalProperties":false}
+        },"required":["result_limit","deterministic_filters","expression","clause_mappings","classification_disposition"],"additionalProperties":false}
     });
     schema["required"] = json!([
         "version",

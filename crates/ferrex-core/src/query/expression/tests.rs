@@ -361,3 +361,89 @@ fn reviewed_semantic_choices_need_a_complete_deterministic_branch() {
         "negating the whole conjunction leaves a semantic-only OR branch for explicit review"
     );
 }
+
+#[test]
+fn production_plan_schema_obeys_strict_wire_contract_and_decodes_nulls() {
+    use serde_json::{Value, json};
+    use std::collections::BTreeSet;
+    // Model gateways reject these schema-shape errors before generating output.
+    // Validate every definition and nested property, including recursive refs.
+    fn inspect(schema: &Value, root: &Value) {
+        let object = schema.as_object().expect("schema node is an object");
+        for unsupported in ["oneOf", "allOf", "not", "if", "then", "else"] {
+            assert!(
+                !object.contains_key(unsupported),
+                "unsupported {unsupported}"
+            );
+        }
+        if let Some(reference) = object.get("$ref") {
+            let path = reference.as_str().unwrap().strip_prefix('#').unwrap();
+            assert!(root.pointer(path).is_some(), "dangling schema reference");
+        }
+        if object.contains_key("enum") || object.contains_key("const") {
+            assert!(object.contains_key("type"), "untyped enum/constant");
+        }
+        if object.get("type") == Some(&json!("object")) {
+            assert_eq!(object.get("additionalProperties"), Some(&json!(false)));
+            let properties = object["properties"].as_object().unwrap();
+            let required: BTreeSet<_> = object["required"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|name| name.as_str().unwrap())
+                .collect();
+            assert_eq!(
+                required,
+                properties.keys().map(String::as_str).collect()
+            );
+            for child in properties.values() {
+                inspect(child, root);
+            }
+        }
+        if object.get("type") == Some(&json!("array")) {
+            inspect(object.get("items").expect("array requires items"), root);
+        }
+        if let Some(children) = object.get("anyOf") {
+            for child in children.as_array().unwrap() {
+                inspect(child, root);
+            }
+        }
+        if let Some(definitions) = object.get("$defs") {
+            for child in definitions.as_object().unwrap().values() {
+                inspect(child, root);
+            }
+        }
+    }
+    let schema = query_plan_json_schema();
+    assert_eq!(schema["type"], "object");
+    assert!(schema.get("anyOf").is_none());
+    inspect(&schema, &schema);
+    for tool in [compile_builder_tool_schema(), entity_lookup_tool_schema()] {
+        inspect(&tool, &tool);
+    }
+    let id = uuid::Uuid::new_v4();
+    let hard = json!({"media_kinds":[],"genres_any":[],"genres_all":[],"min_year":null,"max_year":null,"max_runtime_minutes":null,"exclude_media_ids":[{"Movie":id}],"available_only":true});
+    let wire = json!({
+        "version":2,"explicit_filters":hard,"hard_filters":hard,
+        "semantic_criteria":[],"assumptions":[],"recognized_clauses":[],"conflicts":[],
+        "logic":{
+            "result_limit":null,"classification_disposition":"deterministic",
+            "deterministic_filters":[{"id":"person","expression":{"op":"predicate","predicate":{"op":"credit","credit":{"person_id":7,"kind":"crew","job":"Director","department":null,"scopes":[]}}}}],
+            "expression":{"op":"filter","id":"person"},
+            "clause_mappings":[{"clause":"Verified director","filter_ids":["person"],"criterion_ids":[]}]
+        }
+    });
+    let decoded: crate::api::types::semantic_discovery::DiscoveryQueryPlan =
+        serde_json::from_value(wire).unwrap();
+    assert_eq!(
+        decoded.hard_filters.exclude_media_ids,
+        vec![ferrex_model::MediaID::Movie(ferrex_model::MovieID(id))]
+    );
+    assert_eq!(decoded.logic.as_ref().unwrap().result_limit, None);
+    decoded
+        .logic
+        .as_ref()
+        .unwrap()
+        .validate(&decoded.semantic_criteria)
+        .unwrap();
+}

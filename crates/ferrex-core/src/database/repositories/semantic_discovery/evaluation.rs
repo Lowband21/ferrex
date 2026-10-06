@@ -371,9 +371,11 @@ impl SemanticDiscoveryRepository {
                 );
             }
         }
-        if ids
+        let evidence_by_id: std::collections::HashMap<_, _> = evidence
             .iter()
-            .any(|id| !evidence.iter().any(|e| e.metadata.media_id == *id))
+            .map(|item| (item.metadata.media_id, item))
+            .collect();
+        if ids.iter().any(|id| !evidence_by_id.contains_key(id))
         {
             return Err(MediaError::Conflict(
                 "Reviewed membership is outside this evaluation snapshot"
@@ -415,10 +417,7 @@ impl SemanticDiscoveryRepository {
                 Vec::new()
             };
             for id in chunk {
-                let original = evidence
-                    .iter()
-                    .find(|e| e.metadata.media_id == *id)
-                    .unwrap();
+                let original = evidence_by_id[id];
                 if !current.iter().any(|i|i.evidence.metadata.media_id==*id && i.evidence.metadata_hash==original.metadata_hash && crate::application::intelligence_runtime::semantic_discovery::matches_hard_filters(proposal.eligibility.as_ref().map(|e|&e.filters).unwrap_or(&proposal.request.filters),&i.evidence.metadata)) {
                     return Err(MediaError::Conflict("Reviewed metadata, authorization, availability or hard filters changed; prepare again".into()));
                 }

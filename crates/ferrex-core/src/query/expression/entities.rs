@@ -24,5 +24,5 @@ pub struct QueryEntityLookup {
     pub source: String,
 }
 pub fn entity_lookup_tool_schema() -> serde_json::Value {
-    serde_json::json!({"type":"object","properties":{"kind":{"enum":["person","production_company","collection","keyword","network"]},"name":{"type":"string","minLength":2,"maxLength":120}},"required":["kind","name"],"additionalProperties":false})
+    serde_json::json!({"type":"object","properties":{"kind":{"type":"string","enum":["person","production_company","collection","keyword","network"]},"name":{"type":"string","minLength":2,"maxLength":120}},"required":["kind","name"],"additionalProperties":false})
 }
