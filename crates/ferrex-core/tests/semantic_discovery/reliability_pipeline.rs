@@ -22,6 +22,7 @@ enum PipelineMode {
     UnavailableClassifier,
     PendingClassifier,
     PendingPlan,
+    EmptySemantics,
     WrongIdentity,
     BadCitations,
     PageAfter256,
@@ -149,6 +150,14 @@ impl DiscoveryPipelineProvider for PipelineProvider {
             DiscoveryGenerationStage::Planning => {
                 if self.mode == PipelineMode::PendingPlan {
                     return std::future::pending().await;
+                }
+                if self.mode == PipelineMode::EmptySemantics {
+                    return Ok(complete(
+                        serde_json::from_str(include_str!(
+                            "fixtures/super-empty-semantic-plan.json"
+                        ))
+                        .unwrap(),
+                    ));
                 }
                 let mutation =
                     self.mutate_reference_after_planning.lock().unwrap().take();
@@ -373,6 +382,135 @@ fn opt_in(f: &mut Fixture, count: usize, classifier: bool) {
     f.request.reference_media_ids.clear();
     f.request.pinned_media_ids.clear();
     f.request.filters = Default::default();
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn observed_super_plan_with_omitted_semantics_stops_before_evaluation_and_preserves_parent(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 6).await;
+    opt_in(&mut f, 3, true);
+    let parent_runtime =
+        pipeline_manager(&pool, PipelineProvider::new(PipelineMode::Normal));
+    let parent = run_pipeline(&f, &parent_runtime, f.request.clone()).await;
+    assert_eq!(parent.choices.len(), 3);
+    let original = f
+        .repository
+        .operation_for_proposal(&f.corpus, parent.id)
+        .await
+        .unwrap();
+    let parent_revision = original.proposal_revision.unwrap();
+
+    for refinement in [false, true] {
+        let (mut request, context) = if refinement {
+            let (request, context) = f
+                .repository
+                .prepare_refinement_request(
+                    &f.corpus,
+                    DiscoveryRefinementRequest {
+                        request_id: Uuid::new_v4(),
+                        base_proposal_id: parent.id,
+                        base_revision: parent_revision.clone(),
+                        reviewed_media_ids: None,
+                        scope: DiscoveryRefinementScope::Remaining,
+                        steering: DiscoverySteering {
+                            target: DiscoveryRefinementTarget::Results,
+                            instruction: "classic sci-fi from before CGI"
+                                .into(),
+                        },
+                        keep_media_ids: Vec::new(),
+                        exclude_media_ids: Vec::new(),
+                    },
+                )
+                .await
+                .unwrap();
+            (request, Some(context))
+        } else {
+            let mut request = f.request.clone();
+            request.request_id = Uuid::new_v4();
+            request.prompt = "classic sci-fi from before CGI".into();
+            (request, None)
+        };
+        let observed: DiscoveryQueryPlan = serde_json::from_str(include_str!(
+            "fixtures/super-empty-semantic-plan.json"
+        ))
+        .unwrap();
+        assert!(observed.semantic_criteria.is_empty());
+        assert!(observed.assumptions.is_empty());
+        let typed_error =
+            ferrex_core::application::discovery_constraints::validate_plan(
+                observed, &request,
+            )
+            .unwrap_err();
+        assert!(
+            typed_error
+                .to_string()
+                .contains("omitted semantic criteria")
+        );
+        assert!(request.filters.min_year.is_none());
+        assert!(request.filters.max_year.is_none());
+
+        let provider = PipelineProvider::new(PipelineMode::EmptySemantics);
+        let runtime = pipeline_manager(&pool, provider.clone());
+        // Classification is enabled: zero downstream dispatches must result
+        // from rejection of the incomplete plan, not a disabled stage.
+        request.pipeline.as_mut().unwrap().classifier_enabled = true;
+        let prepared = runtime
+            .prepare_discovery_with_refinement(
+                f.corpus.clone(),
+                request,
+                f.repository.clone(),
+                f.access.clone(),
+                None,
+                false,
+                context,
+            )
+            .await
+            .unwrap();
+        let proposal_id = prepared.proposal_id;
+        let error = runtime.execute_discovery(prepared).await.unwrap_err();
+        assert!(error.to_string().contains("semantic_criteria"));
+        assert_eq!(provider.chats.load(Ordering::Relaxed), 1);
+        assert_eq!(provider.classifications.load(Ordering::Relaxed), 0);
+        assert_eq!(provider.researches.load(Ordering::Relaxed), 0);
+        assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 0);
+        let failed = f.repository.read(&f.corpus, proposal_id).await.unwrap();
+        assert!(matches!(failed.status, ProposalStatus::Failed));
+        assert!(failed.proposal.is_none());
+        let evaluations: i64 = sqlx::query_scalar(
+            "SELECT COUNT(*) FROM semantic_discovery_evaluations WHERE proposal_id=$1",
+        )
+        .bind(proposal_id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(evaluations, 0);
+        assert!(
+            f.repository
+                .evaluated_window(
+                    proposal_id,
+                    0,
+                    1,
+                    DiscoveryConsideredSort::Title,
+                )
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let unchanged = f
+            .repository
+            .operation_for_proposal(&f.corpus, parent.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            unchanged.proposal_revision.as_deref(),
+            Some(parent_revision.as_str())
+        );
+        assert_eq!(
+            serde_json::to_value(unchanged.record.proposal.unwrap()).unwrap(),
+            serde_json::to_value(&parent).unwrap()
+        );
+    }
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

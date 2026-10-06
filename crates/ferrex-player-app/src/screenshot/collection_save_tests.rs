@@ -69,7 +69,10 @@ pub(super) fn stage(
     )
     .unwrap();
     settle(&mut emulator, &program, &mut receiver, 100).unwrap();
-    for step in steps {
+    for (step_index, step) in steps.iter().enumerate() {
+        if std::env::var_os("FERREX_NATIVE_STEP_TRACE").is_some() {
+            eprintln!("native capture {:?}: beginning step {step_index}", output.file_name());
+        }
         match step {
             Step::Input(instruction) => {
                 emulator.run(
@@ -103,6 +106,9 @@ pub(super) fn stage(
             }
         }
         settle(&mut emulator, &program, &mut receiver, 150).unwrap();
+        if std::env::var_os("FERREX_NATIVE_STEP_TRACE").is_some() {
+            eprintln!("native capture {:?}: completed step {step_index}", output.file_name());
+        }
     }
     let (state, window) = emulator.into_state();
     let pixels = settled_screenshot(&program, &state, window, size);

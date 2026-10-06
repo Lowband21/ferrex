@@ -222,6 +222,11 @@ pub fn validate_plan(
     mut plan: DiscoveryQueryPlan,
     request: &DiscoveryRequest,
 ) -> Result<DiscoveryQueryPlan> {
+    if plan.semantic_criteria.is_empty() {
+        return Err(invalid(
+            "Planner omitted semantic criteria; the original semantic intent has not been evaluated. Prior results are unchanged",
+        ));
+    }
     if plan.version != 1
         || plan.semantic_criteria.len() > 8
         || plan.assumptions.len() > 12
