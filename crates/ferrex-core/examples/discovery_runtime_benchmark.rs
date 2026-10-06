@@ -672,7 +672,10 @@ mod benchmark {
                     proposal_revision: op
                         .proposal_revision
                         .ok_or("missing stage proposal revision")?,
-                    evidence_revision: None,
+                    evidence_revision: proposal
+                        .evaluation
+                        .as_ref()
+                        .map(|snapshot| snapshot.revision.clone()),
                     reviewed_media_ids: chosen.clone(),
                     rule: op.rule,
                     title: "Scripted deterministic stage exact Save".into(),
@@ -1132,6 +1135,7 @@ mod benchmark {
         for case in &facts.cases {
             if recorder.paid_work_stopped() {
                 receipts.write(json!({"type":"case_skipped","case":case.id,"reason":"shared provider stop or invocation bound"}))?;
+                failures += 1;
                 break;
             }
             recorder.context(&case.id)?;
@@ -1254,7 +1258,10 @@ mod benchmark {
                                 proposal_revision: op
                                     .proposal_revision
                                     .ok_or("missing proposal revision")?,
-                                evidence_revision: None,
+                                evidence_revision: proposal
+                                    .evaluation
+                                    .as_ref()
+                                    .map(|snapshot| snapshot.revision.clone()),
                                 reviewed_media_ids: ids.clone(),
                                 rule: op.rule,
                                 title: format!(
