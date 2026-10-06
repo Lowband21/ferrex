@@ -54,7 +54,13 @@ pub struct DiscoveryChatTurnRequest {
     pub profile: DiscoveryModelProfile,
     pub messages: Vec<Value>,
     pub tools: Vec<DiscoveryReadOnlyTool>,
+    /// Strict structured-output schema sent to the pinned hosted provider.
     pub response_schema: Option<Value>,
+    /// Optional server-owned local schema. Advisory annotation validation may
+    /// be more permissive while exact identity fields remain mandatory.
+    /// Omit absent values so older frozen manifests keep their action hashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation_schema: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -251,6 +257,24 @@ impl RouterClient {
         fs::create_dir_all(&config.research_cache).map_err(|_| {
             invalid("could not create identity-bound research cache")
         })?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&config.research_cache)
+                .map_err(|_| {
+                    invalid("could not inspect shared research cache")
+                })?
+                .permissions()
+                .mode()
+                & 0o7777;
+            if mode != 0o2770 {
+                // Inherit the dedicated group from the private setgid state
+                // directory and permit both explicitly authorized actors to
+                // create cache entries before any request can incur cost.
+                fs::set_permissions(&config.research_cache, fs::Permissions::from_mode(0o2770))
+                    .map_err(|_| invalid("research cache must be a private shared setgid directory"))?;
+            }
+        }
         Ok(Self {
             workers: Arc::new(Semaphore::new(config.workers)),
             config,
@@ -646,7 +670,14 @@ impl DiscoveryReliabilityProvider {
                 options,
             )
             .await?;
-        parse_chat(paid, &request.tools, request.response_schema.as_ref())
+        parse_chat(
+            paid,
+            &request.tools,
+            request
+                .validation_schema
+                .as_ref()
+                .or(request.response_schema.as_ref()),
+        )
     }
 
     pub async fn research(
@@ -1150,6 +1181,60 @@ mod tests {
         json!({"id":"decisions-1","model":JEV_SNAPSHOT,"provider":"TypeSafe", "answers":{
             "match":{"type":"noul","noul":0.5},"evidence":{"type":"noul","noul":0.1}},
             "usage":{"cost":0.00002,"input_tokens":400}})
+    }
+
+    #[test]
+    fn strict_wire_and_advisory_local_schemas_preserve_identity_and_old_hashes()
+    {
+        let old_request = json!({"stage":"selection","profile":"super",
+            "messages":[{"role":"user","content":"frozen evidence"}],
+            "tools":[],"response_schema":null});
+        let request: DiscoveryChatTurnRequest =
+            serde_json::from_value(old_request.clone()).unwrap();
+        assert!(request.validation_schema.is_none());
+        assert_eq!(serde_json::to_value(request).unwrap(), old_request);
+
+        let wire = json!({"type":"object","properties":{
+            "media_id":{"type":"string"},
+            "evidence_fields":{"type":["array","null"],"items":{"type":"string"}}},
+            "required":["media_id","evidence_fields"],"additionalProperties":false});
+        let local = json!({"type":"object","properties":{
+            "media_id":{"type":"string"},
+            "evidence_fields":{"description":"Advisory annotation, interpreted by server"}},
+            "required":["media_id"],"additionalProperties":false});
+        let paid = |content: Value| PaidResponse {
+            value: json!({"model":"fixture-model","provider":"fixture-provider",
+                "choices":[{"finish_reason":"stop","message":{"role":"assistant",
+                    "content":serde_json::to_string(&content).unwrap()}}],"usage":{"cost":0}}),
+            quote: Quote {
+                checked_at: Instant::now(),
+                model_snapshot: "fixture-model".into(),
+                provider_name: "fixture-provider".into(),
+                prompt: 0.0,
+                completion: 0.0,
+                context_length: 32000,
+                max_completion: 2048,
+            },
+        };
+        let advisory = json!({"media_id":"exact-catalog-id","evidence_fields":"malformed advisory"});
+        assert!(parse_chat(paid(advisory.clone()), &[], Some(&wire)).is_err());
+        assert!(parse_chat(paid(advisory), &[], Some(&local)).is_ok());
+        assert!(
+            parse_chat(
+                paid(json!({"evidence_fields":null})),
+                &[],
+                Some(&local)
+            )
+            .is_err()
+        );
+        assert!(
+            parse_chat(
+                paid(json!({"media_id":42,"evidence_fields":null})),
+                &[],
+                Some(&local)
+            )
+            .is_err()
+        );
     }
 
     #[tokio::test]

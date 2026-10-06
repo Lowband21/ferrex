@@ -375,6 +375,81 @@ mod tests {
     use super::*;
 
     #[test]
+    fn budget_subprocess_worker() {
+        let Ok(path) = std::env::var("FERREX_BUDGET_SUBPROCESS_TEST_PATH")
+        else {
+            return;
+        };
+        let amount: u64 = std::env::var("FERREX_BUDGET_SUBPROCESS_TEST_AMOUNT")
+            .unwrap()
+            .parse()
+            .unwrap();
+        let path = PathBuf::from(path);
+        if std::env::var("FERREX_BUDGET_SUBPROCESS_TEST_BARRIER").is_ok() {
+            let started = std::time::Instant::now();
+            while !path.with_extension("start").exists() {
+                if started.elapsed() > std::time::Duration::from_secs(3) {
+                    std::process::exit(124);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(5));
+            }
+        }
+        let ledger = SharedDiscoveryBudget::open(path).unwrap();
+        let Ok(id) = ledger.reserve("subprocess", "frozen-test-model", amount)
+        else {
+            std::process::exit(75);
+        };
+        ledger.mark_dispatched(id).unwrap();
+        // Abrupt exit deliberately bypasses test cleanup and never reconciles.
+        std::process::exit(0);
+    }
+
+    #[test]
+    fn independent_processes_preserve_crash_charge_and_share_remaining_limit() {
+        use std::process::{Command, Stdio};
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("budget.json");
+        let executable = std::env::current_exe().unwrap();
+        let worker = |amount: u64, barrier: bool| {
+            let mut command = Command::new(&executable);
+            command.args(["--exact", "infra::intelligence::discovery_budget::tests::budget_subprocess_worker"])
+                .env("FERREX_BUDGET_SUBPROCESS_TEST_PATH", &path)
+                .env("FERREX_BUDGET_SUBPROCESS_TEST_AMOUNT", amount.to_string())
+                .stdout(Stdio::null()).stderr(Stdio::null());
+            if barrier {
+                command.env("FERREX_BUDGET_SUBPROCESS_TEST_BARRIER", "1");
+            }
+            command
+        };
+        assert!(worker(3_000_000, false).status().unwrap().success());
+        let restarted = SharedDiscoveryBudget::open(&path)
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert_eq!(restarted.outstanding_microusd, 3_000_000);
+        assert_eq!(restarted.remaining_microusd, 7_000_000);
+        let mut children: Vec<_> = (0..12)
+            .map(|_| worker(1_000_000, true).spawn().unwrap())
+            .collect();
+        fs::write(path.with_extension("start"), b"start").unwrap();
+        let codes: Vec<_> = children
+            .iter_mut()
+            .map(|child| child.wait().unwrap().code().unwrap())
+            .collect();
+        assert!(codes.iter().all(|code| matches!(code, 0 | 75)));
+        assert_eq!(codes.iter().filter(|code| **code == 0).count(), 7);
+        let restarted = SharedDiscoveryBudget::open(path)
+            .unwrap()
+            .snapshot()
+            .unwrap();
+        assert_eq!(
+            restarted.charged_microusd,
+            DISCOVERY_EXPERIMENT_LIMIT_MICROUSD
+        );
+        assert_eq!(restarted.settled_microusd, 0);
+    }
+
+    #[test]
     fn simultaneous_process_handles_share_one_limit() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("budget.json");

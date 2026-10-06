@@ -339,6 +339,13 @@ pub fn considered(
         );
         content = content.push(row![action("Relevance", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Relevance), !e.considered_loading, journal.considered_sort == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Relevance, scale), action("Title", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Title), !e.considered_loading, journal.considered_sort == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Title, scale), action("Year", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Year), !e.considered_loading, journal.considered_sort == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Year, scale)].spacing(8.0 * scale).wrap());
         content = content.push(text("A title omitted from the picks may still be a good match. Evidence can be incomplete.").size(13.0 * scale).color(MUTED));
+        if page.items.iter().any(|item| {
+            item.judgment
+                .as_ref()
+                .is_some_and(|judgment| !judgment.calibrated)
+        }) {
+            content = content.push(text("Estimated match scores are advisory; calibration is pending.").size(13.0 * scale).color(MUTED));
+        }
         for item in &page.items {
             let id = item.media_id;
             let added = journal.save.as_ref().map_or_else(
@@ -1064,7 +1071,11 @@ pub fn inspector(
                 let id = choice.media_id;
                 content = content.push(
                     check(media_ids.contains(&id))
-                        .label(choice.title.clone())
+                        .label(if e.is_excluded(id) {
+                            format!("{} · excluded", choice.title)
+                        } else {
+                            choice.title.clone()
+                        })
                         .text_size(14.0 * scale)
                         .on_toggle_maybe(
                             (enabled && !e.is_kept(id)).then_some(move |_| {
@@ -1074,13 +1085,20 @@ pub fn inspector(
                 );
             }
             for id in journal.additions.iter().filter(|id| {
-                !journal.excluded.contains(id)
-                    && !choices.iter().any(|choice| choice.media_id == **id)
+                !choices.iter().any(|choice| choice.media_id == **id)
             }) {
                 let id = *id;
                 content = content.push(
                     check(media_ids.contains(&id))
-                        .label(format!("{} · added", choice_title(state, id)))
+                        .label(format!(
+                            "{} · added{}",
+                            choice_title(state, id),
+                            if e.is_excluded(id) {
+                                " · excluded"
+                            } else {
+                                ""
+                            }
+                        ))
                         .text_size(14.0 * scale)
                         .on_toggle_maybe(
                             (enabled && !e.is_kept(id)).then_some(move |_| {

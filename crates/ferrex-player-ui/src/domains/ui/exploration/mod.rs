@@ -1202,11 +1202,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         }
         Message::Select(id) => {
             let e = &mut state.domains.ui.state.exploration;
-            if !e.can_edit()
-                || !current_ids(e).contains(&id)
-                || e.is_kept(id)
-                || e.is_excluded(id)
-            {
+            if !e.can_edit() || !current_ids(e).contains(&id) || e.is_kept(id) {
                 return Task::none();
             }
             if let Some(draft) =

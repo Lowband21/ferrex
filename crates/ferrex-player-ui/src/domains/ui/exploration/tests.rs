@@ -634,6 +634,25 @@ async fn considered_paging_bulk_additions_exact_save_and_restore_use_no_inferenc
     act(&mut state, Message::CloseRefine).await;
     act(&mut state, Message::Exclude(added)).await;
     assert!(state.domains.ui.state.exploration.is_excluded(added));
+    act(&mut state, Message::Refine(None)).await;
+    act(&mut state, Message::SelectionScope(true)).await;
+    act(&mut state, Message::Select(added)).await;
+    let draft = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .journal
+        .as_ref()
+        .unwrap()
+        .draft
+        .as_ref()
+        .unwrap();
+    assert!(
+        matches!(&draft.scope, DiscoveryRefinementScope::Selection { media_ids } if media_ids == &[added]),
+        "an excluded addition remains selectable for replacement"
+    );
+    act(&mut state, Message::CloseRefine).await;
     act(&mut state, Message::Exclude(added)).await;
     act(&mut state, Message::ReviewSave).await;
     act(&mut state, Message::Automatic(true)).await;

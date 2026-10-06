@@ -30,6 +30,9 @@ use sha2::{Digest, Sha256};
 struct Manifest {
     version: u32,
     actions: Vec<Action>,
+    /// Offline previews containing scripted judgments must never be dispatched.
+    #[serde(default)]
+    dispatch_blocked: bool,
 }
 
 #[derive(Deserialize)]
@@ -39,12 +42,28 @@ struct Action {
     operation: Operation,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, serde::Serialize)]
 #[serde(tag = "type", content = "request", rename_all = "snake_case")]
 enum Operation {
     Classify(DiscoveryClassificationRequest),
     Chat(DiscoveryChatTurnRequest),
     Research(DiscoveryResearchRequest),
+}
+
+fn canonical_value(value: Value) -> Value {
+    match value {
+        Value::Object(object) => {
+            let sorted: std::collections::BTreeMap<_, _> = object
+                .into_iter()
+                .map(|(key, value)| (key, canonical_value(value)))
+                .collect();
+            Value::Object(sorted.into_iter().collect())
+        }
+        Value::Array(values) => {
+            Value::Array(values.into_iter().map(canonical_value).collect())
+        }
+        value => value,
+    }
 }
 
 fn record(
@@ -60,7 +79,9 @@ fn record(
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
-    if arguments.len() != 2
+    let validate_only =
+        arguments.len() == 3 && arguments[2] == "--validate-only";
+    if (arguments.len() != 2 && !validate_only)
         || !Path::new(&arguments[0]).is_absolute()
         || !Path::new(&arguments[1]).is_absolute()
     {
@@ -72,6 +93,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let manifest: Manifest = serde_json::from_slice(&bytes)?;
     if manifest.version != 1
+        || (manifest.dispatch_blocked && !validate_only)
         || manifest.actions.is_empty()
         || manifest.actions.len() > 32
         || manifest
@@ -84,8 +106,6 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
                 .into(),
         );
     }
-    let provider = DiscoveryReliabilityProvider::from_env()?
-        .ok_or("discovery reliability experiment is not enabled")?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -94,12 +114,32 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         options.mode(0o600);
     }
     let mut output = options.open(&arguments[1])?;
+    let manifest_sha256 = hex::encode(Sha256::digest(&bytes));
+    if validate_only {
+        for action in manifest.actions {
+            let action_sha256 =
+                hex::encode(Sha256::digest(serde_json::to_vec(
+                    &canonical_value(serde_json::to_value(&action.operation)?),
+                )?));
+            record(
+                &mut output,
+                json!({"type":"probe_manifest_validation","label":action.label,
+                "manifest_sha256":manifest_sha256,"action_sha256":action_sha256,"dispatch_blocked":manifest.dispatch_blocked}),
+            )?;
+        }
+        return Ok(());
+    }
+    let provider = DiscoveryReliabilityProvider::from_env()?
+        .ok_or("discovery reliability experiment is not enabled")?;
     record(
         &mut output,
-        json!({"type":"probe_start","version":1,"manifest_sha256":hex::encode(Sha256::digest(&bytes)),
+        json!({"type":"probe_start","version":1,"recorded_at":chrono::Utc::now().to_rfc3339(),"manifest_sha256":manifest_sha256,
         "action_count":manifest.actions.len(),"budget":provider.budget_snapshot()?}),
     )?;
     for action in manifest.actions {
+        let action_sha256 = hex::encode(Sha256::digest(serde_json::to_vec(
+            &canonical_value(serde_json::to_value(&action.operation)?),
+        )?));
         let started = Instant::now();
         let options = IntelligenceProviderRequestOptions {
             timeout: Some(Duration::from_secs(90)),
@@ -131,7 +171,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         };
         record(
             &mut output,
-            json!({"type":"probe_result","label":action.label,"latency_ms":started.elapsed().as_millis(),
+            json!({"type":"probe_result","label":action.label,"recorded_at":chrono::Utc::now().to_rfc3339(),"manifest_sha256":manifest_sha256,"action_sha256":action_sha256,"latency_ms":started.elapsed().as_millis(),
             "response":response,"error":error,"budget":budget}),
         )?;
         if budget.stopped_reason.is_some() || budget.remaining_microusd == 0 {
@@ -140,7 +180,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     record(
         &mut output,
-        json!({"type":"probe_end","budget":provider.budget_snapshot()?}),
+        json!({"type":"probe_end","recorded_at":chrono::Utc::now().to_rfc3339(),"manifest_sha256":manifest_sha256,"budget":provider.budget_snapshot()?}),
     )?;
     Ok(())
 }
