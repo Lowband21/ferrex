@@ -2328,6 +2328,8 @@ fn seeded_movie(
         tmdb_id: 90_000 + index as u64,
         title: MovieTitle::from(title),
         details: EnhancedMovieDetails {
+            original_language: None,
+            metadata_coverage: Vec::new(),
             id: 90_000 + index as u64,
             title: title.to_string(),
             original_title: Some(title.to_string()),
@@ -2400,6 +2402,8 @@ fn seeded_cast_members(movie_index: usize) -> Vec<CastMember> {
     CAST.iter()
         .enumerate()
         .map(|(slot, (name, character))| CastMember {
+            episode_count: None,
+            total_episode_count: None,
             id: 100_000 + movie_index as u64 * 100 + slot as u64,
             person_id: Some(seed_person_id(movie_index * 16 + slot)),
             credit_id: Some(format!("fixture-cast-{movie_index}-{slot}")),
@@ -2431,6 +2435,8 @@ fn seeded_crew_members(movie_index: usize) -> Vec<CrewMember> {
     };
 
     vec![CrewMember {
+        episode_count: None,
+        total_episode_count: None,
         id: 120_000 + movie_index as u64,
         person_id: Some(seed_person_id(500 + movie_index)),
         credit_id: Some(format!("fixture-crew-{movie_index}")),
@@ -2473,6 +2479,9 @@ fn seeded_series(
         tmdb_id: 91_000 + index as u64,
         title: SeriesTitle::from(title),
         details: EnhancedSeriesDetails {
+            episode_run_time: Vec::new(),
+            original_language: None,
+            metadata_coverage: Vec::new(),
             id: 91_000 + index as u64,
             name: title.to_string(),
             original_name: Some(title.to_string()),
@@ -2600,6 +2609,8 @@ fn seeded_episode(
         series_id,
         tmdb_series_id,
         details: EpisodeDetails {
+            cast: Vec::new(),
+            metadata_coverage: Vec::new(),
             id: 93_000 + index as u64,
             episode_number,
             season_number,

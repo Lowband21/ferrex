@@ -263,6 +263,8 @@ mod tests {
 
     fn create_test_movie() -> MovieReference {
         let mut details = EnhancedMovieDetails {
+            original_language: None,
+            metadata_coverage: Vec::new(),
             id: 12345,
             title: "Test Movie".to_string(),
             original_title: None,

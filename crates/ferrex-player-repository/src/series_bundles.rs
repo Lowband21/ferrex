@@ -243,6 +243,9 @@ mod tests {
 
     fn stub_series_details(id: u64, name: &str) -> EnhancedSeriesDetails {
         EnhancedSeriesDetails {
+            episode_run_time: Vec::new(),
+            original_language: None,
+            metadata_coverage: Vec::new(),
             id,
             name: name.to_string(),
             original_name: None,
@@ -313,6 +316,8 @@ mod tests {
         episode_number: u16,
     ) -> EpisodeDetails {
         EpisodeDetails {
+            cast: Vec::new(),
+            metadata_coverage: Vec::new(),
             id,
             episode_number,
             season_number,

@@ -546,6 +546,8 @@ mod tests {
 
     fn movie_details(title: &str) -> EnhancedMovieDetails {
         EnhancedMovieDetails {
+            original_language: None,
+            metadata_coverage: Vec::new(),
             id: 100,
             title: title.to_string(),
             original_title: Some(title.to_string()),
@@ -588,6 +590,9 @@ mod tests {
 
     fn series_details(name: &str) -> EnhancedSeriesDetails {
         EnhancedSeriesDetails {
+            episode_run_time: Vec::new(),
+            original_language: None,
+            metadata_coverage: Vec::new(),
             id: 200,
             name: name.to_string(),
             original_name: Some(name.to_string()),

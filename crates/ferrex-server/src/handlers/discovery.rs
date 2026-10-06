@@ -993,6 +993,9 @@ mod tests {
         episode_count: Option<u16>,
     ) -> EnhancedSeriesDetails {
         EnhancedSeriesDetails {
+            episode_run_time: Vec::new(),
+            original_language: None,
+            metadata_coverage: Vec::new(),
             id: 42,
             name: title.to_string(),
             original_name: None,

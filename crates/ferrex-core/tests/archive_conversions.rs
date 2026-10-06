@@ -70,6 +70,8 @@ fn sample_movie() -> SampleMovie {
         tmdb_id: 27205,
         title: MovieTitle::from("Inception"),
         details: ferrex_model::EnhancedMovieDetails {
+            original_language: None,
+            metadata_coverage: Vec::new(),
             id: 0,
             title: String::new(),
             original_title: None,

@@ -93,6 +93,8 @@ fn build_movie_reference(
     file_path: &str,
 ) -> MovieReference {
     let details = EnhancedMovieDetails {
+        original_language: None,
+        metadata_coverage: Vec::new(),
         id: tmdb_id,
         title: format!("Batch Test Movie {}", tmdb_id),
         original_title: None,

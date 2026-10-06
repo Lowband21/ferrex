@@ -295,6 +295,8 @@ mod tests {
         use ferrex_model::details::ExternalIds;
         use ferrex_model::image::metadata::MediaImages;
         ferrex_model::EnhancedMovieDetails {
+            original_language: None,
+            metadata_coverage: Vec::new(),
             id,
             title: title.to_string(),
             original_title: None,

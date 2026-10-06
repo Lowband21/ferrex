@@ -68,6 +68,47 @@ pub enum Media {
 const TMDB_IMAGE_BASE: &str = "https://image.tmdb.org/t/p";
 const TMDB_V3_BASE: &str = "https://api.themoviedb.org/3";
 
+/// Episode credits require their own response: the third-party details type
+/// discards character, credit ID, department and job from its person records.
+#[derive(Debug, Deserialize)]
+pub struct EpisodeCredits {
+    pub id: u64,
+    pub cast: Vec<EpisodeCastCredit>,
+    pub guest_stars: Vec<EpisodeCastCredit>,
+    pub crew: Vec<EpisodeCrewCredit>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EpisodeCastCredit {
+    pub id: u64,
+    pub name: String,
+    pub credit_id: String,
+    pub character: String,
+    #[serde(default)] pub order: u32,
+    pub profile_path: Option<String>,
+    pub original_name: Option<String>,
+    pub cast_id: Option<u64>,
+    pub gender: Option<u8>,
+    pub known_for_department: Option<String>,
+    pub adult: Option<bool>,
+    pub popularity: Option<f32>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct EpisodeCrewCredit {
+    pub id: u64,
+    pub name: String,
+    pub credit_id: String,
+    pub department: String,
+    pub job: String,
+    pub profile_path: Option<String>,
+    pub original_name: Option<String>,
+    pub gender: Option<u8>,
+    pub known_for_department: Option<String>,
+    pub adult: Option<bool>,
+    pub popularity: Option<f32>,
+}
+
 pub struct TmdbApiProvider {
     client: Client<ReqwestClient>,
     http: reqwest::Client,
@@ -585,6 +626,26 @@ impl TmdbApiProvider {
             .get_tvshow_aggregate_credits(id, &params)
             .await
             .map_err(|e| ProviderError::ApiError(e.to_string()))
+    }
+
+    /// Full episode-scoped cast, guest stars, and every crew job.
+    pub async fn get_episode_credits(
+        &self, series_id: u64, season_number: u16, episode_number: u16,
+        language: Option<&str>,
+    ) -> Result<EpisodeCredits, ProviderError> {
+        let mut query = vec![("api_key", self.api_key.as_str())];
+        if let Some(language) = language.or(self.env_language.as_deref()) { query.push(("language", language)); }
+        self.get_tmdb_json(&format!("{TMDB_V3_BASE}/tv/{series_id}/season/{season_number}/episode/{episode_number}/credits"), &query).await
+    }
+
+    pub async fn get_series_keywords(&self, id: u64) -> Result<Vec<ferrex_model::details::Keyword>, ProviderError> {
+        #[derive(Deserialize)] struct Response { results: Vec<ferrex_model::details::Keyword> }
+        let response: Response = self.get_tmdb_json(&format!("{TMDB_V3_BASE}/tv/{id}/keywords"), &[("api_key",self.api_key.as_str())]).await?;
+        Ok(response.results)
+    }
+
+    pub async fn get_series_external_ids(&self, id: u64) -> Result<ferrex_model::details::ExternalIds, ProviderError> {
+        self.get_tmdb_json(&format!("{TMDB_V3_BASE}/tv/{id}/external_ids"), &[("api_key",self.api_key.as_str())]).await
     }
 
     /// Get season details - returns TMDB type directly

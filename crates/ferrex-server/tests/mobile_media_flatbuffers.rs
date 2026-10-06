@@ -154,7 +154,11 @@ async fn create_library(
 }
 
 fn make_movie_details(title: &str) -> ferrex_model::EnhancedMovieDetails {
+    original_language: None,
+    metadata_coverage: Vec::new(),
     ferrex_model::EnhancedMovieDetails {
+        original_language: None,
+        metadata_coverage: Vec::new(),
         id: 100,
         title: title.to_string(),
         original_title: Some(title.to_string()),
@@ -199,7 +203,13 @@ fn make_movie_details(title: &str) -> ferrex_model::EnhancedMovieDetails {
 }
 
 fn make_series_details(name: &str) -> ferrex_model::EnhancedSeriesDetails {
+    episode_run_time: Vec::new(),
+    original_language: None,
+    metadata_coverage: Vec::new(),
     ferrex_model::EnhancedSeriesDetails {
+        episode_run_time: Vec::new(),
+        original_language: None,
+        metadata_coverage: Vec::new(),
         id: 200,
         name: name.to_string(),
         original_name: Some(name.to_string()),
@@ -268,7 +278,11 @@ fn make_season_details() -> ferrex_model::SeasonDetails {
 }
 
 fn make_episode_details() -> ferrex_model::EpisodeDetails {
+    cast: Vec::new(),
+    metadata_coverage: Vec::new(),
     ferrex_model::EpisodeDetails {
+        cast: Vec::new(),
+        metadata_coverage: Vec::new(),
         id: 400,
         episode_number: 1,
         season_number: 1,

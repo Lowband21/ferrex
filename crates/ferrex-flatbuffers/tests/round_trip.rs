@@ -28,7 +28,11 @@ fn make_test_library(name: &str, lib_type: LibraryType) -> Library {
 }
 
 fn make_movie_details(title: &str) -> ferrex_model::EnhancedMovieDetails {
+    original_language: None,
+    metadata_coverage: Vec::new(),
     ferrex_model::EnhancedMovieDetails {
+        original_language: None,
+        metadata_coverage: Vec::new(),
         id: 100,
         title: title.to_string(),
         original_title: Some(title.to_string()),
@@ -73,7 +77,13 @@ fn make_movie_details(title: &str) -> ferrex_model::EnhancedMovieDetails {
 }
 
 fn make_series_details(name: &str) -> ferrex_model::EnhancedSeriesDetails {
+    episode_run_time: Vec::new(),
+    original_language: None,
+    metadata_coverage: Vec::new(),
     ferrex_model::EnhancedSeriesDetails {
+        episode_run_time: Vec::new(),
+        original_language: None,
+        metadata_coverage: Vec::new(),
         id: 200,
         name: name.to_string(),
         original_name: Some(name.to_string()),
@@ -142,7 +152,11 @@ fn make_season_details() -> ferrex_model::SeasonDetails {
 }
 
 fn make_episode_details() -> ferrex_model::EpisodeDetails {
+    cast: Vec::new(),
+    metadata_coverage: Vec::new(),
     ferrex_model::EpisodeDetails {
+        cast: Vec::new(),
+        metadata_coverage: Vec::new(),
         id: 400,
         episode_number: 1,
         season_number: 1,
@@ -172,7 +186,11 @@ fn make_cast_credit(
     person_id: Uuid,
     profile_iid: Uuid,
 ) -> ferrex_model::details::CastMember {
+    episode_count: None,
+    total_episode_count: None,
     ferrex_model::details::CastMember {
+        episode_count: None,
+        total_episode_count: None,
         id: 7_001,
         person_id: Some(person_id),
         credit_id: Some(format!("{name}-credit")),
@@ -200,7 +218,11 @@ fn make_crew_credit(
     person_id: Uuid,
     profile_iid: Uuid,
 ) -> ferrex_model::details::CrewMember {
+    episode_count: None,
+    total_episode_count: None,
     ferrex_model::details::CrewMember {
+        episode_count: None,
+        total_episode_count: None,
         id: 8_001,
         person_id: Some(person_id),
         credit_id: Some(format!("{name}-credit")),

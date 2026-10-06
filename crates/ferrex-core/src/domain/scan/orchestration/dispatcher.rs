@@ -3153,6 +3153,8 @@ mod tests {
 
     fn minimal_movie_details(title: &str) -> EnhancedMovieDetails {
         EnhancedMovieDetails {
+            original_language: None,
+            metadata_coverage: Vec::new(),
             id: 1,
             title: title.to_string(),
             original_title: None,

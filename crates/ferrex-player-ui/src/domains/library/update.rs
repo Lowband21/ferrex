@@ -1242,6 +1242,8 @@ mod tests {
 
     fn movie_details(id: u64, title: &str) -> EnhancedMovieDetails {
         EnhancedMovieDetails {
+            original_language: None,
+            metadata_coverage: Vec::new(),
             id,
             title: title.to_string(),
             original_title: None,

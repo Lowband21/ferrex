@@ -944,8 +944,8 @@ async fn persist_movie_metadata(
     .await
     .map_err(|e| MediaError::Internal(format!("Failed to upsert movie metadata: {}", e)))?;
 
-    sync_movie_child_tables(tx, mid.to_uuid(), library_id, batch_id, details)
-        .await
+    sync_movie_child_tables(tx, mid.to_uuid(), library_id, batch_id, details).await?;
+    persist_metadata_snapshot(tx, "movie", mid.to_uuid(), details.id, details, &details.metadata_coverage).await
 }
 
 async fn persist_series_metadata(
@@ -1045,7 +1045,8 @@ async fn persist_series_metadata(
     .await
     .map_err(|e| MediaError::Internal(format!("Failed to upsert series metadata: {}", e)))?;
 
-    sync_series_child_tables(tx, series_id, details).await
+    sync_series_child_tables(tx, series_id, details).await?;
+    persist_metadata_snapshot(tx, "series", series_id, details.id, details, &details.metadata_coverage).await
 }
 
 async fn persist_season_metadata(
@@ -1284,7 +1285,8 @@ async fn persist_episode_metadata(
     .await
     .map_err(|e| MediaError::Internal(format!("Failed to upsert episode metadata: {}", e)))?;
 
-    sync_episode_child_tables(tx, episode_id, details).await
+    sync_episode_child_tables(tx, episode_id, details).await?;
+    persist_metadata_snapshot(tx, "episode", episode_id, details.id, details, &details.metadata_coverage).await
 }
 
 // async fn purge_movie_metadata(
@@ -1927,7 +1929,7 @@ async fn sync_movie_people(
             member.credit_id.clone(),
             member.cast_id.map(|id| id as i64),
             &character,
-            member.image_slot as i32,
+            member.order as i32,
             profile_image_id
         )
         .execute(&mut **tx)
@@ -2382,13 +2384,16 @@ async fn sync_series_people(
             person_id,
             member.credit_id.clone(),
             &character,
+            member.total_episode_count.map(|v| v as i32),
             member.order as i32,
-            member.image_slot as i32,
             profile_image_id
         )
         .execute(&mut **tx)
         .await
         .map_err(|e| MediaError::Internal(format!("Failed to insert series cast member: {}", e)))?;
+        sqlx::query("UPDATE series_cast SET episode_count=$1 WHERE series_id=$2 AND person_tmdb_id=$3 AND character=$4")
+            .bind(member.episode_count.map(|v| v as i32)).bind(series_id).bind(member.id as i64).bind(&character)
+            .execute(&mut **tx).await.map_err(|e| MediaError::Internal(format!("Failed to store role count: {e}")))?;
     }
 
     sqlx::query!("DELETE FROM series_crew WHERE series_id = $1", series_id)
@@ -2427,6 +2432,10 @@ async fn sync_series_people(
         .execute(&mut **tx)
         .await
         .map_err(|e| MediaError::Internal(format!("Failed to insert series crew member: {}", e)))?;
+        sqlx::query("UPDATE series_crew SET episode_count=$1,total_episode_count=$2 WHERE series_id=$3 AND person_tmdb_id=$4 AND department=$5 AND job=$6")
+            .bind(member.episode_count.map(|v| v as i32)).bind(member.total_episode_count.map(|v| v as i32))
+            .bind(series_id).bind(member.id as i64).bind(&department).bind(&job)
+            .execute(&mut **tx).await.map_err(|e| MediaError::Internal(format!("Failed to store job count: {e}")))?;
     }
 
     Ok(())
@@ -2569,7 +2578,7 @@ async fn sync_episode_child_tables(
         .map_err(|e| MediaError::Internal(format!("Failed to insert episode content rating: {}", e)))?;
     }
 
-    for member in &details.guest_stars {
+    for member in details.cast.iter().chain(&details.guest_stars) {
         ensure_person_id(tx, &mut person_ids, member).await?;
     }
     for member in &details.crew {
@@ -2583,7 +2592,7 @@ async fn sync_episode_child_tables(
             MediaError::Internal(format!("Failed to clear episode cast: {}", e))
         })?;
 
-    for member in &details.guest_stars {
+    for member in &details.cast {
         let person_id =
             person_ids.get(&member.id).copied().ok_or_else(|| {
                 MediaError::Internal(format!(
@@ -2601,7 +2610,7 @@ async fn sync_episode_child_tables(
             person_id,
             member.credit_id.clone(),
             member.character,
-            member.image_slot as i32,
+            member.order as i32,
             profile_image_id
         )
         .execute(&mut **tx)
@@ -2640,7 +2649,7 @@ async fn sync_episode_child_tables(
             person_id,
             member.credit_id.clone(),
             member.character,
-            member.image_slot as i32,
+            member.order as i32,
             profile_image_id
         )
         .execute(&mut **tx)
@@ -3171,6 +3180,7 @@ async fn load_series_details(
     pool: &PgPool,
     series_id: Uuid,
 ) -> Result<EnhancedSeriesDetails> {
+    if let Some(details) = load_metadata_snapshot(pool, "series", series_id).await? { return Ok(details); }
     let metadata = sqlx::query!(
         r#"SELECT
                 tmdb_id,
@@ -3439,6 +3449,9 @@ async fn load_series_details(
     let primary_backdrop_iid = row.primary_backdrop_image_id;
 
     let details = EnhancedSeriesDetails {
+        episode_run_time: Vec::new(),
+        original_language: None,
+        metadata_coverage: Vec::new(),
         id: row.tmdb_id as u64,
         name: row.name.clone(),
         original_name: row.original_name.clone(),
@@ -3501,6 +3514,7 @@ async fn load_movie_details(
     pool: &PgPool,
     movie_id: Uuid,
 ) -> Result<EnhancedMovieDetails> {
+    if let Some(details) = load_metadata_snapshot(pool, "movie", movie_id).await? { return Ok(details); }
     let metadata = sqlx::query!(
         r#"
         SELECT * FROM movie_metadata WHERE movie_id = $1
@@ -3737,6 +3751,8 @@ async fn load_movie_details(
     let crew = load_crew(pool, movie_id).await?;
 
     let details = EnhancedMovieDetails {
+        original_language: None,
+        metadata_coverage: Vec::new(),
         id: row.tmdb_id as u64,
         title: row.title.clone(),
         original_title: row.original_title.clone(),
@@ -3931,6 +3947,7 @@ async fn load_episode_details(
     pool: &PgPool,
     episode_id: Uuid,
 ) -> Result<EpisodeDetails> {
+    if let Some(details) = load_metadata_snapshot(pool, "episode", episode_id).await? { return Ok(details); }
     let row = sqlx::query!(
         r#"
         SELECT
@@ -4090,6 +4107,8 @@ async fn load_episode_details(
     for record in primary_cast {
         let image_slot = record.order_index.unwrap_or_default() as u32;
         let member = CastMember {
+            episode_count: None,
+            total_episode_count: None,
             id: record.person_tmdb_id as u64,
             person_id: Some(record.id),
             credit_id: record.credit_id,
@@ -4160,6 +4179,8 @@ async fn load_episode_details(
     for record in guest_rows {
         let image_slot = record.order_index.unwrap_or_default() as u32;
         let member = CastMember {
+            episode_count: None,
+            total_episode_count: None,
             id: record.person_tmdb_id as u64,
             person_id: Some(record.id),
             credit_id: record.credit_id,
@@ -4232,6 +4253,8 @@ async fn load_episode_details(
     let crew = crew_rows
         .into_iter()
         .map(|record| CrewMember {
+            episode_count: None,
+            total_episode_count: None,
             id: record.person_tmdb_id as u64,
             person_id: Some(record.id),
             credit_id: record.credit_id,
@@ -4259,6 +4282,8 @@ async fn load_episode_details(
         .collect();
 
     let details = EpisodeDetails {
+        cast: Vec::new(),
+        metadata_coverage: Vec::new(),
         id: row.tmdb_id as u64,
         episode_number: row.episode_number.unwrap_or_default() as u16,
         season_number: row.season_number.unwrap_or_default() as u16,
@@ -4427,6 +4452,8 @@ async fn load_cast(pool: &PgPool, movie_id: Uuid) -> Result<Vec<CastMember>> {
             let image_slot = record.order_index.unwrap_or_default() as u32;
 
             CastMember {
+                episode_count: None,
+                total_episode_count: None,
                 id: record.person_tmdb_id as u64,
                 person_id: Some(record.id),
                 credit_id: record.credit_id,
@@ -4497,6 +4524,8 @@ async fn load_crew(pool: &PgPool, movie_id: Uuid) -> Result<Vec<CrewMember>> {
     Ok(crew_rows
         .into_iter()
         .map(|record| CrewMember {
+            episode_count: None,
+            total_episode_count: None,
             id: record.person_tmdb_id as u64,
             person_id: Some(record.id),
             credit_id: record.credit_id,
@@ -4573,6 +4602,8 @@ async fn load_series_cast(
             let image_slot = record.order_index.unwrap_or_default() as u32;
 
             CastMember {
+                episode_count: None,
+                total_episode_count: None,
                 id: record.person_tmdb_id as u64,
                 person_id: Some(record.id),
                 credit_id: record.credit_id,
@@ -4646,6 +4677,8 @@ async fn load_series_crew(
     Ok(crew_rows
         .into_iter()
         .map(|record| CrewMember {
+            episode_count: None,
+            total_episode_count: None,
             id: record.person_tmdb_id as u64,
             person_id: Some(record.id),
             credit_id: record.credit_id,
@@ -4671,4 +4704,89 @@ async fn load_series_crew(
             profile_iid: None,
         })
         .collect())
+}
+
+/// Exact rich metadata retained at ingestion; absent snapshots have unknown
+/// coverage. Callers must apply their freshness policy before proving absence.
+pub async fn load_metadata_snapshot<T: serde::de::DeserializeOwned>(
+    pool: &PgPool,
+    media_kind: &str,
+    media_id: Uuid,
+) -> Result<Option<T>> {
+    let payload = sqlx::query_scalar::<_, serde_json::Value>(
+        "SELECT payload FROM media_metadata_snapshots WHERE media_kind = $1 AND media_id = $2",
+    )
+    .bind(media_kind)
+    .bind(media_id)
+    .fetch_optional(pool)
+    .await
+    .map_err(|e| MediaError::Internal(format!("Failed to load rich metadata: {e}")))?;
+    payload.map(serde_json::from_value).transpose()
+        .map_err(|e| MediaError::Internal(format!("Invalid stored rich metadata: {e}")))
+}
+
+pub async fn load_metadata_coverage(
+    pool: &PgPool,
+    media_kind: &str,
+    media_id: Uuid,
+) -> Result<Vec<ferrex_model::details::MetadataCoverage>> {
+    let rows = sqlx::query_as::<_, (String, String, DateTime<Utc>)>(
+        "SELECT field, scope, fetched_at FROM media_metadata_coverage WHERE media_kind = $1 AND media_id = $2 ORDER BY field, scope",
+    ).bind(media_kind).bind(media_id).fetch_all(pool).await
+        .map_err(|e| MediaError::Internal(format!("Failed to load metadata coverage: {e}")))?;
+    Ok(rows.into_iter().map(|(field, scope, fetched_at)| ferrex_model::details::MetadataCoverage {
+        field, scope, fetched_at: fetched_at.timestamp(),
+    }).collect())
+}
+
+async fn persist_metadata_snapshot<T: serde::Serialize>(
+    tx: &mut Transaction<'_, Postgres>,
+    media_kind: &str,
+    media_id: Uuid,
+    tmdb_id: u64,
+    details: &T,
+    coverage: &[ferrex_model::details::MetadataCoverage],
+) -> Result<()> {
+    // Unmatched local media has no provider-backed completeness claim.
+    if tmdb_id == 0 { return Ok(()); }
+    let mut payload = serde_json::to_value(details)
+        .map_err(|e| MediaError::Internal(format!("Failed to serialize rich metadata: {e}")))?;
+    let mut ids = Vec::new();
+    for field in ["cast", "guest_stars", "crew"] {
+        if let Some(members) = payload.get(field).and_then(|v| v.as_array()) {
+            ids.extend(members.iter().filter_map(|m| m.get("id")?.as_i64()));
+        }
+    }
+    let people: HashMap<i64, Uuid> = sqlx::query_as::<_, (i64, Uuid)>(
+        "SELECT tmdb_id, id FROM persons WHERE tmdb_id = ANY($1)",
+    ).bind(&ids).fetch_all(&mut **tx).await
+        .map_err(|e| MediaError::Internal(format!("Failed to hydrate metadata people: {e}")))?
+        .into_iter().collect();
+    for field in ["cast", "guest_stars", "crew"] {
+        if let Some(members) = payload.get_mut(field).and_then(|v| v.as_array_mut()) {
+            for member in members {
+                if let Some(id) = member.get("id").and_then(|v| v.as_i64()).and_then(|id| people.get(&id)) {
+                    member["person_id"] = serde_json::json!(id);
+                }
+            }
+        }
+    }
+    let fetched_at = coverage.iter().map(|c| c.fetched_at).max()
+        .and_then(|t| DateTime::from_timestamp(t, 0)).unwrap_or_else(Utc::now);
+    sqlx::query("INSERT INTO media_metadata_snapshots (media_kind, media_id, tmdb_id, payload, fetched_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (media_kind,media_id) DO UPDATE SET tmdb_id=EXCLUDED.tmdb_id,payload=EXCLUDED.payload,fetched_at=EXCLUDED.fetched_at")
+        .bind(media_kind).bind(media_id).bind(tmdb_id as i64).bind(payload).bind(fetched_at)
+        .execute(&mut **tx).await
+        .map_err(|e| MediaError::Internal(format!("Failed to store rich metadata: {e}")))?;
+    sqlx::query("DELETE FROM media_metadata_coverage WHERE media_kind=$1 AND media_id=$2")
+        .bind(media_kind).bind(media_id).execute(&mut **tx).await
+        .map_err(|e| MediaError::Internal(format!("Failed to replace metadata coverage: {e}")))?;
+    for item in coverage {
+        let time = DateTime::from_timestamp(item.fetched_at,0)
+            .ok_or_else(|| MediaError::Internal("Invalid metadata coverage time".into()))?;
+        sqlx::query("INSERT INTO media_metadata_coverage (media_kind,media_id,field,scope,fetched_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (media_kind,media_id,field,scope) DO UPDATE SET fetched_at=EXCLUDED.fetched_at")
+            .bind(media_kind).bind(media_id).bind(&item.field).bind(&item.scope).bind(time)
+            .execute(&mut **tx).await
+            .map_err(|e| MediaError::Internal(format!("Failed to store metadata coverage: {e}")))?;
+    }
+    Ok(())
 }

@@ -177,6 +177,8 @@ pub mod mock {
             self.get_movie_details_called.write().await.push(tmdb_id);
 
             Ok(EnhancedMovieDetails {
+                original_language: None,
+                metadata_coverage: Vec::new(),
                 id: tmdb_id,
                 title: "Test Movie".to_string(),
                 original_title: Some("Test Movie".to_string()),
@@ -235,6 +237,9 @@ pub mod mock {
             tmdb_id: u64,
         ) -> RepositoryResult<EnhancedSeriesDetails> {
             Ok(EnhancedSeriesDetails {
+                episode_run_time: Vec::new(),
+                original_language: None,
+                metadata_coverage: Vec::new(),
                 id: tmdb_id,
                 name: "Test Series".to_string(),
                 original_name: Some("Test Series".to_string()),
@@ -320,6 +325,8 @@ pub mod mock {
             episode_number: u16,
         ) -> RepositoryResult<EpisodeDetails> {
             Ok(EpisodeDetails {
+                cast: Vec::new(),
+                metadata_coverage: Vec::new(),
                 id: 1,
                 episode_number,
                 season_number,

@@ -460,6 +460,8 @@ pub(crate) async fn load_movie_details_bulk(
             &mut cast_map,
             record.movie_id,
             CastMember {
+                episode_count: None,
+                total_episode_count: None,
                 id: record.person_tmdb_id as u64,
                 person_id: Some(record.id),
                 credit_id: record.credit_id,
@@ -532,6 +534,8 @@ pub(crate) async fn load_movie_details_bulk(
             &mut crew_map,
             record.movie_id,
             CrewMember {
+                episode_count: None,
+                total_episode_count: None,
                 id: record.person_tmdb_id as u64,
                 person_id: Some(record.id),
                 credit_id: record.credit_id,
@@ -569,6 +573,8 @@ pub(crate) async fn load_movie_details_bulk(
         );
 
         let details = EnhancedMovieDetails {
+            original_language: None,
+            metadata_coverage: Vec::new(),
             id: row.tmdb_id as u64,
             title: row.title.clone(),
             original_title: row.original_title.clone(),
@@ -632,6 +638,15 @@ pub(crate) async fn load_movie_details_bulk(
         };
 
         details_map.insert(movie_id, details);
+    }
+
+    for (id, payload) in sqlx::query_as::<_, (Uuid, serde_json::Value)>(
+        "SELECT media_id,payload FROM media_metadata_snapshots WHERE media_kind=$1 AND media_id=ANY($2)",
+    ).bind("movie").bind(movie_ids).fetch_all(pool).await
+        .map_err(|e| MediaError::Internal(format!("Failed to load rich movie metadata: {e}")))? {
+        if details_map.contains_key(&id) {
+            details_map.insert(id, serde_json::from_value(payload).map_err(|e| MediaError::Internal(format!("Invalid rich metadata: {e}")))?);
+        }
     }
 
     Ok(details_map)
@@ -1075,6 +1090,8 @@ pub(crate) async fn load_series_details_bulk(
             &mut cast_map,
             record.series_id,
             CastMember {
+                episode_count: None,
+                total_episode_count: None,
                 id: record.person_tmdb_id as u64,
                 person_id: Some(record.id),
                 credit_id: record.credit_id,
@@ -1147,6 +1164,8 @@ pub(crate) async fn load_series_details_bulk(
             &mut crew_map,
             record.series_id,
             CrewMember {
+                episode_count: None,
+                total_episode_count: None,
                 id: record.person_tmdb_id as u64,
                 person_id: Some(record.id),
                 credit_id: record.credit_id,
@@ -1177,6 +1196,9 @@ pub(crate) async fn load_series_details_bulk(
     let mut details_map = HashMap::with_capacity(metadata_map.len());
     for (series_id, row) in metadata_map {
         let details = EnhancedSeriesDetails {
+            episode_run_time: Vec::new(),
+            original_language: None,
+            metadata_coverage: Vec::new(),
             id: row.tmdb_id as u64,
             name: row.name.clone(),
             original_name: row.original_name.clone(),
@@ -1249,6 +1271,15 @@ pub(crate) async fn load_series_details_bulk(
         };
 
         details_map.insert(series_id, details);
+    }
+
+    for (id, payload) in sqlx::query_as::<_, (Uuid, serde_json::Value)>(
+        "SELECT media_id,payload FROM media_metadata_snapshots WHERE media_kind=$1 AND media_id=ANY($2)",
+    ).bind("series").bind(series_ids).fetch_all(pool).await
+        .map_err(|e| MediaError::Internal(format!("Failed to load rich series metadata: {e}")))? {
+        if details_map.contains_key(&id) {
+            details_map.insert(id, serde_json::from_value(payload).map_err(|e| MediaError::Internal(format!("Invalid rich metadata: {e}")))?);
+        }
     }
 
     Ok(details_map)
@@ -1631,6 +1662,8 @@ pub(crate) async fn load_episode_details_bulk(
     for record in cast_rows {
         let image_slot = record.order_index.unwrap_or_default() as u32;
         let member = CastMember {
+            episode_count: None,
+            total_episode_count: None,
             id: record.person_tmdb_id as u64,
             person_id: Some(record.id),
             credit_id: record.credit_id,
@@ -1711,6 +1744,8 @@ pub(crate) async fn load_episode_details_bulk(
     for record in guest_rows {
         let image_slot = record.order_index.unwrap_or_default() as u32;
         let member = CastMember {
+            episode_count: None,
+            total_episode_count: None,
             id: record.person_tmdb_id as u64,
             person_id: Some(record.id),
             credit_id: record.credit_id,
@@ -1790,6 +1825,8 @@ pub(crate) async fn load_episode_details_bulk(
             &mut crew_map,
             record.episode_id,
             CrewMember {
+                episode_count: None,
+                total_episode_count: None,
                 id: record.person_tmdb_id as u64,
                 person_id: Some(record.id),
                 credit_id: record.credit_id,
@@ -1846,6 +1883,8 @@ pub(crate) async fn load_episode_details_bulk(
         })?;
 
         let details = EpisodeDetails {
+            cast: Vec::new(),
+            metadata_coverage: Vec::new(),
             id: row.tmdb_id as u64,
             episode_number,
             season_number,
@@ -1884,6 +1923,15 @@ pub(crate) async fn load_episode_details_bulk(
         };
 
         details_map.insert(episode_id, details);
+    }
+
+    for (id, payload) in sqlx::query_as::<_, (Uuid, serde_json::Value)>(
+        "SELECT media_id,payload FROM media_metadata_snapshots WHERE media_kind=$1 AND media_id=ANY($2)",
+    ).bind("episode").bind(episode_ids).fetch_all(pool).await
+        .map_err(|e| MediaError::Internal(format!("Failed to load rich episode metadata: {e}")))? {
+        if details_map.contains_key(&id) {
+            details_map.insert(id, serde_json::from_value(payload).map_err(|e| MediaError::Internal(format!("Invalid rich metadata: {e}")))?);
+        }
     }
 
     Ok(details_map)

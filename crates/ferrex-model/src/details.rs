@@ -233,6 +233,20 @@ pub enum TmdbDetails {
 }
 
 /// Enhanced metadata that includes images, credits, and additional information
+/// A successful, complete provider response for one field and scope.
+/// Missing coverage is unknown; an empty covered field is a confirmed non-match.
+/// `series_aggregate` never proves episode or guest-star absence.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "rkyv", derive(rkyv::Archive, rkyv::Serialize, rkyv::Deserialize))]
+#[cfg_attr(feature = "rkyv", rkyv(derive(Debug, PartialEq, Eq)))]
+pub struct MetadataCoverage {
+    pub field: String,
+    pub scope: String,
+    /// UTC Unix seconds of the successful provider response.
+    pub fetched_at: i64,
+}
+
 #[derive(Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
@@ -241,6 +255,10 @@ pub enum TmdbDetails {
 )]
 #[cfg_attr(feature = "rkyv", rkyv(derive(Debug, PartialEq, Eq)))]
 pub struct EnhancedMovieDetails {
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub original_language: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub metadata_coverage: Vec<MetadataCoverage>,
     // Basic details
     pub id: u64,
     pub title: String,
@@ -310,6 +328,12 @@ pub struct EnhancedMovieDetails {
 )]
 #[cfg_attr(feature = "rkyv", rkyv(derive(Debug, PartialEq, Eq)))]
 pub struct EnhancedSeriesDetails {
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub episode_run_time: Vec<u32>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub original_language: Option<String>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub metadata_coverage: Vec<MetadataCoverage>,
     // Basic details
     pub id: u64,
     pub name: String,
@@ -419,6 +443,11 @@ pub struct SeasonDetails {
 )]
 #[cfg_attr(feature = "rkyv", rkyv(derive(Debug, PartialEq, Eq)))]
 pub struct EpisodeDetails {
+    /// Complete regular episode cast from the episode credits endpoint.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub cast: Vec<CastMember>,
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub metadata_coverage: Vec<MetadataCoverage>,
     pub id: u64,
     pub episode_number: u16,
     pub season_number: u16,
@@ -564,6 +593,12 @@ impl fmt::Debug for EpisodeDetails {
 )]
 #[cfg_attr(feature = "rkyv", rkyv(derive(Debug, PartialEq, Eq)))]
 pub struct CastMember {
+    /// Episodes for this exact series role/job, never a billing or image order.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub episode_count: Option<u32>,
+    /// Provider's aggregate episodes for this person, not the sum of roles/jobs.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub total_episode_count: Option<u32>,
     pub id: u64,
     pub person_id: Option<Uuid>,
     pub credit_id: Option<String>,
@@ -598,6 +633,12 @@ pub struct CastMember {
 )]
 #[cfg_attr(feature = "rkyv", rkyv(derive(Debug, PartialEq, Eq)))]
 pub struct CrewMember {
+    /// Episodes for this exact series role/job, never a billing or image order.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub episode_count: Option<u32>,
+    /// Provider's aggregate episodes for this person, not the sum of roles/jobs.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub total_episode_count: Option<u32>,
     pub id: u64,
     pub person_id: Option<Uuid>,
     pub credit_id: Option<String>,

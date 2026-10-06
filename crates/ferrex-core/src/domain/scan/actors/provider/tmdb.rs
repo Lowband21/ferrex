@@ -684,10 +684,9 @@ impl TmdbMetadataActor {
                 continue;
             };
 
+            if seen_people.len() > 20 { break; }
             jobs.push(ImageFetchJob {
-                library_id,
-                iid,
-                imz: ImageSize::profile(),
+                library_id, iid, imz: ImageSize::profile(),
                 priority_hint: ImageFetchPriority::Profile,
             });
         }
@@ -991,12 +990,18 @@ impl TmdbMetadataActor {
         }
     }
 
+    fn mark_coverage(coverage: &mut Vec<ferrex_model::details::MetadataCoverage>, fields: &[&str], scope: &str) {
+        let fetched_at = Utc::now().timestamp();
+        coverage.extend(fields.iter().map(|field| ferrex_model::details::MetadataCoverage {
+            field: (*field).into(), scope: scope.into(), fetched_at,
+        }));
+    }
+
     fn map_cast(credits: &GetMovieCreditsResponse) -> Vec<CastMember> {
         let mut next_slot: u32 = 0;
         credits
             .cast
             .iter()
-            .take(20)
             .map(|c| {
                 let slot = if c.person.profile_path.is_some() {
                     let assigned = next_slot;
@@ -1007,6 +1012,8 @@ impl TmdbMetadataActor {
                 };
 
                 CastMember {
+                    episode_count: None,
+                    total_episode_count: None,
                     id: c.person.id,
                     person_id: None,
                     credit_id: Some(c.credit.credit_id.clone()),
@@ -1033,17 +1040,9 @@ impl TmdbMetadataActor {
         credits
             .crew
             .iter()
-            .filter(|c| {
-                matches!(
-                    c.job.as_str(),
-                    "Director"
-                        | "Producer"
-                        | "Writer"
-                        | "Director of Photography"
-                )
-            })
-            .take(10)
             .map(|c| CrewMember {
+                episode_count: None,
+                total_episode_count: None,
                 id: c.person.id,
                 person_id: None,
                 credit_id: Some(c.credit.credit_id.clone()),
@@ -1242,94 +1241,57 @@ impl TmdbMetadataActor {
     }
 
     fn map_series_cast(credits: &TVShowAggregateCredits) -> Vec<CastMember> {
-        let mut next_slot: u32 = 0;
-        credits
-            .cast
-            .iter()
-            .take(20)
-            .map(|c| {
-                let slot = if c.inner.profile_path.is_some() {
-                    let assigned = next_slot;
-                    next_slot = next_slot.saturating_add(1);
-                    assigned
-                } else {
-                    u32::MAX
-                };
-
-                CastMember {
-                    id: c.inner.id,
-                    person_id: None,
-                    credit_id: c
-                        .roles
-                        .first()
-                        .map(|role| role.credit_id.clone()),
-                    cast_id: None,
-                    name: c.inner.name.clone(),
-                    original_name: Some(c.inner.original_name.clone()),
-                    character: c
-                        .roles
-                        .iter()
-                        .map(|role| role.character.clone())
-                        .find(|character| !character.is_empty())
-                        .unwrap_or_else(|| {
-                            c.roles
-                                .first()
-                                .map(|role| role.character.clone())
-                                .unwrap_or_default()
-                        }),
-                    profile_path: c.inner.profile_path.clone(),
-                    order: c.order as u32,
-                    gender: match c.inner.gender {
-                        0 => None,
-                        value => Some(value as u8),
-                    },
-                    known_for_department: Some(
-                        c.inner.known_for_department.clone(),
-                    ),
-                    adult: Some(c.inner.adult),
-                    popularity: Some(c.inner.popularity as f32),
-                    also_known_as: Vec::new(),
-                    external_ids: PersonExternalIds::default(),
-                    image_slot: slot,
-                    image_id: None,
-                }
-            })
-            .collect()
+        let mut next_slot = 0;
+        credits.cast.iter().flat_map(|c| {
+            let slot = if c.inner.profile_path.is_some() { let slot = next_slot; next_slot += 1; slot } else { u32::MAX };
+            c.roles.iter().map(move |role| CastMember {
+                episode_count: Some(role.episode_count.min(u32::MAX as u64) as u32),
+                total_episode_count: Some(c.inner.total_episode_count.min(u32::MAX as u64) as u32),
+                id: c.inner.id, person_id: None, credit_id: Some(role.credit_id.clone()), cast_id: None,
+                name: c.inner.name.clone(), original_name: Some(c.inner.original_name.clone()),
+                character: role.character.clone(), profile_path: c.inner.profile_path.clone(), order: c.order as u32,
+                gender: (c.inner.gender != 0).then_some(c.inner.gender as u8),
+                known_for_department: Some(c.inner.known_for_department.clone()), adult: Some(c.inner.adult),
+                popularity: Some(c.inner.popularity as f32), also_known_as: Vec::new(),
+                external_ids: PersonExternalIds::default(), image_slot: slot, image_id: None,
+            }).collect::<Vec<_>>()
+        }).collect()
     }
 
     fn map_series_crew(credits: &TVShowAggregateCredits) -> Vec<CrewMember> {
-        credits
-            .crew
-            .iter()
-            .take(20)
-            .map(|c| CrewMember {
-                id: c.inner.id,
-                person_id: None,
-                credit_id: c.jobs.first().map(|job| job.credit_id.clone()),
-                name: c.inner.name.clone(),
-                job: c
-                    .jobs
-                    .iter()
-                    .map(|job| job.job.clone())
-                    .find(|job| !job.is_empty())
-                    .unwrap_or_else(|| c.department.clone()),
-                department: c.department.clone(),
-                profile_path: c.inner.profile_path.clone(),
-                gender: match c.inner.gender {
-                    0 => None,
-                    value => Some(value as u8),
-                },
-                known_for_department: Some(
-                    c.inner.known_for_department.clone(),
-                ),
-                adult: Some(c.inner.adult),
-                popularity: Some(c.inner.popularity as f32),
-                original_name: Some(c.inner.original_name.clone()),
-                also_known_as: Vec::new(),
-                external_ids: PersonExternalIds::default(),
-                profile_iid: None,
-            })
-            .collect()
+        credits.crew.iter().flat_map(|c| c.jobs.iter().map(move |job| CrewMember {
+            episode_count: Some(job.episode_count.min(u32::MAX as u64) as u32),
+            total_episode_count: Some(c.inner.total_episode_count.min(u32::MAX as u64) as u32),
+            id: c.inner.id, person_id: None, credit_id: Some(job.credit_id.clone()), name: c.inner.name.clone(),
+            job: job.job.clone(), department: c.department.clone(), profile_path: c.inner.profile_path.clone(),
+            gender: (c.inner.gender != 0).then_some(c.inner.gender as u8),
+            known_for_department: Some(c.inner.known_for_department.clone()), adult: Some(c.inner.adult),
+            popularity: Some(c.inner.popularity as f32), original_name: Some(c.inner.original_name.clone()),
+            also_known_as: Vec::new(), external_ids: PersonExternalIds::default(), profile_iid: None,
+        })).collect()
+    }
+
+    fn map_episode_cast(credits: &[crate::infra::media::providers::tmdb_api_provider::EpisodeCastCredit]) -> Vec<CastMember> {
+        credits.iter().map(|c| CastMember {
+            episode_count: Some(1), total_episode_count: None,
+            id: c.id, person_id: None, credit_id: Some(c.credit_id.clone()), cast_id: c.cast_id,
+            name: c.name.clone(), original_name: c.original_name.clone(), character: c.character.clone(),
+            profile_path: c.profile_path.clone(), order: c.order, gender: c.gender,
+            known_for_department: c.known_for_department.clone(), adult: c.adult, popularity: c.popularity,
+            also_known_as: Vec::new(), external_ids: PersonExternalIds::default(),
+            image_slot: if c.profile_path.is_some() { c.order } else { u32::MAX }, image_id: None,
+        }).collect()
+    }
+
+    fn map_episode_crew(credits: &[crate::infra::media::providers::tmdb_api_provider::EpisodeCrewCredit]) -> Vec<CrewMember> {
+        credits.iter().map(|c| CrewMember {
+            episode_count: Some(1), total_episode_count: None,
+            id: c.id, person_id: None, credit_id: Some(c.credit_id.clone()), name: c.name.clone(),
+            job: c.job.clone(), department: c.department.clone(), profile_path: c.profile_path.clone(),
+            gender: c.gender, known_for_department: c.known_for_department.clone(), adult: c.adult,
+            popularity: c.popularity, original_name: c.original_name.clone(), also_known_as: Vec::new(),
+            external_ids: PersonExternalIds::default(), profile_iid: None,
+        }).collect()
     }
 
     async fn enrich_movie(
@@ -1587,6 +1549,15 @@ impl TmdbMetadataActor {
             self.tmdb.get_movie_credits(tmdb_id, None),
             self.tmdb.get_movie_images(tmdb_id, None),
         );
+
+        let mut metadata_coverage = Vec::new();
+        Self::mark_coverage(&mut metadata_coverage, &["title", "overview", "release_dates", "runtime", "genres", "companies", "countries", "languages", "original_language", "collection", "ratings", "status"], "movie");
+        // Release/certification endpoint coverage must not be inferred from the basic details response.
+        metadata_coverage.retain(|c| c.field != "release_dates");
+        if release_dates_res.is_ok() { Self::mark_coverage(&mut metadata_coverage, &["release_dates", "certification", "content_ratings"], "movie"); }
+        if keywords_res.is_ok() { Self::mark_coverage(&mut metadata_coverage, &["keywords"], "movie"); }
+        if external_ids_res.is_ok() { Self::mark_coverage(&mut metadata_coverage, &["external_ids"], "movie"); }
+        if credits_res.is_ok() { Self::mark_coverage(&mut metadata_coverage, &["cast", "crew"], "movie"); }
 
         let (certification, content_ratings, release_dates_list) =
             Self::handle_movie_release_dates(tmdb_id, release_dates_res)
@@ -1878,6 +1849,8 @@ impl TmdbMetadataActor {
                 });
 
         let enhanced = EnhancedMovieDetails {
+            original_language: Some(tmdb_details.inner.original_language.clone()),
+            metadata_coverage,
             id: tmdb_details.inner.id,
             title: tmdb_details.inner.title.clone(),
             original_title: Some(tmdb_details.inner.original_title.clone()),
@@ -2327,10 +2300,21 @@ impl TmdbMetadataActor {
                 ))
             })?;
 
-        let credits = self.tmdb.get_series_credits(tmdb_id, None).await.ok();
+        let mut metadata_coverage = Vec::new();
+        Self::mark_coverage(&mut metadata_coverage, &["title", "overview", "series_dates", "runtime", "genres", "companies", "countries", "languages", "original_language", "ratings", "status", "networks"], "series");
+        let (credits_res, keywords_res, external_ids_res, ratings_res) = tokio::join!(
+            self.tmdb.get_series_credits(tmdb_id, None), self.tmdb.get_series_keywords(tmdb_id),
+            self.tmdb.get_series_external_ids(tmdb_id), self.tmdb.get_tv_content_ratings(tmdb_id),
+        );
+        if credits_res.is_ok() { Self::mark_coverage(&mut metadata_coverage, &["cast", "crew"], "series_aggregate"); }
+        if keywords_res.is_ok() { Self::mark_coverage(&mut metadata_coverage, &["keywords"], "series"); }
+        if external_ids_res.is_ok() { Self::mark_coverage(&mut metadata_coverage, &["external_ids"], "series"); }
+        if ratings_res.is_ok() { Self::mark_coverage(&mut metadata_coverage, &["content_ratings", "certification"], "series"); }
+        let keywords = keywords_res.unwrap_or_default();
+        let external_ids = external_ids_res.unwrap_or_default();
+        let (content_rating, content_ratings) = ratings_res.map(|res| (Self::extract_series_content_rating(&res), Self::map_series_content_ratings(&res))).unwrap_or_default();
+        let credits = credits_res.ok();
         let images = self.tmdb.get_series_images(tmdb_id, None).await.ok();
-        let (content_rating, content_ratings) =
-            self.fetch_series_content_rating(tmdb_id).await;
 
         let genres = details
             .genres
@@ -2516,6 +2500,9 @@ impl TmdbMetadataActor {
         };
 
         let enhanced = EnhancedSeriesDetails {
+            episode_run_time: details.episode_run_time.iter().map(|v| (*v).min(u32::MAX as u64) as u32).collect(),
+            original_language: Some(details.inner.original_language.clone()),
+            metadata_coverage,
             id: details.inner.id,
             name: details.inner.name.clone(),
             original_name: Some(details.inner.original_name.clone()),
@@ -2558,8 +2545,8 @@ impl TmdbMetadataActor {
             cast,
             crew,
             videos: Vec::new(),
-            keywords: Vec::new(),
-            external_ids: ExternalIds::default(),
+            keywords,
+            external_ids,
             alternative_titles: Vec::new(),
             translations: Vec::new(),
             episode_groups: Vec::new(),
@@ -2795,6 +2782,8 @@ impl TmdbMetadataActor {
             {
                 Ok(details) => {
                     let mapped = EpisodeDetails {
+                        cast: Vec::new(),
+                        metadata_coverage: Vec::new(),
                         id: details.inner.id,
                         episode_number: details.inner.episode_number as u16,
                         season_number: details.inner.season_number as u16,
@@ -2805,7 +2794,7 @@ impl TmdbMetadataActor {
                             .air_date
                             .as_ref()
                             .map(|d| d.to_string()),
-                        runtime: None,
+                        runtime: details.inner.runtime,
                         still_path: details.inner.still_path.clone(),
                         primary_still_iid: None,
                         vote_average: Some(details.inner.vote_average as f32),
@@ -2849,6 +2838,20 @@ impl TmdbMetadataActor {
                 }
             }
         };
+
+        Self::mark_coverage(&mut details.metadata_coverage, &["title", "overview", "episode_dates", "runtime", "ratings"], "episode");
+        if let Ok(credits) = self.tmdb.get_episode_credits(series_ref.tmdb_id, season_ref.season_number.value(), info.episode_number, None).await {
+            // Fence a response for another episode before attaching its evidence.
+            if credits.id == details.id {
+                details.cast = Self::map_episode_cast(&credits.cast);
+                details.guest_stars = Self::map_episode_cast(&credits.guest_stars);
+                details.crew = Self::map_episode_crew(&credits.crew);
+                Self::mark_coverage(&mut details.metadata_coverage, &["cast", "crew"], "episode");
+                Self::mark_coverage(&mut details.metadata_coverage, &["guest_stars"], "episode_guest");
+                self.persist_person_profile_variants(&mut details.cast, &mut details.crew).await?;
+                self.persist_person_profile_variants(&mut details.guest_stars, &mut []).await?;
+            }
+        }
 
         // TODO: Pass width and height for thumbnail
         if let Some(path) = details
