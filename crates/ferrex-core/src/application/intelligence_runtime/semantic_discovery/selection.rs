@@ -248,7 +248,8 @@ fn render_evidence(
     }
 }
 
-struct SelectionAssessment {
+#[derive(Debug)]
+pub(super) struct SelectionAssessment {
     choices: Vec<DiscoveryChoice>,
     rejections: Vec<Value>,
     citation_adjustments: Vec<Value>,
@@ -261,6 +262,118 @@ pub(super) struct SelectionOutcome {
 }
 
 impl SelectionAssessment {
+    pub(super) fn is_rejected(&self) -> bool {
+        !self.rejections.is_empty() || !self.missing_pins.is_empty()
+    }
+
+    pub(super) fn validation_report(&self) -> Value {
+        json!({
+            "category":"item_validation",
+            "accepted_count":self.choices.len(),
+            "rejected_count":self.rejections.len(),
+            "missing_keep_count":self.missing_pins.len(),
+            "rejections":self.rejections.iter().map(|rejection|json!({
+                "reference":rejection["reference"],
+                "reasons":rejection["reasons"],
+                "mismatched_identity_fields":rejection["mismatched_identity_fields"],
+            })).collect::<Vec<_>>(),
+        })
+    }
+
+    pub(super) fn validation_counts(&self) -> Value {
+        let count = |field: &str, value: &str| {
+            self.rejections
+                .iter()
+                .filter(|rejection| {
+                    rejection[field].as_array().is_some_and(|values| {
+                        values.iter().any(|item| item.as_str() == Some(value))
+                    })
+                })
+                .count()
+        };
+        json!({
+            "category":"item_validation",
+            "accepted_count":self.choices.len(),
+            "rejected_count":self.rejections.len(),
+            "missing_keep_count":self.missing_pins.len(),
+            "rejection_counts":{
+                "identity_mismatch":count("reasons","identity_mismatch"),
+                "unknown_reference":count("reasons","unknown_reference"),
+                "hard_filter_violation":count("reasons","hard_filter_violation"),
+                "duplicate_reference":count("reasons","duplicate_reference"),
+            },
+            "identity_field_counts":{
+                "title":count("mismatched_identity_fields","title"),
+                "year":count("mismatched_identity_fields","year"),
+                "media_kind":count("mismatched_identity_fields","media_kind"),
+            },
+        })
+    }
+
+    pub(super) fn rejection_summary(&self) -> String {
+        let count = |reason: &str| {
+            self.rejections
+                .iter()
+                .filter(|rejection| {
+                    rejection["reasons"].as_array().is_some_and(|reasons| {
+                        reasons
+                            .iter()
+                            .any(|value| value.as_str() == Some(reason))
+                    })
+                })
+                .count()
+        };
+        let mut causes = Vec::new();
+        let identity_count = count("identity_mismatch");
+        if identity_count > 0 {
+            let fields: Vec<_> = ["title", "year", "media_kind"]
+                .into_iter()
+                .filter(|field| {
+                    self.rejections.iter().any(|rejection| {
+                        rejection["mismatched_identity_fields"]
+                            .as_array()
+                            .is_some_and(|fields| {
+                                fields
+                                    .iter()
+                                    .any(|value| value.as_str() == Some(field))
+                            })
+                    })
+                })
+                .collect();
+            causes.push(format!(
+                "{identity_count} identity mismatches{}",
+                if fields.is_empty() {
+                    String::new()
+                } else {
+                    format!(" ({})", fields.join(", "))
+                }
+            ));
+        }
+        for (reason, label) in [
+            ("unknown_reference", "unknown candidate references"),
+            ("hard_filter_violation", "hard-filter violations"),
+            ("duplicate_reference", "duplicate candidate references"),
+        ] {
+            let count = count(reason);
+            if count > 0 {
+                causes.push(format!("{count} {label}"));
+            }
+        }
+        if !self.missing_pins.is_empty() {
+            causes.push(format!("{} missing Keeps", self.missing_pins.len()));
+        }
+        format!("Final selection rejected: {}", causes.join("; "))
+    }
+
+    pub(super) fn into_reliability_choices(
+        self,
+    ) -> Result<Vec<DiscoveryChoice>> {
+        if self.is_rejected() {
+            return Err(invalid(self.rejection_summary()));
+        }
+        Ok(self.finish()?.choices)
+    }
+
     fn finish(self) -> Result<SelectionOutcome> {
         if !self.missing_pins.is_empty() {
             return Err(invalid(
@@ -326,6 +439,18 @@ fn validate_selection(
         if expected.as_ref() != Some(&item.identity) {
             reasons.push("identity_mismatch");
         }
+        let mut mismatched_identity_fields = Vec::new();
+        if let Some(expected) = &expected {
+            if expected.title != item.identity.title {
+                mismatched_identity_fields.push("title");
+            }
+            if expected.year != item.identity.year {
+                mismatched_identity_fields.push("year");
+            }
+            if expected.media_kind != item.identity.media_kind {
+                mismatched_identity_fields.push("media_kind");
+            }
+        }
         if let Some(evidence) = evidence {
             if !eligible(request, evidence) {
                 reasons.push("hard_filter_violation");
@@ -370,8 +495,9 @@ fn validate_selection(
             reasons.push("unknown_reference");
         }
         rejections.push(json!({
-            "reference":bounded(&item.reference,80), "expected_identity":expected,
-            "reported_identity":item.identity, "citation_annotation_is_array":item.evidence_fields.is_array(), "reasons":reasons
+            "reference":bounded(&item.reference,160), "expected_identity":expected,
+            "reported_identity":item.identity, "citation_annotation_is_array":item.evidence_fields.is_array(), "reasons":reasons,
+            "mismatched_identity_fields":mismatched_identity_fields
         }));
     }
     let missing_pins = request
@@ -587,18 +713,11 @@ mod tests;
 
 /// Shared identity/citation validation for the reliability selector. Optional
 /// annotations cannot invalidate an independently valid selected identity.
-pub(super) fn validate_reliability_selection(
+pub(super) fn assess_reliability_selection(
     content: Value,
     request: &DiscoveryRequest,
     evidence: &[DiscoveryEvidence],
-) -> Result<Vec<DiscoveryChoice>> {
+) -> Result<SelectionAssessment> {
     let selection: ModelSelection = serde_json::from_value(content)?;
-    let assessment = validate_selection(selection, request, evidence, false)?;
-    if !assessment.rejections.is_empty() || !assessment.missing_pins.is_empty()
-    {
-        return Err(invalid(
-            "Final selection contained an identity mismatch, a hard-filter violation, duplicate or missing Keep",
-        ));
-    }
-    Ok(assessment.finish()?.choices)
+    validate_selection(selection, request, evidence, false)
 }

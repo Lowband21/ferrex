@@ -592,3 +592,80 @@ fn fallback_uses_only_supplied_projected_catalog_fields_with_supplement_attribut
     );
     assert!(rendered.chars().count() <= 400);
 }
+
+#[test]
+fn reliability_reports_separate_identity_constraints_duplicates_unknowns_and_missing_keeps()
+ {
+    let kept = evidence(1, "Required Keep", Some(1984));
+    let eligible = evidence(2, "Eligible", Some(1985));
+    let excluded = evidence(3, "Excluded", Some(1986));
+    let mut request = request();
+    request.pinned_media_ids = vec![kept.metadata.media_id];
+    request.filters.exclude_media_ids = vec![excluded.metadata.media_id];
+    let mut wrong = choice(&kept);
+    wrong.identity.year = Some(1999);
+    let mut unknown = choice(&eligible);
+    unknown.reference = "outside-this-snapshot".into();
+    let assessment = validate_selection(
+        ModelSelection {
+            items: vec![
+                wrong,
+                choice(&eligible),
+                choice(&eligible),
+                choice(&excluded),
+                unknown,
+            ],
+        },
+        &request,
+        &[kept, eligible, excluded],
+        false,
+    )
+    .unwrap();
+    assert!(assessment.is_rejected());
+    let counts = assessment.validation_counts();
+    assert_eq!(counts["accepted_count"], 1);
+    assert_eq!(counts["rejected_count"], 4);
+    assert_eq!(counts["missing_keep_count"], 1);
+    assert_eq!(counts["rejection_counts"]["identity_mismatch"], 2);
+    assert_eq!(counts["rejection_counts"]["unknown_reference"], 1);
+    assert_eq!(counts["rejection_counts"]["duplicate_reference"], 1);
+    assert_eq!(counts["rejection_counts"]["hard_filter_violation"], 1);
+    assert_eq!(counts["identity_field_counts"]["year"], 1);
+    assert_eq!(counts["identity_field_counts"]["title"], 0);
+    assert!(!counts.to_string().contains("Required Keep"));
+    assert!(
+        assessment.into_reliability_choices().is_err(),
+        "A rejected mixed batch cannot publish its valid subset"
+    );
+}
+
+#[test]
+fn reliability_correction_report_preserves_a_complete_series_reference() {
+    let mut packet = evidence(1, "Series", Some(1984));
+    packet.metadata.media_id =
+        MediaID::Series(ferrex_model::SeriesID(Uuid::from_u128(1)));
+    packet.reference = format!(
+        "E{}.series.{}",
+        Uuid::from_u128(99),
+        packet.metadata.media_id.as_uuid()
+    );
+    let mut selected = choice(&packet);
+    selected.identity.year = Some(1999);
+    let assessment = validate_selection(
+        ModelSelection {
+            items: vec![selected],
+        },
+        &request(),
+        &[packet.clone()],
+        false,
+    )
+    .unwrap();
+    assert_eq!(
+        assessment.validation_report()["rejections"][0]["reference"],
+        packet.reference
+    );
+    assert_eq!(
+        assessment.validation_report()["rejections"][0]["mismatched_identity_fields"],
+        json!(["year"])
+    );
+}

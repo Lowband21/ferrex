@@ -24,6 +24,16 @@ enum PipelineMode {
     PendingPlan,
     EmptySemantics,
     WrongIdentity,
+    WrongIdentityThenCorrect,
+    DuplicateThenCorrect,
+    UnknownReferenceThenCorrect,
+    InvalidJsonThenCorrect,
+    TaggedJsonThenCorrect,
+    TaggedSchemaThenCorrect,
+    UntaggedToolSchema,
+    PendingFinal,
+    WrongIdentityPaidStop,
+    RepeatRetainedKeep,
     BadCitations,
     PageAfter256,
     LongToolWalk,
@@ -52,12 +62,14 @@ struct PipelineProvider {
     revoke_after_selection: Mutex<Option<(PgPool, Uuid)>>,
     mutate_reference_after_planning: Mutex<Option<(PgPool, MediaID)>>,
     planning_inputs: Mutex<Vec<Value>>,
+    selection_inputs: Mutex<Vec<DiscoveryChatTurnRequest>>,
     completed_tool_batches: Mutex<Vec<Vec<Value>>>,
     research_inputs: Mutex<Vec<(String, String)>>,
     research_active: AtomicUsize,
     research_peak: AtomicUsize,
     research_barrier: Option<tokio::sync::Barrier>,
     revoke_during_research: Mutex<Option<(PgPool, Uuid)>>,
+    mutate_before_correction: Mutex<Option<(PgPool, MediaID)>>,
 }
 impl PipelineProvider {
     fn new(mode: PipelineMode) -> Arc<Self> {
@@ -73,6 +85,7 @@ impl PipelineProvider {
             revoke_after_selection: Mutex::new(None),
             mutate_reference_after_planning: Mutex::new(None),
             planning_inputs: Mutex::new(Vec::new()),
+            selection_inputs: Mutex::new(Vec::new()),
             completed_tool_batches: Mutex::new(Vec::new()),
             research_inputs: Mutex::new(Vec::new()),
             research_active: AtomicUsize::new(0),
@@ -80,6 +93,7 @@ impl PipelineProvider {
             research_barrier: (mode == PipelineMode::ParallelResearch)
                 .then(|| tokio::sync::Barrier::new(4)),
             revoke_during_research: Mutex::new(None),
+            mutate_before_correction: Mutex::new(None),
         })
     }
     fn calls(&self) -> usize {
@@ -216,6 +230,8 @@ impl DiscoveryPipelineProvider for PipelineProvider {
             && self.classifications.load(Ordering::Relaxed) > 0)
             || (self.mode == PipelineMode::BudgetStopToolResearch
                 && self.researches.load(Ordering::Relaxed) > 0)
+            || (self.mode == PipelineMode::WrongIdentityPaidStop
+                && self.selection_turns.load(Ordering::Relaxed) > 0)
     }
     async fn chat(
         &self,
@@ -296,6 +312,24 @@ impl DiscoveryPipelineProvider for PipelineProvider {
             }
             DiscoveryGenerationStage::Selection => {
                 let turn = self.selection_turns.fetch_add(1, Ordering::Relaxed);
+                self.selection_inputs.lock().unwrap().push(request.clone());
+                if self.mode == PipelineMode::PendingFinal {
+                    return std::future::pending().await;
+                }
+                if turn == 0 {
+                    match self.mode {
+                        PipelineMode::TaggedJsonThenCorrect => return Err(IntelligenceProviderError::MalformedOutput {
+                            message: format!("{}invalid_json",ferrex_core::infra::intelligence::DISCOVERY_FINAL_RESULT_ERROR_PREFIX),
+                        }),
+                        PipelineMode::TaggedSchemaThenCorrect => return Err(IntelligenceProviderError::SchemaViolation {
+                            path:"$".into(),message:format!("{}schema_violation",ferrex_core::infra::intelligence::DISCOVERY_FINAL_RESULT_ERROR_PREFIX),
+                        }),
+                        PipelineMode::UntaggedToolSchema => return Err(IntelligenceProviderError::SchemaViolation {
+                            path:"$.references".into(),message:"tool argument schema violation".into(),
+                        }),
+                        _ => {},
+                    }
+                }
                 if let Some(batch) =
                     latest_completed_tool_batch(&request.messages)
                 {
@@ -412,9 +446,50 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                 };
                 let count=request.response_schema.as_ref().unwrap()["properties"]["items"]["maxItems"].as_u64().unwrap() as usize;
                 let mut items:Vec<_>=candidates.iter().take(count).map(|c|json!({"reference":c["evidence"]["reference"],"identity":c["evidence"]["identity"],"evidence_fields":["year","genres"]})).collect();
-                if self.mode == PipelineMode::WrongIdentity && !items.is_empty()
+                if (matches!(
+                    self.mode,
+                    PipelineMode::WrongIdentity
+                        | PipelineMode::WrongIdentityPaidStop
+                ) || (self.mode == PipelineMode::WrongIdentityThenCorrect
+                    && turn == 0))
+                    && !items.is_empty()
                 {
                     items[0]["identity"]["year"] = json!(1901);
+                }
+                if self.mode == PipelineMode::DuplicateThenCorrect
+                    && turn == 0
+                    && items.len() > 1
+                {
+                    items[1] = items[0].clone();
+                }
+                if self.mode == PipelineMode::UnknownReferenceThenCorrect
+                    && turn == 0
+                    && !items.is_empty()
+                {
+                    items[0]["reference"] =
+                        json!("outside-the-supplied-snapshot");
+                }
+                if self.mode == PipelineMode::RepeatRetainedKeep
+                    && !items.is_empty()
+                {
+                    let kept = serde_json::from_value::<MediaID>(
+                        seed["already_selected_media_ids"][0].clone(),
+                    )
+                    .unwrap();
+                    let evidence = &candidates[0]["evidence"];
+                    let kind = if matches!(kept, MediaID::Movie(_)) {
+                        "movie"
+                    } else {
+                        "series"
+                    };
+                    let prefix = evidence["reference"]
+                        .as_str()
+                        .unwrap()
+                        .split('.')
+                        .next()
+                        .unwrap();
+                    items[0]["reference"] =
+                        json!(format!("{prefix}.{kind}.{}", kept.as_uuid()));
                 }
                 if self.mode == PipelineMode::BadCitations {
                     for item in &mut items {
@@ -425,6 +500,19 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                 let revoke = self.revoke_after_selection.lock().unwrap().take();
                 if let Some((pool, owner)) = revoke {
                     sqlx::query("UPDATE account_content_policies SET revision=revision+1 WHERE account_id=$1").bind(owner).execute(&pool).await.unwrap();
+                }
+                let mutation =
+                    self.mutate_before_correction.lock().unwrap().take();
+                if let Some((pool, id)) = mutation {
+                    sqlx::query("UPDATE movie_metadata SET overview='Catalog changed before a correction' WHERE movie_id=$1").bind(id.as_uuid()).execute(&pool).await.unwrap();
+                }
+                if self.mode == PipelineMode::InvalidJsonThenCorrect
+                    && turn == 0
+                {
+                    let mut response = complete(json!({"items":items}));
+                    response.content = Some("{invalid-final-json".into());
+                    response.message["content"] = json!(response.content);
+                    return Ok(response);
                 }
                 Ok(complete(json!({"items":items})))
             }
@@ -1703,11 +1791,275 @@ async fn exact_identity_mismatch_is_not_replaced_with_a_familiar_movie(
     let mut f = fixture(&pool, 6).await;
     opt_in(&mut f, 4, false);
     let provider = PipelineProvider::new(PipelineMode::WrongIdentity);
-    let runtime = pipeline_manager(&pool, provider);
+    let runtime = pipeline_manager(&pool, provider.clone());
     let p = run_pipeline(&f, &runtime, f.request.clone()).await;
     assert!(p.choices.is_empty());
     assert!(!p.evaluation.as_ref().unwrap().complete);
     assert_eq!(p.evaluation.as_ref().unwrap().evaluated_count, 6);
+    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 2);
+    assert!(
+        p.evaluation
+            .as_ref()
+            .unwrap()
+            .partial_reason
+            .as_deref()
+            .unwrap()
+            .contains("identity mismatches (year)")
+    );
+    let reports = final_validation_reports(&runtime, &p, f.owner).await;
+    assert_eq!(reports.len(), 2);
+    assert!(
+        reports
+            .iter()
+            .all(|report| report["identity_field_counts"]["year"] == 1)
+    );
+    assert!(
+        reports
+            .iter()
+            .all(|report| report["missing_keep_count"] == 0)
+    );
+}
+
+async fn final_validation_reports(
+    runtime: &IntelligenceRunManager,
+    proposal: &DiscoveryProposal,
+    owner: Uuid,
+) -> Vec<Value> {
+    runtime.run_events(ferrex_core::api::types::intelligence::IntelligenceRunEventsRequest {
+        run_id:proposal.run_id,after_sequence:None,limit:100,
+    },Some(owner)).await.unwrap().events.into_iter().filter_map(|event|event.payload.get("validation").cloned()).collect()
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn final_selection_fix_repairs_once_on_the_same_packet_and_preserves_catalog_rationale(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 6).await;
+    opt_in(&mut f, 4, false);
+    compact_fixture_evidence(&pool, &mut f).await;
+    for mode in [
+        PipelineMode::WrongIdentityThenCorrect,
+        PipelineMode::DuplicateThenCorrect,
+        PipelineMode::UnknownReferenceThenCorrect,
+        PipelineMode::InvalidJsonThenCorrect,
+        PipelineMode::TaggedJsonThenCorrect,
+        PipelineMode::TaggedSchemaThenCorrect,
+    ] {
+        let provider = PipelineProvider::new(mode);
+        let runtime = pipeline_manager(&pool, provider.clone());
+        let mut request = f.request.clone();
+        request.request_id = Uuid::new_v4();
+        request.pipeline.as_mut().unwrap().classifier_enabled =
+            mode == PipelineMode::WrongIdentityThenCorrect;
+        let proposal = run_pipeline(&f, &runtime, request).await;
+        assert_eq!(proposal.choices.len(), 4, "{mode:?}");
+        assert!(proposal.evaluation.as_ref().unwrap().complete, "{mode:?}");
+        assert_eq!(
+            provider.selection_turns.load(Ordering::Relaxed),
+            2,
+            "{mode:?}"
+        );
+        let inputs = provider.selection_inputs.lock().unwrap();
+        assert_eq!(inputs.len(), 2);
+        assert_eq!(
+            inputs[1].messages[..inputs[0].messages.len()],
+            inputs[0].messages
+        );
+        assert_eq!(inputs[1].messages.len(), inputs[0].messages.len() + 1);
+        assert!(inputs[1].tools.is_empty());
+        assert_eq!(inputs[0].profile, inputs[1].profile);
+        assert_eq!(inputs[0].response_schema, inputs[1].response_schema);
+        drop(inputs);
+        let reports =
+            final_validation_reports(&runtime, &proposal, f.owner).await;
+        assert_eq!(reports.len(), 2);
+        assert_eq!(reports[1]["rejected_count"], 0);
+        assert_eq!(reports[1]["accepted_count"], 4);
+        match mode {
+            PipelineMode::WrongIdentityThenCorrect => {
+                assert_eq!(reports[0]["identity_field_counts"]["year"], 1)
+            }
+            PipelineMode::DuplicateThenCorrect => assert_eq!(
+                reports[0]["rejection_counts"]["duplicate_reference"],
+                1
+            ),
+            PipelineMode::UnknownReferenceThenCorrect => assert_eq!(
+                reports[0]["rejection_counts"]["unknown_reference"],
+                1
+            ),
+            PipelineMode::TaggedSchemaThenCorrect => {
+                assert_eq!(reports[0]["category"], "schema_violation")
+            }
+            _ => assert_eq!(reports[0]["category"], "invalid_json"),
+        }
+        assert!(
+            reports
+                .iter()
+                .all(|report| report.get("rejections").is_none())
+        );
+        for choice in &proposal.choices {
+            assert!(choice.interpretation.contains("Catalog evidence used."));
+            assert!(choice.interpretation.contains("Release year: 2024"));
+            assert!(choice.interpretation.contains("Catalog genres: Drama"));
+            assert!(choice.interpretation.starts_with(
+                if choice.uncertain == Some(true) {
+                    "Uncertain match:"
+                } else {
+                    "Estimated semantic match"
+                }
+            ));
+            assert!(
+                !reports[0].to_string().contains(&choice.title),
+                "Audit counts must not retain model/catalog text"
+            );
+        }
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn final_selection_fix_never_waives_filters_or_reselects_a_retained_keep(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 8).await;
+    let kept = f.request.pinned_media_ids[0];
+    let excluded = f.request.filters.exclude_media_ids[0];
+    opt_in(&mut f, 4, false);
+    compact_fixture_evidence(&pool, &mut f).await;
+    f.request.pinned_media_ids = vec![kept];
+    f.request.filters = HardFilters {
+        min_year: Some(2024),
+        max_year: Some(2024),
+        genres_all: vec!["Drama".into()],
+        exclude_media_ids: vec![excluded],
+        ..Default::default()
+    };
+    let mut eligible_filters = f.request.filters.clone();
+    eligible_filters.available_only = true;
+    for mode in [
+        PipelineMode::WrongIdentityThenCorrect,
+        PipelineMode::RepeatRetainedKeep,
+    ] {
+        let provider = PipelineProvider::new(mode);
+        let runtime = pipeline_manager(&pool, provider.clone());
+        let mut request = f.request.clone();
+        request.request_id = Uuid::new_v4();
+        let proposal = run_pipeline(&f, &runtime, request).await;
+        assert_eq!(
+            proposal
+                .choices
+                .iter()
+                .filter(|choice| choice.media_id == kept)
+                .count(),
+            1
+        );
+        assert!(
+            !proposal
+                .choices
+                .iter()
+                .any(|choice| choice.media_id == excluded)
+        );
+        assert_eq!(
+            serde_json::to_value(
+                &proposal.query_plan.as_ref().unwrap().hard_filters
+            )
+            .unwrap(),
+            serde_json::to_value(&eligible_filters).unwrap()
+        );
+        assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 2);
+        if mode == PipelineMode::RepeatRetainedKeep {
+            assert_eq!(
+                proposal.choices.len(),
+                1,
+                "Reject the entire invalid batch and preserve only the server-retained Keep"
+            );
+            assert!(
+                proposal
+                    .evaluation
+                    .as_ref()
+                    .unwrap()
+                    .partial_reason
+                    .as_deref()
+                    .unwrap()
+                    .contains("unknown candidate references")
+            );
+        } else {
+            assert_eq!(proposal.choices.len(), 4);
+        }
+    }
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn final_selection_fix_rechecks_changed_evidence_before_a_correction(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 6).await;
+    let changed = f.request.reference_media_ids[0];
+    opt_in(&mut f, 4, false);
+    compact_fixture_evidence(&pool, &mut f).await;
+    let provider =
+        PipelineProvider::new(PipelineMode::WrongIdentityThenCorrect);
+    *provider.mutate_before_correction.lock().unwrap() =
+        Some((pool.clone(), changed));
+    let runtime = pipeline_manager(&pool, provider.clone());
+    let prepared = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let proposal_id = prepared.proposal_id;
+    assert!(matches!(
+        runtime.execute_discovery(prepared).await,
+        Err(ferrex_core::error::MediaError::Conflict(_))
+    ));
+    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 1);
+    assert!(
+        f.repository
+            .read(&f.corpus, proposal_id)
+            .await
+            .unwrap()
+            .proposal
+            .is_none()
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn final_selection_fix_does_not_retry_timeouts_paid_stop_or_tool_schema_errors(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 6).await;
+    opt_in(&mut f, 4, false);
+    for mode in [
+        PipelineMode::PendingFinal,
+        PipelineMode::WrongIdentityPaidStop,
+        PipelineMode::UntaggedToolSchema,
+    ] {
+        let provider = PipelineProvider::new(mode);
+        let runtime = pipeline_manager_with_timeout(
+            &pool,
+            provider.clone(),
+            if mode == PipelineMode::PendingFinal {
+                Duration::from_millis(50)
+            } else {
+                Duration::from_secs(60)
+            },
+        );
+        let mut request = f.request.clone();
+        request.request_id = Uuid::new_v4();
+        let proposal = run_pipeline(&f, &runtime, request).await;
+        assert!(proposal.choices.is_empty(), "{mode:?}");
+        assert!(!proposal.evaluation.as_ref().unwrap().complete);
+        assert_eq!(
+            provider.selection_turns.load(Ordering::Relaxed),
+            1,
+            "{mode:?}"
+        );
+    }
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
