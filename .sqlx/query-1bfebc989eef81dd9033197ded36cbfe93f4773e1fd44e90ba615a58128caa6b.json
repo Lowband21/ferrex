@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT primary_thumbnail_image_id FROM episode_metadata WHERE episode_id=$1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "primary_thumbnail_image_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "1bfebc989eef81dd9033197ded36cbfe93f4773e1fd44e90ba615a58128caa6b"
+}

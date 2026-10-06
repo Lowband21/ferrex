@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM media_metadata_coverage WHERE media_kind=$1 AND media_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4cb16a86366d2b61195ef831dd2dff210872af3f86ae7a9c1e7671cc72fa5d68"
+}

@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE series_crew SET episode_count=$1,total_episode_count=$2 WHERE series_id=$3 AND person_tmdb_id=$4 AND department=$5 AND job=$6",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Int4",
+        "Int4",
+        "Uuid",
+        "Int8",
+        "Text",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "71c7b85a229732cd38d9312be26d8cb9c1f75081c3fe307f3d8239a9a788ae2a"
+}

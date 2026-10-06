@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM media_credit_entries WHERE media_kind=$1 AND media_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "514e9adb07f1b764ea8f5b4b67c84403cda5f3334a2d3d84db2a1d4e3c43062d"
+}

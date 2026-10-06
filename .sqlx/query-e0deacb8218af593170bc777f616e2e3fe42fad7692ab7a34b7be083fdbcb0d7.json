@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO media_metadata_coverage (media_kind,media_id,field,scope,fetched_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (media_kind,media_id,field,scope) DO UPDATE SET fetched_at=EXCLUDED.fetched_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Text",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "e0deacb8218af593170bc777f616e2e3fe42fad7692ab7a34b7be083fdbcb0d7"
+}

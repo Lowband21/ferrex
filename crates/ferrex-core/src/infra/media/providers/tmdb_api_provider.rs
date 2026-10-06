@@ -159,6 +159,21 @@ impl TmdbApiProvider {
         }
     }
 
+    /// Full metadata and explicit successful field coverage, using ingestion's
+    /// exact credit mappings. One 15-second operation budget bounds all calls.
+    pub async fn get_rich_discovery_metadata(&self, media: Media, id: u64, language: Option<&str>) -> Result<serde_json::Value, ProviderError> {
+        tokio::time::timeout(std::time::Duration::from_secs(15),
+            crate::domain::scan::actors::provider::tmdb::TmdbMetadataActor::fetch_rich_discovery_metadata(self,media,id,language))
+            .await.map_err(|_|ProviderError::ApiError("Rich metadata fetch timed out".into()))?
+    }
+
+    /// Refresh one explicit episode's appearances; never claims whole-series guest completeness.
+    pub async fn get_rich_episode_metadata(&self, series_id:u64, season:u16, episode:u16, language:Option<&str>) -> Result<serde_json::Value, ProviderError> {
+        tokio::time::timeout(std::time::Duration::from_secs(15),
+            crate::domain::scan::actors::provider::tmdb::TmdbMetadataActor::fetch_rich_episode_metadata(self,series_id,season,episode,language))
+            .await.map_err(|_|ProviderError::ApiError("Rich episode metadata fetch timed out".into()))?
+    }
+
     /// One bounded, fixed-origin lookup for semantic discovery. Scanner/provider
     /// behavior is independent; this client never retries or follows redirects.
     pub async fn get_discovery_metadata(
@@ -258,11 +273,11 @@ impl TmdbApiProvider {
         Q: Serialize + ?Sized,
         T: DeserializeOwned,
     {
-        let response = self.http.get(url).query(query).send().await?;
+        let response = self.http.get(url).query(query).send().await.map_err(|error| ProviderError::NetworkError(error.without_url()))?;
 
         let status = response.status();
         if status.is_success() {
-            return response.json::<T>().await.map_err(ProviderError::from);
+            return response.json::<T>().await.map_err(|error| ProviderError::NetworkError(error.without_url()));
         }
 
         #[derive(Debug, Deserialize)]

@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO media_metadata_snapshots (media_kind, media_id, tmdb_id, payload, fetched_at) VALUES ($1,$2,$3,$4,$5) ON CONFLICT (media_kind,media_id) DO UPDATE SET tmdb_id=EXCLUDED.tmdb_id,payload=EXCLUDED.payload,fetched_at=EXCLUDED.fetched_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Uuid",
+        "Int8",
+        "Jsonb",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2783c8f07015d948bf456c8b1d76a164850161fb2a440fd45e16ac692a124883"
+}

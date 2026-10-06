@@ -27,3 +27,24 @@ CREATE TABLE media_metadata_coverage (
     PRIMARY KEY (media_kind, media_id, field, scope),
     FOREIGN KEY (media_kind, media_id) REFERENCES media_metadata_snapshots(media_kind, media_id) ON DELETE CASCADE
 );
+
+-- Exact credit entries, including multiple provider credit IDs for the same
+-- person/character/job. Legacy tables remain read-model compatibility indexes.
+CREATE TABLE media_credit_entries (
+    media_kind text NOT NULL,
+    media_id uuid NOT NULL,
+    credit_kind text NOT NULL CHECK (credit_kind IN ('cast','guest_stars','crew')),
+    entry_index integer NOT NULL CHECK (entry_index >= 0),
+    person_tmdb_id bigint NOT NULL,
+    person_id uuid NOT NULL REFERENCES persons(id) ON DELETE CASCADE,
+    credit_id text,
+    character text,
+    department text,
+    job text,
+    order_index integer,
+    episode_count integer,
+    total_episode_count integer,
+    PRIMARY KEY (media_kind,media_id,credit_kind,entry_index),
+    FOREIGN KEY (media_kind,media_id) REFERENCES media_metadata_snapshots(media_kind,media_id) ON DELETE CASCADE
+);
+CREATE INDEX media_credit_entries_person_idx ON media_credit_entries(person_tmdb_id,media_kind,credit_kind);

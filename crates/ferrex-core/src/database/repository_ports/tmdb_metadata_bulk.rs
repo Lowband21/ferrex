@@ -640,12 +640,10 @@ pub(crate) async fn load_movie_details_bulk(
         details_map.insert(movie_id, details);
     }
 
-    for (id, payload) in sqlx::query_as::<_, (Uuid, serde_json::Value)>(
-        "SELECT media_id,payload FROM media_metadata_snapshots WHERE media_kind=$1 AND media_id=ANY($2)",
-    ).bind("movie").bind(movie_ids).fetch_all(pool).await
+    for record in sqlx::query!("SELECT media_id,payload FROM media_metadata_snapshots WHERE media_kind=$1 AND media_id=ANY($2)" , "movie", movie_ids).fetch_all(pool).await
         .map_err(|e| MediaError::Internal(format!("Failed to load rich movie metadata: {e}")))? {
-        if details_map.contains_key(&id) {
-            details_map.insert(id, serde_json::from_value(payload).map_err(|e| MediaError::Internal(format!("Invalid rich metadata: {e}")))?);
+        if details_map.contains_key(&record.media_id) {
+            details_map.insert(record.media_id, serde_json::from_value(record.payload).map_err(|e| MediaError::Internal(format!("Invalid rich metadata: {e}")))?);
         }
     }
 
@@ -1273,12 +1271,10 @@ pub(crate) async fn load_series_details_bulk(
         details_map.insert(series_id, details);
     }
 
-    for (id, payload) in sqlx::query_as::<_, (Uuid, serde_json::Value)>(
-        "SELECT media_id,payload FROM media_metadata_snapshots WHERE media_kind=$1 AND media_id=ANY($2)",
-    ).bind("series").bind(series_ids).fetch_all(pool).await
+    for record in sqlx::query!("SELECT media_id,payload FROM media_metadata_snapshots WHERE media_kind=$1 AND media_id=ANY($2)" , "series", series_ids).fetch_all(pool).await
         .map_err(|e| MediaError::Internal(format!("Failed to load rich series metadata: {e}")))? {
-        if details_map.contains_key(&id) {
-            details_map.insert(id, serde_json::from_value(payload).map_err(|e| MediaError::Internal(format!("Invalid rich metadata: {e}")))?);
+        if details_map.contains_key(&record.media_id) {
+            details_map.insert(record.media_id, serde_json::from_value(record.payload).map_err(|e| MediaError::Internal(format!("Invalid rich metadata: {e}")))?);
         }
     }
 
@@ -1925,12 +1921,10 @@ pub(crate) async fn load_episode_details_bulk(
         details_map.insert(episode_id, details);
     }
 
-    for (id, payload) in sqlx::query_as::<_, (Uuid, serde_json::Value)>(
-        "SELECT media_id,payload FROM media_metadata_snapshots WHERE media_kind=$1 AND media_id=ANY($2)",
-    ).bind("episode").bind(episode_ids).fetch_all(pool).await
+    for record in sqlx::query!("SELECT media_id,payload FROM media_metadata_snapshots WHERE media_kind=$1 AND media_id=ANY($2)" , "episode", episode_ids).fetch_all(pool).await
         .map_err(|e| MediaError::Internal(format!("Failed to load rich episode metadata: {e}")))? {
-        if details_map.contains_key(&id) {
-            details_map.insert(id, serde_json::from_value(payload).map_err(|e| MediaError::Internal(format!("Invalid rich metadata: {e}")))?);
+        if details_map.contains_key(&record.media_id) {
+            details_map.insert(record.media_id, serde_json::from_value(record.payload).map_err(|e| MediaError::Internal(format!("Invalid rich metadata: {e}")))?);
         }
     }
 
