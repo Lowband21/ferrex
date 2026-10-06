@@ -2002,10 +2002,15 @@ fn native_reliability_reviewed_membership() {
         complete: true,
     };
     proposal.query_plan = Some(DiscoveryQueryPlan {
+        logic: None,
         version: 1,
         hard_filters: Default::default(),
         explicit_filters: Default::default(),
         semantic_criteria: vec![DiscoverySemanticCriterion {
+            scope: String::new(),
+            positive_criteria: Vec::new(),
+            negative_criteria: Vec::new(),
+            required_fields: Vec::new(),
             id: "evening_fit".into(),
             question:
                 "Does this film offer a lighter or more mysterious science-fiction evening?"
@@ -2079,6 +2084,8 @@ fn native_reliability_reviewed_membership() {
             media: media.clone(),
         };
         items.push(DiscoveryConsideredCandidate {
+            matched_filter_facts: Vec::new(),
+            deterministic_match: false,
             media_id,
             title: movie.title.to_string(),
             year,

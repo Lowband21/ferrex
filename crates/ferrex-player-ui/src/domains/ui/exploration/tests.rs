@@ -502,6 +502,8 @@ fn considered_page(
         next_cursor: next,
         items: (first..first + count)
             .map(|i| DiscoveryConsideredCandidate {
+                matched_filter_facts: Vec::new(),
+                deterministic_match: false,
                 media_id: MediaID::Movie(MovieID(Uuid::from_u128(
                     1000 + i as u128,
                 ))),

@@ -17,7 +17,7 @@ use crate::{
 use futures::{StreamExt, TryStreamExt, stream};
 use crate::query::{
     discovery_logic::DiscoveryLogicEvaluation,
-    expression::{QueryMetadata, TruthValue},
+    expression::{CreditKind, QueryField, QueryMetadata, TruthValue},
 };
 use std::collections::BTreeMap;
 
@@ -479,6 +479,37 @@ fn evidence_packet(e: &DiscoveryEvidence) -> Value {
     value["details"] = json!(e.details);
     value
 }
+fn field_complete(metadata: &QueryMetadata, field: QueryField) -> bool {
+    match field {
+        QueryField::Cast | QueryField::Crew => {
+            let kind = if field == QueryField::Cast { CreditKind::Cast } else { CreditKind::Crew };
+            metadata.complete_credit_scopes.iter().any(|coverage| coverage.kind == kind)
+        },
+        field => metadata.fields.get(&field).is_some_and(|value| value.complete),
+    }
+}
+fn evidence_packet_for_plan(e: &DiscoveryEvidence, plan: &DiscoveryQueryPlan) -> Value {
+    let mut packet = evidence_packet(e);
+    if plan.version < 2 { return packet; }
+    let mut fields = std::collections::BTreeSet::from([
+        QueryField::Title, QueryField::MediaKind, QueryField::ReleaseDate,
+        QueryField::ReleaseYear, QueryField::FirstAirDate, QueryField::LastAirDate,
+    ]);
+    for criterion in &plan.semantic_criteria { fields.extend(criterion.required_fields.iter().copied()); }
+    if let Some(metadata) = e.details.as_ref().and_then(|d| d.structured_metadata.as_ref()) {
+        let mut projected = metadata.clone();
+        projected.fields.retain(|field, _| fields.contains(field));
+        projected.credits.retain(|credit| match credit.kind {
+            CreditKind::Cast => fields.contains(&QueryField::Cast),
+            CreditKind::Crew => fields.contains(&QueryField::Crew),
+        });
+        let missing: Vec<_> = plan.semantic_criteria.iter().flat_map(|criterion| criterion.required_fields.iter()).copied()
+            .filter(|field| !field_complete(metadata, *field)).collect();
+        packet["details"]["structured_metadata"] = json!(projected);
+        packet["evidence_projection"] = json!({"required_fields":fields,"missing_required_fields":missing,"complete_required_credit_records":true,"research_excerpt_scope":"bounded source snippets, not complete source documents"});
+    }
+    packet
+}
 fn candidate_packet(
     c: &EvaluatedCandidate,
     plan: &DiscoveryQueryPlan,
@@ -492,7 +523,7 @@ fn candidate_packet(
                 && j.query_plan_version == plan.version
         })
         .map(|j| selection::advisory_classifier_packet(j, Some(plan)));
-    let packet = evidence_packet(&c.evidence);
+    let packet = evidence_packet_for_plan(&c.evidence, &unresolved_plan(plan, c));
     json!({"evidence":packet,"evidence_hash":c.evidence_hash,"classifier":annotation,"uncertain":c.uncertain,"inspected":c.inspected})
 }
 fn pack_candidates(
@@ -1009,7 +1040,7 @@ impl IntelligenceRunManager {
                     rubric_revision: "ferrex_semantic_noul_v1".into(),
                     evidence_hash: candidate.evidence_hash.clone(),
                     criteria: criteria(plan),
-                    state: evidence_packet(&candidate.evidence),
+                    state: evidence_packet_for_plan(&candidate.evidence, plan),
                 },
                 controls,
             ),
@@ -1133,7 +1164,7 @@ impl IntelligenceRunManager {
                             identity: identity.clone(),
                             evidence_hash: candidate.evidence_hash.clone(),
                             criteria: criteria(plan),
-                            state: evidence_packet(&candidate.evidence),
+                            state: evidence_packet_for_plan(&candidate.evidence, plan),
                         },
                         controls,
                     ),
@@ -1204,6 +1235,53 @@ impl IntelligenceRunManager {
             .await?;
         Ok(candidate)
     }
+    async fn prepare_pipeline_window(
+        &self,
+        run: &PreparedDiscoveryRun,
+        plan: &DiscoveryQueryPlan,
+        window: &mut [CorpusWindowItem],
+        deadline: Instant,
+        refresh_count: &mut usize,
+    ) -> Result<()> {
+        run.repository.attach_catalog_details(window).await?;
+        for item in window.iter_mut() {
+            let metadata = item.evidence.details.as_ref().and_then(|d| d.structured_metadata.as_ref()).cloned().unwrap_or_default();
+            let mut needed = plan.logic.as_ref().map(|logic| logic.evaluate(&metadata, &BTreeMap::new()).missing_fields).unwrap_or_default();
+            for criterion in &plan.semantic_criteria {
+                needed.extend(criterion.required_fields.iter().copied().filter(|field| !field_complete(&metadata, *field)));
+            }
+            if needed.is_empty() { continue; }
+            let (Some(provider), Some(tmdb_id)) = (&run.tmdb, item.tmdb_id) else { continue; };
+            if *refresh_count >= 32 || deadline.saturating_duration_since(Instant::now()) < Duration::from_secs(100) {
+                item.evidence.details.as_mut().unwrap().missing_information.push("required_metadata_refresh_processing_bound_reached".into());
+                continue;
+            }
+            self.check_discovery_authority(run).await?;
+            *refresh_count += 1;
+            run.repository.account_metadata_request(run.proposal_id).await?;
+            let media = if matches!(item.evidence.metadata.media_id, MediaID::Movie(_)) {
+                crate::infra::media::providers::tmdb_api_provider::Media::Movie
+            } else { crate::infra::media::providers::tmdb_api_provider::Media::Series };
+            match time::timeout(Duration::from_secs(16), provider.get_rich_discovery_metadata(media, tmdb_id, run.request.language.as_deref())).await {
+                Ok(Ok(payload)) => {
+                    self.check_discovery_authority(run).await?;
+                    run.repository.refresh_discovery_metadata(&run.corpus, item.evidence.metadata.media_id, tmdb_id, payload).await?;
+                    let current = run.repository.evidence_for_ids(&run.corpus, &run.request.library_ids, &[item.evidence.metadata.media_id], run.request.use_watch_history).await?;
+                    item.evidence = current.into_iter().next().ok_or_else(|| MediaError::Conflict("Refreshed candidate authorization or availability changed".into()))?.evidence;
+                    run.repository.attach_catalog_details(std::slice::from_mut(item)).await?;
+                },
+                _ => item.evidence.details.as_mut().unwrap().missing_information.push("required_metadata_fetch_unavailable".into()),
+            }
+        }
+        let ids: Vec<_> = window.iter().map(|row| row.evidence.metadata.media_id).collect();
+        let values = run.repository.query_repository().query_metadata_for_ids(&run.corpus, &ids).await?;
+        for item in window {
+            if let Some((_, metadata)) = values.iter().find(|(id, _)| *id == item.evidence.metadata.media_id) {
+                item.evidence.details.as_mut().unwrap().structured_metadata = Some(metadata.clone());
+            }
+        }
+        Ok(())
+    }
     pub(super) async fn discover_pipeline(
         &self,
         run: &PreparedDiscoveryRun,
@@ -1240,6 +1318,9 @@ impl IntelligenceRunManager {
         let mut coverage = DiscoveryCoverage::default();
         let mut after = None;
         let mut evaluated = 0usize;
+        let mut refreshed = 0usize;
+        let mut new_evaluations = 0usize;
+        let continuation = run.refinement.as_ref().filter(|context| context.request.continue_evaluation).map(|context| context.request.base_proposal_id);
         let mut partial_reason = None;
         let mut notices = Vec::new();
         let themes: Vec<_> = plan
@@ -1267,14 +1348,25 @@ impl IntelligenceRunManager {
                 .await?;
             let complete = window.len() < 256;
             after = window.last().map(|i| i.key.clone());
-            run.repository.attach_catalog_details(&mut window).await?;
+            self.prepare_pipeline_window(run, &plan, &mut window, deadline, &mut refreshed).await?;
+            let ids: Vec<_> = window.iter().map(|item| item.evidence.metadata.media_id).collect();
+            let prior = match continuation { Some(parent) => run.repository.evaluated_for_ids(parent, &ids).await?, None => Vec::new() };
             for mut item in window {
                 coverage.scanned_works += 1;
                 if !eligible(&request, &item.evidence) {
                     continue;
                 }
+                let initial_logic = plan.logic.as_ref().map(|logic| {
+                    let metadata = item.evidence.details.as_ref().and_then(|d| d.structured_metadata.as_ref()).cloned().unwrap_or_default();
+                    logic.evaluate(&metadata, &BTreeMap::new())
+                });
+                if initial_logic.as_ref().is_some_and(|result| result.truth == TruthValue::False) { continue; }
                 coverage.eligible_works += 1;
-                if evaluated >= settings.max_evaluated_candidates {
+                let previous = prior.iter().find(|previous| previous.evidence.metadata.media_id == item.evidence.metadata.media_id
+                    && previous.evidence.metadata_hash == item.evidence.metadata_hash
+                    && previous.evidence.watch_context == item.evidence.watch_context
+                    && previous.evidence.details.as_ref().and_then(|d|d.structured_metadata.as_ref()) == item.evidence.details.as_ref().and_then(|d|d.structured_metadata.as_ref()));
+                if previous.is_none() && new_evaluations >= settings.max_evaluated_candidates {
                     partial_reason = Some(format!(
                         "Evaluation processing bound of {} candidates reached; the catalog may contain additional eligible works",
                         settings.max_evaluated_candidates
@@ -1297,7 +1389,18 @@ impl IntelligenceRunManager {
                 let lexical_rank =
                     i64::try_from(score(&item.evidence, &themes, &references))
                         .unwrap_or(i64::MAX);
-                let candidate = EvaluatedCandidate {
+                if let Some(result) = &initial_logic {
+                    let details = item.evidence.details.as_mut().unwrap();
+                    details.deterministic_match = result.deterministic_match;
+                    details.matched_filter_facts = result.matched_facts.clone();
+                    details.pending_criteria = result.pending_criteria.iter().cloned().collect();
+                    details.missing_information.extend(result.missing_fields.iter().map(|field| format!("required_filter_metadata_unknown:{field:?}")));
+                }
+                if let Some(previous) = previous {
+                    item.evidence.sources = previous.evidence.sources.clone();
+                    if let Some(details) = previous.evidence.details.as_ref() { item.evidence.details.as_mut().unwrap().research_sources = details.research_sources.clone(); }
+                } else { new_evaluations += 1; }
+                let mut candidate = EvaluatedCandidate {
                     evidence_hash: canonical_hash(&item.evidence)?,
                     evidence: item.evidence,
                     judgment: None,
@@ -1305,9 +1408,18 @@ impl IntelligenceRunManager {
                     lexical_rank,
                     inspected: false,
                     selected: false,
-                    uncertain: true,
+                    uncertain: !initial_logic.as_ref().is_some_and(|result| result.deterministic_match),
                     rank: 0,
                 };
+                if let Some(previous) = previous {
+                    candidate.judgment_history = previous.judgment_history.clone();
+                    if let Some(judgment) = &previous.judgment {
+                        let mut rebound = judgment.clone();
+                        rebound.evidence_hash = candidate.evidence_hash.clone();
+                        candidate.judgment = Some(rebound);
+                        candidate.uncertain = previous.uncertain;
+                    }
+                }
                 run.repository
                     .store_evaluated(run.proposal_id, &candidate)
                     .await?;
@@ -1660,7 +1772,7 @@ impl IntelligenceRunManager {
                 statuses[index] = Some(RESEARCH_UNAVAILABLE_NOTICE.into());
                 continue;
             }
-            if *research_count >= 6 {
+            if *research_count >= 64 {
                 statuses[index] = Some("Research processing bound reached; retain the explicit uncertainty label.".into());
                 continue;
             }

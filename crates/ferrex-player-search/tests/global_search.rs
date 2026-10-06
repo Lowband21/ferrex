@@ -177,6 +177,7 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
     }
     proposal.selection_contract_version = Some(3);
     proposal.query_plan = Some(DiscoveryQueryPlan {
+        logic: None,
         version: 1,
         explicit_filters: Default::default(),
         hard_filters: Default::default(),

@@ -455,6 +455,10 @@ pub struct DiscoveryEvaluationSnapshot {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveryConsideredCandidate {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub matched_filter_facts: Vec<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub deterministic_match: bool,
     pub media_id: MediaID,
     pub title: String,
     pub year: Option<i32>,

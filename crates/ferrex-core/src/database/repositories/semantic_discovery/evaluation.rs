@@ -453,6 +453,8 @@ impl SemanticDiscoveryRepository {
             let id = evidence.metadata.media_id;
             let card = Some(self.card_for_id(corpus, &id).await?);
             items.push(DiscoveryConsideredCandidate {
+                matched_filter_facts: evidence.details.as_ref().map(|d| d.matched_filter_facts.clone()).unwrap_or_default(),
+                deterministic_match: evidence.details.as_ref().is_some_and(|d| d.deterministic_match),
                 media_id: id,
                 title: evidence.metadata.title,
                 year: evidence.metadata.year,
@@ -618,6 +620,8 @@ impl SemanticDiscoveryRepository {
                     )
                 })?;
             items.push(DiscoveryConsideredCandidate {
+                matched_filter_facts: candidate.evidence.details.as_ref().map(|d| d.matched_filter_facts.clone()).unwrap_or_default(),
+                deterministic_match: candidate.evidence.details.as_ref().is_some_and(|d| d.deterministic_match),
                 media_id: *id,
                 title: candidate.evidence.metadata.title.clone(),
                 year: candidate.evidence.metadata.year,
