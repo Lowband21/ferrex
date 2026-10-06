@@ -1367,6 +1367,15 @@ impl ApiClient {
     > {
         self.get_with_query(&v1::discovery::CONSIDERED.replace("{proposal_id}",&proposal_id.to_string()), &ferrex_core::api::types::semantic_discovery::DiscoveryConsideredPageRequest{page_size,cursor,sort}).await
     }
+    pub async fn discovery_considered_identities(
+        &self,
+        proposal_id: uuid::Uuid,
+        media_ids: Vec<ferrex_model::MediaID>,
+    ) -> Result<
+        ferrex_core::api::types::semantic_discovery::DiscoveryConsideredPage,
+    > {
+        self.post(&v1::discovery::CONSIDERED_IDENTITIES.replace("{proposal_id}",&proposal_id.to_string()),&ferrex_core::api::types::semantic_discovery::DiscoveryConsideredIdentitiesRequest{media_ids}).await
+    }
     pub async fn discovery_pipeline_capabilities(&self) -> Result<ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities>{
         self.get(v1::discovery::PIPELINE_CAPABILITIES).await
     }

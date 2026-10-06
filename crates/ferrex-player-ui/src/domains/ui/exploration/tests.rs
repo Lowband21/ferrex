@@ -90,6 +90,7 @@ fn operation(
         ..Default::default()
     };
     let rule = DiscoveryRule {
+        original_filters: None,
         pipeline: None,
         version: 1,
         prompt: request.prompt.clone(),
@@ -604,9 +605,71 @@ async fn considered_paging_bulk_additions_exact_save_and_restore_use_no_inferenc
         1,
         "sorting must only read stored results"
     );
+    let added = all[299];
+    act(&mut state, Message::Keep(added)).await;
+    act(&mut state, Message::AddConsidered(added)).await;
+    assert!(!state.domains.ui.state.exploration.is_kept(added));
+    assert!(!current_ids(&state.domains.ui.state.exploration).contains(&added));
+    act(&mut state, Message::AddConsidered(added)).await;
+    act(&mut state, Message::Refine(Some(added))).await;
+    act(&mut state, Message::SelectionScope(true)).await;
+    act(&mut state, Message::Select(added)).await;
+    act(&mut state, Message::AddConsidered(added)).await;
+    let draft = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .journal
+        .as_ref()
+        .unwrap()
+        .draft
+        .as_ref()
+        .unwrap();
+    assert!(matches!(draft.target, DiscoveryRefinementTarget::Results));
+    assert!(
+        matches!(&draft.scope, DiscoveryRefinementScope::Selection { media_ids } if media_ids.is_empty())
+    );
+    act(&mut state, Message::AddConsidered(added)).await;
+    act(&mut state, Message::CloseRefine).await;
+    act(&mut state, Message::Exclude(added)).await;
+    assert!(state.domains.ui.state.exploration.is_excluded(added));
+    act(&mut state, Message::Exclude(added)).await;
     act(&mut state, Message::ReviewSave).await;
+    act(&mut state, Message::Automatic(true)).await;
+    assert!(
+        !state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .save
+            .as_ref()
+            .unwrap()
+            .automatic
+    );
     let order = current_ids(&state.domains.ui.state.exploration);
     let second = order[1];
+    act(&mut state, Message::SavePin(second)).await;
+    act(&mut state, Message::Exclude(second)).await;
+    let save = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .journal
+        .as_ref()
+        .unwrap()
+        .save
+        .as_ref()
+        .unwrap();
+    assert!(!save.reviewed.contains(&second));
+    assert!(!save.pinned.contains(&second));
+    act(&mut state, Message::Exclude(second)).await;
+    act(&mut state, Message::SaveMember(second)).await;
     act(&mut state, Message::SaveMember(second)).await;
     act(&mut state, Message::SaveMember(second)).await;
     assert_eq!(

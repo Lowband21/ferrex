@@ -287,8 +287,8 @@ pub async fn pipeline_capabilities(
     State(state): State<AppState>,
 ) -> AppResult<Json<ApiResponse<DiscoveryPipelineCapabilities>>> {
     let enabled = state.discovery_runtime().is_some()
-        && std::env::var("FERREX_DISCOVERY_PIPELINE_ENABLED")
-            .is_ok_and(|value| value == "1");
+        && std::env::var("FERREX_DISCOVERY_RELIABILITY_ENABLED")
+            .is_ok_and(|value| matches!(value.as_str(),"1"|"true"));
     Ok(Json(ApiResponse::success(DiscoveryPipelineCapabilities {
         version: 1,
         enabled,
@@ -304,4 +304,8 @@ pub async fn pipeline_capabilities(
         max_evaluated_candidates: 100_000,
         max_requested_count: 10_000,
     })))
+}
+
+pub async fn considered_identities(State(state):State<AppState>,Extension(corpus):Extension<AuthorizedCorpus>,Path(id):Path<Uuid>,Json(request):Json<DiscoveryConsideredIdentitiesRequest>)->AppResult<Json<ApiResponse<DiscoveryConsideredPage>>>{
+    Ok(Json(ApiResponse::success(repository(&state).considered_identities(&corpus,id,&request.media_ids).await?)))
 }

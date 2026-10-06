@@ -360,7 +360,7 @@ fn workspace(
         .discovery
         .as_ref()
         .and_then(|p| p.eligibility.as_ref())
-        .filter(|e| e.version == 1)
+        .filter(|e| matches!(e.version, 1 | 2))
     {
         let labels = ferrex_player_search::types::describe_discovery_filters(
             &eligibility.filters,

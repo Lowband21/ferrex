@@ -343,10 +343,23 @@ impl RouterClient {
             ));
         }
         let turns = if research { WEB_RESERVED_TURNS } else { 1 };
+        // Each Decisions question is independent. Conservatively allow the
+        // provider to bill shared state once per question; do not assume its
+        // internal batching means a shared state is charged only once.
+        let billed_evaluations = if operation == "classify" {
+            body.get("questions")
+                .and_then(Value::as_object)
+                .map(|questions| questions.len())
+                .filter(|count| (1..=18).contains(count))
+                .ok_or_else(|| invalid("unbounded Decisions question count"))?
+                as u32
+        } else {
+            turns
+        };
         let reserve = usd_to_microusd(
             (input_bound as f64 * quote.prompt
                 + f64::from(output_tokens) * quote.completion)
-                * f64::from(turns)
+                * f64::from(billed_evaluations)
                 + if research {
                     f64::from(WEB_MAX_USES) * 0.007
                 } else {
@@ -374,7 +387,11 @@ impl RouterClient {
             if self.stop.is_cancelled() {
                 return Err(stopped());
             }
-            let id = self.budget.reserve(operation, model, reserve)?;
+            let id = self.budget.reserve(
+                operation,
+                &quote.model_snapshot,
+                reserve,
+            )?;
             if token.is_cancelled() {
                 self.budget.release_before_dispatch(id)?;
                 return Err(cancelled());

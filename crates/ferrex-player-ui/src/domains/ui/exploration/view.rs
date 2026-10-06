@@ -239,6 +239,20 @@ pub fn interpretation(
         .align_y(Alignment::Center)
     ]
     .spacing(6.0 * scale);
+    let constraints = ferrex_player_search::types::describe_discovery_filters(
+        &plan.hard_filters,
+    );
+    if !constraints.is_empty() {
+        content = content.push(
+            text(constraints.join(" · "))
+                .size(14.0 * scale)
+                .color(FOCUS),
+        );
+    }
+    for criterion in &plan.semantic_criteria {
+        content = content
+            .push(text(&criterion.question).size(14.0 * scale).color(MUTED));
+    }
     for assumption in &plan.assumptions {
         content = content.push(
             text(&assumption.interpretation)
@@ -362,6 +376,10 @@ pub fn considered(
                     container(action(
                         if item.selected {
                             "In picks"
+                        } else if journal.save.is_some() && added {
+                            "Remove from save"
+                        } else if journal.save.is_some() {
+                            "Add to save"
                         } else if added {
                             "Remove addition"
                         } else {
@@ -391,6 +409,9 @@ pub fn considered(
                     .color(if item.uncertain { COPPER } else { MUTED })
             ]
             .spacing(5.0 * scale);
+            if journal.additions.contains(&id) && journal.save.is_none() {
+                candidate = candidate.push(card_actions(state, id, scale));
+            }
             if e.considered_detail == Some(id) {
                 let summary = item
                     .card
@@ -731,6 +752,7 @@ pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
         .filter(|id| {
             current
                 .is_some_and(|p| p.choices.iter().any(|c| c.media_id == **id))
+                || journal.additions.contains(id)
         })
         .collect();
     if !undoable.is_empty() {
@@ -862,9 +884,13 @@ pub fn inspector(
                 .label("Refresh automatically")
                 .text_size(14.0 * scale)
                 .on_toggle_maybe(
-                    enabled.then_some(|v| message(Message::Automatic(v))),
+                    (enabled && current.rule.pipeline.is_none())
+                        .then_some(|v| message(Message::Automatic(v))),
                 ),
         );
+        if current.rule.pipeline.is_some() {
+            content = content.push(text("Automatic refresh is unavailable for evaluation collections.").size(13.0 * scale).color(MUTED));
+        }
         if save.automatic {
             content = content.push(
                 row![
@@ -1039,6 +1065,22 @@ pub fn inspector(
                 content = content.push(
                     check(media_ids.contains(&id))
                         .label(choice.title.clone())
+                        .text_size(14.0 * scale)
+                        .on_toggle_maybe(
+                            (enabled && !e.is_kept(id)).then_some(move |_| {
+                                message(Message::Select(id))
+                            }),
+                        ),
+                );
+            }
+            for id in journal.additions.iter().filter(|id| {
+                !journal.excluded.contains(id)
+                    && !choices.iter().any(|choice| choice.media_id == **id)
+            }) {
+                let id = *id;
+                content = content.push(
+                    check(media_ids.contains(&id))
+                        .label(format!("{} · added", choice_title(state, id)))
                         .text_size(14.0 * scale)
                         .on_toggle_maybe(
                             (enabled && !e.is_kept(id)).then_some(move |_| {

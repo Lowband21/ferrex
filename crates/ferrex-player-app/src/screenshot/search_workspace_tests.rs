@@ -537,6 +537,7 @@ fn reviewed_fixture() -> State {
     proposal.notices.clear();
     let request_id = proposal.request.request_id;
     let rule = DiscoveryRule {
+        original_filters: None,
         pipeline: None,
         version: 1,
         prompt: proposal.request.prompt.clone(),
@@ -1721,6 +1722,13 @@ fn native_reliability_reviewed_membership() {
     let size = Size::new(1620., 1080.);
     let current = state.domains.ui.state.exploration.current.as_mut().unwrap();
     let proposal = current.record.proposal.as_mut().unwrap();
+    proposal.selection_contract_version = Some(3);
+    proposal.coverage = DiscoveryCoverage {
+        scanned_works: 5,
+        eligible_works: 5,
+        candidate_works: 5,
+        complete: true,
+    };
     proposal.query_plan = Some(DiscoveryQueryPlan {
         version: 1,
         hard_filters: Default::default(),
@@ -1828,7 +1836,7 @@ fn native_reliability_reviewed_membership() {
         });
     state = stage(
         state,
-        &[Step::Frames(4)],
+        &[Step::Input("click \"Evaluate · Super\""), Step::Frames(4)],
         &evidence.join("01-interpretation.png"),
         size,
     );

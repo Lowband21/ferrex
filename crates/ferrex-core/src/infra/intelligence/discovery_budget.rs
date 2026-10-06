@@ -329,9 +329,23 @@ fn private_open(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.mode(0o600);
+        // The server state directory is private, setgid ferrex, and can grant
+        // the explicitly authorized experiment operator a default ACL. Keep
+        // the ledger and stable lock usable by both actors after atomic replace.
+        options.mode(0o660);
     }
-    options.open(path).map_err(io_error)
+    let file = options.open(path).map_err(io_error)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if file.metadata().map_err(io_error)?.permissions().mode() & 0o777
+            != 0o660
+        {
+            file.set_permissions(fs::Permissions::from_mode(0o660))
+                .map_err(io_error)?;
+        }
+    }
+    Ok(file)
 }
 
 pub(crate) fn usd_to_microusd(cost: f64) -> IntelligenceProviderResult<u64> {

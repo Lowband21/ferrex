@@ -744,6 +744,18 @@ impl ApiService for ApiClientAdapter {
             .await
             .map_err(map_collection_query_error)
     }
+    async fn discovery_considered_identities(
+        &self,
+        proposal_id: Uuid,
+        media_ids: Vec<MediaID>,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryConsideredPage,
+    > {
+        self.client
+            .discovery_considered_identities(proposal_id, media_ids)
+            .await
+            .map_err(map_collection_query_error)
+    }
     async fn discovery_pipeline_capabilities(&self) -> RepositoryResult<ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities>{
         self.client
             .discovery_pipeline_capabilities()

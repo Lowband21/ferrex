@@ -168,6 +168,9 @@ impl TestApiService {
                 discovery_record: None,
                 discovery_requests: Vec::new(),
                 discovery_cancellations: Vec::new(),
+                considered_pages: HashMap::new(),
+                considered_requests: Vec::new(),
+                pipeline_capabilities: None,
                 reviewed_operations: HashMap::new(),
                 reviewed_reads: vec![],
                 refinement_requests: vec![],
@@ -1537,6 +1540,43 @@ impl ApiService for TestApiService {
                     "Scripted considered page missing".into(),
                 )
             })
+    }
+    async fn discovery_considered_identities(
+        &self,
+        proposal_id: Uuid,
+        media_ids: Vec<MediaID>,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryConsideredPage,
+    > {
+        let state = self.inner.read().unwrap();
+        let page = state
+            .considered_pages
+            .iter()
+            .find(|((id, _, _), page)| {
+                *id == proposal_id
+                    && media_ids.iter().all(|id| {
+                        page.items.iter().any(|item| item.media_id == *id)
+                    })
+            })
+            .map(|(_, p)| p)
+            .ok_or_else(|| {
+                RepositoryError::QueryFailed(
+                    "Scripted identities were not evaluated".into(),
+                )
+            })?;
+        let mut response = page.clone();
+        response.items = media_ids
+            .iter()
+            .map(|id| {
+                page.items
+                    .iter()
+                    .find(|c| c.media_id == *id)
+                    .unwrap()
+                    .clone()
+            })
+            .collect();
+        response.next_cursor = None;
+        Ok(response)
     }
     async fn discovery_pipeline_capabilities(&self)->RepositoryResult<ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities>{
         Ok(self.inner.read().unwrap().pipeline_capabilities.clone().unwrap_or(ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities{version:1,enabled:false,profiles:Vec::new(),classifier_available:false,max_evaluated_candidates:100_000,max_requested_count:10_000}))

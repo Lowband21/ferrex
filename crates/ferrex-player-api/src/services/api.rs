@@ -28,7 +28,8 @@ use ferrex_core::{
     },
 };
 use ferrex_model::image::ImageQuery;
-use ferrex_player_foundation::repository::RepositoryResult;
+use ferrex_player_foundation::repository::{RepositoryResult,RepositoryError};
+use ferrex_model::MediaID;
 use rkyv::util::AlignedVec;
 use std::fmt::Debug;
 use std::time::Duration;
@@ -403,6 +404,17 @@ pub trait ApiService: Send + Sync + Debug {
     > {
         Err(RepositoryError::QueryFailed(
             "Considered snapshot browsing is unavailable".into(),
+        ))
+    }
+    async fn discovery_considered_identities(
+        &self,
+        _proposal_id: Uuid,
+        _media_ids: Vec<MediaID>,
+    ) -> RepositoryResult<
+        ferrex_core::api::types::semantic_discovery::DiscoveryConsideredPage,
+    > {
+        Err(RepositoryError::QueryFailed(
+            "Evaluated identity hydration is unavailable".into(),
         ))
     }
     async fn discovery_pipeline_capabilities(&self) -> RepositoryResult<ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities>{

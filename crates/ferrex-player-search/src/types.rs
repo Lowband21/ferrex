@@ -150,6 +150,7 @@ pub struct SearchState {
     pub explanation_id: Option<String>,
     pub is_discovering: bool,
     pub discovery_started: Option<Instant>,
+    pub discovery_target_count: usize,
     pub generation: u64,
     pub next_cursor: Option<String>,
     pub loaded_groups: usize,
@@ -219,6 +220,7 @@ impl Default for SearchState {
             explanation_id: None,
             is_discovering: false,
             discovery_started: None,
+            discovery_target_count: 12,
             generation: 0,
             next_cursor: None,
             loaded_groups: 0,
@@ -267,14 +269,16 @@ impl Default for SearchState {
 impl SearchState {
     /// Guard at presentation time as well as conversion, including restored rows.
     pub fn supports_discovery_explanations(&self) -> bool {
-        self.discovery.as_ref().is_some_and(|proposal| {
-            proposal.selection_contract_version == Some(2)
-        })
+        self.discovery
+            .as_ref()
+            .is_some_and(supports_discovery_contract)
     }
 
     pub fn discovery_explanation_notice(&self) -> Option<&'static str> {
+        if self.supports_discovery_explanations() {
+            return None;
+        }
         match self.discovery.as_ref()?.selection_contract_version {
-            Some(2) => None,
             None => Some("Older result explanations are hidden."),
             Some(_) => {
                 Some("This result uses an unsupported explanation format.")
@@ -475,6 +479,25 @@ impl SearchState {
             SearchMode::FullScreen => 50,
         };
         self.escape_pending = false;
+    }
+}
+
+pub(crate) fn supports_discovery_contract(
+    proposal: &ferrex_core::api::types::semantic_discovery::DiscoveryProposal,
+) -> bool {
+    match proposal.selection_contract_version {
+        Some(2) => true,
+        Some(3) => {
+            proposal
+                .query_plan
+                .as_ref()
+                .is_some_and(|plan| plan.version == 1)
+                && proposal
+                    .evaluation
+                    .as_ref()
+                    .is_some_and(|evaluation| evaluation.version == 1)
+        }
+        _ => false,
     }
 }
 

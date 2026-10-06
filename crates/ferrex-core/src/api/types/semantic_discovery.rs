@@ -180,6 +180,9 @@ pub struct DiscoveryRefinementRequest {
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryRule {
     pub version: u32,
+    /// Original explicit constraints remain distinct from editable planner assumptions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub original_filters: Option<HardFilters>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pipeline: Option<DiscoveryPipelineOptions>,
     pub prompt: String,
@@ -352,6 +355,7 @@ pub struct DiscoveryAssumption {
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryQueryPlan {
     pub version: u32,
+    pub explicit_filters: HardFilters,
     pub hard_filters: HardFilters,
     pub semantic_criteria: Vec<DiscoverySemanticCriterion>,
     pub assumptions: Vec<DiscoveryAssumption>,
@@ -466,3 +470,7 @@ pub struct DiscoveryPipelineCapabilities {
     pub max_evaluated_candidates: usize,
     pub max_requested_count: usize,
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryConsideredIdentitiesRequest { pub media_ids: Vec<MediaID> }

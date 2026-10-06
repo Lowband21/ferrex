@@ -80,6 +80,7 @@ pub mod v1 {
         pub const PROPOSAL: &str =
             v1_path!("/discovery/proposals/{proposal_id}");
         pub const CONSIDERED: &str = v1_path!("/discovery/proposals/{proposal_id}/considered");
+        pub const CONSIDERED_IDENTITIES: &str = v1_path!("/discovery/proposals/{proposal_id}/considered:lookup");
         pub const PIPELINE_CAPABILITIES: &str = v1_path!("/discovery/pipeline-capabilities");
         pub const CANCEL: &str =
             v1_path!("/discovery/proposals/{proposal_id}/cancel");

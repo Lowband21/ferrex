@@ -860,6 +860,25 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 });
             } else if !choices.contains(&id) {
                 toggle(&mut journal.additions, id);
+                if !journal.additions.contains(&id) {
+                    journal.keeps.retain(|kept| *kept != id);
+                    journal.excluded.retain(|excluded| *excluded != id);
+                    if let Some(draft) = journal.draft.as_mut() {
+                        if matches!(&draft.target,
+                            DiscoveryRefinementTarget::Title { media_id }
+                            | DiscoveryRefinementTarget::Quality { media_id, .. }
+                            if *media_id == id)
+                        {
+                            draft.target = DiscoveryRefinementTarget::Results;
+                        }
+                        if let DiscoveryRefinementScope::Selection {
+                            media_ids,
+                        } = &mut draft.scope
+                        {
+                            media_ids.retain(|selected| *selected != id);
+                        }
+                    }
+                }
             }
             persist(state)
         }
@@ -1125,8 +1144,21 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             if keep {
                 journal.excluded.retain(|item| *item != id);
                 toggle(&mut journal.keeps, id);
+                if journal.keeps.contains(&id)
+                    && let Some(draft) = journal.draft.as_mut()
+                    && let DiscoveryRefinementScope::Selection { media_ids } =
+                        &mut draft.scope
+                {
+                    media_ids.retain(|selected| *selected != id);
+                }
             } else if !journal.keeps.contains(&id) {
                 toggle(&mut journal.excluded, id);
+                if journal.excluded.contains(&id)
+                    && let Some(save) = journal.save.as_mut()
+                {
+                    save.reviewed.retain(|reviewed| *reviewed != id);
+                    save.pinned.retain(|pinned| *pinned != id);
+                }
             }
             show_results(state, true);
             persist(state)
@@ -1170,7 +1202,11 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         }
         Message::Select(id) => {
             let e = &mut state.domains.ui.state.exploration;
-            if !e.can_edit() || !current_ids(e).contains(&id) {
+            if !e.can_edit()
+                || !current_ids(e).contains(&id)
+                || e.is_kept(id)
+                || e.is_excluded(id)
+            {
                 return Task::none();
             }
             if let Some(draft) =
@@ -1452,11 +1488,15 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         }
         Message::Automatic(automatic) => {
             let e = &mut state.domains.ui.state.exploration;
+            let supports_automatic = e
+                .current
+                .as_ref()
+                .is_some_and(|op| op.rule.pipeline.is_none());
             if e.can_edit()
                 && let Some(save) =
                     e.journal.as_mut().and_then(|j| j.save.as_mut())
             {
-                save.automatic = automatic;
+                save.automatic = automatic && supports_automatic;
             }
             persist(state)
         }
@@ -1491,17 +1531,14 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 return Task::none();
             };
             let eligible_ids = current_ids(e);
-            let reviewed = save
-                .reviewed
-                .iter()
-                .copied()
-                .filter(|id| {
-                    eligible_ids.contains(id) && !journal.excluded.contains(id)
-                })
-                .collect::<Vec<_>>();
-            if reviewed.is_empty() {
+            if save.reviewed.iter().any(|id| {
+                !eligible_ids.contains(id) || journal.excluded.contains(id)
+            }) || save.pinned.iter().any(|id| !save.reviewed.contains(id))
+            {
+                state.domains.ui.state.exploration.error = Some("The reviewed membership changed. Reopen Review & save before creating the collection.".into());
                 return Task::none();
             }
+            let reviewed = save.reviewed.clone();
             let request = CreateLiveCollectionFromProposalRequest {
                 request_id: Uuid::now_v7(),
                 authority: op.authority.clone(),

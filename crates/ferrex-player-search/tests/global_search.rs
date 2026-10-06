@@ -144,7 +144,7 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
         rows[1].discovery_interpretation.as_deref(),
         Some("Retain this result for inspection")
     );
-    for version in [None, Some(1), Some(2), Some(99), Some(u32::MAX)] {
+    for version in [None, Some(1), Some(2), Some(3), Some(99), Some(u32::MAX)] {
         proposal.selection_contract_version = version;
         let retained = serde_json::to_vec(&proposal).unwrap();
         let projected = SearchService::discovery_results(&proposal);
@@ -166,6 +166,44 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
             "Projection must not rewrite history"
         );
     }
+    proposal.selection_contract_version = Some(3);
+    proposal.query_plan = Some(DiscoveryQueryPlan {
+        version: 1,
+        explicit_filters: Default::default(),
+        hard_filters: Default::default(),
+        semantic_criteria: vec![],
+        assumptions: vec![],
+        recognized_clauses: vec![],
+        conflicts: vec![],
+    });
+    proposal.evaluation = Some(DiscoveryEvaluationSnapshot {
+        version: 1,
+        revision: "evaluated-v1".into(),
+        query_plan_revision: "plan-v1".into(),
+        evaluated_count: 300,
+        classified_count: 300,
+        inspected_count: 35,
+        complete: true,
+        partial_reason: None,
+    });
+    let mut state = SearchState::default();
+    state.discovery = Some(proposal.clone());
+    assert!(state.supports_discovery_explanations());
+    assert!(state.discovery_explanation_notice().is_none());
+    assert!(
+        SearchService::discovery_results(&proposal)[1]
+            .discovery_interpretation
+            .is_some()
+    );
+    proposal.evaluation.as_mut().unwrap().version = 99;
+    state.discovery = Some(proposal.clone());
+    assert!(!state.supports_discovery_explanations());
+    assert!(state.discovery_explanation_notice().is_some());
+    assert!(
+        SearchService::discovery_results(&proposal)[1]
+            .discovery_interpretation
+            .is_none()
+    );
 }
 #[test]
 fn late_success_and_error_cannot_cross_a_b_a_or_scope_changes() {
@@ -357,10 +395,11 @@ async fn discovery_preserves_supported_filters_and_rejects_unsupported_filters_b
         ..Default::default()
     };
     service
-        .start_discovery("quiet mysteries", Some(library), filters.clone())
+        .start_discovery("quiet mysteries", Some(library), filters.clone(), 35)
         .await
         .unwrap();
     let request = api.discovery_requests().pop().unwrap();
+    assert_eq!(request.target_count, 35);
     assert_eq!(request.library_ids, vec![library]);
     assert_eq!(
         request.filters.media_kinds,
@@ -376,7 +415,7 @@ async fn discovery_preserves_supported_filters_and_rejects_unsupported_filters_b
     });
     assert!(
         service
-            .start_discovery("quiet mysteries", Some(library), unsupported)
+            .start_discovery("quiet mysteries", Some(library), unsupported, 35)
             .await
             .unwrap_err()
             .to_string()

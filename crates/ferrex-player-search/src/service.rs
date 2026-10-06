@@ -31,6 +31,7 @@ impl SearchService {
         prompt: &str,
         library_id: Option<LibraryId>,
         filters: ferrex_core::query::types::MediaFilters,
+        target_count: usize,
     ) -> Result<
         ferrex_core::api::types::semantic_discovery::DiscoveryStartResponse,
         SearchError,
@@ -40,6 +41,11 @@ impl SearchService {
         })?;
         let filters = effective_filters(filters, library_id)?;
         let hard_filters = discovery_filters(&filters)?;
+        if !(1..=10_000).contains(&target_count) {
+            return Err(SearchError::Server(
+                "Choose between 1 and 10000 Discovery results".into(),
+            ));
+        }
         api.start_discovery(
             ferrex_core::api::types::semantic_discovery::DiscoveryRequest {
                 pipeline: None,
@@ -54,7 +60,7 @@ impl SearchService {
                 filters: hard_filters,
                 reference_media_ids: Vec::new(),
                 pinned_media_ids: Vec::new(),
-                target_count: 8,
+                target_count,
                 use_watch_history: false,
                 language: None,
             },
@@ -121,7 +127,7 @@ impl SearchService {
                 result.match_label = "Discovery suggestion".into();
                 result.discovery_facts = choice.facts.clone();
                 result.discovery_interpretation =
-                    (proposal.selection_contract_version == Some(2))
+                    crate::types::supports_discovery_contract(proposal)
                         .then(|| choice.interpretation.clone());
                 result
             })

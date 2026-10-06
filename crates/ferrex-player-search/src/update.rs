@@ -136,6 +136,7 @@ where
             let identity = request_identity(context);
             let service = context.search_service();
             let filters = context.search_state().filters.clone();
+            let target_count = context.search_state().discovery_target_count;
             DomainUpdateResult::task(DomainTask::perform(
                 async move {
                     let result = service
@@ -143,6 +144,7 @@ where
                             &identity.query,
                             identity.library_id,
                             filters,
+                            target_count,
                         )
                         .await
                         .map_err(|error| error.to_string());

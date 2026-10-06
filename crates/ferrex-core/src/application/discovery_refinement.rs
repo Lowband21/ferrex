@@ -22,6 +22,7 @@ impl DiscoveryRule {
 
     pub fn from_request(request: &DiscoveryRequest) -> Self {
         Self {
+            original_filters: request.pipeline.as_ref().map(|_| request.filters.clone()),
             version: 1,
             pipeline: request.pipeline.clone(),
             prompt: request.prompt.clone(),
