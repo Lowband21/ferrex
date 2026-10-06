@@ -23,6 +23,15 @@ impl MediaQueryBuilder {
         self
     }
 
+    /// Apply the same typed predicate language used by discovery.
+    pub fn expression(
+        mut self,
+        expression: super::expression::QueryExpression,
+    ) -> Self {
+        self.query.expression = Some(expression);
+        self
+    }
+
     // === Filter methods ===
 
     /// Filter to only show movies

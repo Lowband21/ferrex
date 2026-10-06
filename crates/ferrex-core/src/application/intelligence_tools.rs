@@ -1778,6 +1778,7 @@ fn watch_media_query(
     budget: IntelligenceToolBudget,
 ) -> MediaQuery {
     MediaQuery {
+        expression: None,
         filters: MediaFilters {
             media_type: None,
             watch_status: None,
@@ -3190,6 +3191,7 @@ mod tests {
         scoped.allowed_library_ids = Some(vec![library(55)]);
         let args = serde_json::to_value(IntelligenceMediaQueryToolInput {
             query: MediaQuery {
+                expression: None,
                 filters: MediaFilters::default(),
                 sort: SortCriteria::default(),
                 search: Some(SearchQuery {

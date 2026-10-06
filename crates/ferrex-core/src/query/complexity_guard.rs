@@ -258,6 +258,7 @@ mod tests {
     fn test_simple_query_allowed() {
         let guard = QueryComplexityGuard::new();
         let query = MediaQuery {
+            expression: None,
             filters: MediaFilters::default(),
             sort: SortCriteria {
                 primary: SortBy::Title,
@@ -283,6 +284,7 @@ mod tests {
         });
 
         let query = MediaQuery {
+            expression: None,
             filters: MediaFilters {
                 genres: vec![
                     "Action".to_string(),
@@ -322,6 +324,7 @@ mod tests {
     fn test_fuzzy_search_minimum_length() {
         let guard = QueryComplexityGuard::new();
         let query = MediaQuery {
+            expression: None,
             search: Some(SearchQuery {
                 text: "ab".to_string(),
                 fields: vec![SearchField::Title],
@@ -339,6 +342,7 @@ mod tests {
     fn test_result_size_limit() {
         let guard = QueryComplexityGuard::new();
         let query = MediaQuery {
+            expression: None,
             pagination: Pagination {
                 offset: 0,
                 limit: 20000, // Exceeds default max of 10000
@@ -355,6 +359,7 @@ mod tests {
     fn test_simplification_suggestions() {
         let guard = QueryComplexityGuard::new();
         let query = MediaQuery {
+            expression: None,
             filters: MediaFilters {
                 genres: vec![
                     "A".to_string(),

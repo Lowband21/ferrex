@@ -12,6 +12,9 @@ fn movie() -> QueryMetadata {
 fn credit(person: i64, job: &str) -> QueryCredit {
     QueryCredit {
         person_id: person,
+        order: None,
+        episode_count: None,
+        total_episode_count: None,
         name: format!("Person {person}"),
         kind: CreditKind::Crew,
         job: Some(job.into()),
@@ -224,4 +227,69 @@ fn deterministic_or_branch_bypasses_irrelevant_semantic_questions() {
     let result = logic.evaluate(&m, &answers);
     assert_eq!(result.truth, TruthValue::True);
     assert!(!result.deterministic_match);
+}
+
+#[test]
+fn snapshot_coverage_retains_empty_vs_unknown_and_series_scope() {
+    use serde_json::json;
+    let m=metadata_from_snapshot("series",&json!({"name":"Long-running series","first_air_date":"1975-01-01","last_air_date":"1984-01-01","genres":[],"episode_run_time":[45],"metadata_coverage":[{"field":"genres","scope":"series"},{"field":"series_dates","scope":"series"},{"field":"episode_run_time","scope":"series"},{"field":"cast","scope":"series_aggregate"}],"cast":[]})).unwrap();
+    assert_eq!(
+        compile_builder("not eq('genre','Horror')")
+            .unwrap()
+            .evaluate(&m)
+            .truth,
+        TruthValue::True
+    );
+    assert_eq!(
+        compile_builder("not eq('keyword','violence')")
+            .unwrap()
+            .evaluate(&m)
+            .truth,
+        TruthValue::Unknown
+    );
+    assert_eq!(
+        compile_builder("era(1980,1989)")
+            .unwrap()
+            .evaluate(&m)
+            .truth,
+        TruthValue::True
+    );
+    assert_eq!(
+        compile_builder("not credit(person=7,kind='cast')")
+            .unwrap()
+            .evaluate(&m)
+            .truth,
+        TruthValue::Unknown
+    );
+    assert_eq!(
+        compile_builder(
+            "not credit(person=7,kind='cast',scope='series_aggregate')"
+        )
+        .unwrap()
+        .evaluate(&m)
+        .truth,
+        TruthValue::True
+    );
+}
+#[test]
+fn discover_and_library_controls_use_identical_expression_semantics() {
+    use crate::query::types::MediaQuery;
+    let expression = compile_builder(
+        "era(1980,1989) and not credit(person=7,kind='crew',job='Producer')",
+    )
+    .unwrap();
+    let query = MediaQuery {
+        expression: Some(expression.clone()),
+        ..Default::default()
+    };
+    let library = library_expression(&query).unwrap();
+    for complete in [false, true] {
+        for year in [1970, 1985, 1990] {
+            let m=metadata_from_snapshot("movie",&serde_json::json!({"release_date":format!("{year}-01-01"),"crew":[{"id":7,"name":"Person","job":"Director","department":"Directing"}],"metadata_coverage":if complete{serde_json::json!([{"field":"crew","scope":"movie"},{"field":"release_date","scope":"movie"}])}else{serde_json::json!([])}})).unwrap();
+            assert_eq!(
+                expression.evaluate(&m).truth,
+                library.evaluate(&m).truth
+            );
+        }
+    }
 }

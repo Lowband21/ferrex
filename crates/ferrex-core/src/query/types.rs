@@ -10,6 +10,9 @@ use uuid::Uuid;
 /// Main query structure that works everywhere
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct MediaQuery {
+    /// Additional validated Boolean predicates, shared with Discover.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expression: Option<super::expression::QueryExpression>,
     pub filters: MediaFilters,
     pub sort: SortCriteria,
     pub search: Option<SearchQuery>,

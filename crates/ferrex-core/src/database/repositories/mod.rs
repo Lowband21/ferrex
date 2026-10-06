@@ -16,6 +16,7 @@ pub mod media;
 pub mod media_references;
 pub mod processing_status;
 pub mod query;
+pub mod query_expression;
 pub mod rbac;
 pub mod security_settings;
 pub mod semantic_discovery;

@@ -53,6 +53,15 @@ pub async fn query_media_handler(
     if query.filters.library_ids.is_empty() {
         return Ok(Json(ApiResponse::success(Vec::new())));
     }
+    if query.expression.is_some() {
+        let results = state
+            .unit_of_work()
+            .query
+            .query_media_authorized(&query, &corpus)
+            .await?;
+        check_search_authority(&state, &corpus).await?;
+        return Ok(Json(ApiResponse::success(results)));
+    }
     if let Some(search) = &query.search {
         // Search-specific projection applies every filter before grouping and
         // pagination. Preserve this legacy endpoint's flat matched-ID shape.

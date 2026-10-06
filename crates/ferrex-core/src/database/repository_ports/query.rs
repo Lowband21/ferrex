@@ -10,6 +10,40 @@ use uuid::Uuid;
 
 #[async_trait]
 pub trait QueryRepository: Send + Sync {
+    async fn lookup_query_entities(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+        _kind: crate::query::expression::QueryEntityKind,
+        _name: &str,
+    ) -> Result<crate::query::expression::QueryEntityLookup> {
+        Err(crate::error::MediaError::InvalidMedia(
+            "Entity lookup is unavailable".into(),
+        ))
+    }
+
+    async fn query_media_authorized(
+        &self,
+        query: &MediaQuery,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+    ) -> Result<Vec<MediaWithStatus>> {
+        let _ = corpus;
+        if query.expression.is_some() {
+            return Err(crate::error::MediaError::InvalidMedia(
+                "Expressive filtering is unavailable".into(),
+            ));
+        }
+        self.query_media(query).await
+    }
+    async fn query_metadata_for_ids(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+        _ids: &[MediaID],
+    ) -> Result<Vec<(MediaID, crate::query::expression::QueryMetadata)>> {
+        Err(crate::error::MediaError::InvalidMedia(
+            "Structured metadata projection is unavailable".into(),
+        ))
+    }
+
     async fn global_search_media_ids(
         &self,
         _request: &crate::api::types::search::GlobalSearchRequest,

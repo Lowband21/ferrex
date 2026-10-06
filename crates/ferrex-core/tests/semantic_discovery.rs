@@ -34,6 +34,9 @@ use std::{
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+#[path = "semantic_discovery/query_expression.rs"]
+mod query_expression;
+
 #[path = "semantic_discovery/reviewed_packets.rs"]
 mod reviewed_packets;
 

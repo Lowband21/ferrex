@@ -584,6 +584,52 @@ impl PostgresQueryRepository {
 
 #[async_trait]
 impl QueryRepository for PostgresQueryRepository {
+    async fn lookup_query_entities(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        kind: crate::query::expression::QueryEntityKind,
+        name: &str,
+    ) -> Result<crate::query::expression::QueryEntityLookup> {
+        PostgresQueryRepository::lookup_query_entities(self, corpus, kind, name)
+            .await
+    }
+
+    async fn query_media_authorized(
+        &self,
+        query: &MediaQuery,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+    ) -> Result<Vec<MediaWithStatus>> {
+        if query.expression.is_some() {
+            return self.query_expression_authorized(query, corpus).await;
+        }
+        let mut query = query.clone();
+        query.user_context = Some(corpus.account_id());
+        query.filters.library_ids = corpus
+            .intersect_libraries(
+                &query
+                    .filters
+                    .library_ids
+                    .iter()
+                    .copied()
+                    .map(crate::types::LibraryId)
+                    .collect::<Vec<_>>(),
+            )
+            .iter()
+            .map(|id| id.0)
+            .collect();
+        if query.filters.library_ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        self.query_media(&query).await
+    }
+    async fn query_metadata_for_ids(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        ids: &[MediaID],
+    ) -> Result<Vec<(MediaID, crate::query::expression::QueryMetadata)>> {
+        PostgresQueryRepository::query_metadata_for_ids(self, corpus, ids).await
+    }
+
     async fn global_search_media_ids(
         &self,
         request: &crate::api::types::search::GlobalSearchRequest,
@@ -607,6 +653,11 @@ impl QueryRepository for PostgresQueryRepository {
         &self,
         query: &MediaQuery,
     ) -> Result<Vec<MediaWithStatus>> {
+        if query.expression.is_some() {
+            return Err(MediaError::InvalidMedia(
+                "Expression queries require a server-authorized corpus".into(),
+            ));
+        }
         // Handle watch status filter separately if provided
         if let Some(watch_filter) = &query.filters.watch_status {
             return self.query_media_by_watch_status(query, watch_filter).await;

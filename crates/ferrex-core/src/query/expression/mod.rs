@@ -1,13 +1,22 @@
 //! Shared, bounded query language. Values are evaluated with Kleene three-valued
 //! logic; missing metadata never becomes a match through negation.
+mod entities;
+mod library;
+pub use entities::{
+    QueryEntityKind, QueryEntityLookup, QueryEntityMatch,
+    entity_lookup_tool_schema,
+};
 mod parser;
+pub use library::library_expression;
 mod schema;
+mod snapshot;
 use chrono::NaiveDate;
 pub use parser::compile_builder;
 pub use schema::{
     compile_builder_tool_schema, expression_json_schema, field_catalog,
 };
 use serde::{Deserialize, Serialize};
+pub use snapshot::{append_episode_credits, metadata_from_snapshot};
 use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -164,6 +173,12 @@ pub struct CreditPredicate {
 pub struct QueryCredit {
     pub person_id: i64,
     pub name: String,
+    #[serde(default)]
+    pub order: Option<u32>,
+    #[serde(default)]
+    pub episode_count: Option<u32>,
+    #[serde(default)]
+    pub total_episode_count: Option<u32>,
     pub kind: CreditKind,
     pub job: Option<String>,
     pub department: Option<String>,
@@ -272,7 +287,10 @@ impl QueryField {
             .map_err(|_| invalid("Unknown query field"))
     }
 }
-fn compare(a: &QueryValue, b: &QueryValue) -> Option<std::cmp::Ordering> {
+pub fn compare_query_values(
+    a: &QueryValue,
+    b: &QueryValue,
+) -> Option<std::cmp::Ordering> {
     match (a, b) {
         (QueryValue::Text(a), QueryValue::Text(b)) => {
             Some(normalized(a).cmp(&normalized(b)))
@@ -385,7 +403,7 @@ impl QueryPredicate {
                 if !field.ordered()
                     || !field.accepts(min)
                     || !field.accepts(max)
-                    || compare(min, max).is_none_or(|c| c.is_gt())
+                    || compare_query_values(min, max).is_none_or(|c| c.is_gt())
                 {
                     return Err(invalid("Invalid typed range"));
                 }
@@ -552,9 +570,9 @@ impl QueryPredicate {
                 };
                 let value = m.fields.get(&field);
                 let matched=value.is_some_and(|set|set.values.iter().any(|v|match self {
-                    Self::Equal{value,..}=>compare(v,value).is_some_and(|c|c.is_eq()),
-                    Self::In{values,..}=>values.iter().any(|value|compare(v,value).is_some_and(|c|c.is_eq())),
-                    Self::Between{min,max,..}=>compare(v,min).is_some_and(|c|!c.is_lt())&&compare(v,max).is_some_and(|c|!c.is_gt()),
+                    Self::Equal{value,..}=>compare_query_values(v,value).is_some_and(|c|c.is_eq()),
+                    Self::In{values,..}=>values.iter().any(|value|compare_query_values(v,value).is_some_and(|c|c.is_eq())),
+                    Self::Between{min,max,..}=>compare_query_values(v,min).is_some_and(|c|!c.is_lt())&&compare_query_values(v,max).is_some_and(|c|!c.is_gt()),
                     Self::Contains{text,..}=>matches!(v,QueryValue::Text(s) if normalized(s).contains(&normalized(text))),_=>false}));
                 if matched {
                     TruthValue::True

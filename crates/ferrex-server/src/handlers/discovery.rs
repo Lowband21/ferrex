@@ -383,6 +383,7 @@ fn movie_query(
     library_id: Option<LibraryId>,
 ) -> MediaQuery {
     MediaQuery {
+        expression: None,
         filters: MediaFilters {
             media_type: Some(MediaTypeFilter::Movie),
             library_ids: library_id

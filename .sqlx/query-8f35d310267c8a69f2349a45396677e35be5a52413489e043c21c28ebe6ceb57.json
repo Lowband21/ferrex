@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT er.series_id,er.id,snap.payload FROM episode_references er JOIN media_metadata_snapshots snap ON snap.media_kind='episode' AND snap.media_id=er.id WHERE er.series_id=ANY($1) ORDER BY er.series_id,er.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "series_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "payload",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "8f35d310267c8a69f2349a45396677e35be5a52413489e043c21c28ebe6ceb57"
+}
