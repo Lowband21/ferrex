@@ -191,20 +191,28 @@ pub fn prepare_refinement_with_evidence(
         }
         // Explicit original free-text decade remains authority; model-authored
         // working year assumptions may be changed by the newest steering.
-        if let Some((min, max)) =
-            crate::application::discovery_constraints::explicit_decade(
-                &rule.prompt,
-            )?
+        if parent
+            .query_plan
+            .as_ref()
+            .is_none_or(|plan| plan.version == 1)
+            && let Some((min, max)) =
+                crate::application::discovery_constraints::explicit_decade(
+                    &rule.prompt,
+                )?
         {
             rule.filters.min_year =
                 Some(rule.filters.min_year.unwrap_or(min).max(min));
             rule.filters.max_year =
                 Some(rule.filters.max_year.unwrap_or(max).min(max));
         }
-        if let Some((min, max)) =
-            crate::application::discovery_constraints::explicit_decade(
-                &request.steering.instruction,
-            )?
+        if parent
+            .query_plan
+            .as_ref()
+            .is_none_or(|plan| plan.version == 1)
+            && let Some((min, max)) =
+                crate::application::discovery_constraints::explicit_decade(
+                    &request.steering.instruction,
+                )?
         {
             rule.filters.min_year =
                 Some(rule.filters.min_year.unwrap_or(min).max(min));
@@ -260,7 +268,10 @@ pub fn prepare_refinement_with_evidence(
     }
     let mut effective = rule.to_request(request.request_id)?;
     if rule.pipeline.is_some()
-        && parent.query_plan.as_ref().is_none_or(|plan| plan.version == 1)
+        && parent
+            .query_plan
+            .as_ref()
+            .is_none_or(|plan| plan.version == 1)
     {
         effective.filters =
             crate::application::discovery_constraints::explicit_constraints(
