@@ -84,7 +84,8 @@ pub struct EpisodeCastCredit {
     pub name: String,
     pub credit_id: String,
     pub character: String,
-    #[serde(default)] pub order: u32,
+    #[serde(default)]
+    pub order: u32,
     pub profile_path: Option<String>,
     pub original_name: Option<String>,
     pub cast_id: Option<u64>,
@@ -161,14 +162,27 @@ impl TmdbApiProvider {
 
     /// Full metadata and explicit successful field coverage, using ingestion's
     /// exact credit mappings. One 15-second operation budget bounds all calls.
-    pub async fn get_rich_discovery_metadata(&self, media: Media, id: u64, language: Option<&str>) -> Result<serde_json::Value, ProviderError> {
+    #[cfg(feature = "scan-runtime")]
+    pub async fn get_rich_discovery_metadata(
+        &self,
+        media: Media,
+        id: u64,
+        language: Option<&str>,
+    ) -> Result<serde_json::Value, ProviderError> {
         tokio::time::timeout(std::time::Duration::from_secs(15),
             crate::domain::scan::actors::provider::tmdb::TmdbMetadataActor::fetch_rich_discovery_metadata(self,media,id,language))
             .await.map_err(|_|ProviderError::ApiError("Rich metadata fetch timed out".into()))?
     }
 
     /// Refresh one explicit episode's appearances; never claims whole-series guest completeness.
-    pub async fn get_rich_episode_metadata(&self, series_id:u64, season:u16, episode:u16, language:Option<&str>) -> Result<serde_json::Value, ProviderError> {
+    #[cfg(feature = "scan-runtime")]
+    pub async fn get_rich_episode_metadata(
+        &self,
+        series_id: u64,
+        season: u16,
+        episode: u16,
+        language: Option<&str>,
+    ) -> Result<serde_json::Value, ProviderError> {
         tokio::time::timeout(std::time::Duration::from_secs(15),
             crate::domain::scan::actors::provider::tmdb::TmdbMetadataActor::fetch_rich_episode_metadata(self,series_id,season,episode,language))
             .await.map_err(|_|ProviderError::ApiError("Rich episode metadata fetch timed out".into()))?
@@ -273,11 +287,21 @@ impl TmdbApiProvider {
         Q: Serialize + ?Sized,
         T: DeserializeOwned,
     {
-        let response = self.http.get(url).query(query).send().await.map_err(|error| ProviderError::NetworkError(error.without_url()))?;
+        let response =
+            self.http
+                .get(url)
+                .query(query)
+                .send()
+                .await
+                .map_err(|error| {
+                    ProviderError::NetworkError(error.without_url())
+                })?;
 
         let status = response.status();
         if status.is_success() {
-            return response.json::<T>().await.map_err(|error| ProviderError::NetworkError(error.without_url()));
+            return response.json::<T>().await.map_err(|error| {
+                ProviderError::NetworkError(error.without_url())
+            });
         }
 
         #[derive(Debug, Deserialize)]
@@ -645,22 +669,45 @@ impl TmdbApiProvider {
 
     /// Full episode-scoped cast, guest stars, and every crew job.
     pub async fn get_episode_credits(
-        &self, series_id: u64, season_number: u16, episode_number: u16,
+        &self,
+        series_id: u64,
+        season_number: u16,
+        episode_number: u16,
         language: Option<&str>,
     ) -> Result<EpisodeCredits, ProviderError> {
         let mut query = vec![("api_key", self.api_key.as_str())];
-        if let Some(language) = language.or(self.env_language.as_deref()) { query.push(("language", language)); }
+        if let Some(language) = language.or(self.env_language.as_deref()) {
+            query.push(("language", language));
+        }
         self.get_tmdb_json(&format!("{TMDB_V3_BASE}/tv/{series_id}/season/{season_number}/episode/{episode_number}/credits"), &query).await
     }
 
-    pub async fn get_series_keywords(&self, id: u64) -> Result<Vec<ferrex_model::details::Keyword>, ProviderError> {
-        #[derive(Deserialize)] struct Response { results: Vec<ferrex_model::details::Keyword> }
-        let response: Response = self.get_tmdb_json(&format!("{TMDB_V3_BASE}/tv/{id}/keywords"), &[("api_key",self.api_key.as_str())]).await?;
+    pub async fn get_series_keywords(
+        &self,
+        id: u64,
+    ) -> Result<Vec<ferrex_model::details::Keyword>, ProviderError> {
+        #[derive(Deserialize)]
+        struct Response {
+            results: Vec<ferrex_model::details::Keyword>,
+        }
+        let response: Response = self
+            .get_tmdb_json(
+                &format!("{TMDB_V3_BASE}/tv/{id}/keywords"),
+                &[("api_key", self.api_key.as_str())],
+            )
+            .await?;
         Ok(response.results)
     }
 
-    pub async fn get_series_external_ids(&self, id: u64) -> Result<ferrex_model::details::ExternalIds, ProviderError> {
-        self.get_tmdb_json(&format!("{TMDB_V3_BASE}/tv/{id}/external_ids"), &[("api_key",self.api_key.as_str())]).await
+    pub async fn get_series_external_ids(
+        &self,
+        id: u64,
+    ) -> Result<ferrex_model::details::ExternalIds, ProviderError> {
+        self.get_tmdb_json(
+            &format!("{TMDB_V3_BASE}/tv/{id}/external_ids"),
+            &[("api_key", self.api_key.as_str())],
+        )
+        .await
     }
 
     /// Get season details - returns TMDB type directly

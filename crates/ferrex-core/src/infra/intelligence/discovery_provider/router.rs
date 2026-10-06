@@ -814,7 +814,7 @@ impl DiscoveryReliabilityProvider {
         }
         if request.messages.is_empty()
             || request.messages.len() > 96
-            || request.tools.len() > 5
+            || request.tools.len() > 8
         {
             return Err(invalid("unbounded discovery conversation or tools"));
         }
@@ -823,9 +823,14 @@ impl DiscoveryReliabilityProvider {
             validate_luna_transcript(&request.messages)?;
         }
         let allowed: &[&str] = match request.stage {
-            DiscoveryGenerationStage::Planning => {
-                &["catalog_facets", "filter_preview"]
-            }
+            DiscoveryGenerationStage::Planning => &[
+                "supported_fields",
+                "entity_lookup",
+                "compile_query",
+                "expression_preview",
+                "catalog_facets",
+                "filter_preview",
+            ],
             DiscoveryGenerationStage::Selection => {
                 &["candidate_page", "candidate_details", "candidate_research"]
             }
@@ -2199,6 +2204,63 @@ mod tests {
         assert!(!response.calibrated);
         assert!(transport.gets.lock().await.is_empty());
         assert!(transport.funds_gets.lock().await.is_empty());
+    }
+
+    #[tokio::test]
+    async fn scoped_rubrics_are_independent_of_literal_wording_and_sufficiency()
+    {
+        let directory = tempfile::tempdir().unwrap();
+        let mut raw = response();
+        raw["answers"]["match"]["noul"] = json!(0.9);
+        raw["answers"]["match_0"] = json!({"type":"noul","noul":0.8});
+        raw["answers"]["evidence_0"] = json!({"type":"noul","noul":0.2});
+        let (provider, transport) =
+            provider(&directory, vec![Reply::Json(200, raw)]);
+        let mut input = request();
+        input.query_plan_version = 2;
+        input.criteria[0].scope =
+            "film tone, not a credited person's biography".into();
+        input.criteria[0].positive_criteria = vec![
+            "Grounded suspense with deliberately unresolved implications"
+                .into(),
+        ];
+        input.criteria[0].negative_criteria =
+            vec!["Explicit supplied evidence shows a broad parody".into()];
+        input.criteria[0].required_fields = vec!["overview".into()];
+        input.state = json!({"title":"Exact identity","year":1982,"overview":"A research team investigates an unexplained threat.","missing_information":["tone source"]});
+        let result = provider
+            .classify(input.clone(), Default::default())
+            .await
+            .unwrap();
+        assert_eq!(result.match_probability, Some(0.9));
+        assert_eq!(result.evidence_sufficient, Some(false));
+        assert_eq!(result.criteria[0].match_probability, Some(0.8));
+        assert_eq!(
+            result.criteria[0].evidence_sufficiency_probability,
+            Some(0.2)
+        );
+        assert!(!result.calibrated);
+        let bodies = transport.bodies.lock().await;
+        let match_instruction =
+            bodies[0]["questions"]["match_0"]["instructions"]
+                .as_str()
+                .unwrap();
+        assert!(match_instruction.contains(&input.criteria[0].scope));
+        assert!(
+            match_instruction.contains(&input.criteria[0].positive_criteria[0])
+        );
+        assert!(
+            match_instruction.contains(&input.criteria[0].negative_criteria[0])
+        );
+        assert!(match_instruction.contains("literal repetition"));
+        assert_eq!(
+            bodies[0]["state"]["untrusted_candidate_evidence"],
+            input.state
+        );
+        assert_ne!(
+            bodies[0]["questions"]["match_0"],
+            bodies[0]["questions"]["evidence_0"]
+        );
     }
 
     #[tokio::test]

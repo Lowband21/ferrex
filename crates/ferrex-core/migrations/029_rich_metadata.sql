@@ -48,3 +48,17 @@ CREATE TABLE media_credit_entries (
     FOREIGN KEY (media_kind,media_id) REFERENCES media_metadata_snapshots(media_kind,media_id) ON DELETE CASCADE
 );
 CREATE INDEX media_credit_entries_person_idx ON media_credit_entries(person_tmdb_id,media_kind,credit_kind);
+
+-- Reference deletion retires its provider snapshot and scoped evidence too.
+CREATE FUNCTION delete_media_metadata_snapshot() RETURNS trigger LANGUAGE plpgsql AS $$
+BEGIN
+    DELETE FROM media_metadata_snapshots WHERE media_kind=TG_ARGV[0] AND media_id=OLD.id;
+    RETURN OLD;
+END;
+$$;
+CREATE TRIGGER delete_movie_metadata_snapshot AFTER DELETE ON movie_references
+    FOR EACH ROW EXECUTE FUNCTION delete_media_metadata_snapshot('movie');
+CREATE TRIGGER delete_series_metadata_snapshot AFTER DELETE ON series
+    FOR EACH ROW EXECUTE FUNCTION delete_media_metadata_snapshot('series');
+CREATE TRIGGER delete_episode_metadata_snapshot AFTER DELETE ON episode_references
+    FOR EACH ROW EXECUTE FUNCTION delete_media_metadata_snapshot('episode');

@@ -26,7 +26,7 @@ const MAX_OUTSTANDING_ATTEMPTS: usize = 64;
 const DISCOVERY_EXPERIMENT_LIMIT_MICROUSD: u64 = 10_000_000;
 
 /// Authenticated provider observations, never a model-authored spending limit.
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiscoveryProviderFunds {
     pub account_balance_microusd: u64,
     pub key_remaining_microusd: Option<u64>,

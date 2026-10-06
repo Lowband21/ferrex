@@ -28,8 +28,6 @@ fn make_test_library(name: &str, lib_type: LibraryType) -> Library {
 }
 
 fn make_movie_details(title: &str) -> ferrex_model::EnhancedMovieDetails {
-    original_language: None,
-    metadata_coverage: Vec::new(),
     ferrex_model::EnhancedMovieDetails {
         original_language: None,
         metadata_coverage: Vec::new(),
@@ -77,9 +75,6 @@ fn make_movie_details(title: &str) -> ferrex_model::EnhancedMovieDetails {
 }
 
 fn make_series_details(name: &str) -> ferrex_model::EnhancedSeriesDetails {
-    episode_run_time: Vec::new(),
-    original_language: None,
-    metadata_coverage: Vec::new(),
     ferrex_model::EnhancedSeriesDetails {
         episode_run_time: Vec::new(),
         original_language: None,
@@ -152,8 +147,6 @@ fn make_season_details() -> ferrex_model::SeasonDetails {
 }
 
 fn make_episode_details() -> ferrex_model::EpisodeDetails {
-    cast: Vec::new(),
-    metadata_coverage: Vec::new(),
     ferrex_model::EpisodeDetails {
         cast: Vec::new(),
         metadata_coverage: Vec::new(),
@@ -186,8 +179,6 @@ fn make_cast_credit(
     person_id: Uuid,
     profile_iid: Uuid,
 ) -> ferrex_model::details::CastMember {
-    episode_count: None,
-    total_episode_count: None,
     ferrex_model::details::CastMember {
         episode_count: None,
         total_episode_count: None,
@@ -218,8 +209,6 @@ fn make_crew_credit(
     person_id: Uuid,
     profile_iid: Uuid,
 ) -> ferrex_model::details::CrewMember {
-    episode_count: None,
-    total_episode_count: None,
     ferrex_model::details::CrewMember {
         episode_count: None,
         total_episode_count: None,

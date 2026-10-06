@@ -1928,9 +1928,11 @@ fn seed_theater_plate_fixture_backdrop(
         let analysis = TheaterPlateAnalyzer::default()
             .analyze(TheaterPlateImage::rgba8(WIDTH, HEIGHT, &pixels), context)
             .expect("analyze Theater Plate fixture backdrop");
-        state
-            .image_service
-            .cache_theater_plate_analysis(request, analysis, state.image_service.authority_epoch());
+        state.image_service.cache_theater_plate_analysis(
+            request,
+            analysis,
+            state.image_service.authority_epoch(),
+        );
     }
 }
 

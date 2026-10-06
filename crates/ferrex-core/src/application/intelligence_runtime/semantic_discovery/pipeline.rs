@@ -599,6 +599,15 @@ fn legacy_plan_schema() -> Value {
 fn plan_schema() -> Value {
     crate::query::discovery_logic::query_plan_json_schema()
 }
+fn expression_preview_schema() -> Value {
+    let mut schema = crate::query::expression::expression_json_schema();
+    schema.as_object_mut().unwrap().remove("$ref");
+    schema["type"] = json!("object");
+    schema["properties"] = json!({"expression":{"$ref":"#/$defs/expression"}});
+    schema["required"] = json!(["expression"]);
+    schema["additionalProperties"] = json!(false);
+    schema
+}
 fn selection_schema(count: usize) -> Value {
     json!({"type":"object","additionalProperties":false,"required":["items"],"properties":{"items":{"type":"array","maxItems":count,"items":{"type":"object","additionalProperties":false,"required":["reference","identity"],"properties":{
     "reference":{"type":"string","maxLength":160},"identity":{"type":"object","additionalProperties":false,"required":["title","year","media_kind"],"properties":{"title":{"type":"string","maxLength":120},"year":{"type":["integer","null"]},"media_kind":{"type":"string","enum":["movie","series"]}}},"evidence_fields":{"description":"Optional advisory annotation. Prefer usable field names year, genres, summary, runtime_minutes. Annotation formatting never changes the selected identity."},"rationale":{"description":"Optional local advisory interpretation; missing or malformed text never changes identity or required Keeps."}}}}}})
@@ -735,6 +744,43 @@ impl IntelligenceRunManager {
             json!({"authorized_works":count,"media_kinds":kinds,"genres":genres,"min_year":min_year,"max_year":max_year,"complete":complete,"supported_filters":hard_filter_schema()}),
         )
     }
+    async fn expression_preview(
+        &self,
+        run: &PreparedDiscoveryRun,
+        expression: &crate::query::expression::QueryExpression,
+        deadline: Instant,
+    ) -> Result<Value> {
+        expression.validate().map_err(|error| invalid(error.to_string()))?;
+        let mut after = None;
+        let mut matched = 0usize;
+        let mut unknown = 0usize;
+        let mut scanned = 0usize;
+        let mut complete = false;
+        let mut coverage = BTreeMap::<String, usize>::new();
+        while deadline.saturating_duration_since(Instant::now()) > Duration::from_secs(30) {
+            self.check_discovery_authority(run).await?;
+            let mut rows = run.repository.corpus_window(&run.corpus, &run.request.library_ids, after, run.request.use_watch_history).await?;
+            let done = rows.len() < 256;
+            after = rows.last().map(|row| row.key.clone());
+            let ids: Vec<_> = rows.iter().map(|row| row.evidence.metadata.media_id).collect();
+            let metadata = run.repository.query_repository().query_metadata_for_ids(&run.corpus, &ids).await?;
+            run.repository.attach_catalog_details(&mut rows).await?;
+            for row in rows {
+                if !matches_hard_filters(&run.request.filters, &row.evidence.metadata) { continue; }
+                scanned += 1;
+                let fallback = row.evidence.details.as_ref().and_then(|d| d.structured_metadata.as_ref()).cloned().unwrap_or_default();
+                let value = metadata.iter().find(|(id, _)| *id == row.evidence.metadata.media_id).map(|(_, value)| value).unwrap_or(&fallback);
+                let evaluation = expression.evaluate(value);
+                match evaluation.truth { TruthValue::True => matched += 1, TruthValue::Unknown => unknown += 1, TruthValue::False => {} }
+                for field in evaluation.missing_fields {
+                    *coverage.entry(serde_json::to_value(field)?.as_str().unwrap().to_owned()).or_default() += 1;
+                }
+            }
+            if done { complete = true; break; }
+            if scanned >= 100_000 { break; }
+        }
+        Ok(json!({"matched":matched,"unknown":unknown,"scanned":scanned,"complete":complete,"missing_field_counts":coverage,"expression":expression}))
+    }
     async fn plan_discovery(
         &self,
         run: &PreparedDiscoveryRun,
@@ -778,6 +824,10 @@ impl IntelligenceRunManager {
             ),
         ];
         let tools = vec![
+            stage_tool("supported_fields", "Inspect supported typed metadata, scope and coverage rules", json!({"type":"object","properties":{},"additionalProperties":false})),
+            stage_tool("entity_lookup", "Resolve a name to exact TMDB identities present in the authorized catalog; absence is scoped and incomplete coverage is explicit", crate::query::expression::entity_lookup_tool_schema()),
+            stage_tool("compile_query", "Compile a restricted Python-like query builder into the validated shared expression; no arbitrary Python or SQL executes", crate::query::expression::compile_builder_tool_schema()),
+            stage_tool("expression_preview", "Preview authorized candidate counts and field coverage for a validated shared expression; Unknown is separate from non-match", expression_preview_schema()),
             stage_tool(
                 "catalog_facets",
                 "Inspect current authorized catalog facets only",
@@ -837,6 +887,23 @@ impl IntelligenceRunManager {
             messages.push(response.message);
             for call in response.tool_calls {
                 let result = match call.name.as_str() {
+                    "supported_fields" => crate::query::expression::field_catalog(),
+                    "entity_lookup" => {
+                        let kind = serde_json::from_value(call.arguments["kind"].clone())?;
+                        let name = call.arguments["name"].as_str().ok_or_else(|| invalid("Entity lookup needs a bounded name"))?;
+                        serde_json::to_value(run.repository.query_repository().lookup_query_entities(&run.corpus, kind, name).await?)?
+                    },
+                    "compile_query" => {
+                        let builder = call.arguments["builder"].as_str().ok_or_else(|| invalid("Query builder must be text"))?;
+                        match crate::query::expression::compile_builder(builder) {
+                            Ok(expression) => json!({"expression":expression,"validated":true}),
+                            Err(error) => json!({"validated":false,"error":error.to_string()}),
+                        }
+                    },
+                    "expression_preview" => {
+                        let expression = serde_json::from_value(call.arguments["expression"].clone())?;
+                        self.expression_preview(run, &expression, deadline).await?
+                    },
                     "catalog_facets" => {
                         self.catalog_preview(run, None, deadline).await?
                     }
@@ -1005,6 +1072,9 @@ impl IntelligenceRunManager {
         candidate.uncertain = response.evidence_sufficient != Some(true)
             || response.match_probability.is_none()
             || per_criterion_uncertain;
+        if let Some(evaluation) = candidate_logic(plan, &candidate, true) {
+            candidate.uncertain = evaluation.truth == TruthValue::Unknown;
+        }
         // No probability cutoff removes a candidate. Unknown and confident
         // non-match remain independently represented for calibration and browsing.
         self.check_discovery_authority(run).await?;
@@ -1023,6 +1093,9 @@ impl IntelligenceRunManager {
         deadline: Instant,
         research_unavailable: &std::sync::atomic::AtomicBool,
     ) -> Result<EvaluatedCandidate> {
+        let projected_plan = unresolved_plan(plan, &candidate);
+        if projected_plan.semantic_criteria.is_empty() { return Ok(candidate); }
+        let plan = &projected_plan;
         self.revalidate_pipeline_evidence(
             run,
             request,
@@ -1260,152 +1333,64 @@ impl IntelligenceRunManager {
         )
         .await?;
         let mut paid_stopped = false;
-        if settings.classifier_enabled {
-            let mut offset = 0;
-            let mut classifier_partial = false;
-            while offset < evaluated {
-                if deadline.saturating_duration_since(Instant::now())
-                    < Duration::from_secs(100)
-                {
-                    partial_reason=Some("Classifier coverage is partial because the processing deadline was reached".into());
-                    break;
-                }
-                // Keyset-style immutable lexical paging stays stable until all
-                // records in this window finish. No judgment can reject a row.
-                let window = run
-                    .repository
-                    .evaluated_window(
-                        run.proposal_id,
-                        offset,
-                        4,
-                        DiscoveryConsideredSort::Title,
-                    )
-                    .await?;
-                if window.is_empty() {
-                    break;
-                }
-                let len = window.len();
-                let results =
-                    stream::iter(window.into_iter().map(|candidate| {
-                        self.classify_candidate(
-                            run,
-                            provider.as_ref(),
-                            &plan,
-                            &request,
-                            candidate,
-                            deadline - Duration::from_secs(90),
-                        )
-                    }))
-                    .buffer_unordered(4)
-                    .collect::<Vec<_>>()
-                    .await;
-                for result in results {
-                    if let Err(error) = result {
-                        if matches!(
-                            error,
-                            MediaError::Cancelled(_) | MediaError::Conflict(_)
-                        ) {
-                            return Err(error);
-                        }
-                        paid_stopped = paid_stop(provider.as_ref(), &error);
-                        classifier_partial = true;
-                        partial_reason = Some(format!(
-                            "Classification stopped: {}",
-                            redacted_excerpt(&error.to_string(), 256)
-                        ));
-                        break;
-                    }
-                }
-                if paid_stopped || classifier_partial {
-                    break;
-                }
-                offset += len;
-            }
-        }
         let mut research_count = 0usize;
         let research_unavailable = std::sync::atomic::AtomicBool::new(false);
-        if !paid_stopped && settings.classifier_enabled {
-            let promising = run
-                .repository
-                .evaluated_window(
-                    run.proposal_id,
-                    0,
-                    request.target_count.max(16).min(64),
-                    DiscoveryConsideredSort::Relevance,
-                )
-                .await?;
-            for candidate in
-                promising.into_iter().filter(|c| c.uncertain).take(6)
-            {
-                if deadline.saturating_duration_since(Instant::now())
-                    < Duration::from_secs(75)
-                {
+        if settings.classifier_enabled && !plan.semantic_criteria.is_empty() {
+            let mut offset = 0;
+            let mut evidence_partial = false;
+            while offset < evaluated {
+                if deadline.saturating_duration_since(Instant::now()) < Duration::from_secs(100) {
+                    partial_reason = Some("Evidence/classifier coverage is partial because the processing deadline was reached; Continue reuses completed work".into());
                     break;
                 }
-                research_count += 1;
-                match self
-                    .research_candidate(
-                        run,
-                        provider.as_ref(),
-                        &plan,
-                        &request,
-                        candidate,
-                        deadline - Duration::from_secs(60),
-                        &research_unavailable,
-                    )
-                    .await
-                {
-                    Ok(candidate) => {
-                        if let Err(error) = self
-                            .classify_candidate(
-                                run,
-                                provider.as_ref(),
-                                &plan,
-                                &request,
-                                candidate,
-                                deadline - Duration::from_secs(45),
-                            )
-                            .await
-                        {
-                            if matches!(
-                                error,
-                                MediaError::Conflict(_)
-                                    | MediaError::Cancelled(_)
-                            ) {
-                                return Err(error);
-                            }
-                            paid_stopped = paid_stop(provider.as_ref(), &error);
-                            partial_reason = Some(format!(
-                                "Evidence reconsideration stopped: {}",
-                                redacted_excerpt(&error.to_string(), 256)
-                            ));
-                            break;
+                let window = run.repository.evaluated_window(
+                    run.proposal_id, offset, 4, DiscoveryConsideredSort::Title,
+                ).await?;
+                if window.is_empty() { break; }
+                let len = window.len();
+                let mut jobs = Vec::new();
+                for candidate in window {
+                    if unresolved_plan(&plan, &candidate).semantic_criteria.is_empty()
+                        || candidate.judgment.as_ref().is_some_and(|judgment| judgment.evidence_hash == candidate.evidence_hash)
+                    { continue; }
+                    let needs_research = candidate.evidence.details.as_ref()
+                        .is_none_or(|details| details.research_sources.is_empty());
+                    let allow_research = needs_research && research_count < 64
+                        && !research_unavailable.load(std::sync::atomic::Ordering::Relaxed);
+                    if allow_research { research_count += 1; }
+                    if needs_research && !allow_research {
+                        notices.push("Targeted research coverage reached its explicit 64-candidate bound or the research route is unavailable; unresolved matches remain Also considered".into());
+                    }
+                    jobs.push((candidate, allow_research));
+                }
+                let results = stream::iter(jobs.into_iter().map(|(mut candidate, allow_research)| async {
+                    if allow_research {
+                        match self.research_candidate(
+                            run, provider.as_ref(), &plan, &request, candidate.clone(),
+                            deadline - Duration::from_secs(90), &research_unavailable,
+                        ).await {
+                            Ok(researched) => candidate = researched,
+                            Err(error) if research_route_unavailable(&error) => {
+                                research_unavailable.store(true, std::sync::atomic::Ordering::Relaxed);
+                            },
+                            Err(error) => return Err(error),
                         }
                     }
-                    Err(error) => {
-                        if matches!(
-                            error,
-                            MediaError::Conflict(_) | MediaError::Cancelled(_)
-                        ) {
-                            return Err(error);
-                        }
+                    self.classify_candidate(
+                        run, provider.as_ref(), &plan, &request, candidate,
+                        deadline - Duration::from_secs(90),
+                    ).await
+                })).buffer_unordered(4).collect::<Vec<_>>().await;
+                for result in results {
+                    if let Err(error) = result {
+                        if matches!(error, MediaError::Cancelled(_) | MediaError::Conflict(_)) { return Err(error); }
                         paid_stopped = paid_stop(provider.as_ref(), &error);
-                        if research_route_unavailable(&error) && !paid_stopped {
-                            research_unavailable.store(
-                                true,
-                                std::sync::atomic::Ordering::Relaxed,
-                            );
-                            partial_reason =
-                                Some(RESEARCH_UNAVAILABLE_NOTICE.into());
-                        } else {
-                            partial_reason = Some(format!(
-                                "Research stopped: {}",
-                                redacted_excerpt(&error.to_string(), 256)
-                            ));
-                        }
-                        break;
+                        evidence_partial = true;
+                        partial_reason = Some(format!("Evidence evaluation stopped: {}; Continue reuses completed work", redacted_excerpt(&error.to_string(), 256)));
                     }
                 }
+                if paid_stopped || evidence_partial { break; }
+                offset += len;
             }
         }
         let mut choices = Vec::new();
