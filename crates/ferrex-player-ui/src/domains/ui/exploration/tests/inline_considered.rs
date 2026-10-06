@@ -523,3 +523,267 @@ async fn preview_cancel_and_apply_fence_late_reads_and_restore_parent_scan() {
     assert!(api.refinement_requests().is_empty());
     assert!(api.discovery_comparison_requests().is_empty());
 }
+
+#[tokio::test]
+async fn continue_retains_keeps_manual_additions_and_exclusions_in_a_durable_preview()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("continue.json");
+    let (mut state, api) = fixture(&path).await;
+    let mut parent = start(&mut state, &api).await;
+    evaluated(&mut parent);
+    parent
+        .record
+        .proposal
+        .as_mut()
+        .unwrap()
+        .evaluation
+        .as_mut()
+        .unwrap()
+        .classified_count = 0;
+    api.set_reviewed_operation(parent.clone());
+    state.domains.ui.state.exploration.current = Some(parent.clone());
+    let mut page = considered_page(&parent, 0, 2, None);
+    let added = page.items[0].media_id;
+    for item in &mut page.items {
+        item.classified = false;
+        item.deterministic_match = true;
+        item.matched_filter_facts = vec!["Release year 1984".into()];
+    }
+    api.set_discovery_considered_page(
+        parent.record.proposal_id,
+        None,
+        DiscoveryConsideredSort::Relevance,
+        page,
+    );
+    act(&mut state, Message::Resume).await;
+    assert!(
+        view::considered(&state, 1.0).is_some(),
+        "deterministic candidates do not require classification"
+    );
+    act(&mut state, Message::AddConsideredPage).await;
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .additions
+            .len(),
+        2
+    );
+    let unkept_added = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .journal
+        .as_ref()
+        .unwrap()
+        .additions[1];
+    act(&mut state, Message::Exclude(unkept_added)).await;
+    act(&mut state, Message::Keep(ids()[0])).await;
+    act(&mut state, Message::Exclude(ids()[1])).await;
+    let task = update_task(&mut state, Message::Continue);
+    let Command::Refine(request) = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .pending()
+        .unwrap()
+        .command
+        .clone()
+    else {
+        panic!()
+    };
+    assert!(request.continue_evaluation);
+    assert_eq!(request.base_proposal_id, parent.record.proposal_id);
+    assert_eq!(request.keep_media_ids, vec![ids()[0], added]);
+    assert!(request.exclude_media_ids.contains(&ids()[1]));
+    assert!(request.exclude_media_ids.contains(&unkept_added));
+    assert!(
+        request.steering.instruction.is_empty(),
+        "Continue adds no new preference"
+    );
+    assert!(matches!(request.scope, DiscoveryRefinementScope::Remaining));
+    let mut child_request =
+        parent.record.proposal.as_ref().unwrap().request.clone();
+    child_request.request_id = request.request_id;
+    let mut child =
+        operation(&state, child_request, &[ids()[0], ids()[2], added]);
+    child.refinement = Some(request.clone());
+    api.set_reviewed_operation(child.clone());
+    drain(&mut state, task).await;
+    assert_eq!(
+        api.refinement_requests().last().unwrap().request_id,
+        request.request_id
+    );
+    assert!(
+        api.refinement_requests()
+            .last()
+            .unwrap()
+            .continue_evaluation
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .current
+            .as_ref()
+            .unwrap()
+            .request_id,
+        parent.request_id
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .preview
+            .as_ref()
+            .unwrap()
+            .request_id,
+        child.request_id
+    );
+    restart(&mut state, &path).await;
+    let journal = state.domains.ui.state.exploration.journal.as_ref().unwrap();
+    assert!(journal.keeps.contains(&ids()[0]));
+    assert!(journal.additions.contains(&added));
+    assert!(journal.excluded.contains(&ids()[1]));
+    assert!(journal.excluded.contains(&unkept_added));
+    assert_eq!(
+        api.refinement_requests().len(),
+        1,
+        "restoration reads the exact completed request"
+    );
+    act(&mut state, Message::Apply).await;
+    assert!(current_ids(&state.domains.ui.state.exploration).contains(&added));
+    assert!(
+        !state
+            .domains
+            .search
+            .state
+            .results
+            .iter()
+            .any(|row| row.group_id == ids()[1].as_uuid().to_string())
+    );
+}
+
+#[tokio::test]
+async fn interrupted_authorized_partial_proposals_remain_reviewable_after_restart()
+ {
+    for status in [ProposalStatus::Failed, ProposalStatus::Cancelled] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("interrupted.json");
+        let (mut state, api) = fixture(&path).await;
+        state.domains.search.state.query = "An evening of mysteries".into();
+        let task = update_task(&mut state, Message::Start);
+        let Command::Discover(request) = state
+            .domains
+            .ui
+            .state
+            .exploration
+            .pending()
+            .unwrap()
+            .command
+            .clone()
+        else {
+            panic!()
+        };
+        let mut partial = operation(&state, request, &ids()[..2]);
+        evaluated(&mut partial);
+        let proposal = partial.record.proposal.as_mut().unwrap();
+        proposal.query_plan = Some(DiscoveryQueryPlan {
+            version: 2,
+            logic: None,
+            explicit_filters: Default::default(),
+            hard_filters: Default::default(),
+            semantic_criteria: vec![],
+            assumptions: vec![],
+            recognized_clauses: vec!["mysteries".into()],
+            conflicts: vec![],
+        });
+        let snapshot = proposal.evaluation.as_mut().unwrap();
+        snapshot.complete = false;
+        snapshot.partial_reason = Some("Evaluation was interrupted; Continue to evaluate remaining evidence.".into());
+        partial.record.status = status;
+        if status == ProposalStatus::Cancelled {
+            state
+                .domains
+                .ui
+                .state
+                .exploration
+                .journal
+                .as_mut()
+                .unwrap()
+                .pending
+                .as_mut()
+                .unwrap()
+                .cancel_requested = true;
+        }
+        api.set_discovery_considered_page(
+            partial.record.proposal_id,
+            None,
+            DiscoveryConsideredSort::Relevance,
+            considered_page(&partial, 0, 2, None),
+        );
+        api.set_reviewed_operation(partial.clone());
+        drain(&mut state, task).await;
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .exploration
+                .current
+                .as_ref()
+                .unwrap()
+                .record
+                .status,
+            status
+        );
+        assert!(view::interpretation(&state, 1.0).is_some());
+        assert!(view::considered(&state, 1.0).is_some());
+        act(&mut state, Message::Keep(ids()[0])).await;
+        restart(&mut state, &path).await;
+        assert!(state.domains.ui.state.exploration.can_edit());
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .exploration
+                .journal
+                .as_ref()
+                .unwrap()
+                .keeps,
+            vec![ids()[0]]
+        );
+        let _ = update_task(&mut state, Message::Continue);
+        let Command::Refine(request) = &state
+            .domains
+            .ui
+            .state
+            .exploration
+            .pending()
+            .unwrap()
+            .command
+        else {
+            panic!()
+        };
+        assert!(request.continue_evaluation);
+        assert_eq!(request.base_proposal_id, partial.record.proposal_id);
+        assert_eq!(request.keep_media_ids, vec![ids()[0]]);
+        assert!(
+            api.refinement_requests().is_empty(),
+            "durability still precedes submission"
+        );
+    }
+}

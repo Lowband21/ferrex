@@ -938,6 +938,36 @@ fn result_card<'a>(
     // Explicit evidence replaces the synopsis in this bounded reading surface,
     // so opening Why reveals evidence instead of appending it below the fold.
     if discovery && expanded {
+        let discovery_id = considered_id.or_else(|| {
+            result
+                .media_ref
+                .as_ref()
+                .and_then(crate::domains::ui::collection_save::search_media_id)
+        });
+        let details = discovery_id.and_then(|id| {
+            state
+                .domains
+                .search
+                .state
+                .discovery
+                .as_ref()?
+                .candidates
+                .iter()
+                .find(|evidence| evidence.metadata.media_id == id)?
+                .details
+                .as_ref()
+        });
+        let considered = considered_id.and_then(|id| {
+            state
+                .domains
+                .ui
+                .state
+                .exploration
+                .displayed_considered_card(id)
+        });
+        let deterministic = details
+            .is_some_and(|details| details.deterministic_match)
+            || considered.is_some_and(|item| item.deterministic_match);
         let rationale = considered_id
             .is_none()
             .then(|| state.domains.search.state.selection_rationale(result))
@@ -945,7 +975,13 @@ fn result_card<'a>(
         let mut reason = column![
             row![
                 text("Selection reason").size(14.0 * scale),
-                text("Model interpretation").size(12.0 * scale).color(MUTED),
+                text(if deterministic {
+                    "Catalog match"
+                } else {
+                    "Model interpretation"
+                })
+                .size(12.0 * scale)
+                .color(MUTED),
             ]
             .spacing(8.0 * scale)
             .align_y(Alignment::Center),
@@ -962,7 +998,7 @@ fn result_card<'a>(
         } else {
             reason = reason.push(
                 container(text(if considered_id.is_some() {
-                    "This classified alternative has no final selection reason."
+                    "This considered alternative has no final selection reason."
                 } else {
                     "No selection reason is available for this result."
                 }).size(14.0 * scale).color(MUTED))
@@ -976,6 +1012,43 @@ fn result_card<'a>(
                     result.group_id
                 ))),
         );
+        if deterministic {
+            copy = copy.push(
+                text("Matches catalog conditions")
+                    .size(14.0 * scale)
+                    .color(FOCUS),
+            );
+            let facts = details
+                .map(|details| details.matched_filter_facts.as_slice())
+                .filter(|facts| !facts.is_empty())
+                .or_else(|| {
+                    considered.map(|item| item.matched_filter_facts.as_slice())
+                })
+                .unwrap_or_default();
+            for fact in facts {
+                copy = copy.push(text(fact).size(14.0 * scale).color(MUTED));
+            }
+        } else if considered
+            .is_some_and(|item| item.estimated_match_probability.is_some())
+        {
+            copy = copy.push(text("Estimated fit is a model estimate of relevance to this request. It is not an observed success rate.").size(13.0 * scale).color(MUTED));
+        }
+        if let Some(details) = details {
+            for criterion in &details.pending_criteria {
+                copy = copy.push(
+                    text(format!("Still to evaluate: {criterion}"))
+                        .size(13.0 * scale)
+                        .color(MUTED),
+                );
+            }
+            for missing in &details.missing_information {
+                copy = copy.push(
+                    text(format!("Evidence unavailable: {missing}"))
+                        .size(13.0 * scale)
+                        .color(MUTED),
+                );
+            }
+        }
         if !result.discovery_facts.is_empty() {
             copy = copy.push(
                 container(

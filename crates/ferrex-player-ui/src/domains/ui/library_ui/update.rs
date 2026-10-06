@@ -195,6 +195,7 @@ pub fn update_library_ui(
         LibraryUiMessage::ApplyFilteredPositions(
             library_id,
             cache_key,
+            request_id,
             positions,
         ) => {
             bump_keep_alive(state);
@@ -206,6 +207,9 @@ pub fn update_library_ui(
                 state.tab_manager.get_tab_mut(TabId::Library(library_id))
                 && let TabState::Library(lib_state) = tab
             {
+                if !lib_state.finish_filter_request(request_id) {
+                    return DomainUpdateResult::task(Task::none());
+                }
                 lib_state.apply_sorted_positions(&positions, Some(cache_key));
                 applied = true;
             }
@@ -284,123 +288,81 @@ pub fn update_library_ui(
         }
         LibraryUiMessage::RequestFilteredPositions => {
             bump_keep_alive(state);
-            // Build a FilterIndicesRequest from current UI filters (Phase 1: movies only)
+            // Apply the same server-owned filter expression to either library kind.
             let api = state.api_service.clone();
             let active_lib = state.tab_manager.active_tab_id().library_id();
             let active_type = state.tab_manager.active_tab_type().cloned();
             if let (Some(lib_id), Some(lib_type)) = (active_lib, active_type) {
-                if matches!(lib_type, LibraryType::Movies) {
-                    // If no filters are active and search is empty, skip the server call.
-                    // Local repo already applied the new sort via refresh_active_tab().
-                    let has_active_filters = {
-                        let ui = &state.domains.ui.state;
-                        let has_genres = !ui.selected_genres.is_empty();
-                        let has_decade = ui.selected_decade.is_some();
-                        let has_resolution =
-                            ui.selected_resolution != UiResolution::Any;
-                        let has_watch =
-                            ui.selected_watch_status != UiWatchStatus::Any;
-                        let has_search = !ui.search_query.trim().is_empty();
-                        has_genres
-                            || has_decade
-                            || has_resolution
-                            || has_watch
-                            || has_search
-                    };
-                    if !has_active_filters {
-                        log::debug!(
-                            "RequestFilteredPositions: no active filters; using local sort only"
-                        );
-                        return DomainUpdateResult::task(Task::none());
-                    }
+                // Use core sort directly
+                let core_sort = state.domains.ui.state.sort_by;
+                let core_order = state.domains.ui.state.sort_order;
+                let genre_names: Vec<String> = state
+                    .domains
+                    .ui
+                    .state
+                    .selected_genres
+                    .iter()
+                    .map(|g| g.api_name().to_string())
+                    .collect();
 
-                    // Use core sort directly
-                    let core_sort = state.domains.ui.state.sort_by;
-                    let core_order = state.domains.ui.state.sort_order;
-                    let genre_names: Vec<String> = state
-                        .domains
-                        .ui
-                        .state
-                        .selected_genres
-                        .iter()
-                        .map(|g| g.api_name().to_string())
-                        .collect();
-
-                    let search = state.domains.ui.state.search_query.as_str();
-                    let trimmed = search.trim();
-                    let search = if trimmed.is_empty() {
-                        None
-                    } else {
-                        Some(trimmed)
-                    };
-
-                    let params = FilterRequestParams {
-                        media_type: Some(MediaTypeFilter::Movie),
-                        genres: &genre_names,
-                        decade: state.domains.ui.state.selected_decade,
-                        explicit_year_range: None,
-                        rating: None,
-                        resolution: state.domains.ui.state.selected_resolution,
-                        watch_status: state
-                            .domains
-                            .ui
-                            .state
-                            .selected_watch_status,
-                        search,
-                        sort: core_sort,
-                        order: core_order,
-                    };
-                    let spec = build_filter_indices_request(params);
-                    let spec_hash = hash_filter_spec(&spec);
-                    let spec_for_request = spec.clone();
-
-                    if let TabState::Library(lib_state) =
-                        state.tab_manager.get_active_tab()
-                        && let Some(cached) =
-                            lib_state.cached_positions_for_hash(spec_hash)
-                    {
-                        let cached_positions = cached.clone();
-                        return DomainUpdateResult::task(Task::done(
-                            DomainMessage::Ui(
-                                LibraryUiMessage::ApplySortedPositions(
-                                    lib_id,
-                                    Some(spec_hash),
-                                    cached_positions,
-                                )
-                                .into(),
-                            ),
-                        ));
-                    }
-
-                    let task = Task::perform(
-                        async move {
-                            match api
-                                .fetch_filtered_indices(
-                                    lib_id.to_uuid(),
-                                    &spec_for_request,
-                                )
-                                .await
-                            {
-                                Ok(positions) => {
-                                    LibraryUiMessage::ApplyFilteredPositions(
-                                        lib_id, spec_hash, positions,
-                                    )
-                                }
-                                Err(e) => LibraryUiMessage::SortedIndexFailed(
-                                    e.to_string(),
-                                ),
-                            }
-                        },
-                        |msg| DomainMessage::Ui(msg.into()),
-                    );
-                    DomainUpdateResult::task(task)
+                let search = state.domains.ui.state.search_query.as_str();
+                let trimmed = search.trim();
+                let search = if trimmed.is_empty() {
+                    None
                 } else {
-                    log::debug!(
-                        "Skip filtered indices request for non-movie library {:?}",
-                        lib_type
-                    );
-                    DomainUpdateResult::task(Task::none())
-                }
+                    Some(trimmed)
+                };
+
+                let params = FilterRequestParams {
+                    media_type: Some(match lib_type {
+                        LibraryType::Movies => MediaTypeFilter::Movie,
+                        LibraryType::Series => MediaTypeFilter::Series,
+                    }),
+                    genres: &genre_names,
+                    decade: state.domains.ui.state.selected_decade,
+                    explicit_year_range: None,
+                    rating: None,
+                    resolution: state.domains.ui.state.selected_resolution,
+                    watch_status: state.domains.ui.state.selected_watch_status,
+                    search,
+                    sort: core_sort,
+                    order: core_order,
+                };
+                let spec = build_filter_indices_request(params);
+                let spec_hash = hash_filter_spec(&spec);
+                let spec_for_request = spec.clone();
+                let request_id = match state
+                    .tab_manager
+                    .get_tab_mut(TabId::Library(lib_id))
+                {
+                    Some(TabState::Library(tab)) => tab.begin_filter_request(),
+                    _ => return DomainUpdateResult::task(Task::none()),
+                };
+
+                let task = Task::perform(
+                    async move {
+                        match api
+                            .fetch_filtered_indices(
+                                lib_id.to_uuid(),
+                                &spec_for_request,
+                            )
+                            .await
+                        {
+                            Ok(positions) => {
+                                LibraryUiMessage::ApplyFilteredPositions(
+                                    lib_id, spec_hash, request_id, positions,
+                                )
+                            }
+                            Err(e) => LibraryUiMessage::SortedIndexFailed(
+                                lib_id,
+                                request_id,
+                                e.to_string(),
+                            ),
+                        }
+                    },
+                    |msg| DomainMessage::Ui(msg.into()),
+                );
+                DomainUpdateResult::task(task)
             } else {
                 DomainUpdateResult::task(Task::none())
             }
@@ -484,11 +446,181 @@ pub fn update_library_ui(
             // Do not refresh here; keep applied positions intact.
             DomainUpdateResult::task(Task::none())
         }
-        LibraryUiMessage::SortedIndexFailed(err) => {
+        LibraryUiMessage::SortedIndexFailed(library_id, request_id, err) => {
+            let Some(TabState::Library(tab)) =
+                state.tab_manager.get_tab_mut(TabId::Library(library_id))
+            else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            if !tab.finish_filter_request(request_id) {
+                return DomainUpdateResult::task(Task::none());
+            }
             log::warn!("Sorted index fetch failed: {}", err);
             state.domains.ui.state.error_message =
                 Some(format!("Unable to apply sort/filter: {}", err));
             DomainUpdateResult::task(Task::none())
         }
+    }
+}
+
+#[cfg(test)]
+mod filter_contract_tests {
+    use super::*;
+    use ferrex_model::LibraryId;
+    use ferrex_player_api::testing::TestApiService;
+    use futures::StreamExt;
+    use std::sync::Arc;
+
+    async fn outputs(task: Task<DomainMessage>) -> Vec<DomainMessage> {
+        let mut messages = Vec::new();
+        if let Some(mut stream) = iced_runtime::task::into_stream(task) {
+            while let Some(action) = stream.next().await {
+                if let iced_runtime::Action::Output(message) = action {
+                    messages.push(message);
+                }
+            }
+        }
+        messages
+    }
+
+    #[tokio::test]
+    async fn apply_and_clear_reach_server_indices_for_movies_and_series() {
+        use crate::domains::ui::messages::UiMessage;
+        for library_type in [LibraryType::Movies, LibraryType::Series] {
+            let id = LibraryId::new();
+            let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+            api.set_filtered_indices_response(vec![4, 2]);
+            let mut state = State::new("http://127.0.0.1:9".into());
+            state.api_service = api.clone();
+            state.tab_manager.register_library(id, library_type);
+            assert!(state.tab_manager.set_active_tab(TabId::Library(id)));
+            state.domains.ui.state.selected_decade =
+                Some(ferrex_core::player_prelude::UiDecade::Y1980s);
+            let apply = outputs(
+                update_library_ui(&mut state, LibraryUiMessage::ApplyFilters)
+                    .task,
+            )
+            .await;
+            assert!(matches!(
+                apply.as_slice(),
+                [DomainMessage::Ui(UiMessage::Library(
+                    LibraryUiMessage::RequestFilteredPositions
+                ))]
+            ));
+            let filtered = outputs(
+                update_library_ui(
+                    &mut state,
+                    LibraryUiMessage::RequestFilteredPositions,
+                )
+                .task,
+            )
+            .await;
+            assert!(
+                matches!(filtered.as_slice(), [DomainMessage::Ui(UiMessage::Library(LibraryUiMessage::ApplyFilteredPositions(found, _, _, positions)))] if *found == id && positions == &[4,2])
+            );
+            let requests = api.filtered_indices_requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(requests[0].0, id.to_uuid());
+            let expected_type = match library_type {
+                LibraryType::Movies => MediaTypeFilter::Movie,
+                LibraryType::Series => MediaTypeFilter::Series,
+            };
+            assert_eq!(requests[0].1.media_type, Some(expected_type));
+            assert_eq!(
+                requests[0].1.year_range,
+                Some(ferrex_core::api::types::filters::ScalarRange::new(
+                    1980, 1989
+                ))
+            );
+            let clear = outputs(
+                update_library_ui(&mut state, LibraryUiMessage::ClearFilters)
+                    .task,
+            )
+            .await;
+            assert!(matches!(
+                clear.as_slice(),
+                [DomainMessage::Ui(UiMessage::Library(
+                    LibraryUiMessage::RequestFilteredPositions
+                ))]
+            ));
+            api.set_filtered_indices_response(vec![0, 1, 2, 3, 4]);
+            let cleared = outputs(
+                update_library_ui(
+                    &mut state,
+                    LibraryUiMessage::RequestFilteredPositions,
+                )
+                .task,
+            )
+            .await;
+            assert!(
+                matches!(cleared.as_slice(), [DomainMessage::Ui(UiMessage::Library(LibraryUiMessage::ApplyFilteredPositions(found, _, _, positions)))] if *found == id && positions == &[0,1,2,3,4]),
+                "Clear must replace the old filtered result with current canonical positions"
+            );
+            let requests = api.filtered_indices_requests();
+            assert_eq!(requests.len(), 2);
+            assert!(requests[1].1.year_range.is_none());
+            assert!(requests[1].1.genres.is_empty());
+            assert_eq!(requests[1].1.media_type, Some(expected_type));
+        }
+    }
+    #[tokio::test]
+    async fn late_apply_reply_and_error_cannot_replace_a_newer_clear() {
+        use crate::domains::ui::messages::UiMessage;
+        let id = LibraryId::new();
+        let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.api_service = api.clone();
+        state.tab_manager.register_library(id, LibraryType::Series);
+        state.tab_manager.set_active_tab(TabId::Library(id));
+        api.set_filtered_indices_response(vec![1]);
+        state.domains.ui.state.selected_decade =
+            Some(ferrex_core::player_prelude::UiDecade::Y1980s);
+        let mut older = outputs(
+            update_library_ui(
+                &mut state,
+                LibraryUiMessage::RequestFilteredPositions,
+            )
+            .task,
+        )
+        .await;
+        api.set_filtered_indices_response(vec![0, 1, 2]);
+        let _ = update_library_ui(&mut state, LibraryUiMessage::ClearFilters);
+        let mut newer = outputs(
+            update_library_ui(
+                &mut state,
+                LibraryUiMessage::RequestFilteredPositions,
+            )
+            .task,
+        )
+        .await;
+        let DomainMessage::Ui(UiMessage::Library(older)) = older.remove(0)
+        else {
+            panic!()
+        };
+        let older_request = match &older {
+            LibraryUiMessage::ApplyFilteredPositions(_, _, request, _) => {
+                *request
+            }
+            _ => panic!(),
+        };
+        let DomainMessage::Ui(UiMessage::Library(newer)) = newer.remove(0)
+        else {
+            panic!()
+        };
+        let _ = update_library_ui(&mut state, newer);
+        let _ = update_library_ui(&mut state, older);
+        let TabState::Library(tab) = state.tab_manager.active_tab() else {
+            panic!()
+        };
+        assert_eq!(tab.cached_positions, Some(vec![0, 1, 2]));
+        let _ = update_library_ui(
+            &mut state,
+            LibraryUiMessage::SortedIndexFailed(
+                id,
+                older_request,
+                "older request failed".into(),
+            ),
+        );
+        assert!(state.domains.ui.state.error_message.is_none());
     }
 }

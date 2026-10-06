@@ -1260,6 +1260,18 @@ impl IntelligenceRunManager {
                     request.use_watch_history,
                 )
                 .await?;
+            let rich = if evidence.iter().any(|e| {
+                e.details.as_ref().is_some_and(|details| {
+                    details.structured_metadata.is_some()
+                })
+            }) {
+                run.repository
+                    .query_repository()
+                    .query_metadata_for_ids(&run.corpus, chunk)
+                    .await?
+            } else {
+                Vec::new()
+            };
             for id in chunk {
                 let original = evidence
                     .iter()
@@ -1275,6 +1287,22 @@ impl IntelligenceRunManager {
                         )
                 }) {
                     return Err(MediaError::Conflict("Evaluated catalog identity, metadata, authorization or hard eligibility changed".into()));
+                }
+                if let Some(original_metadata) = original
+                    .details
+                    .as_ref()
+                    .and_then(|details| details.structured_metadata.as_ref())
+                {
+                    let mut current_metadata = rich.iter().find(|(media_id, _)| media_id == id).map(|(_, metadata)| metadata.clone())
+                        .ok_or_else(|| MediaError::Conflict("Rich candidate metadata is no longer authorized or available".into()))?;
+                    if !request.use_watch_history {
+                        current_metadata
+                            .fields
+                            .remove(&QueryField::WatchStatus);
+                    }
+                    if &current_metadata != original_metadata {
+                        return Err(MediaError::Conflict("Identity-bound rich candidate metadata changed during evaluation; continue from a fresh preview".into()));
+                    }
                 }
             }
         }
@@ -1687,6 +1715,11 @@ impl IntelligenceRunManager {
         evidence: &[DiscoveryEvidence],
         model: &str,
     ) -> Result<()> {
+        let mut choices = choices.to_vec();
+        if choices.iter().any(|choice| choice.card.is_none()) {
+            selection::hydrate_choices(self, run, &mut choices, evidence)
+                .await?;
+        }
         run.repository.checkpoint_proposal(&DiscoveryProposal {
             selection_contract_version:Some(3),
             eligibility:Some(DiscoveryEligibility { version:2, filters:plan.hard_filters.clone(), recognized_clauses:plan.recognized_clauses.clone() }),
@@ -2970,6 +3003,13 @@ impl IntelligenceRunManager {
                     {
                         progress.choices = choices.clone();
                         progress.candidates = chosen_evidence.clone();
+                        selection::hydrate_choices(
+                            self,
+                            run,
+                            &mut progress.choices,
+                            &progress.candidates,
+                        )
+                        .await?;
                         if let Some(model) = &actual_model {
                             progress.model = model.clone();
                         }

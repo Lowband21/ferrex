@@ -237,6 +237,7 @@ mod tests {
             cached_index_set: cached_set,
             cached_positions: Some(vec![0, 1]),
             cached_filter_positions: HashMap::new(),
+            pending_filter_request: None,
             filtered_indices: Some(vec![0, 1]),
             cached_media: super::CachedMedia::Movies(Vec::new()),
             needs_refresh: true,
@@ -272,6 +273,7 @@ mod tests {
             cached_index_set: cached_set,
             cached_positions: None,
             cached_filter_positions: HashMap::new(),
+            pending_filter_request: None,
             filtered_indices: None,
             cached_media: super::CachedMedia::Movies(Vec::new()),
             needs_refresh: true,
@@ -455,6 +457,90 @@ mod tests {
 
         assert_eq!(tab.cached_index_ids, vec![movie_b_uuid, movie_a_uuid]);
         assert_eq!(tab.grid_state.total_items, 2);
+    }
+    #[test]
+    fn series_filter_positions_map_bundle_overlays_and_clear_restores_the_grid()
+    {
+        use crate::infra::repository::accessor::{Accessor, ReadWrite};
+        use ferrex_core::{
+            api::types::library::SeriesBundleResponse,
+            player_prelude::MediaIDLike,
+        };
+        use ferrex_model::{Series, SeriesID, details::EnhancedSeriesDetails};
+        use rkyv::rancor::Error as RkyvError;
+        let library_id = LibraryId::new();
+        let repo = Arc::new(RwLock::new(Some(MediaRepo::new_empty())));
+        let writer: Accessor<ReadWrite> = Accessor::new(Arc::clone(&repo));
+        let series_ids = [SeriesID::new(), SeriesID::new(), SeriesID::new()];
+        for (index, (id, title)) in series_ids
+            .iter()
+            .zip(["0 Unavailable Series", "A Series", "B Series"])
+            .enumerate()
+        {
+            let tmdb_id = 42 + index as u64;
+            let details: EnhancedSeriesDetails = serde_json::from_value(serde_json::json!({
+                "id": tmdb_id, "name": title, "external_ids":{}, "images": ferrex_model::image::metadata::MediaImages::default(), "cast":[],"crew":[],"available_episodes": if index == 0 { 0 } else { 1 }
+            })).unwrap();
+            let series = Series {
+                id: *id,
+                library_id,
+                tmdb_id,
+                title: ferrex_model::titles::SeriesTitle::from(title),
+                details,
+                endpoint: ferrex_model::urls::SeriesURL::from(
+                    "/series/test".to_owned(),
+                ),
+                discovered_at: ferrex_model::chrono::Utc::now(),
+                created_at: ferrex_model::chrono::Utc::now(),
+                theme_color: None,
+            };
+            let bundle = SeriesBundleResponse {
+                library_id,
+                series_id: *id,
+                series,
+                seasons: vec![],
+                episodes: vec![],
+            };
+            writer
+                .install_series_bundle(
+                    library_id,
+                    *id,
+                    rkyv::to_bytes::<RkyvError>(&bundle).unwrap(),
+                )
+                .unwrap();
+        }
+        let mut tab = LibraryTabState::new(
+            library_id,
+            LibraryType::Series,
+            Accessor::new(repo),
+        );
+        assert_eq!(
+            tab.cached_index_ids,
+            series_ids.iter().map(|id| id.to_uuid()).collect::<Vec<_>>()
+        );
+        tab.apply_sorted_positions(&[2], Some(1980));
+        assert_eq!(tab.cached_index_ids, vec![series_ids[2].to_uuid()]);
+        assert_eq!(tab.grid_state.total_items, 1);
+        tab.grid_state.visible_range = 0..1;
+        assert_eq!(
+            tab.get_visible_items()
+                .into_iter()
+                .map(|id| id.to_uuid())
+                .collect::<Vec<_>>(),
+            vec![series_ids[2].to_uuid()]
+        );
+        tab.apply_sorted_positions(&[1, 2], Some(0));
+        assert_eq!(
+            tab.cached_index_ids,
+            series_ids[1..]
+                .iter()
+                .map(|id| id.to_uuid())
+                .collect::<Vec<_>>()
+        );
+        assert_eq!(tab.grid_state.total_items, 2);
+        tab.apply_sorted_positions(&[], Some(1));
+        assert!(tab.cached_index_ids.is_empty());
+        assert_eq!(tab.grid_state.total_items, 0);
     }
 }
 
@@ -1236,11 +1322,12 @@ pub struct LibraryTabState {
     /// Fast membership check for `cached_index_ids` (kept in sync on refresh/insert)
     cached_index_set: HashSet<Uuid>,
 
-    /// Cached server-provided positions into archived slice (movies only, Phase 1)
+    /// Cached server-provided positions into the canonical top-level title index
     pub cached_positions: Option<Vec<u32>>,
 
     /// Cache of server-provided position sets keyed by filter specification hash
     cached_filter_positions: HashMap<u64, Vec<u32>>,
+    pending_filter_request: Option<Uuid>,
 
     /// Cached mapping of the currently active filtered/sorted positions into archived slice indices
     filtered_indices: Option<Vec<usize>>,
@@ -1318,6 +1405,7 @@ impl LibraryTabState {
             cached_index_set: HashSet::new(),
             cached_positions: None,
             cached_filter_positions: HashMap::new(),
+            pending_filter_request: None,
             filtered_indices: None,
             cached_media,
             needs_refresh: true,
@@ -1344,13 +1432,6 @@ impl LibraryTabState {
                 .insert(hash, positions.to_vec());
         }
 
-        if !matches!(self.library_type, LibraryType::Movies) {
-            self.filtered_indices = None;
-            self.grid_state.total_items = self.cached_index_ids.len();
-            self.grid_state.calculate_visible_range();
-            return;
-        }
-
         if !self.accessor.is_initialized() {
             // Repo not ready; keep existing grid visible and retry when the repo
             // becomes available (the cached positions are retained above).
@@ -1361,7 +1442,7 @@ impl LibraryTabState {
             return;
         }
 
-        // Server positions are indices into a canonical client-side movie ordering
+        // Server positions are indices into the canonical top-level title ordering
         // (currently title-sorted). Do not derive UUIDs from the archived library
         // slice: the archive can exist without a hydrated `media` slice while movie
         // batches are loaded, which would incorrectly clear the grid.
@@ -1514,6 +1595,7 @@ impl LibraryTabState {
         // the base ordering changes.
         self.cached_positions = None;
         self.cached_filter_positions.clear();
+        self.pending_filter_request = None;
         self.filtered_indices = None;
 
         self.cached_media = match self.library_type {
@@ -1702,6 +1784,20 @@ impl LibraryTabState {
         self.needs_refresh = true;
     }
 
+    pub fn begin_filter_request(&mut self) -> Uuid {
+        let request = Uuid::new_v4();
+        self.pending_filter_request = Some(request);
+        request
+    }
+
+    pub fn finish_filter_request(&mut self, request: Uuid) -> bool {
+        if self.pending_filter_request != Some(request) {
+            return false;
+        }
+        self.pending_filter_request = None;
+        true
+    }
+
     pub fn cached_positions_for_hash(&self, hash: u64) -> Option<&Vec<u32>> {
         self.cached_filter_positions.get(&hash)
     }
@@ -1747,6 +1843,27 @@ impl LibraryTabState {
             return Vec::new();
         }
 
+        if self.filtered_indices.is_some() {
+            return self
+                .cached_index_ids
+                .get(range)
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|id| match self.library_type {
+                    LibraryType::Movies => self
+                        .accessor
+                        .get_movie_yoke(&MovieID(*id))
+                        .ok()
+                        .map(|movie| ArchivedMediaID::Movie(movie.get().id)),
+                    LibraryType::Series => {
+                        self.accessor.get_series_yoke(&SeriesID(*id)).ok().map(
+                            |series| ArchivedMediaID::Series(series.get().id),
+                        )
+                    }
+                })
+                .collect();
+        }
+
         let lib_uuid = *self.library_id.as_uuid();
         let yoke_opt = self
             .accessor
@@ -1758,18 +1875,6 @@ impl LibraryTabState {
         };
         let lib = yoke.get();
         let slice = lib.media_as_slice();
-
-        // If we have server-provided positions (movies Phase 1), use them to compute visible IDs
-        if matches!(self.library_type, LibraryType::Movies)
-            && let Some(indices) = &self.filtered_indices
-        {
-            let visible = indices.get(range.clone()).unwrap_or(&[]);
-            return visible
-                .iter()
-                .filter_map(|idx| slice.get(*idx))
-                .map(|m| m.id())
-                .collect();
-        }
 
         // Fallback: filter top-level media according to library type and slice by visible range
         let filtered: Vec<&ArchivedMedia> = match self.library_type {

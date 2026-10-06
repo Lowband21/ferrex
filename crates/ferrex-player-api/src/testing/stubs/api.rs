@@ -107,6 +107,8 @@ struct InnerApiState {
     global_search_fixture:
         Vec<ferrex_core::api::types::search::GlobalSearchCard>,
     global_search_error: Option<String>,
+    filtered_indices_requests: Vec<(Uuid, FilterIndicesRequest)>,
+    filtered_indices_response: Vec<u32>,
     global_search_requests:
         Vec<ferrex_core::api::types::search::GlobalSearchRequest>,
 }
@@ -184,6 +186,8 @@ impl TestApiService {
                 global_search_response: None,
                 global_search_fixture: Vec::new(),
                 global_search_error: None,
+                filtered_indices_requests: Vec::new(),
+                filtered_indices_response: Vec::new(),
                 global_search_requests: Vec::new(),
             })),
             base_url: Arc::from(base_url_string),
@@ -274,6 +278,14 @@ impl TestApiService {
     }
     pub fn reviewed_reads(&self) -> Vec<Uuid> {
         self.inner.read().unwrap().reviewed_reads.clone()
+    }
+    pub fn filtered_indices_requests(
+        &self,
+    ) -> Vec<(Uuid, FilterIndicesRequest)> {
+        self.inner.read().unwrap().filtered_indices_requests.clone()
+    }
+    pub fn set_filtered_indices_response(&self, positions: Vec<u32>) {
+        self.inner.write().unwrap().filtered_indices_response = positions;
     }
     pub fn refinement_requests(
         &self,
@@ -2669,10 +2681,14 @@ impl ApiService for TestApiService {
 
     async fn fetch_filtered_indices(
         &self,
-        _library_id: Uuid,
-        _spec: &FilterIndicesRequest,
+        library_id: Uuid,
+        spec: &FilterIndicesRequest,
     ) -> RepositoryResult<Vec<u32>> {
-        Ok(Vec::new())
+        let mut state = self.inner.write().unwrap();
+        state
+            .filtered_indices_requests
+            .push((library_id, spec.clone()));
+        Ok(state.filtered_indices_response.clone())
     }
 
     async fn check_setup_status(&self) -> RepositoryResult<crate::SetupStatus> {

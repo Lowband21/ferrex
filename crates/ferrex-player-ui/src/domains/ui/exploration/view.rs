@@ -221,7 +221,10 @@ pub fn interpretation(
 ) -> Option<Element<'_, DomainMessage>> {
     let e = &state.domains.ui.state.exploration;
     let proposal = e.displayed()?.record.proposal.as_ref()?;
-    let plan = proposal.query_plan.as_ref().filter(|p| p.version == 1)?;
+    let plan = proposal
+        .query_plan
+        .as_ref()
+        .filter(|p| matches!(p.version, 1 | 2))?;
     let mut content = column![
         row![
             text("Working interpretation")
@@ -247,6 +250,16 @@ pub fn interpretation(
             text(constraints.join(" · "))
                 .size(14.0 * scale)
                 .color(FOCUS),
+        );
+    }
+    if let Some(logic) = &plan.logic {
+        content = content.push(
+            text(format!(
+                "Match logic: {}",
+                plan_logic_label(&logic.expression, plan)
+            ))
+            .size(14.0 * scale)
+            .color(FOCUS),
         );
     }
     for criterion in &plan.semantic_criteria {
@@ -294,6 +307,50 @@ pub fn interpretation(
     )
 }
 
+fn plan_logic_label(
+    expression: &ferrex_core::query::discovery_logic::DiscoveryPlanExpression,
+    plan: &ferrex_core::api::types::semantic_discovery::DiscoveryQueryPlan,
+) -> String {
+    use ferrex_core::query::discovery_logic::DiscoveryPlanExpression as Expression;
+    match expression {
+        Expression::All { expressions } | Expression::Any { expressions } => {
+            let separator = if matches!(expression, Expression::All { .. }) {
+                " AND "
+            } else {
+                " OR "
+            };
+            format!(
+                "({})",
+                expressions
+                    .iter()
+                    .map(|expression| plan_logic_label(expression, plan))
+                    .collect::<Vec<_>>()
+                    .join(separator)
+            )
+        }
+        Expression::Not { expression } => {
+            format!("NOT ({})", plan_logic_label(expression, plan))
+        }
+        Expression::Criterion { id } => plan
+            .semantic_criteria
+            .iter()
+            .find(|criterion| &criterion.id == id)
+            .map(|criterion| criterion.question.clone())
+            .unwrap_or_else(|| "Semantic condition".into()),
+        Expression::Filter { id } => plan
+            .logic
+            .as_ref()
+            .and_then(|logic| {
+                logic
+                    .clause_mappings
+                    .iter()
+                    .find(|mapping| mapping.filter_ids.contains(id))
+            })
+            .map(|mapping| format!("Catalog: {}", mapping.clause))
+            .unwrap_or_else(|| "Catalog condition".into()),
+    }
+}
+
 /// The section follows the displayed result's picks, including read-only previews.
 pub fn considered(
     state: &State,
@@ -308,7 +365,7 @@ pub fn considered(
             .as_ref()?
             .evaluation
             .as_ref()?
-            .classified_count
+            .evaluated_count
             == 0
     {
         return None;
@@ -340,7 +397,7 @@ pub fn considered(
         });
         if !visible && !e.displayed_considered_loading() {
             content = content.push(
-                text("No other classified titles on this page.")
+                text("No other considered titles on this page.")
                     .size(14.0 * scale)
                     .color(MUTED),
             );
@@ -369,7 +426,7 @@ pub fn considered_navigation(
                 == state.domains.search.state.media_tab
     });
     let mut navigation = row![
-        action("Add this page", Message::AddConsideredPage, visible && e.can_edit() && !e.displayed_considered_loading(), false, scale),
+        action("Add visible titles", Message::AddConsideredPage, visible && e.can_edit() && !e.displayed_considered_loading(), false, scale),
         action("Relevance", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Relevance), !e.displayed_considered_loading() && e.can_browse_considered(), e.displayed_considered_sort() == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Relevance, scale),
         action("Title", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Title), !e.displayed_considered_loading() && e.can_browse_considered(), e.displayed_considered_sort() == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Title, scale),
         action("Year", Message::ConsideredSort(ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Year), !e.displayed_considered_loading() && e.can_browse_considered(), e.displayed_considered_sort() == ferrex_core::api::types::semantic_discovery::DiscoveryConsideredSort::Year, scale),
@@ -412,17 +469,24 @@ pub fn considered_confidence(
         .exploration
         .displayed_considered_card(id);
     let probability = item
+        .filter(|item| !item.deterministic_match)
         .and_then(|item| item.estimated_match_probability)
         .filter(|p| p.is_finite() && (0.0..=1.0).contains(p));
-    let mut label = probability
-        .map(|p| format!("Estimated match · {:.0}%", p * 100.0))
-        .unwrap_or_else(|| "Match confidence unavailable".into());
-    if probability.is_some()
-        && item.is_none_or(|item| {
-            item.judgment.as_ref().is_none_or(|j| !j.calibrated)
-        })
+    let mut label = if let Some(item) =
+        item.filter(|item| item.deterministic_match)
     {
-        label.push_str(" · uncalibrated");
+        if item.matched_filter_facts.is_empty() {
+            "Matches catalog conditions".into()
+        } else {
+            format!("Matched facts · {}", item.matched_filter_facts.join(" · "))
+        }
+    } else {
+        probability
+            .map(|p| format!("Estimated fit · {:.0}%", p * 100.0))
+            .unwrap_or_else(|| "Fit estimate unavailable".into())
+    };
+    if probability.is_some() {
+        label.push_str(" · model estimate");
     }
     if item.is_some_and(|item| item.uncertain) {
         label.push_str(" · evidence uncertain");
@@ -527,6 +591,9 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
         } else {
             match &pending.command {
                 Command::Discover(_) => "Finding suggestions…",
+                Command::Refine(request) if request.continue_evaluation => {
+                    "Continuing evaluation…"
+                }
                 Command::Refine(_) => "Refining…",
                 Command::Compare(request) => match request.profile {
                     DiscoveryComparisonProfile::Local => "Comparing Local…",
@@ -579,13 +646,14 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
     } else if e.preview.is_some() && is_showing(state) {
         content = content.push(
             row![
-                text("Review changes").size(16.0 * scale),
+                text("Review updated suggestions").size(16.0 * scale),
                 action("Apply", Message::Apply, true, true, scale),
                 action("Cancel", Message::Cancel, true, false, scale)
             ]
             .spacing(10.0 * scale)
             .align_y(Alignment::Center),
         );
+        content = content.push(text("Suggestions can improve as more evidence is evaluated. Apply this preview to use the updated results.").size(13.0 * scale).color(MUTED));
     } else if e.current.is_some() && !is_showing(state) {
         content = content.push(action(
             if e.preview.is_some() {
@@ -708,6 +776,7 @@ pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
         content = content.push(kept.wrap());
     }
     let mut actions = row![
+        action("Continue", Message::Continue, e.can_edit(), false, scale),
         action(
             "Refine remaining",
             Message::Refine(None),

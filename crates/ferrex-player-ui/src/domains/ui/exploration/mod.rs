@@ -23,6 +23,28 @@ use network::Outcome;
 use std::time::{Duration, Instant};
 use uuid::Uuid;
 
+fn reviewable_operation(operation: &DiscoveryOperation) -> bool {
+    let Some(proposal) = operation.record.proposal.as_ref() else {
+        return false;
+    };
+    if operation.proposal_revision.is_none() {
+        return false;
+    }
+    match operation.record.status {
+        ProposalStatus::Succeeded => true,
+        ProposalStatus::Failed | ProposalStatus::Cancelled => {
+            proposal
+                .query_plan
+                .as_ref()
+                .is_some_and(|plan| matches!(plan.version, 1 | 2))
+                && proposal.evaluation.as_ref().is_some_and(|snapshot| {
+                    snapshot.version == 1 && !snapshot.complete
+                })
+        }
+        _ => false,
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ConsideredBinding {
     pub proposal_id: Uuid,
@@ -34,13 +56,13 @@ impl ConsideredBinding {
         let snapshot =
             operation.record.proposal.as_ref()?.evaluation.as_ref()?;
         let proposal_revision = operation.proposal_revision.clone()?;
-        (operation.record.status == ProposalStatus::Succeeded
-            && snapshot.version == 1)
-            .then(|| Self {
+        (reviewable_operation(operation) && snapshot.version == 1).then(|| {
+            Self {
                 proposal_id: operation.record.proposal_id,
                 proposal_revision,
                 evidence_revision: snapshot.revision.clone(),
-            })
+            }
+        })
     }
     fn matches_page(&self, page: &DiscoveryConsideredPage) -> bool {
         page.version == 1
@@ -317,7 +339,7 @@ impl ExplorationState {
         &self,
         item: &DiscoveryConsideredCandidate,
     ) -> bool {
-        item.classified
+        (item.classified || item.deterministic_match)
             && !item.selected
             && self
                 .displayed()
@@ -337,7 +359,7 @@ impl ExplorationState {
                 page.items
                     .iter()
                     .filter(|item| {
-                        item.classified
+                        (item.classified || item.deterministic_match)
                             && !item.selected
                             && self
                                 .current
@@ -418,6 +440,7 @@ pub enum Message {
     Keep(MediaID),
     Exclude(MediaID),
     Refine(Option<MediaID>),
+    Continue,
     CloseRefine,
     Select(MediaID),
     SelectionScope(bool),
@@ -533,11 +556,7 @@ fn restore_from_store(
                 if let Some(id) = id {
                     let op = api.read_discovery_operation(id).await.map_err(|_| "Could not restore the saved results. Check the connection and try again.".to_owned())?;
                     network::validate_operation(&op, &grant)?;
-                    if op.request_id != id
-                        || op.record.status != ProposalStatus::Succeeded
-                        || op.proposal_revision.is_none()
-                        || op.record.proposal.is_none()
-                    {
+                    if op.request_id != id || !reviewable_operation(&op) {
                         return Err(
                             "The saved results are no longer available.".into(),
                         );
@@ -911,7 +930,7 @@ fn browse_considered(
         .proposal
         .as_ref()
         .and_then(|p| p.evaluation.as_ref())
-        .is_none_or(|snapshot| snapshot.classified_count == 0)
+        .is_none_or(|snapshot| snapshot.evaluated_count == 0)
     {
         return Task::none();
     }
@@ -973,7 +992,7 @@ fn browse_preview_considered(
         .as_ref()
         .and_then(|op| op.record.proposal.as_ref())
         .and_then(|proposal| proposal.evaluation.as_ref())
-        .is_none_or(|snapshot| snapshot.classified_count == 0)
+        .is_none_or(|snapshot| snapshot.evaluated_count == 0)
     {
         return Task::none();
     }
@@ -1319,7 +1338,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 .items
                 .iter()
                 .filter(|item| {
-                    item.classified
+                    (item.classified || item.deterministic_match)
                         && !item.selected
                         && !primary.contains(&item.media_id)
                 })
@@ -1803,16 +1822,26 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             }
             persist(state)
         }
-        Message::SubmitRefinement => {
+        Message::Continue | Message::SubmitRefinement => {
+            let continuing = matches!(msg, Message::Continue);
             let e = &state.domains.ui.state.exploration;
             if !e.can_edit() {
                 return Task::none();
             }
             let journal = e.journal.as_ref().unwrap();
-            let Some(draft) = journal.draft.as_ref() else {
-                return Task::none();
+            let draft = if continuing {
+                RefinementDraft {
+                    target: DiscoveryRefinementTarget::Results,
+                    scope: DiscoveryRefinementScope::Remaining,
+                    instruction: String::new(),
+                }
+            } else {
+                let Some(draft) = journal.draft.clone() else {
+                    return Task::none();
+                };
+                draft
             };
-            if draft.instruction.trim().is_empty()
+            if (!continuing && draft.instruction.trim().is_empty())
                 || matches!(&draft.target, DiscoveryRefinementTarget::Quality { quality, .. } if quality.trim().is_empty() || quality.len() > 160)
             {
                 return Task::none();
@@ -1839,8 +1868,8 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 }
             }
             let request = DiscoveryRefinementRequest {
-                continue_evaluation: false,
                 request_id: Uuid::now_v7(),
+                continue_evaluation: continuing,
                 base_proposal_id: op.record.proposal_id,
                 base_revision,
                 scope: draft.scope.clone(),
@@ -2198,8 +2227,9 @@ fn finish(
                 return run_pending(state, false, true);
             }
             state.domains.search.state.is_discovering = false;
-            if pending.cancel_requested
-                || op.record.status != ProposalStatus::Succeeded
+            if (pending.cancel_requested
+                && op.record.status == ProposalStatus::Succeeded)
+                || !reviewable_operation(op)
             {
                 e.journal.as_mut().unwrap().pending = None;
                 e.error = if pending.cancel_requested {
