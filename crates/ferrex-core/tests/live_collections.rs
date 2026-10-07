@@ -20,6 +20,9 @@ use ferrex_model::{LibraryId, MediaID, MovieID};
 use sqlx::PgPool;
 use uuid::Uuid;
 
+#[path = "live_collections/stored_contracts.rs"]
+mod stored_contracts;
+
 struct Fixture {
     owner: Uuid,
     library: Uuid,
@@ -68,7 +71,7 @@ async fn fixture(pool: &PgPool) -> Fixture {
 fn policy() -> LiveCollectionPolicy {
     LiveCollectionPolicy {
         discovery: DiscoveryRequest {
-            pipeline: None,
+            pipeline: DiscoveryPipelineOptions::default(),
             request_id: Uuid::new_v4(),
             prompt: "Strange company, warm but not sentimental".into(),
             library_ids: vec![],
@@ -80,7 +83,7 @@ fn policy() -> LiveCollectionPolicy {
             language: None,
         },
         refresh_interval_minutes: 60,
-        automatic: true,
+        automatic: false,
     }
 }
 async fn accept(f: &Fixture) -> LiveCollectionVersion {
@@ -105,18 +108,21 @@ async fn proposal(
     version: LiveCollectionVersion,
     ids: &[MediaID],
 ) -> DiscoveryProposal {
-    let request = f
-        .repo
-        .refresh_request(
-            &f.corpus,
-            f.id,
-            RefreshLiveCollectionRequest {
-                request_id: Uuid::new_v4(),
-                expected: version,
-            },
-        )
-        .await
-        .unwrap();
+    // Stage a completed provider result for commit-contract checks. Public
+    // refresh is budget-gated and never dispatches a model in these fixtures.
+    let state = f.repo.state(f.owner, f.id).await.unwrap();
+    assert_eq!(state.version, version);
+    let LiveCollectionPolicyState::Configured { policy } = state.policy else {
+        panic!("Fixture must have an explicit current policy");
+    };
+    let mut request = policy.discovery;
+    request.request_id = Uuid::new_v4();
+    request.pinned_media_ids = state.pinned;
+    for excluded in state.excluded {
+        if !request.filters.exclude_media_ids.contains(&excluded) {
+            request.filters.exclude_media_ids.push(excluded);
+        }
+    }
     let repo = SemanticDiscoveryRepository::new(pool.clone());
     let mut candidates: Vec<_> = repo
         .evidence_for_ids(&f.corpus, &[], ids, false)
@@ -236,7 +242,10 @@ async fn reviewed_creation_is_atomic_exact_and_replayable_even_after_deletion(
     let state = f.repo.state(f.owner, a.collection_id).await.unwrap();
     assert_eq!(state.members, request.reviewed_media_ids);
     assert_eq!(state.pinned, request.pinned_media_ids);
-    assert!(state.policy.discovery.pinned_media_ids.is_empty());
+    let LiveCollectionPolicyState::Configured { policy } = state.policy else {
+        panic!("Newly saved policy must be configured");
+    };
+    assert!(policy.discovery.pinned_media_ids.is_empty());
     let generated: serde_json::Value = sqlx::query_scalar("SELECT generated_members FROM live_collection_heads WHERE collection_id=$1").bind(a.collection_id.0).fetch_one(&pool).await.unwrap();
     assert_eq!(generated, serde_json::to_value(vec![f.movies[1]]).unwrap());
     let projection: Vec<Uuid> = sqlx::query_scalar("SELECT media_id FROM collection_manual_memberships WHERE collection_id=$1 ORDER BY position_key").bind(a.collection_id.0).fetch_all(&pool).await.unwrap();
@@ -539,11 +548,15 @@ async fn lease_fencing_archive_and_authority_reject_stale_workers(
 ) {
     let f = fixture(&pool).await;
     let version = accept(&f).await;
-    let (_, _, lease) = f.repo.claim_due().await.unwrap().unwrap();
+    // Seed an already-issued lease to verify delayed-worker fencing. Automatic
+    // dispatch is disabled; a current server must not create a new lease.
     assert!(f.repo.claim_due().await.unwrap().is_none());
+    let lease = Uuid::new_v4();
+    sqlx::query("UPDATE live_collection_heads SET lease_id=$2,lease_until=now()+interval '5 minutes' WHERE collection_id=$1").bind(f.id.0).bind(lease).execute(&pool).await.unwrap();
     let p = proposal(&pool, &f, version, &f.movies[..1]).await;
     sqlx::query("UPDATE live_collection_heads SET lease_until=now()-interval '1 second' WHERE collection_id=$1").bind(f.id.0).execute(&pool).await.unwrap();
-    let (_, _, new_lease) = f.repo.claim_due().await.unwrap().unwrap();
+    let new_lease = Uuid::new_v4();
+    sqlx::query("UPDATE live_collection_heads SET lease_id=$2,lease_until=now()+interval '5 minutes' WHERE collection_id=$1").bind(f.id.0).bind(new_lease).execute(&pool).await.unwrap();
     assert_ne!(new_lease, lease);
     assert!(matches!(
         f.repo

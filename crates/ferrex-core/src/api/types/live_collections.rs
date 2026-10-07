@@ -52,6 +52,15 @@ pub struct LiveCollectionPolicy {
     pub automatic: bool,
 }
 
+/// An incompatible stored policy remains readable as collection membership,
+/// but cannot be interpreted as today's execution settings.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "state", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LiveCollectionPolicyState {
+    Configured { policy: LiveCollectionPolicy },
+    ReconfigurationRequired,
+}
+
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize,
 )]
@@ -93,7 +102,7 @@ pub struct UpdateLiveOverlayRequest {
 pub struct LiveCollectionState {
     pub collection_id: CollectionId,
     pub version: LiveCollectionVersion,
-    pub policy: LiveCollectionPolicy,
+    pub policy: LiveCollectionPolicyState,
     pub pinned: Vec<MediaID>,
     pub excluded: Vec<MediaID>,
     pub members: Vec<MediaID>,

@@ -1,4 +1,5 @@
 //! Transactional live collection heads. Network/model work happens before commit.
+use super::semantic_discovery::{require_pipeline, require_proposal_pipeline};
 use crate::application::intelligence_runtime::semantic_discovery::validate_discovery_request;
 use crate::{
     api::types::{
@@ -122,20 +123,19 @@ impl LiveCollectionRepository {
         if state.archived || state.version != request.expected {
             return Err(conflict());
         }
-        let mut discovery = state.policy.discovery;
-        if discovery.pipeline.is_some(){return Err(MediaError::InvalidMedia("Experimental paid collection refresh requires a separate enabled budget policy".into()));}
-        discovery.request_id = request.request_id;
         let mut tx = self.pool.begin().await?;
         Self::verify_authority(&mut tx, corpus).await?;
-        discovery.pinned_media_ids =
-            Self::eligible(&mut tx, corpus, &state.pinned).await?;
-        for id in state.excluded {
-            if !discovery.filters.exclude_media_ids.contains(&id) {
-                discovery.filters.exclude_media_ids.push(id);
-            }
+        if matches!(
+            state.policy,
+            LiveCollectionPolicyState::ReconfigurationRequired
+        ) {
+            return Err(MediaError::DiscoveryRetired(
+                "The stored collection policy needs explicit reconfiguration before discovery can run".into(),
+            ));
         }
-        validate_discovery_request(&discovery)?;
-        Ok(discovery)
+        Err(MediaError::InvalidMedia(
+            "Collection discovery refresh requires a separate enabled budget policy".into(),
+        ))
     }
 
     pub async fn state(
@@ -155,7 +155,16 @@ impl LiveCollectionRepository {
                 membership: row.membership_revision,
                 overlay: row.overlay_revision,
             },
-            policy: serde_json::from_value(row.policy)?,
+            policy: if row.policy["discovery"]
+                .get("pipeline")
+                .is_none_or(serde_json::Value::is_null)
+            {
+                LiveCollectionPolicyState::ReconfigurationRequired
+            } else {
+                LiveCollectionPolicyState::Configured {
+                    policy: serde_json::from_value(row.policy)?,
+                }
+            },
             pinned: serde_json::from_value(row.pinned)?,
             excluded: serde_json::from_value(row.excluded)?,
             members: serde_json::from_value(row.members)?,
@@ -260,7 +269,11 @@ impl LiveCollectionRepository {
         request: AcceptLivePolicyRequest,
     ) -> Result<LiveCollectionReceipt> {
         validate_discovery_request(&request.policy.discovery)?;
-        if request.policy.discovery.pipeline.is_some(){return Err(MediaError::InvalidMedia("Experimental paid collection policy refresh requires a separate enabled budget policy".into()));}
+        if request.policy.automatic {
+            return Err(MediaError::InvalidMedia(
+                "Automatic collection discovery requires a separate enabled budget policy; configure with automatic refresh disabled".into(),
+            ));
+        }
         if !(15..=43_200).contains(&request.policy.refresh_interval_minutes) {
             return Err(MediaError::InvalidMedia(
                 "Invalid live policy prompt, target or refresh interval".into(),
@@ -479,6 +492,7 @@ impl LiveCollectionRepository {
             LiveOverlayAction::Exclude => excluded.push(request.media_id),
             LiveOverlayAction::Clear => {}
         }
+        require_pipeline(&row.policy["discovery"])?;
         let policy: LiveCollectionPolicy = serde_json::from_value(row.policy)?;
         let mut effective = policy.discovery.clone();
         effective.pinned_media_ids = pinned.clone();
@@ -588,6 +602,7 @@ impl LiveCollectionRepository {
         lease: Option<Uuid>,
     ) -> Result<LiveCollectionReceipt> {
         if proposal.owner_id != corpus.account_id()
+            || proposal.server_id != corpus.server_id()
             || proposal.policy_revision != corpus.policy_revision()
             || proposal.corpus_revision != corpus.corpus_revision()
         {
@@ -616,6 +631,12 @@ impl LiveCollectionRepository {
         }
         Self::verify_authority(&mut tx, corpus).await?;
         let persisted=sqlx::query!("SELECT proposal FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2 AND status='succeeded'",proposal.id,owner).fetch_optional(&mut *tx).await?.ok_or_else(absent)?;
+        creation::verify_stored_run_authority(&mut tx, corpus, proposal.id)
+            .await?;
+        if let Some(payload) = &persisted.proposal {
+            creation::verify_stored_proposal_authority(payload, corpus)?;
+            require_proposal_pipeline(payload)?;
+        }
         if persisted.proposal != Some(serde_json::to_value(proposal)?) {
             return Err(conflict());
         }
@@ -641,6 +662,7 @@ impl LiveCollectionRepository {
                 return Err(conflict());
             }
         }
+        require_pipeline(&row.policy["discovery"])?;
         let policy: LiveCollectionPolicy = serde_json::from_value(row.policy)?;
         let pins: Vec<MediaID> = serde_json::from_value(row.pinned)?;
         let excluded: Vec<MediaID> = serde_json::from_value(row.excluded)?;
@@ -899,25 +921,12 @@ impl LiveCollectionRepository {
         })
     }
 
-    /// One durable lease across all server workers. Interactive work is reserved
-    /// separately before dispatch; an expired lease allows safe restart recovery.
+    /// Automatic discovery has no admitted collection budget policy. Do not
+    /// lease any stored policy or alter its history until that policy exists.
     pub async fn claim_due(
         &self,
     ) -> Result<Option<(Uuid, CollectionId, Uuid)>> {
-        let lease = Uuid::now_v7();
-        let mut tx = self.pool.begin().await?;
-        sqlx::query!("UPDATE live_refresh_dispatch SET nonce=nonce+1 WHERE singleton=true").execute(&mut *tx).await?;
-        let row=sqlx::query!(r#"UPDATE live_collection_heads h SET lease_id=$1,lease_until=now()+interval '5 minutes'
-            WHERE h.collection_id=(SELECT c.collection_id FROM live_collection_heads c
-            JOIN collection_definitions d ON d.id=c.collection_id
-            WHERE d.archived_at IS NULL AND d.deleted_at IS NULL AND (c.policy->>'automatic')::boolean
-            AND c.next_refresh_at<=now() AND (c.lease_until IS NULL OR c.lease_until<now())
-            AND NOT EXISTS(SELECT 1 FROM live_collection_heads other WHERE other.lease_until>=now())
-            ORDER BY c.next_refresh_at,c.collection_id FOR UPDATE OF c SKIP LOCKED LIMIT 1)
-            RETURNING h.owner_id,h.collection_id"#,lease).fetch_optional(&mut *tx).await?;
-        tx.commit().await?;
-        Ok(row
-            .map(|row| (row.owner_id, CollectionId(row.collection_id), lease)))
+        Ok(None)
     }
 
     pub async fn defer_lease(

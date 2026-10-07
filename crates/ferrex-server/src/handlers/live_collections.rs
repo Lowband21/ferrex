@@ -23,7 +23,6 @@ use ferrex_core::{
 };
 use ferrex_model::MediaID;
 use serde::Deserialize;
-use serde_json::{Value, json};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -82,35 +81,35 @@ pub async fn get_live(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Path(id): Path<Uuid>,
-) -> Result<Json<ApiResponse<Value>>, AppError> {
+) -> Result<Json<ApiResponse<LiveCollectionState>>, AppError> {
     let mut live = repository(&state)
         .state(corpus.account_id(), CollectionId(id))
         .await?;
     live.pinned = visible_ids(&state, &corpus, live.pinned).await?;
     live.excluded = visible_ids(&state, &corpus, live.excluded).await?;
     live.members = visible_ids(&state, &corpus, live.members).await?;
-    let request = &live.policy.discovery;
-    let mut policy_visible = request
-        .library_ids
-        .iter()
-        .all(|id| corpus.permits_library(*id));
-    for id in request
-        .reference_media_ids
-        .iter()
-        .chain(request.filters.exclude_media_ids.iter())
-    {
-        policy_visible &= state
-            .unit_of_work()
-            .content_access
-            .ensure_media_access(&corpus, *id)
-            .await?;
+    if let LiveCollectionPolicyState::Configured { policy } = &live.policy {
+        let request = &policy.discovery;
+        let mut policy_visible = request
+            .library_ids
+            .iter()
+            .all(|id| corpus.permits_library(*id));
+        for id in request
+            .reference_media_ids
+            .iter()
+            .chain(request.filters.exclude_media_ids.iter())
+        {
+            policy_visible &= state
+                .unit_of_work()
+                .content_access
+                .ensure_media_access(&corpus, *id)
+                .await?;
+        }
+        if !policy_visible {
+            live.policy = LiveCollectionPolicyState::ReconfigurationRequired;
+        }
     }
-    let mut body = serde_json::to_value(live).map_err(MediaError::from)?;
-    if !policy_visible {
-        body["policy"] = Value::Null;
-        body["policy_needs_review"] = json!(true);
-    }
-    Ok(Json(ApiResponse::success(body)))
+    Ok(Json(ApiResponse::success(live)))
 }
 
 pub async fn accept_policy(

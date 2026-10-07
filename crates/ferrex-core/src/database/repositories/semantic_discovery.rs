@@ -15,7 +15,11 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 mod evaluation;
+mod stored_pipeline;
 pub use evaluation::EvaluatedCandidate;
+pub(super) use stored_pipeline::{
+    require_context_pipelines, require_pipeline, require_proposal_pipeline,
+};
 
 #[derive(Debug, Clone)]
 pub struct SemanticDiscoveryRepository {
@@ -194,6 +198,15 @@ impl SemanticDiscoveryRepository {
         corpus: &AuthorizedCorpus,
         id: Uuid,
     ) -> Result<DiscoveryRunRecord> {
+        self.read_record(corpus, id, true).await
+    }
+
+    async fn read_record(
+        &self,
+        corpus: &AuthorizedCorpus,
+        id: Uuid,
+        finalize_progress: bool,
+    ) -> Result<DiscoveryRunRecord> {
         let row=sqlx::query!("SELECT run_id,status,proposal,error,policy_revision,corpus_revision,server_id FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2",id,corpus.account_id()).fetch_optional(&self.pool).await?.ok_or_else(||MediaError::NotFound("Discovery proposal".into()))?;
         if row.server_id != corpus.server_id()
             || row.policy_revision != corpus.policy_revision()
@@ -203,9 +216,21 @@ impl SemanticDiscoveryRepository {
                 "Discovery access changed; prepare a new proposal".into(),
             ));
         }
+        // Reuse the operation query after the authority fence. Even a queued
+        // record with no proposal must not become a runnable request by default.
+        let stored = sqlx::query!("SELECT request_id,request,refinement,comparison,created_at,finished_at,accounted_tokens,usage_known,charged_requests FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2", id, corpus.account_id()).fetch_one(&self.pool).await?;
+        require_pipeline(&stored.request)?;
+        require_context_pipelines(
+            stored.refinement.as_ref(),
+            stored.comparison.as_ref(),
+        )?;
+        if let Some(proposal) = &row.proposal {
+            require_proposal_pipeline(proposal)?;
+        }
         let mut proposal: Option<DiscoveryProposal> =
             row.proposal.map(serde_json::from_value).transpose()?;
-        if matches!(row.status.as_str(), "failed" | "cancelled")
+        if finalize_progress
+            && matches!(row.status.as_str(), "failed" | "cancelled")
             && let Some(progress) = proposal.as_mut()
             && progress.evaluation.is_none()
             && let Some(plan) = &progress.query_plan
@@ -254,18 +279,23 @@ impl SemanticDiscoveryRepository {
         let Some(row) = row else {
             return Ok(None);
         };
+        if row.server_id != corpus.server_id()
+            || row.policy_revision != corpus.policy_revision()
+            || row.corpus_revision != corpus.corpus_revision()
+        {
+            return Err(MediaError::Conflict("Discovery reservation authority changed; submit a new request ID".into()));
+        }
+        require_pipeline(&row.request)?;
+        require_context_pipelines(
+            row.refinement.as_ref(),
+            row.comparison.as_ref(),
+        )?;
         if row.refinement.is_some()
             || row.comparison.is_some()
             || row.request != serde_json::to_value(request)?
             || row.background != background
         {
             return Err(MediaError::Conflict("Discovery request ID already names a different payload or execution mode".into()));
-        }
-        if row.server_id != corpus.server_id()
-            || row.policy_revision != corpus.policy_revision()
-            || row.corpus_revision != corpus.corpus_revision()
-        {
-            return Err(MediaError::Conflict("Discovery reservation authority changed; submit a new request ID".into()));
         }
         self.read(corpus, row.id).await.map(Some)
     }
@@ -287,6 +317,11 @@ impl SemanticDiscoveryRepository {
     ) -> Result<DiscoveryOperation> {
         let record = self.read(corpus, id).await?;
         let row = sqlx::query!("SELECT request_id,request,refinement,comparison,created_at,finished_at,accounted_tokens,usage_known,charged_requests FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2", id, corpus.account_id()).fetch_one(&self.pool).await?;
+        require_pipeline(&row.request)?;
+        require_context_pipelines(
+            row.refinement.as_ref(),
+            row.comparison.as_ref(),
+        )?;
         let request: DiscoveryRequest = serde_json::from_value(row.request)?;
         let context: Option<DiscoveryRefinementContext> =
             row.refinement.map(serde_json::from_value).transpose()?;
@@ -352,6 +387,10 @@ impl SemanticDiscoveryRepository {
         let Some(row) = row else {
             return Ok(None);
         };
+        // Authorize and fence the stored contract before decoding command
+        // context, without checkpointing progress for an unrelated command.
+        self.read_record(corpus, row.id, false).await?;
+        require_context_pipelines(None, row.comparison.as_ref())?;
         let context: Option<DiscoveryComparisonContext> =
             row.comparison.map(serde_json::from_value).transpose()?;
         if context
@@ -397,6 +436,10 @@ impl SemanticDiscoveryRepository {
                 )
             })?;
         let row = sqlx::query!("SELECT refinement,comparison FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2", base.id, corpus.account_id()).fetch_one(&self.pool).await?;
+        require_context_pipelines(
+            row.refinement.as_ref(),
+            row.comparison.as_ref(),
+        )?;
         let parent_comparison: Option<DiscoveryComparisonContext> =
             row.comparison.map(serde_json::from_value).transpose()?;
         let retained_order = row
@@ -494,6 +537,8 @@ impl SemanticDiscoveryRepository {
         let Some(row) = row else {
             return Ok(None);
         };
+        self.read_record(corpus, row.id, false).await?;
+        require_context_pipelines(row.refinement.as_ref(), None)?;
         let context: Option<DiscoveryRefinementContext> =
             row.refinement.map(serde_json::from_value).transpose()?;
         if row.background

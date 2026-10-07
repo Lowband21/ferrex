@@ -4,7 +4,9 @@ use crate::{
     application::discovery_refinement::{proposal_revision, unique_works},
     database::repositories::{
         collections::PostgresCollectionRepository,
-        semantic_discovery::SemanticDiscoveryRepository,
+        semantic_discovery::{
+            SemanticDiscoveryRepository, require_context_pipelines,
+        },
     },
 };
 
@@ -21,17 +23,51 @@ fn authority(corpus: &AuthorizedCorpus) -> DiscoveryAuthority {
     }
 }
 
+pub(super) fn verify_stored_proposal_authority(
+    payload: &serde_json::Value,
+    corpus: &AuthorizedCorpus,
+) -> Result<()> {
+    let stored: DiscoveryAuthority = serde_json::from_value(json!({
+        "owner_id": payload["owner_id"],
+        "server_id": payload["server_id"],
+        "policy_revision": payload["policy_revision"],
+        "corpus_revision": payload["corpus_revision"],
+    }))?;
+    if stored != authority(corpus) {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
+pub(super) async fn verify_stored_run_authority(
+    tx: &mut Transaction<'_, Postgres>,
+    corpus: &AuthorizedCorpus,
+    id: Uuid,
+) -> Result<()> {
+    let stored = sqlx::query!("SELECT run_id,status,proposal,error,policy_revision,corpus_revision,server_id FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2", id, corpus.account_id()).fetch_optional(&mut **tx).await?.ok_or_else(absent)?;
+    if stored.server_id != corpus.server_id()
+        || stored.policy_revision != corpus.policy_revision()
+        || stored.corpus_revision != corpus.corpus_revision()
+    {
+        return Err(conflict());
+    }
+    Ok(())
+}
+
 impl LiveCollectionRepository {
     async fn visible_creation_receipt(
         tx: &mut Transaction<'_, Postgres>,
         corpus: &AuthorizedCorpus,
         payload: serde_json::Value,
     ) -> Result<CreatedLiveCollectionReceipt> {
-        let mut receipt: CreatedLiveCollectionReceipt =
-            serde_json::from_value(payload)?;
-        if receipt.authority != authority(corpus) {
+        let stored_authority: DiscoveryAuthority =
+            serde_json::from_value(payload["authority"].clone())?;
+        if stored_authority != authority(corpus) {
             return Err(conflict());
         }
+        require_pipeline(&payload["rule"])?;
+        let mut receipt: CreatedLiveCollectionReceipt =
+            serde_json::from_value(payload)?;
         let ids: Vec<_> = receipt
             .members
             .iter()
@@ -129,8 +165,18 @@ impl LiveCollectionRepository {
         }
         let stored = sqlx::query!("SELECT proposal,request,refinement,comparison FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$2 AND (status='succeeded' OR (status IN ('failed','cancelled') AND proposal->'query_plan'->>'version'='2' AND proposal->'evaluation'->>'complete'='false')) AND NOT background", request.proposal_id, corpus.account_id())
             .fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::NotFound("Reviewed discovery proposal".into()))?;
+        verify_stored_run_authority(&mut tx, corpus, request.proposal_id)
+            .await?;
+        let proposal_payload = stored.proposal.ok_or_else(conflict)?;
+        verify_stored_proposal_authority(&proposal_payload, corpus)?;
+        require_proposal_pipeline(&proposal_payload)?;
+        require_pipeline(&stored.request)?;
+        require_context_pipelines(
+            stored.refinement.as_ref(),
+            stored.comparison.as_ref(),
+        )?;
         let proposal: DiscoveryProposal =
-            serde_json::from_value(stored.proposal.ok_or_else(conflict)?)?;
+            serde_json::from_value(proposal_payload)?;
         let original: DiscoveryRequest =
             serde_json::from_value(stored.request)?;
         let context: Option<DiscoveryRefinementContext> =
@@ -145,7 +191,6 @@ impl LiveCollectionRepository {
         if request.proposal_revision != proposal_revision(&proposal, &rule)?
             || serde_json::to_value(&request.rule)?
                 != serde_json::to_value(&rule)?
-
         {
             return Err(conflict());
         }
@@ -169,11 +214,19 @@ impl LiveCollectionRepository {
         repository
             .revalidate_proposal_in_transaction(&mut tx, corpus, &proposal)
             .await?;
-        repository.revalidate_reviewed_for_save_in_transaction(
-            &mut tx, corpus, &proposal, &request.reviewed_media_ids, request.evidence_revision.as_deref(),
-        ).await?;
-        if request.automatic && proposal.request.pipeline.is_some() {
-            return Err(invalid("Experimental paid collection refresh requires its own enabled budget policy; save with automatic refresh disabled"));
+        repository
+            .revalidate_reviewed_for_save_in_transaction(
+                &mut tx,
+                corpus,
+                &proposal,
+                &request.reviewed_media_ids,
+                request.evidence_revision.as_deref(),
+            )
+            .await?;
+        if request.automatic {
+            return Err(invalid(
+                "Automatic collection discovery requires its own enabled budget policy; save with automatic refresh disabled",
+            ));
         }
         if self
             .filter_member_ids(
