@@ -1953,7 +1953,30 @@ fn inspect_why(
             .is_some_and(|bounds| bounds.height + 0.5 >= minimum_height),
         "Catalog line not readable: before={target:?}; after={reached:?}; scroll={scroll_diagnostics:?}"
     );
+    if scroll_diagnostics.is_some() {
+        // The inner scroll offset belongs to the widget tree. Rebuilding a
+        // State-only stage resets it, so snapshot this exact interacted tree.
+        let theme =
+            crate::domains::ui::theme::MediaServerTheme::theme_for_state(
+                &state, None,
+            );
+        let catalog_path = path.with_file_name(format!(
+            "{}-catalog-retained.png",
+            path.file_stem().unwrap().to_string_lossy()
+        ));
+        for frame in 0..4 {
+            let snapshot = ui.snapshot(&theme).unwrap();
+            if frame == 3 {
+                // Export the actual native frame; pixel equality is not an
+                // assertion about cosmetics or metadata/query correctness.
+                let _ = snapshot.matches_image(&catalog_path).unwrap();
+            } else {
+                std::thread::sleep(std::time::Duration::from_millis(800));
+            }
+        }
+    }
     drop(ui);
+    assert_eq!(review_decisions(&state), retained);
     state
 }
 
@@ -2002,8 +2025,27 @@ fn native_reliability_reviewed_membership() {
         complete: true,
     };
     proposal.query_plan = Some(DiscoveryQueryPlan {
-        logic: None,
-        version: 1,
+        logic: Some(serde_json::from_value(serde_json::json!({
+            "deterministic_filters": [{
+                "id": "catalog_scifi", "expression": {
+                    "op": "predicate", "predicate": {
+                        "op": "in", "field": "genre",
+                        "values": [{"type": "text", "value": "Science Fiction"},
+                            {"type": "text", "value": "Thriller"}]
+                    }
+                }
+            }],
+            "expression": {"op": "any", "expressions": [
+                {"op": "filter", "id": "catalog_scifi"},
+                {"op": "criterion", "id": "evening_fit"}
+            ]},
+            "clause_mappings": [
+                {"clause": "Science Fiction or Thriller", "filter_ids": ["catalog_scifi"], "criterion_ids": []},
+                {"clause": "a lighter or more mysterious evening", "filter_ids": [], "criterion_ids": ["evening_fit"]}
+            ],
+            "classification_disposition": "mixed"
+        })).unwrap()),
+        version: 2,
         hard_filters: Default::default(),
         explicit_filters: Default::default(),
         semantic_criteria: vec![DiscoverySemanticCriterion {
@@ -2030,13 +2072,47 @@ fn native_reliability_reviewed_membership() {
         revision: "native-evidence-v1".into(),
         query_plan_revision: "native-plan-v1".into(),
         evaluated_count: 5,
-        classified_count: 5,
+        classified_count: 3,
         inspected_count: 2,
         complete: true,
         partial_reason: None,
     });
+    proposal
+        .query_plan
+        .as_ref()
+        .unwrap()
+        .logic
+        .as_ref()
+        .unwrap()
+        .validate(&proposal.query_plan.as_ref().unwrap().semantic_criteria)
+        .unwrap();
     proposal.request.pipeline = Some(Default::default());
-    proposal.choices[0].uncertain = Some(true);
+    let first = &proposal.choices[0];
+    proposal.candidates.push(DiscoveryEvidence {
+        reference: first.evidence_reference.clone(),
+        library_id: first.card.as_ref().unwrap().library_id,
+        metadata: ferrex_core::api::types::lab::SnapshotRow {
+            media_id: first.media_id,
+            title: first.title.clone(),
+            year: first.card.as_ref().unwrap().year.map(i32::from),
+            genres: vec!["Science Fiction".into()],
+            summary: None,
+            runtime_minutes: None,
+            available: true,
+            synthetic_fields: vec![],
+        },
+        metadata_hash: "scripted-native-catalog-packet".into(),
+        sources: vec!["Authorized native fixture catalog".into()],
+        watch_context: None,
+        supplement: None,
+        details: Some(DiscoveryEvidenceDetails {
+            version: 1,
+            deterministic_match: true,
+            matched_filter_facts: vec!["Genre: Science Fiction".into()],
+            ..Default::default()
+        }),
+    });
+    proposal.choices[0].uncertain = Some(false);
     const PARENT_REASON: &str = "The expedition into a changing environment fits the mysterious side of this science-fiction evening. I would treat it as the more unsettling option.";
     const CHILD_REASON: &str = "The expedition's unresolved discoveries fit your request for more mystery. This is the comparison's more unsettling pick.";
     proposal.choices[0].selection_rationale =
@@ -2083,9 +2159,15 @@ fn native_reliability_reviewed_membership() {
             poster_path: None,
             media: media.clone(),
         };
+        // Scripted decisions and matched-fact text exercise native rendering;
+        // this is not a factual query/classifier receipt for the donor movies.
         items.push(DiscoveryConsideredCandidate {
-            matched_filter_facts: Vec::new(),
-            deterministic_match: false,
+            matched_filter_facts: if items.len() == 1 {
+                vec!["Genre: Thriller".into()]
+            } else {
+                vec![]
+            },
+            deterministic_match: items.len() == 1,
             media_id,
             title: movie.title.to_string(),
             year,
@@ -2098,10 +2180,10 @@ fn native_reliability_reviewed_membership() {
                 2 => Some(0.67),
                 _ => None,
             },
-            classified: true,
+            classified: items.len() != 1,
             inspected: false,
             selected: false,
-            uncertain: true,
+            uncertain: items.len() != 1,
             rank: items.len(),
         });
         if items.len() == 3 {
@@ -2131,7 +2213,7 @@ fn native_reliability_reviewed_membership() {
             enabled: true,
             profiles: vec![
                 DiscoveryPipelineProfile::Super,
-                DiscoveryPipelineProfile::Astra,
+                DiscoveryPipelineProfile::Luna,
             ],
             classifier_available: true,
             max_evaluated_candidates: 4096,
@@ -2707,4 +2789,24 @@ fn native_reliability_reviewed_membership() {
     assert!(state.domains.ui.state.exploration.preview.is_none());
     assert_eq!(api.discovery_considered_requests().len(), 1);
     assert!(api.discovery_comparison_requests().is_empty());
+    state = stage(
+        state,
+        &[Step::Input("click \"Add visible titles\""), Step::Frames(4)],
+        &evidence.join("08-inline-bulk-additions.png"),
+        size,
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .additions
+            .len(),
+        3,
+        "bulk add retains the existing manual addition and includes unclassified deterministic matches"
+    );
 }
