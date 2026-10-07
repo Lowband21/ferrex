@@ -133,6 +133,7 @@ impl From<IntelligenceProviderError> for AppError {
             }
             IntelligenceProviderError::IncompleteOutput { .. }
             | IntelligenceProviderError::ToolContractViolation { .. }
+            | IntelligenceProviderError::PlanningDraftRejected { .. }
             | IntelligenceProviderError::MalformedOutput { .. }
             | IntelligenceProviderError::SchemaViolation { .. }
             | IntelligenceProviderError::RetryExhausted { .. }
