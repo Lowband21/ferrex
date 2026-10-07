@@ -19,8 +19,8 @@ use ferrex_core::api::types::{
 use ferrex_model::MediaID;
 use iced::Task;
 use journal::{
-    Command, Journal, Pending, RefinementDraft, RejectedCommand,
-    RejectionWitness, SaveDraft, Store,
+    Command, HistoricalJournal, Journal, Pending, RefinementDraft,
+    RejectedCommand, RejectionWitness, SaveDraft, Store, StoredJournal,
 };
 use network::{Failure, Outcome};
 use std::time::{Duration, Instant};
@@ -109,6 +109,7 @@ pub struct ExplorationState {
     pub epoch: Uuid,
     pub journal: Option<Journal>,
     store: Option<Store>,
+    pub quarantined: Option<HistoricalJournal>,
     pub current: Option<DiscoveryOperation>,
     pub preview: Option<DiscoveryOperation>,
     pub receipt: Option<CreatedLiveCollectionReceipt>,
@@ -142,6 +143,7 @@ impl Default for ExplorationState {
             epoch: Uuid::new_v4(),
             journal: None,
             store: None,
+            quarantined: None,
             current: None,
             preview: None,
             receipt: None,
@@ -183,12 +185,11 @@ impl ExplorationState {
     pub fn can_continue(&self) -> bool {
         self.can_edit()
             && self.current.as_ref().is_some_and(|operation| {
-                operation.rule.pipeline.is_some()
-                    && operation
-                        .record
-                        .proposal
-                        .as_ref()
-                        .is_some_and(DiscoveryProposal::can_continue_evaluation)
+                operation
+                    .record
+                    .proposal
+                    .as_ref()
+                    .is_some_and(DiscoveryProposal::can_continue_evaluation)
             })
     }
     fn super_available(&self) -> bool {
@@ -408,6 +409,9 @@ impl ExplorationState {
 #[derive(Clone, Debug)]
 pub struct Restored {
     journal: Journal,
+    quarantined: Option<HistoricalJournal>,
+    reset: bool,
+    notice: Option<String>,
     current: Option<DiscoveryOperation>,
     preview: Option<DiscoveryOperation>,
     receipt: Option<CreatedLiveCollectionReceipt>,
@@ -416,6 +420,178 @@ pub struct Restored {
     capabilities_error: Option<String>,
     considered_cards:
         std::collections::HashMap<MediaID, DiscoveryConsideredCandidate>,
+}
+
+struct CompatibleJournal {
+    journal: Journal,
+    quarantined: Option<HistoricalJournal>,
+    reset: bool,
+    notice: Option<String>,
+    current: Option<DiscoveryOperation>,
+    preview: Option<DiscoveryOperation>,
+    receipt: Option<CreatedLiveCollectionReceipt>,
+}
+
+async fn resolve_history(
+    api: &std::sync::Arc<dyn crate::infra::services::api::ApiService>,
+    store: &Store,
+    server_url: &str,
+    grant: &DiscoveryAuthority,
+    source: HistoricalJournal,
+) -> Result<CompatibleJournal, String> {
+    source.validate(server_url, grant)?;
+    let mut restored = CompatibleJournal {
+        journal: Journal::new(server_url.into(), grant.clone()),
+        quarantined: None,
+        reset: true,
+        notice: Some("Saved history was archived. Start a new discovery when ready; previous decisions remain in the private archive.".into()),
+        current: None,
+        preview: None,
+        receipt: None,
+    };
+    if let Some(id) = source.pending_id {
+        network::verify(api, grant).await?;
+        let result = if source.pending_creation {
+            api.read_live_collection_creation(id).await
+                .map(Outcome::Created)
+                .map_err(|error| Failure { message: error.to_string(), status: match error {
+                    ferrex_player_foundation::repository::RepositoryError::HttpStatus { status, .. } => Some(status),
+                    _ => None,
+                }, rejection: None })
+        } else {
+            network::read_operation(api, id).await
+        };
+        network::verify(api, grant).await?;
+        match result {
+            Ok(Outcome::Retired) => {}
+            Ok(Outcome::Operation(operation))
+                if operation.request_id == id
+                    && reviewable_operation(&operation) =>
+            {
+                network::validate_operation(&operation, grant)?;
+                restored.journal.pipeline = operation.rule.pipeline.clone();
+                restored.journal.current_request = Some(id);
+                restored.current = Some(operation);
+                restored.notice = Some("The saved request completed. Its verified results are available; earlier local decisions remain in the private archive.".into());
+            }
+            Ok(Outcome::Created(receipt))
+                if receipt.request_id == id && receipt.authority == *grant =>
+            {
+                restored.journal.created_request = Some(id);
+                restored.receipt = Some(receipt);
+                restored.notice = Some("The saved collection was verified. Earlier local decisions remain in the private archive.".into());
+            }
+            Err(error)
+                if error.status == Some(404)
+                    && !source.pending_creation
+                    && source.rejection_status.is_some() => {}
+            _ => {
+                restored.quarantined = Some(source);
+                restored.reset = false;
+                restored.notice = Some("Saved history contains a request whose outcome is unresolved. It is preserved read-only. Check status to recover it; this request will never be replayed.".into());
+                return Ok(restored);
+            }
+        }
+    }
+    network::verify(api, grant).await?;
+    if !store
+        .archive_and_write(store.ticket(), source, restored.journal.clone())
+        .await?
+    {
+        return Err("History recovery was superseded. Restore it again.".into());
+    }
+    Ok(restored)
+}
+
+async fn restore_compatible(
+    api: &std::sync::Arc<dyn crate::infra::services::api::ApiService>,
+    store: &Store,
+    server_url: &str,
+    grant: &DiscoveryAuthority,
+) -> Result<CompatibleJournal, String> {
+    let Some(stored) = store.load().await? else {
+        return Ok(CompatibleJournal {
+            journal: Journal::new(server_url.into(), grant.clone()),
+            quarantined: None,
+            reset: false,
+            notice: None,
+            current: None,
+            preview: None,
+            receipt: None,
+        });
+    };
+    let (journal, source, upgrade) = match stored {
+        StoredJournal::Historical(source) => {
+            return resolve_history(api, store, server_url, grant, source)
+                .await;
+        }
+        StoredJournal::Typed {
+            journal,
+            source,
+            upgrade,
+        } => (journal, source, upgrade),
+    };
+    source.validate(server_url, grant)?;
+    journal.validate(server_url, grant)?;
+    if let Some(pending) = &journal.pending {
+        network::verify(api, grant).await?;
+        if matches!(
+            network::read(api, &pending.command).await,
+            Ok(Outcome::Retired)
+        ) {
+            return resolve_history(api, store, server_url, grant, source)
+                .await;
+        }
+    }
+    let mut current = None;
+    let mut preview = None;
+    for (id, target) in [
+        (journal.current_request, &mut current),
+        (journal.preview_request, &mut preview),
+    ] {
+        if let Some(id) = id {
+            match network::read_operation(api, id).await {
+                Ok(Outcome::Retired) => return resolve_history(api, store, server_url, grant, source).await,
+                Ok(Outcome::Operation(operation)) => {
+                    network::validate_operation(&operation, grant)?;
+                    if operation.request_id != id || !reviewable_operation(&operation) {
+                        return Err("The saved results are no longer available.".into());
+                    }
+                    *target = Some(operation);
+                }
+                _ => return Err("Could not restore the saved results. Check the connection and try again.".into()),
+            }
+        }
+    }
+    let receipt = if let Some(id) = journal.created_request {
+        let receipt = api.read_live_collection_creation(id).await.map_err(|_| "Could not verify the saved collection. Check the connection and try again.")?;
+        if receipt.request_id != id || receipt.authority != *grant {
+            return Err("Access to the saved collection changed.".into());
+        }
+        Some(receipt)
+    } else {
+        None
+    };
+    if upgrade {
+        network::verify(api, grant).await?;
+        if !store
+            .archive_and_write(store.ticket(), source, journal.clone())
+            .await?
+        {
+            return Err(
+                "History migration was superseded. Restore it again.".into()
+            );
+        }
+    }
+    Ok(CompatibleJournal {
+        journal,
+        quarantined: None,
+        reset: false,
+        notice: None,
+        current,
+        preview,
+        receipt,
+    })
 }
 
 #[derive(Clone)]
@@ -452,7 +628,7 @@ pub enum Message {
         id: Uuid,
     },
     Start,
-    Pipeline(u8),
+    DiscoverSuper,
     Classifier(bool),
     RequestedCount(String),
     BrowseConsidered(Option<String>),
@@ -475,7 +651,6 @@ pub enum Message {
     InspectConsidered(MediaID),
     EditInterpretation,
     Resume,
-    DiscardSaved,
     RetryRestore,
     Keep(MediaID),
     Exclude(MediaID),
@@ -583,52 +758,14 @@ fn restore_from_store(
     Task::perform(
         async move {
             network::verify(&api, &grant).await?;
-            let mut journal = store.read().await?.unwrap_or_else(|| {
-                Journal::new(server_url.clone(), grant.clone())
-            });
-            journal.validate(&server_url, &grant)?;
-            let mut current = None;
-            let mut preview = None;
-            for (id, target) in [
-                (journal.current_request, &mut current),
-                (journal.preview_request, &mut preview),
-            ] {
-                if let Some(id) = id {
-                    let op = api.read_discovery_operation(id).await.map_err(|_| "Could not restore the saved results. Check the connection and try again.".to_owned())?;
-                    network::validate_operation(&op, &grant)?;
-                    if op.request_id != id || !reviewable_operation(&op) {
-                        return Err(
-                            "The saved results are no longer available.".into(),
-                        );
-                    }
-                    *target = Some(op);
-                }
-            }
-            let receipt = if let Some(id) = journal.created_request {
-                let receipt = api.read_live_collection_creation(id).await.map_err(|_| "Could not verify the saved collection. Check the connection and try again.".to_owned())?;
-                if receipt.request_id != id || receipt.authority != grant {
-                    return Err(
-                        "Access to the saved collection changed.".into()
-                    );
-                }
-                Some(receipt)
-            } else {
-                None
-            };
+            let compatible =
+                restore_compatible(&api, &store, &server_url, &grant).await?;
+            let journal = compatible.journal;
+            let current = compatible.current;
+            let preview = compatible.preview;
+            let receipt = compatible.receipt;
             let (profiles, pipeline_capabilities, capabilities_error) =
                 model_availability(&api).await;
-            if !journal.pipeline_selected
-                && pipeline_capabilities.as_ref().is_some_and(|caps| {
-                    caps.version == 1
-                        && caps.enabled
-                        && caps
-                            .profiles
-                            .contains(&DiscoveryPipelineProfile::Super)
-                })
-            {
-                journal.pipeline = Some(DiscoveryPipelineOptions::default());
-                journal.pipeline_selected = true;
-            }
             let mut considered_cards = std::collections::HashMap::new();
             if !journal.additions.is_empty() {
                 let op = current
@@ -665,6 +802,9 @@ fn restore_from_store(
             network::verify(&api, &grant).await?;
             Ok(Restored {
                 journal,
+                quarantined: compatible.quarantined,
+                reset: compatible.reset,
+                notice: compatible.notice,
                 current,
                 preview,
                 receipt,
@@ -683,6 +823,9 @@ fn persist(state: &State) -> Task<DomainMessage> {
         return Task::none();
     };
     let e = &state.domains.ui.state.exploration;
+    if e.blocked || e.quarantined.is_some() {
+        return Task::none();
+    }
     let (Some(store), Some(journal)) = (e.store.clone(), e.journal.clone())
     else {
         return Task::none();
@@ -861,14 +1004,13 @@ fn invalid_continuation(
     let parent = current?;
     (request.continue_evaluation
         // Historical servers rejected blank instructions unconditionally, but
-        // could accept a nonblank Legacy Continue. New eligibility rules cannot
+        // could accept a nonblank continuation. New eligibility rules cannot
         // establish that an older server rejected such a submission.
         && request.steering.instruction.trim().is_empty()
         && request.base_proposal_id == parent.record.proposal_id
         && parent.proposal_revision.as_ref() == Some(&request.base_revision)
-        && (parent.rule.pipeline.is_none()
-            || parent.record.proposal.as_ref()
-                .is_none_or(|proposal| !proposal.can_continue_evaluation())))
+        && parent.record.proposal.as_ref()
+                .is_none_or(|proposal| !proposal.can_continue_evaluation()))
     .then(|| RejectionWitness {
         status: None,
         reason: "These results have no saved evaluation to continue. Choose Discover · Super for a fresh run.".into(),
@@ -1195,6 +1337,22 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         clear(state);
         return Task::none();
     }
+    if state.domains.ui.state.exploration.quarantined.is_some()
+        && matches!(
+            msg,
+            Message::CheckStatus
+                | Message::RetryRestore
+                | Message::Cancel
+                | Message::Retry
+        )
+    {
+        let (scope, grant) = authority(state).unwrap();
+        let Some(store) = state.domains.ui.state.exploration.store.clone()
+        else {
+            return Task::none();
+        };
+        return restore_from_store(state, scope, grant, store);
+    }
     match msg {
         Message::RefreshModels => {
             let Some((scope, grant)) = authority(state) else {
@@ -1250,40 +1408,23 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             e.profiles = profiles;
             e.pipeline_capabilities = capabilities;
             e.capabilities_error = error;
-            if e.super_available()
-                && e.pending().is_none()
-                && let Some(journal) = e
-                    .journal
-                    .as_mut()
-                    .filter(|journal| !journal.pipeline_selected)
-            {
-                journal.pipeline = Some(DiscoveryPipelineOptions::default());
-                journal.pipeline_selected = true;
-                return persist(state);
-            }
             Task::none()
         }
-        Message::Pipeline(mode) => {
+        Message::DiscoverSuper => {
             let e = &mut state.domains.ui.state.exploration;
-            if mode > 1 {
-                return Task::none();
-            }
             if e.loading
                 || e.blocked
                 || e.pending().is_some()
                 || e.preview.is_some()
+                || !e.super_available()
             {
                 return Task::none();
             }
-            if mode != 0 && !e.super_available() {
-                return Task::none();
-            }
             if let Some(journal) = e.journal.as_mut() {
-                journal.pipeline = match mode {
-                    1 => Some(DiscoveryPipelineOptions::default()),
-                    _ => None,
-                };
-                journal.pipeline_selected = true;
+                journal.pipeline.planner_profile =
+                    DiscoveryPipelineProfile::Super;
+                journal.pipeline.selector_profile =
+                    DiscoveryPipelineProfile::Super;
             }
             persist(state)
         }
@@ -1292,7 +1433,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             if e.pending().is_none()
                 && e.preview.is_none()
                 && let Some(options) =
-                    e.journal.as_mut().and_then(|j| j.pipeline.as_mut())
+                    e.journal.as_mut().map(|j| &mut j.pipeline)
             {
                 options.classifier_enabled = enabled;
             }
@@ -1710,6 +1851,15 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     return Task::none();
                 }
                 Ok(restored) => {
+                    e.blocked = restored.quarantined.is_some();
+                    e.quarantined = restored.quarantined;
+                    e.error = restored.notice;
+                    if restored.reset || e.blocked {
+                        e.start_after_load = None;
+                        state.domains.search.state.discovery = None;
+                        state.domains.search.state.results.clear();
+                        state.domains.search.state.is_discovering = false;
+                    }
                     e.journal = Some(restored.journal);
                     e.current = restored.current;
                     e.preview = restored.preview;
@@ -1723,6 +1873,9 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     e.capabilities_error = restored.capabilities_error;
                     e.considered_cards = restored.considered_cards;
                 }
+            }
+            if state.domains.ui.state.exploration.blocked {
+                return Task::none();
             }
             let start =
                 state.domains.ui.state.exploration.start_after_load.take();
@@ -1801,17 +1954,15 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             Task::none()
         }
         Message::RetryRestore => {
-            clear(state);
-            initialize(state)
-        }
-        Message::DiscardSaved => {
-            let e = &mut state.domains.ui.state.exploration;
-            if !e.blocked || e.pending().is_some() {
-                return Task::none();
+            let (scope, grant) = authority(state).unwrap();
+            if let Some(store) =
+                state.domains.ui.state.exploration.store.clone()
+            {
+                restore_from_store(state, scope, grant, store)
+            } else {
+                clear(state);
+                initialize(state)
             }
-            e.blocked = false;
-            e.error = None;
-            persist(state)
         }
         Message::Start => {
             if state.domains.ui.state.exploration.journal.is_none()
@@ -1823,17 +1974,14 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 return task;
             }
             let e = &state.domains.ui.state.exploration;
-            if e.journal
-                .as_ref()
-                .is_some_and(|journal| !journal.pipeline_selected)
-                || (e
-                    .journal
-                    .as_ref()
-                    .is_some_and(|journal| journal.pipeline.is_some())
-                    && !e.super_available())
-            {
+            if e.blocked || e.quarantined.is_some() {
+                return Task::none();
+            }
+            if !e.super_available() {
                 state.domains.ui.state.exploration.error = Some(
-                    "Super discovery is unavailable. Refresh models, or explicitly choose Legacy.".into());
+                    "Super discovery is unavailable. Refresh models to retry."
+                        .into(),
+                );
                 return Task::none();
             }
             // Historical commands/proposals retain their original profile. New
@@ -1845,7 +1993,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 .exploration
                 .journal
                 .as_mut()
-                .and_then(|journal| journal.pipeline.as_mut())
+                .map(|journal| &mut journal.pipeline)
             {
                 options.planner_profile = DiscoveryPipelineProfile::Super;
                 options.selector_profile = DiscoveryPipelineProfile::Super;
@@ -2298,10 +2446,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         }
         Message::Automatic(automatic) => {
             let e = &mut state.domains.ui.state.exploration;
-            let supports_automatic = e
-                .current
-                .as_ref()
-                .is_some_and(|op| op.rule.pipeline.is_none());
+            let supports_automatic = false;
             if e.can_edit()
                 && let Some(save) =
                     e.journal.as_mut().and_then(|j| j.save.as_mut())
@@ -2430,6 +2575,12 @@ fn finish(
     let display =
         e.view_generation == Some(state.domains.search.state.generation);
     match &outcome {
+        Outcome::Retired => {
+            let Some(store) = e.store.clone() else {
+                return Task::none();
+            };
+            return restore_from_store(state, scope, grant, store);
+        }
         Outcome::Rejected { reason, status } => {
             let Some(store) = e.store.clone() else {
                 return Task::none();

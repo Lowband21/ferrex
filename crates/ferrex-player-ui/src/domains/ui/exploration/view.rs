@@ -160,18 +160,11 @@ pub fn controls(
         && e.pending().is_none()
         && e.preview.is_none();
     let experimental = enabled && e.super_available();
-    let super_mode = journal.pipeline.as_ref().is_some_and(|p| matches!(p.selector_profile, ferrex_core::api::types::semantic_discovery::DiscoveryPipelineProfile::Super));
+    let super_mode = matches!(journal.pipeline.selector_profile, ferrex_core::api::types::semantic_discovery::DiscoveryPipelineProfile::Super);
     let mut controls = row![
         action(
-            "Legacy",
-            Message::Pipeline(0),
-            enabled,
-            journal.pipeline.is_none() && journal.pipeline_selected,
-            scale
-        ),
-        action(
             "Discover · Super",
-            Message::Pipeline(1),
+            Message::DiscoverSuper,
             experimental,
             super_mode,
             scale
@@ -208,7 +201,8 @@ pub fn controls(
     ]
     .spacing(8.0 * scale)
     .align_y(Alignment::Center);
-    if let Some(options) = &journal.pipeline {
+    {
+        let options = &journal.pipeline;
         controls = controls.push(
             check(options.classifier_enabled)
                 .label("Jev")
@@ -579,27 +573,22 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
                 .color(Color::from_rgb8(239, 174, 162)),
         );
     }
-    if e.blocked {
-        content = content.push(
-            row![
-                action(
-                    "Try restoring again",
-                    Message::RetryRestore,
-                    true,
-                    false,
-                    scale
-                ),
-                action(
-                    "Start fresh",
-                    Message::DiscardSaved,
-                    true,
-                    false,
-                    scale
-                )
-            ]
-            .spacing(8.0 * scale)
-            .wrap(),
-        );
+    if e.quarantined.is_some() {
+        content = content.push(action(
+            "Check saved request status",
+            Message::CheckStatus,
+            !e.loading,
+            false,
+            scale,
+        ));
+    } else if e.blocked {
+        content = content.push(action(
+            "Try restoring again",
+            Message::RetryRestore,
+            !e.loading,
+            false,
+            scale,
+        ));
     } else if let Some(pending) = e.pending() {
         let label = if pending.cancel_requested {
             "Cancelling…"
@@ -982,12 +971,9 @@ pub fn inspector(
             check(save.automatic)
                 .label("Refresh automatically")
                 .text_size(14.0 * scale)
-                .on_toggle_maybe(
-                    (enabled && current.rule.pipeline.is_none())
-                        .then_some(|v| message(Message::Automatic(v))),
-                ),
+                .on_toggle_maybe(None::<fn(bool) -> DomainMessage>),
         );
-        if current.rule.pipeline.is_some() {
+        {
             content = content.push(text("Automatic refresh is unavailable for evaluation collections.").size(13.0 * scale).color(MUTED));
         }
         if save.automatic {

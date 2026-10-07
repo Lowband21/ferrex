@@ -100,6 +100,7 @@ struct InnerApiState {
     reviewed_reads: Vec<Uuid>,
     discovery_submission_error: Option<u16>,
     discovery_read_error: Option<u16>,
+    discovery_request_read_errors: HashMap<Uuid, u16>,
     discovery_capabilities_error: bool,
     refinement_requests: Vec<ferrex_core::api::types::semantic_discovery::DiscoveryRefinementRequest>,
     live_create_requests: Vec<ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest>,
@@ -184,6 +185,7 @@ impl TestApiService {
                 reviewed_reads: vec![],
                 discovery_submission_error: None,
                 discovery_read_error: None,
+                discovery_request_read_errors: HashMap::new(),
                 discovery_capabilities_error: false,
                 refinement_requests: vec![],
                 live_create_requests: vec![],
@@ -253,6 +255,13 @@ impl TestApiService {
     }
     pub fn set_discovery_read_error(&self, status: Option<u16>) {
         self.inner.write().unwrap().discovery_read_error = status;
+    }
+    pub fn set_discovery_request_read_error(&self, id: Uuid, status: u16) {
+        self.inner
+            .write()
+            .unwrap()
+            .discovery_request_read_errors
+            .insert(id, status);
     }
     pub fn set_discovery_capabilities_error(&self, unavailable: bool) {
         self.inner.write().unwrap().discovery_capabilities_error = unavailable;
@@ -1495,7 +1504,12 @@ impl ApiService for TestApiService {
     > {
         let mut state = self.inner.write().unwrap();
         state.reviewed_reads.push(id);
-        if let Some(status) = state.discovery_read_error {
+        if let Some(status) = state
+            .discovery_request_read_errors
+            .get(&id)
+            .copied()
+            .or(state.discovery_read_error)
+        {
             return Err(RepositoryError::HttpStatus {
                 status,
                 detail: "Fixture read response".into(),

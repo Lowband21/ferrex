@@ -13,6 +13,8 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.mockwebserver.MockResponse
@@ -206,14 +208,28 @@ class GlobalSearchTest {
             server.enqueue(MockResponse().setBody("""{"status":"success","data":{"run_id":"run","cancelled":true}}"""))
             server.start()
             val transport = OkHttpMediaSearchTransport(OkHttpClient(), ServerConfig().apply { setUrl(server.url("/").toString()) })
-            assertTrue(transport.startDiscovery(DiscoveryRequest(prompt = "quiet mysteries")) is ApiResult.Success)
+            assertTrue(transport.startDiscovery(DiscoveryRequest(prompt = "quiet mysteries", pipeline = DiscoveryPipelineOptions())) is ApiResult.Success)
             val start = server.takeRequest()
             assertEquals("/api/v1/discovery/runs", start.path)
-            assertFalse(start.body.readUtf8().contains("\"use_watch_history\":true"))
+            val body = Json.parseToJsonElement(start.body.readUtf8()).jsonObject
+            assertEquals("false", body.getValue("use_watch_history").jsonPrimitive.content)
+            val pipeline = body.getValue("pipeline").jsonObject
+            assertEquals("super", pipeline.getValue("planner_profile").jsonPrimitive.content)
+            assertEquals("super", pipeline.getValue("selector_profile").jsonPrimitive.content)
+            assertEquals("true", pipeline.getValue("classifier_enabled").jsonPrimitive.content)
+            assertEquals("4096", pipeline.getValue("max_evaluated_candidates").jsonPrimitive.content)
             assertTrue(transport.readDiscovery("proposal") is ApiResult.Success)
             assertEquals("/api/v1/discovery/proposals/proposal", server.takeRequest().path)
             assertTrue(transport.cancelDiscovery("proposal") is ApiResult.Success)
             assertEquals("/api/v1/discovery/proposals/proposal/cancel", server.takeRequest().path)
+        }
+    }
+
+    @Test fun discoveryRequestRejectsMissingOrNullPipeline() {
+        for (settings in listOf("", ",\"pipeline\":null")) {
+            val encoded = """{"prompt":"quiet mysteries"$settings}"""
+            val failure = runCatching { Json.decodeFromString(DiscoveryRequest.serializer(), encoded) }.exceptionOrNull()
+            assertTrue("Unsupported settings must not become a discovery request", failure is kotlinx.serialization.SerializationException)
         }
     }
 

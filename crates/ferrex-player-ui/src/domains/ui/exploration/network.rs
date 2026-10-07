@@ -8,6 +8,7 @@ use std::sync::Arc;
 pub enum Outcome {
     Operation(DiscoveryOperation),
     Created(CreatedLiveCollectionReceipt),
+    Retired,
     Rejected { reason: String, status: Option<u16> },
 }
 
@@ -95,12 +96,26 @@ pub async fn read(
             .read_live_collection_creation(request.request_id)
             .await
             .map(Outcome::Created),
-        _ => api
-            .read_discovery_operation(command.id())
-            .await
-            .map(Outcome::Operation),
+        _ => {
+            return read_operation(api, command.id()).await;
+        }
     }
     .map_err(|error| failure(error, false))
+}
+
+/// The server fences an authorized stored row before decoding its retired
+/// contract. Only this identity-bound read phase can prove retirement.
+pub async fn read_operation(
+    api: &Arc<dyn ApiService>,
+    id: uuid::Uuid,
+) -> Result<Outcome, Failure> {
+    match api.read_discovery_operation(id).await {
+        Ok(operation) => Ok(Outcome::Operation(operation)),
+        Err(RepositoryError::HttpStatus { status: 410, .. }) => {
+            Ok(Outcome::Retired)
+        }
+        Err(error) => Err(failure(error, false)),
+    }
 }
 
 pub async fn submit(
@@ -132,10 +147,7 @@ pub async fn submit(
                 .map_err(|error| failure(error, true))?;
         }
     }
-    api.read_discovery_operation(id)
-        .await
-        .map(Outcome::Operation)
-        .map_err(|error| failure(error, false))
+    read_operation(api, id).await
 }
 
 pub fn validate_operation(

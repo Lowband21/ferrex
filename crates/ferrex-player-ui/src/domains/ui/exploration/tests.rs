@@ -35,14 +35,14 @@ async fn fixture(path: &Path) -> (State, Arc<TestApiService>) {
         expires_at: now + chrono::Duration::hours(24),
     };
     api.set_content_access_snapshot(Some(snapshot.clone()));
+    api.set_discovery_pipeline_capabilities(model_recovery::capabilities());
     state.content_access = Some(snapshot);
     let (scope, grant) = authority(&state).unwrap();
     let task =
         restore_from_store(&mut state, scope, grant, Store::at(path.into()));
     drain(&mut state, task).await;
     assert!(!state.domains.ui.state.exploration.blocked);
-    // These existing journeys deliberately exercise historical Legacy proposals.
-    act(&mut state, Message::Pipeline(0)).await;
+
     (state, api)
 }
 
@@ -93,7 +93,7 @@ fn operation(
     };
     let rule = DiscoveryRule {
         original_filters: None,
-        pipeline: None,
+        pipeline: request.pipeline.clone(),
         version: 1,
         prompt: request.prompt.clone(),
         library_ids: request.library_ids.clone(),
@@ -104,9 +104,41 @@ fn operation(
         language: None,
         steering: vec![],
     };
+    let plan = DiscoveryQueryPlan {
+        version: 1,
+        logic: None,
+        explicit_filters: request.filters.clone(),
+        hard_filters: filters.clone(),
+        semantic_criteria: vec![DiscoverySemanticCriterion {
+            id: "substance".into(),
+            question:
+                "Does the work have substantial reflective dramatic content?"
+                    .into(),
+            scope: "the individual work".into(),
+            positive_criteria: vec![
+                "Substantial reflective dramatic content".into(),
+            ],
+            ..Default::default()
+        }],
+        assumptions: vec![],
+        recognized_clauses: vec![],
+        conflicts: vec![],
+    };
+    let evaluation = DiscoveryEvaluationSnapshot {
+        version: 1,
+        revision: "complete-ui-fixture".into(),
+        query_plan_revision:
+            ferrex_core::application::lab_selection::canonical_hash(&plan)
+                .unwrap(),
+        evaluated_count: 10,
+        classified_count: 10,
+        inspected_count: members.len(),
+        complete: true,
+        partial_reason: None,
+    };
     let proposal = DiscoveryProposal {
-        query_plan: None,
-        evaluation: None,
+        query_plan: Some(plan),
+        evaluation: Some(evaluation),
         id: Uuid::new_v4(),
         run_id: Uuid::new_v4(),
         owner_id: grant.owner_id,
@@ -179,6 +211,14 @@ async fn start(state: &mut State, api: &TestApiService) -> DiscoveryOperation {
     };
     let result = operation(state, request, &ids()[..3]);
     api.set_reviewed_operation(result.clone());
+    let mut empty = considered_page(&result, 0, 0, None);
+    empty.total = 0;
+    api.set_discovery_considered_page(
+        result.record.proposal_id,
+        None,
+        DiscoveryConsideredSort::Relevance,
+        empty,
+    );
     drain(state, task).await;
     assert!(state.domains.ui.state.exploration.current.is_some());
     result
@@ -535,7 +575,17 @@ async fn considered_paging_bulk_additions_exact_save_and_restore_use_no_inferenc
     let snapshot = DiscoveryEvaluationSnapshot {
         version: 1,
         revision: "evaluation-fixture-v1".into(),
-        query_plan_revision: "plan-fixture-v1".into(),
+        query_plan_revision:
+            ferrex_core::application::lab_selection::canonical_hash(
+                op.record
+                    .proposal
+                    .as_ref()
+                    .unwrap()
+                    .query_plan
+                    .as_ref()
+                    .unwrap(),
+            )
+            .unwrap(),
         evaluated_count: 300,
         classified_count: 300,
         inspected_count: 3,
@@ -543,9 +593,8 @@ async fn considered_paging_bulk_additions_exact_save_and_restore_use_no_inferenc
         partial_reason: None,
     };
     op.record.proposal.as_mut().unwrap().evaluation = Some(snapshot);
-    op.record.proposal.as_mut().unwrap().request.pipeline =
-        Some(Default::default());
-    op.rule.pipeline = Some(Default::default());
+    op.record.proposal.as_mut().unwrap().request.pipeline = Default::default();
+    op.rule.pipeline = Default::default();
     state.domains.ui.state.exploration.current = Some(op.clone());
     api.set_reviewed_operation(op.clone());
     let mut all = vec![];
@@ -780,7 +829,17 @@ async fn mismatched_considered_revision_and_late_pages_cannot_supply_save_member
         Some(DiscoveryEvaluationSnapshot {
             version: 1,
             revision: "evaluation-fixture-v1".into(),
-            query_plan_revision: "plan".into(),
+            query_plan_revision:
+                ferrex_core::application::lab_selection::canonical_hash(
+                    op.record
+                        .proposal
+                        .as_ref()
+                        .unwrap()
+                        .query_plan
+                        .as_ref()
+                        .unwrap(),
+                )
+                .unwrap(),
             evaluated_count: 300,
             classified_count: 300,
             inspected_count: 3,
@@ -828,5 +887,6 @@ async fn mismatched_considered_revision_and_late_pages_cannot_supply_save_member
 
 mod inline_considered;
 
+mod mandatory_pipeline;
 #[path = "tests/model_recovery.rs"]
 mod model_recovery;

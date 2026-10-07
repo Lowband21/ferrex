@@ -95,7 +95,7 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
         policy_revision: 1,
         corpus_revision: 1,
         request: DiscoveryRequest {
-            pipeline: None,
+            pipeline: Default::default(),
             request_id: Uuid::new_v4(),
             prompt: "A quiet science fiction evening".into(),
             library_ids: vec![],

@@ -48,7 +48,7 @@ impl SearchService {
         }
         api.start_discovery(
             ferrex_core::api::types::semantic_discovery::DiscoveryRequest {
-                pipeline: None,
+                pipeline: Default::default(),
                 request_id: uuid::Uuid::now_v7(),
                 prompt: prompt.into(),
                 library_ids: filters

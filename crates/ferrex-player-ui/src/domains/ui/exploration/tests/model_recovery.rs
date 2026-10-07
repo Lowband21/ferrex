@@ -1,6 +1,6 @@
 use super::*;
 
-fn capabilities() -> DiscoveryPipelineCapabilities {
+pub(super) fn capabilities() -> DiscoveryPipelineCapabilities {
     DiscoveryPipelineCapabilities {
         version: 1,
         enabled: true,
@@ -14,7 +14,7 @@ fn capabilities() -> DiscoveryPipelineCapabilities {
     }
 }
 
-fn continue_command(parent: &DiscoveryOperation) -> Command {
+pub(super) fn continue_command(parent: &DiscoveryOperation) -> Command {
     Command::Refine(DiscoveryRefinementRequest {
         request_id: Uuid::new_v4(),
         base_proposal_id: parent.record.proposal_id,
@@ -29,172 +29,6 @@ fn continue_command(parent: &DiscoveryOperation) -> Command {
         exclude_media_ids: vec![],
         reviewed_media_ids: None,
     })
-}
-
-#[tokio::test]
-async fn fresh_restore_defaults_to_advertised_super_and_old_null_preference_stays_legacy()
- {
-    let dir = tempfile::tempdir().unwrap();
-    let old_path = dir.path().join("old.json");
-    let (mut state, api) = fixture(&old_path).await;
-    let mut old = serde_json::to_value(
-        state.domains.ui.state.exploration.journal.as_ref().unwrap(),
-    )
-    .unwrap();
-    old.as_object_mut().unwrap().remove("pipeline_selected");
-    let old: Journal = serde_json::from_value(old).unwrap();
-    assert!(
-        old.pipeline_selected,
-        "historical journals are not converted to a new default"
-    );
-    let store = state.domains.ui.state.exploration.store.as_ref().unwrap();
-    store.write(store.ticket(), old).await.unwrap();
-    for enabled in [false, true] {
-        let mut caps = capabilities();
-        caps.enabled = enabled;
-        api.set_discovery_pipeline_capabilities(caps);
-        clear(&mut state);
-        let (scope, grant) = authority(&state).unwrap();
-        let task = restore_from_store(
-            &mut state,
-            scope,
-            grant,
-            Store::at(dir.path().join(format!("fresh-{enabled}.json"))),
-        );
-        drain(&mut state, task).await;
-        let journal =
-            state.domains.ui.state.exploration.journal.as_ref().unwrap();
-        assert_eq!(journal.pipeline.is_some(), enabled);
-        assert_eq!(journal.pipeline_selected, enabled);
-    }
-    restart(&mut state, &old_path).await;
-    let journal = state.domains.ui.state.exploration.journal.as_ref().unwrap();
-    assert!(journal.pipeline.is_none());
-    assert!(journal.pipeline_selected);
-    assert!(api.discovery_requests().is_empty());
-}
-
-#[tokio::test]
-async fn rejected_legacy_continue_restores_checks_and_cancels_without_inference()
- {
-    for recovery in [None, Some(Message::CheckStatus), Some(Message::Cancel)] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("legacy-continue.json");
-        let (mut state, api) = fixture(&path).await;
-        let parent = start(&mut state, &api).await;
-        act(&mut state, Message::Keep(ids()[0])).await;
-        act(&mut state, Message::Exclude(ids()[1])).await;
-        let original_parent = serde_json::to_value(&parent).unwrap();
-        let command = continue_command(&parent);
-        let original_command = serde_json::to_value(&command).unwrap();
-        state
-            .domains
-            .ui
-            .state
-            .exploration
-            .journal
-            .as_mut()
-            .unwrap()
-            .pending = Some(Pending {
-            command,
-            cancel_requested: false,
-            rejection: None,
-        });
-        let task = persist(&state);
-        drain(&mut state, task).await;
-        let saved_before =
-            serde_json::from_slice::<Journal>(&std::fs::read(&path).unwrap())
-                .unwrap();
-        assert!(!state.domains.ui.state.exploration.can_edit());
-        if let Some(message) = recovery {
-            act(&mut state, message).await
-        } else {
-            restart(&mut state, &path).await
-        }
-        let e = &state.domains.ui.state.exploration;
-        assert!(e.pending().is_none());
-        assert!(e.can_edit());
-        assert_eq!(
-            serde_json::to_value(e.current.as_ref().unwrap()).unwrap(),
-            original_parent
-        );
-        let restored =
-            serde_json::from_slice::<Journal>(&std::fs::read(&path).unwrap())
-                .unwrap();
-        assert_eq!(restored.current_request, saved_before.current_request);
-        assert_eq!(restored.keeps, saved_before.keeps);
-        assert_eq!(restored.excluded, saved_before.excluded);
-        assert_eq!(restored.rejected_commands.len(), 1);
-        assert_eq!(
-            serde_json::to_value(
-                &restored.rejected_commands[0].pending.command
-            )
-            .unwrap(),
-            original_command
-        );
-        assert!(api.refinement_requests().is_empty());
-        assert!(api.discovery_comparison_requests().is_empty());
-        assert_eq!(api.discovery_requests().len(), 1);
-        assert!(
-            !std::fs::read_to_string(&path)
-                .unwrap()
-                .contains("\"choices\"")
-        );
-        act(&mut state, Message::Continue).await;
-        assert!(state.domains.ui.state.exploration.pending().is_none());
-        assert!(
-            api.refinement_requests().is_empty(),
-            "Legacy Continue is explained before dispatch"
-        );
-    }
-}
-
-#[tokio::test]
-async fn historical_nonblank_legacy_continue_stays_ambiguous_on_missing_readback()
- {
-    for recovery in [None, Some(Message::CheckStatus), Some(Message::Cancel)] {
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("nonblank-legacy.json");
-        let (mut state, api) = fixture(&path).await;
-        let parent = start(&mut state, &api).await;
-        let mut command = continue_command(&parent);
-        let Command::Refine(request) = &mut command else {
-            panic!()
-        };
-        request.steering.instruction = "Continue the evaluation".into();
-        let original = serde_json::to_value(&command).unwrap();
-        assert!(invalid_continuation(Some(&parent), &command).is_none());
-        state
-            .domains
-            .ui
-            .state
-            .exploration
-            .journal
-            .as_mut()
-            .unwrap()
-            .pending = Some(Pending {
-            command,
-            cancel_requested: false,
-            rejection: None,
-        });
-        let task = persist(&state);
-        drain(&mut state, task).await;
-        if let Some(message) = recovery {
-            act(&mut state, message).await
-        } else {
-            restart(&mut state, &path).await
-        }
-        let e = &state.domains.ui.state.exploration;
-        assert_eq!(
-            serde_json::to_value(&e.pending().unwrap().command).unwrap(),
-            original
-        );
-        assert!(e.pending().unwrap().rejection.is_none());
-        assert!(e.journal.as_ref().unwrap().rejected_commands.is_empty());
-        assert!(!e.can_edit());
-        assert!(api.refinement_requests().is_empty());
-        assert_eq!(api.discovery_requests().len(), 1);
-    }
 }
 
 #[tokio::test]
@@ -344,7 +178,10 @@ async fn archive_failure_and_authority_change_never_unlock_rejected_pending() {
     let pending = Pending {
         command: continue_command(&parent),
         cancel_requested: false,
-        rejection: None,
+        rejection: Some(RejectionWitness {
+            status: Some(400),
+            reason: "Definitive rejected submission".into(),
+        }),
     };
     state
         .domains
@@ -387,7 +224,7 @@ async fn eligible_partial_continue_keeps_empty_instruction_and_exact_parent_bind
     let (mut state, api) = fixture(&dir.path().join("partial.json")).await;
     let mut parent = start(&mut state, &api).await;
     let proposal = parent.record.proposal.as_mut().unwrap();
-    proposal.request.pipeline = Some(DiscoveryPipelineOptions::default());
+    proposal.request.pipeline = DiscoveryPipelineOptions::default();
     parent.rule.pipeline = proposal.request.pipeline.clone();
     let plan = DiscoveryQueryPlan {
         version: 1,
@@ -454,28 +291,12 @@ async fn eligible_partial_continue_keeps_empty_instruction_and_exact_parent_bind
 }
 
 #[tokio::test]
-async fn capability_refresh_selects_new_super_default_preserves_legacy_and_never_falls_back()
+async fn capability_refresh_keeps_mandatory_super_and_never_submits_while_unavailable()
  {
     let dir = tempfile::tempdir().unwrap();
-    let (mut state, api) = fixture(&dir.path().join("old-models.json")).await;
-    let path = dir.path().join("fresh-models.json");
+    let (mut state, api) = fixture(&dir.path().join("models.json")).await;
     api.set_discovery_capabilities_error(true);
-    clear(&mut state);
-    let (scope, grant) = authority(&state).unwrap();
-    let task =
-        restore_from_store(&mut state, scope, grant, Store::at(path.clone()));
-    drain(&mut state, task).await;
-    assert!(
-        !state
-            .domains
-            .ui
-            .state
-            .exploration
-            .journal
-            .as_ref()
-            .unwrap()
-            .pipeline_selected
-    );
+    act(&mut state, Message::RefreshModels).await;
     assert!(
         state
             .domains
@@ -487,10 +308,7 @@ async fn capability_refresh_selects_new_super_default_preserves_legacy_and_never
     );
     state.domains.search.state.query = "requested acting roles".into();
     act(&mut state, Message::Start).await;
-    assert!(
-        api.discovery_requests().is_empty(),
-        "unavailable defaults never become legacy implicitly"
-    );
+    assert!(api.discovery_requests().is_empty());
     api.set_discovery_capabilities_error(false);
     api.set_discovery_pipeline_capabilities(capabilities());
     act(&mut state, Message::RefreshModels).await;
@@ -503,47 +321,21 @@ async fn capability_refresh_selects_new_super_default_preserves_legacy_and_never
             .capabilities_error
             .is_none()
     );
-    assert!(
-        state
-            .domains
-            .ui
-            .state
-            .exploration
-            .journal
-            .as_ref()
-            .unwrap()
-            .pipeline
-            .is_some()
-    );
-    act(&mut state, Message::Pipeline(0)).await;
-    restart(&mut state, &path).await;
-    act(&mut state, Message::RefreshModels).await;
-    assert!(
-        state
-            .domains
-            .ui
-            .state
-            .exploration
-            .journal
-            .as_ref()
-            .unwrap()
-            .pipeline
-            .is_none(),
-        "saved explicit Legacy remains unchanged"
-    );
-    act(&mut state, Message::Pipeline(1)).await;
+    act(&mut state, Message::DiscoverSuper).await;
     act(&mut state, Message::Start).await;
     let submitted = api.discovery_requests();
     assert_eq!(submitted.len(), 1);
-    let options = submitted[0].pipeline.as_ref().unwrap();
-    assert_eq!(options.planner_profile, DiscoveryPipelineProfile::Super);
-    assert_eq!(options.selector_profile, DiscoveryPipelineProfile::Super);
+    assert_eq!(
+        submitted[0].pipeline.planner_profile,
+        DiscoveryPipelineProfile::Super
+    );
+    assert_eq!(
+        submitted[0].pipeline.selector_profile,
+        DiscoveryPipelineProfile::Super
+    );
     assert!(
         submitted[0].filters.media_kinds.is_empty(),
         "actor requests remain broad"
     );
-    assert!(
-        api.discovery_comparison_requests().is_empty(),
-        "choosing Super never invokes Luna comparison"
-    );
+    assert!(api.discovery_comparison_requests().is_empty());
 }

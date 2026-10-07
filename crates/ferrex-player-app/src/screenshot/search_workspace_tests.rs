@@ -380,7 +380,7 @@ fn discovery_fixture() -> State {
         policy_revision: 1,
         corpus_revision: 1,
         request: DiscoveryRequest {
-            pipeline: None,
+            pipeline: Default::default(),
             request_id: uuid::Uuid::new_v4(),
             prompt: "An evening of science fiction".into(),
             library_ids: vec![],
@@ -446,6 +446,19 @@ fn native_discovery_eligibility() {
     proposal.coverage.candidate_works = 147;
     proposal.coverage.complete = true;
     proposal.notices.clear();
+    let plan = ferrex_core::api::types::semantic_discovery::DiscoveryQueryPlan {
+        version: 1, logic: None, explicit_filters: proposal.request.filters.clone(), hard_filters: proposal.request.filters.clone(),
+        semantic_criteria: vec![ferrex_core::api::types::semantic_discovery::DiscoverySemanticCriterion {
+            id: "evening_fit".into(), question: "Does this work suit the requested science fiction evening?".into(),
+            scope: "the individual work".into(), positive_criteria: vec!["Suitable science fiction mood".into()], ..Default::default()
+        }], assumptions: vec![], recognized_clauses: vec![], conflicts: vec![],
+    };
+    proposal.evaluation = Some(ferrex_core::api::types::semantic_discovery::DiscoveryEvaluationSnapshot {
+        version: 1, revision: "isolated-native-evaluation-v1".into(),
+        query_plan_revision: ferrex_core::application::lab_selection::canonical_hash(&plan).unwrap(),
+        evaluated_count: proposal.choices.len(), classified_count: proposal.choices.len(), inspected_count: proposal.choices.len(), complete: true, partial_reason: None,
+    });
+    proposal.query_plan = Some(plan);
     let original = serde_json::to_vec(&proposal).unwrap();
     let generation = state.domains.search.state.generation;
     let size = Size::new(1620., 1080.);
@@ -542,7 +555,7 @@ fn reviewed_fixture() -> State {
     let request_id = proposal.request.request_id;
     let rule = DiscoveryRule {
         original_filters: None,
-        pipeline: None,
+        pipeline: Default::default(),
         version: 1,
         prompt: proposal.request.prompt.clone(),
         library_ids: vec![],
@@ -572,7 +585,8 @@ fn reviewed_fixture() -> State {
     // IDs and drafts only; never seeded cached artwork or credentials. All
     // displayed cards/art are the existing authorized production fixture.
     state.domains.ui.state.exploration.journal = Some(serde_json::from_value(serde_json::json!({
-        "version": 1, "server_url": state.server_url, "authority": grant,
+        "version": 2, "server_url": state.server_url, "authority": grant,
+        "pipeline": ferrex_core::api::types::semantic_discovery::DiscoveryPipelineOptions::default(),
         "current_request": request_id, "preview_request": null, "created_request": null,
         "keeps": [], "excluded": [], "draft": null, "save": null, "pending": null,
         "selected": null, "scroll_y": 0.0
@@ -1744,7 +1758,7 @@ fn native_search_workspace_resize_last_result_and_detail_back() {
         policy_revision: 1,
         corpus_revision: 1,
         request: DiscoveryRequest {
-            pipeline: None,
+            pipeline: Default::default(),
             request_id: uuid::Uuid::new_v4(),
             prompt: search.query.clone(),
             library_ids: vec![],
@@ -2070,7 +2084,11 @@ fn native_reliability_reviewed_membership() {
     proposal.evaluation = Some(DiscoveryEvaluationSnapshot {
         version: 1,
         revision: "native-evidence-v1".into(),
-        query_plan_revision: "native-plan-v1".into(),
+        query_plan_revision:
+            ferrex_core::application::lab_selection::canonical_hash(
+                proposal.query_plan.as_ref().unwrap(),
+            )
+            .unwrap(),
         evaluated_count: 5,
         classified_count: 3,
         inspected_count: 2,
@@ -2086,7 +2104,7 @@ fn native_reliability_reviewed_membership() {
         .unwrap()
         .validate(&proposal.query_plan.as_ref().unwrap().semantic_criteria)
         .unwrap();
-    proposal.request.pipeline = Some(Default::default());
+    proposal.request.pipeline = Default::default();
     let first = &proposal.choices[0];
     proposal.candidates.push(DiscoveryEvidence {
         reference: first.evidence_reference.clone(),
@@ -2123,7 +2141,7 @@ fn native_reliability_reviewed_membership() {
     // An otherwise valid main pick retains Why even without supplied rationale.
     proposal.choices[1].interpretation.clear();
     proposal.choices[1].facts.clear();
-    current.rule.pipeline = Some(Default::default());
+    current.rule.pipeline = Default::default();
     let selected: Vec<_> =
         proposal.choices.iter().map(|c| c.media_id).collect();
     let mut items = vec![];

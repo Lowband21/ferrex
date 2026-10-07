@@ -43,7 +43,7 @@ class MediaSearchRepository(
         var terminal = false
         try {
             return withTimeoutOrNull(190_000L) {
-                val started = transport.startDiscovery(DiscoveryRequest(prompt = query, libraryIds = filters.libraryIds, filters = hardFilters))
+                val started = transport.startDiscovery(DiscoveryRequest(prompt = query, pipeline = DiscoveryPipelineOptions(), libraryIds = filters.libraryIds, filters = hardFilters))
                 if (started is ApiResult.Success) proposalId = started.data.proposalId
                 currentCoroutineContext().ensureActive()
                 if (!acceptResponse(scope, started)) return@withTimeoutOrNull authorityFailure(query)

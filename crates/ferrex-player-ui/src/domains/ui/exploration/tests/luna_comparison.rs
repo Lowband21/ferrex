@@ -9,11 +9,23 @@ fn luna_profile() -> DiscoveryProviderProfile {
     }
 }
 fn evaluated(operation: &mut DiscoveryOperation, revision: &str) {
+    let plan_revision =
+        ferrex_core::application::lab_selection::canonical_hash(
+            operation
+                .record
+                .proposal
+                .as_ref()
+                .unwrap()
+                .query_plan
+                .as_ref()
+                .unwrap(),
+        )
+        .unwrap();
     operation.record.proposal.as_mut().unwrap().evaluation =
         Some(DiscoveryEvaluationSnapshot {
             version: 1,
             revision: revision.into(),
-            query_plan_revision: "fixture-plan".into(),
+            query_plan_revision: plan_revision,
             evaluated_count: 45,
             classified_count: 44,
             inspected_count: 3,
@@ -38,7 +50,7 @@ async fn luna_action_binds_profile_parent_revision_and_survives_preview_restore(
             max_evaluated_candidates: 100_000,
             max_requested_count: 10_000,
         });
-    act(&mut state, Message::Pipeline(1)).await;
+    act(&mut state, Message::DiscoverSuper).await;
     let mut first = start(&mut state, &api).await;
     evaluated(&mut first, "parent-evaluation");
     state.domains.ui.state.exploration.current = Some(first.clone());
@@ -179,7 +191,7 @@ async fn luna_action_binds_profile_parent_revision_and_survives_preview_restore(
             .request_id,
         request.request_id
     );
-    let options = state
+    let options = &state
         .domains
         .ui
         .state
@@ -187,9 +199,7 @@ async fn luna_action_binds_profile_parent_revision_and_survives_preview_restore(
         .journal
         .as_ref()
         .unwrap()
-        .pipeline
-        .as_ref()
-        .unwrap();
+        .pipeline;
     assert_eq!(options.planner_profile, DiscoveryPipelineProfile::Super);
     assert_eq!(options.selector_profile, DiscoveryPipelineProfile::Super);
     restart(&mut state, &path).await;
@@ -258,15 +268,15 @@ async fn new_native_generation_uses_super_and_luna_requires_exact_capability_and
         .journal
         .as_mut()
         .unwrap()
-        .pipeline = Some(DiscoveryPipelineOptions {
+        .pipeline = DiscoveryPipelineOptions {
         planner_profile: DiscoveryPipelineProfile::Astra,
         selector_profile: DiscoveryPipelineProfile::Astra,
         classifier_enabled: false,
         max_evaluated_candidates: 73,
-    });
+    };
     start(&mut state, &api).await;
     let requests = api.discovery_requests();
-    let options = requests[0].pipeline.as_ref().unwrap();
+    let options = &requests[0].pipeline;
     assert_eq!(options.planner_profile, DiscoveryPipelineProfile::Super);
     assert_eq!(options.selector_profile, DiscoveryPipelineProfile::Super);
     assert!(!options.classifier_enabled);

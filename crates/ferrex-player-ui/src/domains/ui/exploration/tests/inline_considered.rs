@@ -1,11 +1,23 @@
 use super::*;
 
 fn evaluated(operation: &mut DiscoveryOperation) {
+    let plan_revision =
+        ferrex_core::application::lab_selection::canonical_hash(
+            operation
+                .record
+                .proposal
+                .as_ref()
+                .unwrap()
+                .query_plan
+                .as_ref()
+                .unwrap(),
+        )
+        .unwrap();
     operation.record.proposal.as_mut().unwrap().evaluation =
         Some(DiscoveryEvaluationSnapshot {
             version: 1,
             revision: "evaluation-fixture-v1".into(),
-            query_plan_revision: "plan-fixture-v1".into(),
+            query_plan_revision: plan_revision,
             evaluated_count: 45,
             classified_count: 44,
             inspected_count: 3,

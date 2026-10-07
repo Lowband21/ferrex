@@ -555,7 +555,7 @@ mod tests {
     }
     fn discovery() -> DiscoveryRequest {
         DiscoveryRequest {
-            pipeline: None,
+            pipeline: Default::default(),
             request_id: Uuid::new_v4(),
             prompt: "Exact approved fixture prompt".into(),
             library_ids: vec![],
@@ -630,7 +630,7 @@ mod tests {
         let mut c = command();
         c.action = Action::StartDiscovery {
             request: DiscoveryRequest {
-                pipeline: None,
+                pipeline: Default::default(),
                 request_id: Uuid::new_v4(),
                 prompt: "fixture".into(),
                 library_ids: vec![],

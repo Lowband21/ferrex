@@ -206,6 +206,7 @@ data class GlobalSearchCard(
 data class DiscoveryRequest(
     @SerialName("request_id") val requestId: String = java.util.UUID.randomUUID().toString(),
     val prompt: String,
+    val pipeline: DiscoveryPipelineOptions,
     @SerialName("library_ids") val libraryIds: List<String> = emptyList(),
     val filters: DiscoveryHardFilters = DiscoveryHardFilters(),
     @SerialName("reference_media_ids") val referenceMediaIds: List<SearchMediaId> = emptyList(),
@@ -213,6 +214,18 @@ data class DiscoveryRequest(
     @SerialName("target_count") val targetCount: Int = 8,
     @SerialName("use_watch_history") val useWatchHistory: Boolean = false,
     val language: String? = null,
+)
+@Serializable
+enum class DiscoveryPipelineProfile {
+    @SerialName("super") Super,
+    @SerialName("luna") Luna,
+}
+@Serializable
+data class DiscoveryPipelineOptions(
+    @SerialName("planner_profile") val plannerProfile: DiscoveryPipelineProfile = DiscoveryPipelineProfile.Super,
+    @SerialName("selector_profile") val selectorProfile: DiscoveryPipelineProfile = DiscoveryPipelineProfile.Super,
+    @SerialName("classifier_enabled") val classifierEnabled: Boolean = true,
+    @SerialName("max_evaluated_candidates") val maxEvaluatedCandidates: Int = 4096,
 )
 @Serializable
 data class DiscoveryHardFilters(
