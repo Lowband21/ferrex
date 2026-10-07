@@ -132,6 +132,7 @@ impl From<IntelligenceProviderError> for AppError {
                 Self::bad_request(message)
             }
             IntelligenceProviderError::IncompleteOutput { .. }
+            | IntelligenceProviderError::ToolContractViolation { .. }
             | IntelligenceProviderError::MalformedOutput { .. }
             | IntelligenceProviderError::SchemaViolation { .. }
             | IntelligenceProviderError::RetryExhausted { .. }
