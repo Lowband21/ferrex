@@ -1231,7 +1231,9 @@ impl IntelligenceRunManager {
                             .validate_credit_scope_branches(
                                 &run.request.filters.media_kinds,
                             )
-                            .map_err(|error| invalid(error.to_string()))?;
+                            .map_err(|error| invalid(format!(
+                                "For unqualified actor roles use scopes=[]. Narrow scopes need a genuine user-requested media-kind gate in the same Boolean branch; do not invent a gate from catalog coverage. {error}"
+                            )))?;
                     }
                     Ok(plan)
                 })();
