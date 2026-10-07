@@ -1,6 +1,7 @@
 //! Branch-preserving discovery plans. Deterministic and semantic clauses retain
 //! their original Boolean scope throughout retrieval and classification.
 mod credit_scope;
+mod media_kind_clauses;
 use super::expression::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};

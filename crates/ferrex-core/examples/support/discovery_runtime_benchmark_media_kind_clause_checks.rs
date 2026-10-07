@@ -214,19 +214,19 @@ mod controls {
                         .to_ascii_lowercase();
                     if report["category"] != "query_plan_validation"
                         || report["attempt"] != 1
-                        || report["expression_bindings"]["unbound_filter_count"]
-                            != 0
-                        || report["expression_bindings"]["omitted_filter_count"]
-                            != 0
-                        || report["expression_bindings"]["unbound_filters"]
-                            != json!([])
+                        // Complete accepted expressions have no unbound
+                        // report: production intentionally omits this field.
+                        || report.get("expression_bindings").is_some()
+                        || !message.contains("explicit media-kind clause")
                         || !message.contains("movie")
-                        || !(message.contains("nolan films")
-                            || message.contains("director-films"))
+                        || !message.contains("nolan films")
+                        || !message.contains("director-films")
                     {
-                        return failure(
-                            "Media-kind clause feedback did not isolate the mapped Movie requirement from already-bound expressions",
-                        );
+                        let bounded_report: String =
+                            report.to_string().chars().take(2048).collect();
+                        return failure(&format!(
+                            "Media-kind clause feedback did not isolate the mapped Movie requirement from already-bound expressions: {bounded_report}",
+                        ));
                     }
                     transcript.repair = Some(report);
                     // Both complete alternatives were already compiled and

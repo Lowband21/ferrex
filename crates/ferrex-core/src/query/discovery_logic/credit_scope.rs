@@ -40,7 +40,14 @@ enum NodeKind<'a> {
     Any(Vec<Node<'a>>),
     Not(Box<Node<'a>>),
     Leaf,
+    Filter { id: &'a str, child: Box<Node<'a>> },
+    Criterion { id: &'a str },
     NarrowCast { filter: &'a str, kinds: Kinds },
+}
+
+pub(super) struct KindRequirement<'a> {
+    pub kind: IntelligenceMediaKind,
+    pub clause: &'a str,
 }
 
 impl DiscoveryPlanLogic {
@@ -72,20 +79,53 @@ impl DiscoveryPlanLogic {
                 ));
             }
         }
-        let context = if immutable_media_kinds.is_empty() {
-            ALL
-        } else {
-            immutable_media_kinds.iter().fold(0, |mask, kind| {
-                mask | match kind {
-                    IntelligenceMediaKind::Movie => MOVIE,
-                    IntelligenceMediaKind::Series => SERIES,
-                    IntelligenceMediaKind::Season => SEASON,
-                    IntelligenceMediaKind::Episode => EPISODE,
-                }
-            })
-        };
+        let context = immutable_kind_context(immutable_media_kinds);
         let root = Node::plan(&self.expression, &filters, 0, &mut 0)?;
         root.check(context, false)
+    }
+
+    pub(super) fn validate_mapped_leaf_kinds(
+        &self,
+        immutable_media_kinds: &[IntelligenceMediaKind],
+        filters_required: &BTreeMap<&str, KindRequirement<'_>>,
+        criteria_required: &BTreeMap<&str, KindRequirement<'_>>,
+    ) -> Result<(), QueryValidationError> {
+        let mut filters = BTreeMap::new();
+        for filter in &self.deterministic_filters {
+            filter.expression.validate()?;
+            if filters
+                .insert(filter.id.as_str(), &filter.expression)
+                .is_some()
+            {
+                return Err(QueryValidationError(
+                    "Duplicate scope filter".into(),
+                ));
+            }
+        }
+        let root = Node::plan(&self.expression, &filters, 0, &mut 0)?;
+        root.check_mapped(
+            immutable_kind_context(immutable_media_kinds),
+            false,
+            filters_required,
+            criteria_required,
+        )
+    }
+}
+
+fn kind_mask(kind: IntelligenceMediaKind) -> Kinds {
+    match kind {
+        IntelligenceMediaKind::Movie => MOVIE,
+        IntelligenceMediaKind::Series => SERIES,
+        IntelligenceMediaKind::Season => SEASON,
+        IntelligenceMediaKind::Episode => EPISODE,
+    }
+}
+
+fn immutable_kind_context(kinds: &[IntelligenceMediaKind]) -> Kinds {
+    if kinds.is_empty() {
+        ALL
+    } else {
+        kinds.iter().fold(0, |mask, kind| mask | kind_mask(*kind))
     }
 }
 
@@ -159,11 +199,18 @@ impl<'a> Node<'a> {
                         "Scope logic references unknown filter {id:?}"
                     ))
                 })?;
-                Self::query(expression, id)
+                let child = Self::query(expression, id);
+                Self {
+                    possible: child.possible,
+                    kind: NodeKind::Filter {
+                        id,
+                        child: Box::new(child),
+                    },
+                }
             }
-            DiscoveryPlanExpression::Criterion { .. } => Self {
+            DiscoveryPlanExpression::Criterion { id } => Self {
                 possible: Possible::UNKNOWN,
-                kind: NodeKind::Leaf,
+                kind: NodeKind::Criterion { id },
             },
         })
     }
@@ -232,6 +279,7 @@ impl<'a> Node<'a> {
                 }
             }
             NodeKind::Not(child) => child.check(context, !negated)?,
+            NodeKind::Filter { child, .. } => child.check(context, negated)?,
             NodeKind::NarrowCast { filter, kinds }
                 if context == 0 || context & !*kinds != 0 =>
             {
@@ -239,10 +287,81 @@ impl<'a> Node<'a> {
                     "Narrow cast scopes in filter {filter:?} need a matching explicit media_kind restriction in the same Boolean branch or immutable global controls. For an unqualified actor request, omit scopes (scopes=[]) to include all compatible movie, series, episode and verified guest credits. Keep a narrow cast scope only for a user-requested kind restriction, then preview the complete gated expression; do not invent a kind restriction to satisfy validation."
                 )));
             }
-            NodeKind::NarrowCast { .. } | NodeKind::Leaf => {}
+            NodeKind::NarrowCast { .. }
+            | NodeKind::Leaf
+            | NodeKind::Criterion { .. } => {}
         }
         Ok(())
     }
+
+    fn check_mapped(
+        &self,
+        context: Kinds,
+        negated: bool,
+        filters: &BTreeMap<&str, KindRequirement<'_>>,
+        criteria: &BTreeMap<&str, KindRequirement<'_>>,
+    ) -> Result<(), QueryValidationError> {
+        match &self.kind {
+            NodeKind::All(children) | NodeKind::Any(children) => {
+                let conjunction =
+                    matches!(self.kind, NodeKind::All(_)) != negated;
+                let context = if conjunction {
+                    context & self.possible.for_outcome(negated)
+                } else {
+                    context
+                };
+                for child in children {
+                    child.check_mapped(context, negated, filters, criteria)?;
+                }
+            }
+            NodeKind::Not(child) => {
+                child.check_mapped(context, !negated, filters, criteria)?
+            }
+            NodeKind::Filter { id, .. } => {
+                if let Some(required) = filters.get(id).filter(|_| !negated) {
+                    check_required_kind(
+                        required,
+                        "filter",
+                        id,
+                        context & self.possible.for_outcome(negated),
+                    )?;
+                }
+            }
+            NodeKind::Criterion { id } => {
+                if let Some(required) = criteria.get(id).filter(|_| !negated) {
+                    check_required_kind(required, "criterion", id, context)?;
+                }
+            }
+            NodeKind::Leaf | NodeKind::NarrowCast { .. } => {}
+        }
+        Ok(())
+    }
+}
+
+fn check_required_kind(
+    required: &KindRequirement<'_>,
+    leaf: &str,
+    id: &str,
+    context: Kinds,
+) -> Result<(), QueryValidationError> {
+    if context == 0 || context & !kind_mask(required.kind) != 0 {
+        let kind = match required.kind {
+            IntelligenceMediaKind::Movie => "movie",
+            IntelligenceMediaKind::Series => "series",
+            IntelligenceMediaKind::Season => "season",
+            IntelligenceMediaKind::Episode => "episode",
+        };
+        let clause: String = required.clause.chars().take(64).collect();
+        let suffix = if clause.len() < required.clause.len() {
+            "…"
+        } else {
+            ""
+        };
+        return Err(QueryValidationError(format!(
+            "Explicit media-kind clause {clause:?}{suffix} requires media_kind={kind:?} for mapped {leaf} {id:?}; preview its complete branch-local kind gate or use immutable kind controls, without narrowing other OR branches."
+        )));
+    }
+    Ok(())
 }
 
 fn value_kind(value: &QueryValue) -> Kinds {
