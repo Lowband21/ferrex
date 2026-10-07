@@ -3,7 +3,7 @@
 //! Build with --no-default-features --features database,scan-runtime. Arguments
 //! are absolute FACTS.json FROZEN_LABELS.json NEW_RECEIPTS.jsonl luna|super
 //! --validate-only|--seed-only|--stage-check|--planner-repair-check|
-//! --selector-argument-check|--continue-research-check|--dispatch.
+//! --selector-argument-check|--continue-research-check|--planner-progress-check|--dispatch.
 //! Dispatch additionally requires FERREX_DISCOVERY_BENCHMARK_DISPATCH=1 and an
 //! empty local DATABASE_URL named ferrex_discovery_benchmark_*. This program
 //! never creates/drops databases, reads live catalog data, or resets a ledger.
@@ -78,7 +78,9 @@ mod benchmark {
 
     type Result<T> =
         std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
-    const MAX_CALLS: usize = 256;
+    // This bounds the complete multi-case comparison, including Continue.
+    // Each production query retains its own unchanged dispatch/tool bounds.
+    const MAX_CALLS: usize = 512;
 
     #[derive(Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
@@ -132,6 +134,11 @@ mod benchmark {
     }
     mod continue_checks {
         include!("support/discovery_runtime_benchmark_continue_checks.rs");
+    }
+    mod planner_progress_checks {
+        include!(
+            "support/discovery_runtime_benchmark_planner_progress_checks.rs"
+        );
     }
 
     fn digest(bytes: &[u8]) -> String {
@@ -1281,10 +1288,11 @@ mod benchmark {
                     | "--planner-repair-check"
                     | "--selector-argument-check"
                     | "--continue-research-check"
+                    | "--planner-progress-check"
                     | "--dispatch"
             )
         {
-            return Err("usage: FACTS LABELS NEW_RECEIPTS luna|super --validate-only|--seed-only|--stage-check|--planner-repair-check|--selector-argument-check|--continue-research-check|--dispatch".into());
+            return Err("usage: FACTS LABELS NEW_RECEIPTS luna|super --validate-only|--seed-only|--stage-check|--planner-repair-check|--selector-argument-check|--continue-research-check|--planner-progress-check|--dispatch".into());
         }
         let facts_bytes = read_bounded(Path::new(&args[0]))?;
         let gold_bytes = read_bounded(Path::new(&args[1]))?;
@@ -1344,6 +1352,18 @@ mod benchmark {
         }
         ferrex_core::MIGRATOR.run(&pool).await?;
         let receipts = Receipts::create(output)?;
+        if args[4] == "--planner-progress-check" {
+            planner_progress_checks::run(
+                &pool,
+                &facts,
+                &receipts,
+                profile,
+                &digest(&facts_bytes),
+            )
+            .await?;
+            pool.close().await;
+            return Ok(());
+        }
         if args[4] == "--continue-research-check" {
             continue_checks::run(
                 &pool,
@@ -1429,7 +1449,7 @@ mod benchmark {
             calls: AtomicUsize::new(0),
             facts_hash: digest(&facts_bytes),
         });
-        receipts.write(json!({"type":"benchmark_start","facts_sha256":digest(&facts_bytes),"labels_sha256":digest(&gold_bytes),"profile":profile,"fixture_kind":facts.fixture_kind,"provenance":facts.provenance,"ledger_path":ledger,"ledger":recorder.real.budget_snapshot()?,"no_live_catalog":true,"labels_enter_model_inputs":false}))?;
+        receipts.write(json!({"type":"benchmark_start","provider_dispatch_limit":MAX_CALLS,"facts_sha256":digest(&facts_bytes),"labels_sha256":digest(&gold_bytes),"profile":profile,"fixture_kind":facts.fixture_kind,"provenance":facts.provenance,"ledger_path":ledger,"ledger":recorder.real.budget_snapshot()?,"no_live_catalog":true,"labels_enter_model_inputs":false}))?;
         let runtime = IntelligenceRunManager::from_repositories(
             IntelligenceRunManagerConfig {
                 enabled: true,
@@ -1648,7 +1668,7 @@ mod benchmark {
                 .await?;
             }
         }
-        receipts.write(json!({"type":"benchmark_end","structural_failures":failures,"frozen_label_failures":frozen_label_failures,"calls":recorder.calls.load(Ordering::SeqCst),"ledger":recorder.real.budget_snapshot()?,"activation":false,"live_db_modified":false}))?;
+        receipts.write(json!({"type":"benchmark_end","provider_dispatch_limit":MAX_CALLS,"structural_failures":failures,"frozen_label_failures":frozen_label_failures,"calls":recorder.calls.load(Ordering::SeqCst),"ledger":recorder.real.budget_snapshot()?,"activation":false,"live_db_modified":false}))?;
         pool.close().await;
         if failures > 0 || frozen_label_failures > 0 {
             return Err("benchmark completed with recorded failures".into());
