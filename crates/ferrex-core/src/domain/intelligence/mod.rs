@@ -87,6 +87,13 @@ pub enum IntelligenceProviderError {
     /// No call is accepted or executed; only numeric usage crosses the boundary.
     #[error("intelligence provider violated the discovery tool contract")]
     ToolContractViolation { usage: IntelligenceTokenUsage },
+    /// Complete attributed Planning output rejected before a draft/tool turn can
+    /// safely cross the adapter. Recovery is bounded by the owning plan stage.
+    #[error("intelligence provider returned an invalid planning draft")]
+    PlanningDraftRejected {
+        reason: IntelligencePlanningDraftRejectionReason,
+        usage: IntelligenceTokenUsage,
+    },
     /// Provider returned JSON that did not satisfy the requested schema.
     #[error(
         "intelligence provider output violated schema at {path}: {message}"
@@ -106,6 +113,13 @@ pub enum IntelligenceProviderError {
     /// Internal integration failure without provider-secret material.
     #[error("intelligence provider internal error: {message}")]
     Internal { message: String },
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IntelligencePlanningDraftRejectionReason {
+    ContentShape,
+    ToolArguments,
 }
 
 impl IntelligenceProviderError {
@@ -144,6 +158,7 @@ impl IntelligenceProviderError {
             }
             Self::IncompleteOutput { .. }
             | Self::ToolContractViolation { .. }
+            | Self::PlanningDraftRejected { .. }
             | Self::MalformedOutput { .. }
             | Self::SchemaViolation { .. }
             | Self::RetryExhausted { .. }
@@ -183,6 +198,9 @@ impl IntelligenceProviderError {
                 "total_tokens":usage.total_tokens}),
             Self::ToolContractViolation { usage } => {
                 json!({"prompt_tokens":usage.prompt_tokens,"completion_tokens":usage.completion_tokens,"total_tokens":usage.total_tokens})
+            }
+            Self::PlanningDraftRejected { reason, usage } => {
+                json!({"reason":reason,"prompt_tokens":usage.prompt_tokens,"completion_tokens":usage.completion_tokens,"total_tokens":usage.total_tokens})
             }
             Self::SchemaViolation { path, .. } => json!({ "path": path }),
             Self::RetryExhausted { attempts, .. } => {

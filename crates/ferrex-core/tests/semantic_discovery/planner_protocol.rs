@@ -1,4 +1,7 @@
 //! Real manager/repository planning boundaries with scripted, unpaid transport.
+#[path = "planner_draft_protocol.rs"]
+mod planner_draft_protocol;
+
 use super::*;
 use ferrex_core::{
     application::intelligence_runtime::semantic_discovery::pipeline::DiscoveryPipelineProvider,

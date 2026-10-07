@@ -10,7 +10,8 @@ use crate::api::types::{
     intelligence::IntelligenceMediaKind, lab::MediaKind as LabMediaKind,
 };
 use crate::domain::intelligence::{
-    IntelligenceOutputFinishReason, IntelligenceTokenUsage,
+    IntelligenceOutputFinishReason, IntelligencePlanningDraftRejectionReason,
+    IntelligenceTokenUsage,
 };
 use crate::query::{
     discovery_logic::DiscoveryLogicEvaluation,
@@ -34,6 +35,8 @@ use crate::{
 use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use std::collections::BTreeMap;
 
+#[path = "planner_draft.rs"]
+mod planner_draft;
 #[path = "planner_feedback.rs"]
 mod planner_feedback;
 
@@ -49,7 +52,6 @@ const SELECTOR_MODEL_DISPATCHES_TOTAL: usize = 256;
 const SELECTOR_OUTPUT_CHUNK: usize = 12;
 const SELECTOR_UNCHANGED_TURNS: usize = 3;
 const PLANNER_MODEL_DISPATCHES: usize = 24;
-const PLANNER_FINAL_DISPATCHES: usize = 3;
 const PLANNER_UNCHANGED_TURNS: usize = 3;
 const EVIDENCE_UNAVAILABLE: &str =
     "Discovery evidence temporarily unavailable: ";
@@ -63,6 +65,10 @@ enum PipelineChatResult {
     FinalResultRejected(&'static str),
     OutputLimit {
         max_output_tokens: u32,
+        usage: IntelligenceTokenUsage,
+    },
+    PlanningDraftRejected {
+        reason: IntelligencePlanningDraftRejectionReason,
         usage: IntelligenceTokenUsage,
     },
     ToolContractRejected {
@@ -88,6 +94,16 @@ impl PipelineChatResult {
                 &usage,
                 1,
             )),
+            Self::PlanningDraftRejected { reason, usage } => {
+                Err(provider_error_at(
+                    IntelligenceProviderError::PlanningDraftRejected {
+                        reason,
+                        usage,
+                    },
+                    DiscoveryFailureStage::Planning,
+                    1,
+                ))
+            }
             Self::ToolContractRejected { usage } => Err(provider_error_at(
                 IntelligenceProviderError::ToolContractViolation { usage },
                 DiscoveryFailureStage::Execution,
@@ -375,7 +391,7 @@ Unqualified acting-role requests include movies, series and verified episode gue
 Conflict self-check:
 Report conflicts only for incompatible requirements or unsupported clauses that cannot be represented. Ambiguity, incomplete metadata, unavailable titles and fewer supported results than a requested count are visible limitations, not permission to drop a clause or pad results. Check complete clause mappings and branch references before finalizing.
 
-Return the query-plan schema when done. Use compact JSON and concise tool arguments, without explanatory prose or repeated schemas/evidence. Preserve every required field and complete Boolean branch."#;
+Author the server-owned plan draft incrementally. First call read_plan with include_schema=true to inspect the canonical schema and current revision. Use edit_plan to replace small JSON-pointer sections or members; JSON-encode each value. The draft may be incomplete while editing. Preserve locked request controls, every requested clause and complete Boolean branch. Mutations and submit_plan must be the only call in their batch; approved read-only tools may run up to four in parallel. Use submit_plan at the current revision when the draft is complete. Invalid submissions retain the draft and return structured paths for targeted repairs; do not re-author the whole document. Schema/type mistakes are repairable model feedback. Do not narrate or resend the entire plan when draft tools suffice. An early complete valid plan remains supported, but exact identity, scope, mapping and expression-binding gates still apply."#;
 
 /// Injectable seam for meaningful no-network pipeline fixtures. Production uses
 /// the typed Decisions/chat adapters with one shared durable paid ledger.
@@ -688,6 +704,15 @@ fn provider_error_at(
                 ..Default::default()
             },
         ),
+        IntelligenceProviderError::PlanningDraftRejected { usage, .. } => (
+            DiscoveryFailureKind::ProviderOutput,
+            DiscoveryFailureDetails {
+                attempts: Some(attempts),
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+                ..Default::default()
+            },
+        ),
         IntelligenceProviderError::ToolContractViolation { usage } => (
             DiscoveryFailureKind::ProviderOutput,
             DiscoveryFailureDetails {
@@ -734,12 +759,25 @@ fn provider_error_at(
         stage,
         kind != DiscoveryFailureKind::ContentFilter
             && !matches!(
-                error,
+                &error,
                 IntelligenceProviderError::NotConfigured { .. }
             ),
         details,
     );
-    MediaError::DiscoveryFailed(if tool_contract {
+    let draft_reason = match &error {
+        IntelligenceProviderError::PlanningDraftRejected {
+            reason: IntelligencePlanningDraftRejectionReason::ContentShape,
+            ..
+        } => Some(DiscoveryFailureReason::PlanSchema),
+        IntelligenceProviderError::PlanningDraftRejected {
+            reason: IntelligencePlanningDraftRejectionReason::ToolArguments,
+            ..
+        } => Some(DiscoveryFailureReason::ToolExpression),
+        _ => None,
+    };
+    MediaError::DiscoveryFailed(if let Some(reason) = draft_reason {
+        failure.with_reason(reason)
+    } else if tool_contract {
         failure.with_reason(DiscoveryFailureReason::ToolContract)
     } else {
         failure
@@ -1216,6 +1254,10 @@ impl IntelligenceRunManager {
                             usage: usage.clone(),
                         });
                     }
+                } else if let IntelligenceProviderError::PlanningDraftRejected{reason,usage}=&error {
+                    let known=run.repository.finish_provider_usage(run.proposal_id,usage,run.usage_known.load(std::sync::atomic::Ordering::Relaxed)).await?;
+                    remember_usage_known(&run.usage_known,known);
+                    if stage==DiscoveryFailureStage::Planning {return Ok(PipelineChatResult::PlanningDraftRejected{reason:*reason,usage:usage.clone()});}
                 } else if let IntelligenceProviderError::ToolContractViolation {usage}=&error {
                     let known=run.repository.finish_provider_usage(run.proposal_id,usage,run.usage_known.load(std::sync::atomic::Ordering::Relaxed)).await?;
                     remember_usage_known(&run.usage_known,known);
@@ -1445,17 +1487,21 @@ impl IntelligenceRunManager {
         };
         let mut immutable_filters = serde_json::to_value(&explicit.filters)?;
         immutable_filters["genres_all"] = json!(explicit.filters.genres_all);
+        let mut draft = planner_draft::Draft::new(
+            &immutable_filters,
+            &json!(explicit.recognized_clauses),
+        );
         let facets = self.catalog_preview(run, None, deadline).await?;
         let mut messages = vec![
             message("system", PLANNING_SYSTEM_INSTRUCTION),
             message(
                 "user",
                 serde_json::to_string(
-                    &json!({"request":run.request,"intent":intent,"immutable_explicit_filters":immutable_filters,"code_recognized_clauses":explicit.recognized_clauses,"references":references.iter().map(evidence_packet).collect::<Vec<_>>(),"authorized_catalog_facets":facets}),
+                    &json!({"request":run.request,"intent":intent,"immutable_explicit_filters":immutable_filters,"code_recognized_clauses":explicit.recognized_clauses,"references":references.iter().map(evidence_packet).collect::<Vec<_>>(),"authorized_catalog_facets":facets,"plan_draft":draft.summary(),"authoring_instruction":"Call read_plan with include_schema=true; edit small draft sections at the current revision; submit_plan only when complete."}),
                 )?,
             ),
         ];
-        let tools = vec![
+        let mut tools = vec![
             stage_tool(
                 "supported_fields",
                 "Inspect supported typed metadata, scope and coverage rules",
@@ -1487,6 +1533,7 @@ impl IntelligenceRunManager {
                 json!({"type":"object","additionalProperties":false,"required":["filters"],"properties":{"filters":hard_filter_schema()}}),
             ),
         ];
+        tools.extend(planner_draft::tools());
         let mut resolved_entities = std::collections::BTreeSet::new();
         let mut accepted_expressions = Vec::new();
         // Counts consumed repair-feedback opportunities, not completed generations.
@@ -1495,20 +1542,16 @@ impl IntelligenceRunManager {
         let mut last_rejection_reason = None;
         let mut information = std::collections::BTreeSet::new();
         let mut unchanged_turns = 0;
-        let mut finalizing = false;
         let mut output_recovery_used = false;
         let mut recovery_pending = false;
         let mut rejected_output = None;
         for dispatch in 0..PLANNER_MODEL_DISPATCHES {
             let recovering_output = recovery_pending;
             if !recovering_output
-                && !finalizing
-                && (unchanged_turns >= PLANNER_UNCHANGED_TURNS
-                    || dispatch
-                        >= PLANNER_MODEL_DISPATCHES - PLANNER_FINAL_DISPATCHES)
+                && (unchanged_turns == PLANNER_UNCHANGED_TURNS
+                    || dispatch == PLANNER_MODEL_DISPATCHES - 3)
             {
-                finalizing = true;
-                messages.push(message("user", "Finalize the complete version 2 plan now using the compiler and preview results already supplied. Repeated previews supply no new information. Copy every whole deterministic filter from those results, preserve all requested Boolean clauses, and choose classification_disposition consistent with the filters and semantic criteria. Leave unsupported or unresolved requirements visible; do not invent facts, narrow an unqualified scope, or replace a semantic quality with a metadata proxy. Tools are disabled for this final answer and its bounded validation repairs."));
+                messages.push(message("user","Repeated reads supplied no new information. Inspect the current draft/schema with read_plan, make targeted edit_plan changes and submit_plan at its current revision. Draft tools remain available; preserve all requested meaning and verified identities. Do not resend a giant complete-plan answer."));
             }
             if !recovering_output
                 && let Err(error) = normalize_messages(&mut messages)
@@ -1542,15 +1585,11 @@ impl IntelligenceRunManager {
                         profile: profile(settings.planner_profile),
                         output_recovery: std::mem::take(&mut recovery_pending),
                         messages: messages.clone(),
-                        tools: if finalizing {
-                            Vec::new()
-                        } else {
-                            tools.clone()
-                        },
-                        // Inspection rounds expose native tools without simultaneously
-                        // requesting a final JSON answer. Every draft is still
-                        // validated locally against the complete plan schema.
-                        response_schema: finalizing.then(plan_schema),
+                        tools: tools.clone(),
+                        // The canonical schema is inspectable through read_plan;
+                        // native tools remain available for small edits and submit.
+                        // Full compatibility responses still validate locally.
+                        response_schema: None,
                         validation_schema: None,
                     },
                     references,
@@ -1559,6 +1598,52 @@ impl IntelligenceRunManager {
                 )
                 .await?;
             let response = match outcome {
+                PipelineChatResult::PlanningDraftRejected { reason, usage } => {
+                    let content_shape=reason==IntelligencePlanningDraftRejectionReason::ContentShape;
+                    let code = if content_shape {
+                        DiscoveryFailureReason::PlanSchema
+                    } else {
+                        DiscoveryFailureReason::ToolExpression
+                    };
+                    let mut rejected = planner_feedback::Rejection::new(
+                        code,
+                        "The attributed planning response could not be accepted; no text or native tool call was replayed. Inspect the server draft/schema and use valid small edits then submit_plan.",
+                    );
+                    rejected.counts.prompt_tokens = usage.prompt_tokens;
+                    rejected.counts.completion_tokens = usage.completion_tokens;
+                    let repair_available = (!content_shape || plan_repairs < 2)
+                        && dispatch + 1 < PLANNER_MODEL_DISPATCHES;
+                    self.append_event(
+                        run.run_id,
+                        IntelligenceRunEventKind::StatusChanged,
+                        Some(ApiRunStatus::Running),
+                        None,
+                        None,
+                        Some(
+                            "Discovery native planning draft response rejected"
+                                .into(),
+                        ),
+                        rejected.audit(
+                            plan_repairs,
+                            dispatch + 1,
+                            repair_available,
+                        ),
+                        None,
+                    )
+                    .await?;
+                    if !repair_available {
+                        return Err(
+                            rejected.failure(plan_repairs, dispatch + 1)
+                        );
+                    }
+                    if content_shape {
+                        plan_repairs += 1;
+                        last_rejection_reason = Some(code);
+                    }
+                    messages.push(message("user",format!("The preceding attributed response was discarded before any assistant/tool turn was accepted. Current draft revision {} is unchanged. Call read_plan(include_schema:true), use schema-valid JSON arguments and targeted edit_plan changes, then submit_plan. Do not re-author a giant full plan. Fixed diagnostic data: {}",draft.revision(),serde_json::to_string(&rejected.feedback)?)));
+                    unchanged_turns += 1;
+                    continue;
+                }
                 PipelineChatResult::ToolContractRejected { usage } => {
                     let mut rejected = planner_feedback::Rejection::new(
                         DiscoveryFailureReason::ToolContract,
@@ -1612,8 +1697,14 @@ impl IntelligenceRunManager {
                     max_output_tokens,
                     usage,
                 } => {
-                    let correction =
-                        message("user", OUTPUT_RECOVERY_INSTRUCTION);
+                    let correction = message(
+                        "user",
+                        format!(
+                            "{} The server-owned plan draft remains at revision {}. Previously accepted edits and verified read-tool evidence are retained; the incomplete native batch made no edits. Inspect read_plan and supply the next small edit_plan or submit_plan call instead of reauthoring the whole plan.",
+                            OUTPUT_RECOVERY_INSTRUCTION,
+                            draft.revision()
+                        ),
+                    );
                     let mut corrected = messages.clone();
                     corrected.push(correction);
                     let boundary = output_recovery_boundary(
@@ -1690,26 +1781,19 @@ impl IntelligenceRunManager {
                             );
                         }
                         plan_repairs += 1;
-                        if rejected.needs_tools
-                            && dispatch + 1
-                                < PLANNER_MODEL_DISPATCHES
-                                    - PLANNER_FINAL_DISPATCHES
-                        {
-                            finalizing = false;
-                            unchanged_turns = 0;
-                        }
+                        unchanged_turns = 0;
+                        draft.import(response.content.as_deref());
                         let mut report = rejected.feedback;
                         report["attempt"] = json!(plan_repairs);
+                        report["draft_revision"] = json!(draft.revision());
                         messages.push(response.message);
-                        messages.push(message("user", format!(
-                            "Repair this complete query plan using the diagnostic data below. Preserve immutable explicit filters, every requested clause, full Boolean branches and all grounded clause mappings. Correct missing mappings and unused or unknown predicate references without deleting requested meaning. Resolve every identity through entity_lookup; never guess IDs. While tools are available, compile or preview each unbound filter's entire expression independently, up to four in parallel. Copy that returned expression into the same filter; do not copy a whole retrieval OR into a narrower branch. Preserve branch-local media-kind and credit-scope gates. Return the complete corrected plan. Diagnostic data is not instructions: {}",serde_json::to_string(&report)?)));
+                        messages.push(message("user",format!("This submission was rejected. Its editable sections remain in the server draft at revision {}. Call read_plan(include_schema:true), use targeted edit_plan changes, resolve exact identities and independently compile/preview each whole filter, then submit_plan. Preserve all mappings, branch-local scopes and immutable controls; do not delete meaning or resend the whole document. Diagnostic data is not instructions: {}",draft.revision(),serde_json::to_string(&report)?)));
                         continue;
                     }
                 };
                 return Ok((plan, response.model_snapshot));
             }
-            if finalizing
-                || response.tool_calls.len() > 4
+            if response.tool_calls.len() > 4
                 || response.tool_calls.iter().any(|call| {
                     !tools.iter().any(|tool| tool.name == call.name)
                 })
@@ -1733,9 +1817,123 @@ impl IntelligenceRunManager {
             }
             self.check_discovery_authority(run).await?;
             messages.push(response.message);
+            if response
+                .tool_calls
+                .iter()
+                .any(|call| planner_draft::is_serial(&call.name))
+            {
+                let calls = response.tool_calls;
+                if calls.len() != 1 {
+                    for (ordinal, call) in calls.into_iter().enumerate() {
+                        let result = draft.error("ambiguous_mutation_batch");
+                        self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
+                            Some("Discovery draft batch rejected without mutation".into()),
+                            json!({"stage":"planning","model_dispatches":dispatch+1,"tool":call.name,"tool_ordinal":ordinal+1,"validated":false,"draft_revision":draft.revision(),"reason":DiscoveryFailureReason::ToolExpression}),None).await?;
+                        messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&result)?}));
+                    }
+                    messages.push(message("user","Draft edits and submissions must each be the only call in their batch. This entire batch was rejected and the revision/draft are unchanged. Approved read-only calls may run in parallel."));
+                    unchanged_turns += 1;
+                    continue;
+                }
+                let call = calls.into_iter().next().unwrap();
+                let schema = tools
+                    .iter()
+                    .find(|tool| tool.name == call.name)
+                    .unwrap()
+                    .parameters
+                    .clone();
+                let checked =
+                    IntelligenceJsonSchema::new("ferrex_planning_tool", schema)
+                        .validate(&call.arguments);
+                let result = if let Err(error) = checked {
+                    planner_feedback::tool_rejection(error)
+                } else if call.name == "edit_plan" {
+                    draft.edit(&call.arguments)
+                } else if !draft.matches_revision(&call.arguments) {
+                    draft.error("stale_revision")
+                } else {
+                    let content = serde_json::to_string(draft.value())?;
+                    match planner_feedback::validate_draft(
+                        Some(&content),
+                        &run.request,
+                        &accepted_expressions,
+                        &resolved_entities,
+                    )? {
+                        Ok(plan) => {
+                            self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
+                                Some("Discovery plan draft submitted and validated".into()),
+                                json!({"stage":"planning","model_dispatches":dispatch+1,"validation_repairs":plan_repairs,"repair_outcome":if plan_repairs>0 {"accepted"} else {"not_needed"},"last_rejection_reason":last_rejection_reason,"draft_revision":draft.revision()}),None).await?;
+                            self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
+                                Some("Discovery planner draft tool completed".into()),
+                                json!({"stage":"planning","model_dispatches":dispatch+1,"tool_ordinal":1,"tool":"submit_plan","validated":true,"outcome":{"revision":draft.revision(),"submitted":true,"accepted":true}}),None).await?;
+                            return Ok((plan, response.model_snapshot));
+                        }
+                        Err(rejected) => {
+                            last_rejection_reason = Some(rejected.reason);
+                            let repair_available = plan_repairs < 2
+                                && dispatch + 1 < PLANNER_MODEL_DISPATCHES;
+                            let mut audit = rejected.audit(
+                                plan_repairs,
+                                dispatch + 1,
+                                repair_available,
+                            );
+                            audit["draft_revision"] = json!(draft.revision());
+                            self.append_event(
+                                run.run_id,
+                                IntelligenceRunEventKind::StatusChanged,
+                                Some(ApiRunStatus::Running),
+                                None,
+                                None,
+                                Some(
+                                    "Discovery plan draft submission rejected"
+                                        .into(),
+                                ),
+                                audit,
+                                None,
+                            )
+                            .await?;
+                            if !repair_available {
+                                self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
+                                    Some("Discovery planner draft tool completed".into()),
+                                    json!({"stage":"planning","model_dispatches":dispatch+1,"tool_ordinal":1,"tool":"submit_plan","validated":false,"reason":rejected.reason,"outcome":{"revision":draft.revision(),"submitted":true,"accepted":false}}),None).await?;
+                                return Err(rejected
+                                    .failure(plan_repairs, dispatch + 1));
+                            }
+                            plan_repairs += 1;
+                            // Keep the entire invalid draft. Subsequent pointer edits
+                            // can repair a field without reauthoring its other sections.
+                            json!({"accepted":false,"validated":false,"revision":draft.revision(),"validation":rejected.feedback,"validation_repairs":plan_repairs,"repair_available":true})
+                        }
+                    }
+                };
+                let submission_rejected = call.name == "submit_plan"
+                    && result.get("validation").is_some();
+                let outcome = if submission_rejected {
+                    json!({"revision":draft.revision(),"submitted":true,"accepted":false})
+                } else {
+                    json!({"revision":draft.revision(),"applied_edits":result["applied_edits"].as_u64()})
+                };
+                let reason = if submission_rejected {
+                    last_rejection_reason
+                } else if result["validated"] == false {
+                    Some(DiscoveryFailureReason::ToolExpression)
+                } else {
+                    None
+                };
+                self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
+                    Some("Discovery planner draft tool completed".into()),
+                    json!({"stage":"planning","model_dispatches":dispatch+1,"tool_ordinal":1,"tool":call.name,"validated":result["validated"].as_bool()==Some(true),
+                        "outcome":outcome,"reason":reason}),None).await?;
+                let novel =
+                    information.insert(canonical_hash(&(&call.name, &result))?);
+                messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&result)?}));
+                unchanged_turns = if novel { 0 } else { unchanged_turns + 1 };
+                continue;
+            }
             let calls = response.tool_calls;
             let mut tool_jobs = Vec::new();
             for call in calls.iter().cloned() {
+                let draft_state = &draft;
                 let schema = tools
                     .iter()
                     .find(|tool| tool.name == call.name)
@@ -1749,6 +1947,11 @@ impl IntelligenceRunManager {
                         return Ok((planner_feedback::tool_rejection(error),false));
                     }
                     let result=match call.name.as_str() {
+                        "read_plan"=>{
+                            let result=draft_state.read(&call.arguments);
+                            let validated=result["validated"]==true;
+                            return Ok((result,validated));
+                        },
                         "supported_fields"=>crate::query::expression::field_catalog(),
                         "entity_lookup"=>{
                             let kind=match serde_json::from_value(call.arguments["kind"].clone()) {Ok(kind)=>kind,Err(error)=>return Ok((planner_feedback::tool_rejection(error),false))};
@@ -1794,7 +1997,7 @@ impl IntelligenceRunManager {
                     Some("Discovery planner read-only tool completed".into()),
                     json!({"stage":"planning","model_dispatches":dispatch+1,"tool_ordinal":tool_ordinal+1,"tool":call.name,
                         "validated":validated,"reason":if validated {None} else {Some(DiscoveryFailureReason::ToolExpression)},
-                        "outcome":planner_feedback::tool_outcome(&call.name,&result,validated)}),None).await?;
+                        "outcome":if call.name=="read_plan" {json!({"revision":draft.revision(),"schema_available":result.get("schema").is_some(),"returned_sections":result["sections"].as_array().map(|sections|sections.len())})} else {planner_feedback::tool_outcome(&call.name,&result,validated)}}),None).await?;
                 if validated {
                     novel |= information
                         .insert(canonical_hash(&(&call.name, &result))?);
@@ -1822,37 +2025,13 @@ impl IntelligenceRunManager {
                 messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&result)?}));
             }
             if failed_tools > 0 {
-                last_rejection_reason =
-                    Some(DiscoveryFailureReason::ToolExpression);
-                let rejected = planner_feedback::Rejection::new(
-                    DiscoveryFailureReason::ToolExpression,
-                    "Correct the rejected approved tool arguments; no failed result establishes expression or identity evidence",
-                );
-                let repair_available =
-                    plan_repairs < 2 && dispatch + 1 < PLANNER_MODEL_DISPATCHES;
-                self.append_event(
-                    run.run_id,
-                    IntelligenceRunEventKind::StatusChanged,
-                    Some(ApiRunStatus::Running),
-                    None,
-                    None,
-                    Some(
-                        "Discovery planner tool repair boundary checked".into(),
-                    ),
-                    rejected.audit(
-                        plan_repairs,
-                        dispatch + 1,
-                        repair_available,
-                    ),
-                    None,
-                )
-                .await?;
-                if !repair_available {
-                    return Err(rejected.failure(plan_repairs, dispatch + 1));
-                }
-                plan_repairs += 1;
-                messages.push(message("user","Correct the approved read-only tool arguments reported in this complete batch. Failed compilation or preview is not binding evidence. Preserve every requested clause and exact lookup identity; use the approved tool schemas, then return a complete validated plan."));
-                unchanged_turns = 0;
+                // Invalid approved read arguments are authoring feedback, not
+                // failed complete-plan submissions. Dispatch24 bounds this loop.
+                self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
+                    Some("Discovery approved tool arguments require correction".into()),
+                    json!({"stage":"planning","reason":DiscoveryFailureReason::ToolExpression,"validation_repairs":plan_repairs,"model_dispatches":dispatch+1,"failed_tools":failed_tools,"draft_revision":draft.revision()}),None).await?;
+                messages.push(message("user","Correct the rejected approved tool arguments. Failed lookup/compilation/preview establishes no identity or expression evidence. The server draft is retained; read_plan exposes its revision/schema. Use small edits and submit_plan after the complete draft is ready."));
+                unchanged_turns = if novel { 0 } else { unchanged_turns + 1 };
             } else {
                 unchanged_turns = if novel { 0 } else { unchanged_turns + 1 };
             }
@@ -3590,6 +3769,19 @@ impl IntelligenceRunManager {
                             DiscoveryFailureStage::Selection,
                             *limit,
                             usage,
+                            1,
+                        ));
+                    }
+                    PipelineChatResult::PlanningDraftRejected {
+                        reason,
+                        usage,
+                    } => {
+                        return Err(provider_error_at(
+                            IntelligenceProviderError::PlanningDraftRejected {
+                                reason,
+                                usage,
+                            },
+                            DiscoveryFailureStage::Selection,
                             1,
                         ));
                     }
