@@ -2,7 +2,8 @@
 //!
 //! Build with --no-default-features --features database,scan-runtime. Arguments
 //! are absolute FACTS.json FROZEN_LABELS.json NEW_RECEIPTS.jsonl luna|super
-//! --validate-only|--seed-only|--stage-check|--planner-repair-check|--dispatch.
+//! --validate-only|--seed-only|--stage-check|--planner-repair-check|
+//! --selector-argument-check|--dispatch.
 //! Dispatch additionally requires FERREX_DISCOVERY_BENCHMARK_DISPATCH=1 and an
 //! empty local DATABASE_URL named ferrex_discovery_benchmark_*. This program
 //! never creates/drops databases, reads live catalog data, or resets a ledger.
@@ -124,6 +125,10 @@ mod benchmark {
     }
     fn default_count() -> usize {
         12
+    }
+
+    mod selector_checks {
+        include!("support/discovery_runtime_benchmark_selector_checks.rs");
     }
 
     fn digest(bytes: &[u8]) -> String {
@@ -1170,10 +1175,11 @@ mod benchmark {
                     | "--seed-only"
                     | "--stage-check"
                     | "--planner-repair-check"
+                    | "--selector-argument-check"
                     | "--dispatch"
             )
         {
-            return Err("usage: FACTS LABELS NEW_RECEIPTS luna|super --validate-only|--seed-only|--stage-check|--planner-repair-check|--dispatch".into());
+            return Err("usage: FACTS LABELS NEW_RECEIPTS luna|super --validate-only|--seed-only|--stage-check|--planner-repair-check|--selector-argument-check|--dispatch".into());
         }
         let facts_bytes = read_bounded(Path::new(&args[0]))?;
         let gold_bytes = read_bounded(Path::new(&args[1]))?;
@@ -1233,6 +1239,18 @@ mod benchmark {
         }
         ferrex_core::MIGRATOR.run(&pool).await?;
         let receipts = Receipts::create(output)?;
+        if args[4] == "--selector-argument-check" {
+            selector_checks::run(
+                &pool,
+                &facts,
+                &receipts,
+                profile,
+                &digest(&facts_bytes),
+            )
+            .await?;
+            pool.close().await;
+            return Ok(());
+        }
         if matches!(
             args[4].as_str(),
             "--stage-check" | "--planner-repair-check"

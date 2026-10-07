@@ -451,6 +451,29 @@ fn research_query_hash(
             .and_then(|details| details.structured_metadata.as_ref()),
     ))
 }
+fn current_research_source(
+    source: &DiscoveryResearchSource,
+    now: chrono::DateTime<chrono::Utc>,
+) -> bool {
+    chrono::DateTime::parse_from_rfc3339(&source.retrieved_at).is_ok_and(
+        |retrieved| {
+            retrieved >= now - chrono::Duration::days(30)
+                && retrieved <= now + chrono::Duration::minutes(5)
+        },
+    )
+}
+fn merge_research_sources(
+    accumulated: &mut Vec<DiscoveryResearchSource>,
+    incoming: impl IntoIterator<Item = DiscoveryResearchSource>,
+) {
+    for source in incoming {
+        if !accumulated.iter().any(|prior| {
+            prior.url == source.url && prior.excerpt == source.excerpt
+        }) {
+            accumulated.push(source);
+        }
+    }
+}
 fn current_classification(
     plan: &DiscoveryQueryPlan,
     candidate: &EvaluatedCandidate,
@@ -1533,7 +1556,15 @@ impl IntelligenceRunManager {
             run.repository
                 .cached_research(&candidate.evidence, &query_hash)
                 .await?
-        };
+        }
+        .map(|sources| {
+            let now = chrono::Utc::now();
+            sources
+                .into_iter()
+                .filter(|source| current_research_source(source, now))
+                .collect::<Vec<_>>()
+        })
+        .filter(|sources| !sources.is_empty());
         let mut research_state =
             evidence_packet_for_plan(&candidate.evidence, plan);
         research_state["research_goal"] = json!(if seek_additional {
@@ -1541,6 +1572,7 @@ impl IntelligenceRunManager {
         } else {
             "Seek concrete evidence for and against the identity-bound criteria. Catalog facts are context; supported inference is allowed without literal query wording."
         });
+        let fetched_new = cached_sources.is_none();
         let sources = match cached_sources {
             Some(sources) => sources,
             None => {
@@ -1606,9 +1638,6 @@ impl IntelligenceRunManager {
                         retrieved_at: s.retrieved_at,
                     })
                     .collect();
-                run.repository
-                    .cache_research(&candidate.evidence, &query_hash, &sources)
-                    .await?;
                 sources
             }
         };
@@ -1627,6 +1656,14 @@ impl IntelligenceRunManager {
                 candidate.evidence.sources.push(source.url.clone());
                 details.research_sources.push(source);
             }
+        }
+        // Cache the complete accumulated context, not just the latest reply.
+        // Reading a cache entry must not renew the age of historical evidence.
+        if fetched_new {
+            let sources = details.research_sources.clone();
+            run.repository
+                .cache_research(&candidate.evidence, &query_hash, &sources)
+                .await?;
         }
         let evidence_hash = canonical_hash(&candidate.evidence)?;
         if evidence_hash != candidate.evidence_hash {
@@ -2089,34 +2126,38 @@ impl IntelligenceRunManager {
                     } else {
                         None
                     };
-                    let current_research = !had_research
-                        || cached.as_ref().is_some_and(|sources| {
-                            previous.evidence.details.as_ref().is_some_and(
-                                |details| {
-                                    serde_json::to_value(
-                                        &details.research_sources,
-                                    )
-                                    .ok()
-                                        == serde_json::to_value(sources).ok()
-                                },
-                            )
-                        });
-                    if current_research {
-                        item.evidence.sources =
-                            previous.evidence.sources.clone();
-                        if let Some(details) =
-                            previous.evidence.details.as_ref()
-                        {
-                            item.evidence
-                                .details
-                                .as_mut()
-                                .unwrap()
-                                .research_sources =
-                                details.research_sources.clone();
+                    let now = chrono::Utc::now();
+                    let previous_sources = previous
+                        .evidence
+                        .details
+                        .as_ref()
+                        .map(|details| details.research_sources.as_slice())
+                        .unwrap_or_default();
+                    let mut sources: Vec<_> = previous_sources
+                        .iter()
+                        .filter(|source| current_research_source(source, now))
+                        .cloned()
+                        .collect();
+                    merge_research_sources(
+                        &mut sources,
+                        cached.into_iter().flatten().filter(|source| {
+                            current_research_source(source, now)
+                        }),
+                    );
+                    // A historical cache may contain only the last response.
+                    // Preserve fresh server-owned parent evidence and merge any
+                    // new counterevidence before deciding whether to reuse Jev.
+                    let unchanged = serde_json::to_value(&sources)?
+                        == serde_json::to_value(previous_sources)?;
+                    for source in &sources {
+                        if !item.evidence.sources.contains(&source.url) {
+                            item.evidence.sources.push(source.url.clone());
                         }
-                        reusable_judgment = !previous.uncertain
-                            && current_classification(&plan, previous)?;
                     }
+                    item.evidence.details.as_mut().unwrap().research_sources =
+                        sources;
+                    reusable_judgment =
+                        unchanged && current_classification(&plan, previous)?;
                 } else {
                     new_evaluations += 1;
                 }
@@ -2143,6 +2184,8 @@ impl IntelligenceRunManager {
                         rebound.evidence_hash = candidate.evidence_hash.clone();
                         candidate.judgment = Some(rebound);
                         candidate.uncertain = previous.uncertain;
+                    } else if let Some(judgment) = &previous.judgment {
+                        candidate.judgment_history.push(judgment.clone());
                     }
                 }
                 run.repository
@@ -2211,7 +2254,8 @@ impl IntelligenceRunManager {
                     if unresolved_plan(&plan, &candidate)
                         .semantic_criteria
                         .is_empty()
-                        || current_classification(&plan, &candidate)?
+                        || (current_classification(&plan, &candidate)?
+                            && !(continuation.is_some() && candidate.uncertain))
                     {
                         continue;
                     }
