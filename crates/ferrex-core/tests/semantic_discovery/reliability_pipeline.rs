@@ -1622,7 +1622,84 @@ async fn stored_300_considered_candidates_allow_exact_35_member_atomic_save_and_
     let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
     assert_eq!(proposal.evaluation.as_ref().unwrap().evaluated_count, 300);
     assert_eq!(proposal.coverage.candidate_works, 300);
-    assert!(proposal.evaluation.as_ref().unwrap().inspected_count < 300);
+    // Unknown support never fills the requested quota. The current selector
+    // advances through complete packed seeds until it has inspected the corpus.
+    assert_eq!(proposal.evaluation.as_ref().unwrap().inspected_count, 300);
+    assert!(proposal.choices.is_empty());
+    assert!(proposal.candidates.is_empty());
+    let inputs = provider.selection_inputs.lock().unwrap();
+    let mut seeds: Vec<Vec<MediaID>> = Vec::new();
+    let mut seed_ids = std::collections::HashSet::new();
+    let mut page_calls = std::collections::BTreeMap::new();
+    for input in inputs.iter() {
+        let packet: Value = serde_json::from_str(
+            input.messages[1]["content"].as_str().unwrap(),
+        )
+        .unwrap();
+        assert_eq!(packet["target_count_this_round"], 8);
+        assert_eq!(packet["already_selected_media_ids"], json!([]));
+        let ids: Vec<MediaID> = packet["initial_candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|candidate| {
+                serde_json::from_value(
+                    candidate["evidence"]["media_id"].clone(),
+                )
+                .unwrap()
+            })
+            .collect();
+        assert!(!ids.is_empty());
+        if seeds.last() != Some(&ids) {
+            assert!(ids.iter().all(|id| seed_ids.insert(*id)));
+            seeds.push(ids);
+        } else {
+            assert_eq!(
+                seeds.len(),
+                1,
+                "Only the first seed has the three scripted tool turns"
+            );
+        }
+        for message in &input.messages {
+            for call in message["tool_calls"].as_array().into_iter().flatten() {
+                assert_eq!(call["function"]["name"], "candidate_page");
+                let args: Value = serde_json::from_str(
+                    call["function"]["arguments"].as_str().unwrap(),
+                )
+                .unwrap();
+                assert_eq!(args, json!({"offset":256,"limit":32}));
+                page_calls
+                    .insert(call["id"].as_str().unwrap().to_owned(), args);
+            }
+        }
+    }
+    assert_eq!(
+        page_calls.keys().cloned().collect::<Vec<_>>(),
+        vec!["later-page-0", "later-page-1", "later-page-2"]
+    );
+    assert_eq!(inputs.len(), seeds.len() + 3);
+    assert_eq!(
+        provider.selection_turns.load(Ordering::Relaxed),
+        inputs.len()
+    );
+    assert_eq!(provider.chats.load(Ordering::Relaxed), inputs.len() + 1);
+    assert_eq!(provider.classifications.load(Ordering::Relaxed), 0);
+    assert_eq!(provider.researches.load(Ordering::Relaxed), 0);
+    drop(inputs);
+    let expected: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM movie_references WHERE library_id=$1",
+    )
+    .bind(f.request.library_ids[0].0)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert_eq!(
+        seed_ids,
+        expected
+            .into_iter()
+            .map(|id| MediaID::Movie(MovieID(id)))
+            .collect::<std::collections::HashSet<_>>()
+    );
     let baseline_calls = provider.calls();
     let mut cursor = None;
     let mut all = Vec::new();
@@ -1849,20 +1926,33 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
         // This scenario requires known date/genre exclusions and exact Save
         // revalidation, so seed the same server-owned typed snapshot for both.
         let fetched_at = chrono::Utc::now().timestamp();
-        let snapshot = json!({
+        let tmdb_id: i64 = sqlx::query_scalar(
+            "SELECT tmdb_id FROM movie_references WHERE id=$1",
+        )
+        .bind(id)
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        let snapshot: ferrex_model::details::EnhancedMovieDetails = serde_json::from_value(json!({
+            "id":tmdb_id,
             "title":title,
             "release_date":format!("{year}-01-01"),
             "overview":"Practical creature effects and model photography",
             "genres":[{"id":878,"name":"Science Fiction"}],
+            "images":ferrex_model::image::MediaImages::default(),
+            "cast":[],
+            "crew":[],
+            "external_ids":ferrex_model::details::ExternalIds::default(),
             "metadata_coverage":[
                 {"field":"title","scope":"movie","fetched_at":fetched_at},
                 {"field":"release_date","scope":"movie","fetched_at":fetched_at},
                 {"field":"overview","scope":"movie","fetched_at":fetched_at},
                 {"field":"genres","scope":"movie","fetched_at":fetched_at}
             ]
-        });
+        })).unwrap();
+        assert_eq!(snapshot.id, u64::try_from(tmdb_id).unwrap());
         sqlx::query("INSERT INTO media_metadata_snapshots(media_kind,media_id,tmdb_id,payload,fetched_at) SELECT 'movie',id,tmdb_id,$2,now() FROM movie_references WHERE id=$1")
-            .bind(id).bind(snapshot).execute(&pool).await.unwrap();
+            .bind(id).bind(serde_json::to_value(snapshot).unwrap()).execute(&pool).await.unwrap();
     }
     sqlx::query("UPDATE movie_genres SET genre_id=878,name='Science Fiction' WHERE library_id=$1").bind(library).execute(&pool).await.unwrap();
     f.corpus = f.access.resolve_corpus(f.owner).await.unwrap();
@@ -2369,10 +2459,14 @@ async fn final_selection_fix_never_waives_filters_or_reselects_a_retained_keep(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 8).await;
-    let kept = f.request.pinned_media_ids[0];
     let excluded = f.request.filters.exclude_media_ids[0];
     configure_pipeline(&mut f, 4, true);
     compact_fixture_evidence(&pool, &mut f).await;
+    // With equal supported probabilities and lexical scores, the repository
+    // orders these Movie rows by UUID. Put the Keep after the first full seed.
+    let kept: Uuid = sqlx::query_scalar("SELECT id FROM movie_references WHERE library_id=$1 AND id<>$2 ORDER BY id DESC LIMIT 1")
+        .bind(f.request.library_ids[0].0).bind(excluded.as_uuid()).fetch_one(&pool).await.unwrap();
+    let kept = MediaID::Movie(MovieID(kept));
     f.request.pinned_media_ids = vec![kept];
     f.request.filters = HardFilters {
         media_kinds: vec![ferrex_core::api::types::lab::MediaKind::Movie],
@@ -2415,6 +2509,54 @@ async fn final_selection_fix_never_waives_filters_or_reselects_a_retained_keep(
             serde_json::to_value(&eligible_filters).unwrap()
         );
         assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 2);
+        let inputs = provider.selection_inputs.lock().unwrap();
+        let packet: Value = serde_json::from_str(
+            inputs[0].messages[1]["content"].as_str().unwrap(),
+        )
+        .unwrap();
+        let initial = packet["initial_candidates"].as_array().unwrap();
+        assert_eq!(initial.len(), 3);
+        assert!(
+            initial
+                .iter()
+                .all(|candidate| candidate["evidence"]["media_id"]
+                    != json!(kept)
+                    && candidate["evidence"]["media_id"] != json!(excluded))
+        );
+        assert_eq!(packet["already_selected_media_ids"], json!([kept]));
+        let mut corrected_members = vec![kept];
+        corrected_members.extend(initial.iter().map(|candidate| {
+            serde_json::from_value::<MediaID>(
+                candidate["evidence"]["media_id"].clone(),
+            )
+            .unwrap()
+        }));
+        assert!(inputs[1].tools.is_empty());
+        assert_eq!(
+            &inputs[1].messages[..inputs[0].messages.len()],
+            &inputs[0].messages
+        );
+        drop(inputs);
+        let rows = f
+            .repository
+            .evaluated_window(
+                proposal.id,
+                0,
+                8,
+                DiscoveryConsideredSort::Relevance,
+            )
+            .await
+            .unwrap();
+        assert!(
+            rows.iter().all(|row| row
+                .judgment
+                .as_ref()
+                .unwrap()
+                .match_probability
+                == Some(0.7)
+                && row.lexical_rank == rows[0].lexical_rank)
+        );
+        assert_eq!(rows.last().unwrap().evidence.metadata.media_id, kept);
         if mode == PipelineMode::RepeatRetainedKeep {
             assert_eq!(
                 proposal.choices.len(),
@@ -2433,6 +2575,14 @@ async fn final_selection_fix_never_waives_filters_or_reselects_a_retained_keep(
             );
         } else {
             assert_eq!(proposal.choices.len(), 4);
+            assert_eq!(
+                proposal
+                    .choices
+                    .iter()
+                    .map(|choice| choice.media_id)
+                    .collect::<Vec<_>>(),
+                corrected_members
+            );
         }
     }
 }

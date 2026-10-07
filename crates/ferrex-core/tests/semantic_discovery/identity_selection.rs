@@ -288,6 +288,9 @@ async fn explicit_frozen_local_comparison_preserves_identity_and_keep(
         .operation(&f.corpus, f.request.request_id)
         .await
         .unwrap();
+    let stored_parent = operation.record.proposal.as_ref().unwrap().clone();
+    let parent_bytes = serde_json::to_vec(&stored_parent).unwrap();
+    assert_eq!(parent_bytes, serde_json::to_vec(&parent).unwrap());
     let provider = ScriptedProvider::with_profile(
         vec![Step::MixedIdentity, Step::BadPick],
         "fixture-local",
@@ -335,13 +338,103 @@ async fn explicit_frozen_local_comparison_preserves_identity_and_keep(
         &provider.calls.lock().unwrap()[0].messages[1].content,
     )
     .unwrap();
-    assert!(packet["candidates"][0].get("title").is_some());
+    let candidates = packet["candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), stored_parent.candidates.len());
     assert_eq!(
-        packet["candidates"][0]["summary"].as_str().unwrap().len(),
-        360
+        serde_json::to_value(&compared.candidates).unwrap(),
+        serde_json::to_value(&stored_parent.candidates).unwrap()
+    );
+    for candidate in candidates {
+        let evidence = stored_parent
+            .candidates
+            .iter()
+            .find(|evidence| candidate["reference"] == evidence.reference)
+            .unwrap();
+        assert_eq!(
+            candidate["identity"],
+            json!({
+                "title":evidence.metadata.title,
+                "year":evidence.metadata.year,
+                "media_kind":if matches!(evidence.metadata.media_id, MediaID::Movie(_)) { "movie" } else { "series" },
+            })
+        );
+        // The current frozen packet retains identity and compacts display prose.
+        assert!(candidate.get("title").is_none());
+        let summary = evidence.metadata.summary.as_deref().unwrap();
+        assert!(summary.is_ascii());
+        assert_eq!(candidate["summary"], &summary[..summary.len().min(160)]);
+        assert_eq!(candidate["summary_source"], "server:canonical-catalog");
+    }
+    let recovered = f
+        .repository
+        .operation(&f.corpus, f.request.request_id)
+        .await
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(recovered.record.proposal.as_ref().unwrap())
+            .unwrap(),
+        parent_bytes
     );
     assert_eq!(provider.calls.lock().unwrap().len(), 2);
-    assert_dispatch_accounting(&pool, compared.run_id, 2, 2, 2).await;
+    assert!(provider.typed_calls.lock().unwrap().is_empty());
+    let events: Vec<Value> = sqlx::query_scalar(
+        "SELECT payload FROM intelligence_run_events WHERE run_id=$1 ORDER BY sequence",
+    )
+    .bind(compared.run_id)
+    .fetch_all(&pool)
+    .await
+    .unwrap();
+    assert!(
+        events
+            .iter()
+            .all(|event| event.get("endpoint_model_snapshot").is_none())
+    );
+    let reservations: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.get("model_dispatch_reservation"))
+        .collect();
+    let responses: Vec<_> = events
+        .iter()
+        .filter_map(|event| event.get("model_dispatch_response"))
+        .collect();
+    assert_eq!(reservations.len(), 2);
+    assert_eq!(responses.len(), 2);
+    for (index, (reservation, response)) in
+        reservations.iter().zip(&responses).enumerate()
+    {
+        assert_eq!(
+            **reservation,
+            json!({"ordinal":index+1,"limit":2,"schema":"ferrex_discovery_choices_v3",
+                "max_retries":0,"format_fallback":false})
+        );
+        assert_eq!(
+            **response,
+            json!({"ordinal":index+1,"schema":"ferrex_discovery_choices_v3"})
+        );
+    }
+    let evaluated: i64 = sqlx::query_scalar(
+        "SELECT COUNT(*) FROM semantic_discovery_evaluated_candidates WHERE proposal_id=$1",
+    )
+    .bind(compared.id)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    assert_eq!(evaluated, 0);
+    let compared_operation = f
+        .repository
+        .operation_for_proposal(&f.corpus, compared.id)
+        .await
+        .unwrap();
+    let comparison = compared_operation.comparison.unwrap();
+    assert_eq!(
+        comparison.request.profile,
+        DiscoveryComparisonProfile::Local
+    );
+    assert_eq!(comparison.provider_requests, 2);
+    assert_eq!(comparison.accounted_tokens, 20);
+    assert!(comparison.usage_known);
+    assert_eq!(comparison.requested_model, "fixture-local");
+    assert_eq!(comparison.actual_model.as_deref(), Some("fixture-local"));
     assert!(
         compared
             .notices

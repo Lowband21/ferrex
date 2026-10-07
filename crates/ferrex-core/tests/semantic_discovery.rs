@@ -1230,6 +1230,21 @@ async fn local_comparison_reuses_exact_packet_and_never_falls_back(
     let mut f = fixture(&pool, 6).await;
     f.request.target_count = 3;
     let super_provider = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
+    // This parent tests a single selection chunk. Retain a supported Keep
+    // below the equal .8 alternatives so UUID ties cannot consume a seed slot.
+    super_provider
+        .classification_overrides
+        .lock()
+        .unwrap()
+        .insert(
+            f.request.pinned_media_ids[0],
+            typed_scripted_provider::ScriptedJudgment {
+                aggregate_match: 0.7,
+                aggregate_sufficient: true,
+                criterion_match: 0.7,
+                criterion_sufficiency: 0.9,
+            },
+        );
     let super_runtime =
         manager(&pool, super_provider.clone(), Duration::from_secs(120));
     let run = super_runtime
@@ -1244,6 +1259,36 @@ async fn local_comparison_reuses_exact_packet_and_never_falls_back(
         .await
         .unwrap();
     let parent = super_runtime.execute_discovery(run).await.unwrap();
+    assert_eq!(parent.choices.len(), 3);
+    assert_eq!(parent.choices[0].media_id, f.request.pinned_media_ids[0]);
+    assert_eq!(super_provider.calls.lock().unwrap().len(), 2);
+    let parent_calls = super_provider.typed_calls.lock().unwrap().clone();
+    assert_eq!(parent_calls.len(), 2);
+    assert_eq!(
+        parent_calls[0].stage,
+        ferrex_core::infra::intelligence::DiscoveryGenerationStage::Planning
+    );
+    assert_eq!(
+        parent_calls[1].stage,
+        ferrex_core::infra::intelligence::DiscoveryGenerationStage::Selection
+    );
+    let parent_packet: Value = serde_json::from_str(
+        parent_calls[1].messages[1]["content"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(parent_packet["target_count_this_round"], 2);
+    let seed = parent_packet["initial_candidates"].as_array().unwrap();
+    assert_eq!(seed.len(), 2);
+    for (candidate, choice) in seed.iter().zip(&parent.choices[1..]) {
+        assert_ne!(
+            candidate["evidence"]["media_id"],
+            serde_json::to_value(f.request.pinned_media_ids[0]).unwrap()
+        );
+        assert_eq!(
+            candidate["evidence"]["reference"],
+            choice.evidence_reference
+        );
+    }
     let local_provider = ScriptedProvider::with_profile(
         vec![Step::PickAll, Step::Unavailable],
         "fixture-local",
