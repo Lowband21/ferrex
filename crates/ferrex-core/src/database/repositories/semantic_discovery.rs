@@ -15,6 +15,7 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 mod evaluation;
+mod failure;
 mod stored_pipeline;
 pub use evaluation::EvaluatedCandidate;
 pub(super) use stored_pipeline::{
@@ -160,7 +161,15 @@ impl SemanticDiscoveryRepository {
     }
     /// Audit recovery runs before this on startup. Never replay uncertain work.
     pub async fn recover_stale(&self) -> Result<u64> {
-        Ok(sqlx::query!("UPDATE semantic_discovery_runs d SET status='failed',finished_at=now(),error='Interrupted discovery; Continue reuses stored progress' FROM intelligence_runs r WHERE d.run_id=r.id AND d.status IN ('queued','running') AND r.status NOT IN ('queued','running')").execute(&self.pool).await?.rows_affected())
+        let failure = DiscoveryFailure::new(
+            DiscoveryFailureKind::Interrupted,
+            DiscoveryFailureStage::Execution,
+            true,
+            Default::default(),
+        );
+        let message = failure.to_string();
+        let failure = serde_json::to_value(failure)?;
+        Ok(sqlx::query!("WITH stale AS (UPDATE semantic_discovery_runs d SET status='failed',finished_at=now(),error=$1 FROM intelligence_runs r WHERE d.run_id=r.id AND d.status IN ('queued','running') AND r.status NOT IN ('queued','running') RETURNING d.run_id) UPDATE intelligence_runs r SET metadata=jsonb_set(r.metadata,'{discovery_failure}',$2::jsonb,true) WHERE r.id IN (SELECT run_id FROM stale)",message,failure).execute(&self.pool).await?.rows_affected())
     }
     pub async fn mark_running(&self, id: Uuid) -> Result<()> {
         sqlx::query!("UPDATE semantic_discovery_runs SET status='running' WHERE id=$1 AND status='queued'",id).execute(&self.pool).await?;
@@ -173,16 +182,12 @@ impl SemanticDiscoveryRepository {
         error: Option<&str>,
         cancelled: bool,
     ) -> Result<()> {
-        let payload = proposal.map(serde_json::to_value).transpose()?;
-        let status = if proposal.is_some() {
-            "succeeded"
-        } else if cancelled {
-            "cancelled"
-        } else {
-            "failed"
-        };
-        sqlx::query!("UPDATE semantic_discovery_runs SET status=$2,proposal=COALESCE($3,proposal),error=$4,finished_at=now() WHERE id=$1 AND status IN ('queued','running')",id,status,payload,error).execute(&self.pool).await?;
-        Ok(())
+        // Compatibility entry point: arbitrary historical error text is never copied
+        // into new typed metadata or a new public terminal error.
+        let _ = error;
+        self.finish_with_failure(id, proposal, None, cancelled)
+            .await
+            .map(|_| ())
     }
     /// Progress is server-owned and may be finalized after cancellation or a
     /// process restart. It does not authorize saving a changing running record.
@@ -253,6 +258,7 @@ impl SemanticDiscoveryRepository {
             progress.evaluation = Some(evaluation);
             self.checkpoint_proposal(progress).await?;
         }
+        let failure = self.read_failure(corpus, id, &row.status).await?;
         Ok(DiscoveryRunRecord {
             proposal_id: id,
             run_id: row.run_id,
@@ -264,7 +270,8 @@ impl SemanticDiscoveryRepository {
                 _ => ProposalStatus::Failed,
             },
             proposal,
-            error: row.error,
+            error: failure.as_ref().map(ToString::to_string),
+            failure,
         })
     }
     /// Adopt an existing reservation after a crash between prepare and live-job

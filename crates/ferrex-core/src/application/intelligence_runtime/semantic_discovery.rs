@@ -334,33 +334,18 @@ impl IntelligenceRunManager {
         run: PreparedDiscoveryRun,
     ) -> Result<()> {
         run.token.cancel();
+        let abandoned = DiscoveryFailure::new(
+            DiscoveryFailureKind::Cancelled,
+            DiscoveryFailureStage::Execution,
+            false,
+            Default::default(),
+        );
         let persisted = run
             .repository
-            .finish(
-                run.proposal_id,
-                None,
-                Some("Discovery preparation abandoned"),
-                true,
-            )
-            .await;
-        let audit = self
-            .store
-            .update_run(
-                run.run_id,
-                IntelligenceRunUpdate {
-                    status: Some(StoreRunStatus::Cancelled),
-                    finished_at: Some(Utc::now()),
-                    error_excerpt: Some(
-                        "Discovery preparation abandoned".into(),
-                    ),
-                    ..Default::default()
-                },
-            )
+            .finish_with_failure(run.proposal_id, None, Some(&abandoned), true)
             .await;
         self.unregister_active(run.run_id);
-        persisted?;
-        audit?;
-        Ok(())
+        persisted.map(|_| ())
     }
     pub async fn execute_discovery(
         &self,
@@ -377,46 +362,35 @@ impl IntelligenceRunManager {
             self.config.total_timeout
         };
         let deadline = Instant::now() + total_timeout;
-        let result = tokio::select! {_=run.token.cancelled()=>Err(MediaError::Cancelled("Discovery cancelled".into())),result=time::timeout(total_timeout,self.discover(&run,deadline))=>result.unwrap_or_else(|_|Err(invalid("Discovery reached its total deadline")))};
-        let error = result
-            .as_ref()
-            .err()
-            .map(|e| redacted_excerpt(&e.to_string(), 512));
-        let status = if result.is_ok() {
-            StoreRunStatus::Succeeded
-        } else if run.token.is_cancelled() {
-            StoreRunStatus::Cancelled
+        let result = if run.token.is_cancelled() {
+            Err(MediaError::Cancelled("Discovery cancelled".into()))
         } else {
-            StoreRunStatus::Failed
+            tokio::select! {_=run.token.cancelled()=>Err(MediaError::Cancelled("Discovery cancelled".into())),result=time::timeout(total_timeout,self.discover(&run,deadline))=>result.unwrap_or_else(|_|Err(MediaError::DiscoveryFailed(DiscoveryFailure::new(DiscoveryFailureKind::Timeout, DiscoveryFailureStage::Execution, true, Default::default()))))}
         };
+        let failure = result.as_ref().err().map(terminal_failure);
+        let error = failure.as_ref().map(ToString::to_string);
         let persisted = run
             .repository
-            .finish(
+            .finish_with_failure(
                 run.proposal_id,
                 result.as_ref().ok(),
-                error.as_deref(),
+                failure.as_ref(),
                 run.token.is_cancelled(),
             )
             .await;
-        let audit = self
-            .store
-            .update_run(
-                run.run_id,
-                IntelligenceRunUpdate {
-                    status: Some(status),
-                    finished_at: Some(Utc::now()),
-                    error_excerpt: error.clone(),
-                    result_summary: result.as_ref().ok().map(|proposal| {
-                        format!(
-                            "{} grounded discovery choices; {} works scanned",
-                            proposal.choices.len(),
-                            proposal.coverage.scanned_works
-                        )
-                    }),
-                    ..Default::default()
-                },
-            )
-            .await;
+        let terminal_written = match persisted {
+            Ok(written) => written,
+            Err(error) => {
+                self.unregister_active(run.run_id);
+                return Err(error);
+            }
+        };
+        if !terminal_written {
+            self.unregister_active(run.run_id);
+            return Err(MediaError::Conflict(
+                "Discovery attempt already reached a terminal state".into(),
+            ));
+        }
         let event = self
             .append_event(
                 run.run_id,
@@ -436,14 +410,16 @@ impl IntelligenceRunManager {
                 }),
                 None,
                 None,
-                Some("Semantic discovery terminal".into()),
-                json!({"proposal_id":run.proposal_id}),
+                Some(
+                    error
+                        .clone()
+                        .unwrap_or_else(|| "Discovery completed".into()),
+                ),
+                json!({"proposal_id":run.proposal_id,"failure":failure}),
                 None,
             )
             .await;
         self.unregister_active(run.run_id);
-        persisted?;
-        audit?;
         event?;
         result
     }
@@ -681,4 +657,31 @@ impl IntelligenceRunManager {
         }
         self.discover_pipeline(run, deadline).await
     }
+}
+
+/// Failures outside the typed provider boundary still receive safe, durable categories.
+/// Never inspect or copy arbitrary error strings to infer a provider failure.
+fn terminal_failure(error: &MediaError) -> DiscoveryFailure {
+    let (kind, retryable) = match error {
+        MediaError::DiscoveryFailed(failure) => return failure.sanitized(),
+        MediaError::Cancelled(_) => (DiscoveryFailureKind::Cancelled, false),
+        MediaError::Conflict(_)
+        | MediaError::DiscoveryRetired(_)
+        | MediaError::NotFound(_) => {
+            (DiscoveryFailureKind::AccessChanged, false)
+        }
+        MediaError::InvalidMedia(_) | MediaError::Serialization(_) => {
+            (DiscoveryFailureKind::Validation, false)
+        }
+        MediaError::ConcurrencyLimit(_) => {
+            (DiscoveryFailureKind::ProviderUnavailable, true)
+        }
+        _ => (DiscoveryFailureKind::Internal, false),
+    };
+    DiscoveryFailure::new(
+        kind,
+        DiscoveryFailureStage::Execution,
+        retryable,
+        Default::default(),
+    )
 }

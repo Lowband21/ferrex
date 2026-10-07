@@ -382,6 +382,7 @@ async fn discover_requires_explicit_action_and_stale_start_is_cancelled() {
             run_id,
         },
         DiscoveryRunRecord {
+            failure: None,
             proposal_id: id,
             run_id,
             status: ProposalStatus::Queued,
@@ -443,6 +444,7 @@ async fn discovery_preserves_supported_filters_and_rejects_unsupported_filters_b
             run_id,
         },
         ferrex_core::api::types::semantic_discovery::DiscoveryRunRecord {
+            failure: None,
             proposal_id: id,
             run_id,
             status: ferrex_core::api::types::lab::ProposalStatus::Queued,

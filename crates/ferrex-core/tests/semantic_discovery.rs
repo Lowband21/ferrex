@@ -1448,3 +1448,6 @@ mod citation_annotations;
 
 #[path = "semantic_discovery/luna_comparison.rs"]
 mod luna_comparison;
+
+#[path = "semantic_discovery/terminal_failure.rs"]
+mod terminal_failure;

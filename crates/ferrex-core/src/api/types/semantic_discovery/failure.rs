@@ -61,7 +61,7 @@ impl DiscoveryFailureKind {
                 "The model reached its output limit before completing discovery."
             }
             Self::ContentFilter => {
-                "The provider declined this request. Edit the request before trying again."
+                "The provider filtered the model's response. Edit the request before trying again."
             }
             Self::ProviderOutput => {
                 "The model did not return a complete, valid discovery answer."
@@ -146,5 +146,29 @@ impl<'de> Deserialize<'de> for DiscoveryFailure {
             value.retryable,
             value.details,
         ))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn failure_wire_and_display_never_expose_untrusted_provider_text_or_unknown_details()
+     {
+        let raw = serde_json::json!({"kind":"output_limit","stage":"planning","message":{"provider_body":"secret-provider"},"retryable":true,"details":{"max_output_tokens":4096,"attempts":2,"completion_tokens":5020,"provider_url":"secret-provider"}});
+        let mut failure: DiscoveryFailure =
+            serde_json::from_value(raw).unwrap();
+        assert_eq!(failure.details.completion_tokens, Some(5020));
+        assert!(failure.retryable);
+        failure.message = "secret-provider".into();
+        assert!(!failure.to_string().contains("secret-provider"));
+        let serialized = serde_json::to_value(&failure).unwrap();
+        assert!(!serialized.to_string().contains("secret-provider"));
+        assert_eq!(serialized["message"], failure.kind.message());
+        assert!(serialized["details"].get("provider_url").is_none());
+        let again: DiscoveryFailure =
+            serde_json::from_value(serialized).unwrap();
+        assert_eq!(again.message, again.to_string());
+        assert_eq!(again.details.completion_tokens, Some(5020));
     }
 }
