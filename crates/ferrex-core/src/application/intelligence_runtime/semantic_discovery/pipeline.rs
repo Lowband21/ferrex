@@ -2,10 +2,16 @@
 //! the final selector's bounded context. Supported results and unresolved
 //! candidates remain independently reviewable.
 use super::*;
+use crate::api::types::semantic_discovery::{
+    DiscoveryFailure, DiscoveryFailureDetails, DiscoveryFailureKind,
+    DiscoveryFailureStage,
+};
 use crate::api::types::{
     intelligence::IntelligenceMediaKind, lab::MediaKind as LabMediaKind,
 };
-use crate::domain::intelligence::IntelligenceTokenUsage;
+use crate::domain::intelligence::{
+    IntelligenceOutputFinishReason, IntelligenceTokenUsage,
+};
 use crate::query::{
     discovery_logic::DiscoveryLogicEvaluation,
     expression::{
@@ -52,6 +58,11 @@ const RESEARCH_UNAVAILABLE_NOTICE: &str = "Web research is unavailable; picks us
 enum PipelineChatResult {
     Response(DiscoveryChatTurnResponse),
     FinalResultRejected(&'static str),
+    OutputLimit {
+        max_output_tokens: u32,
+        usage: IntelligenceTokenUsage,
+    },
+    OutputRecoveryBlocked(&'static str),
     CorrectionBlocked(&'static str),
 }
 
@@ -62,8 +73,87 @@ impl PipelineChatResult {
             Self::FinalResultRejected(category) => {
                 Err(invalid(format!("Final selection rejected: {category}")))
             }
+            Self::OutputLimit {
+                max_output_tokens,
+                usage,
+            } => Err(output_failure(
+                DiscoveryFailureStage::Execution,
+                max_output_tokens,
+                &usage,
+                1,
+            )),
+            Self::OutputRecoveryBlocked(_) => {
+                Err(MediaError::DiscoveryFailed(DiscoveryFailure::new(
+                    DiscoveryFailureKind::Internal,
+                    DiscoveryFailureStage::Execution,
+                    false,
+                    Default::default(),
+                )))
+            }
             Self::CorrectionBlocked(boundary) => Err(invalid(boundary)),
         }
+    }
+}
+
+const OUTPUT_RECOVERY_LIMIT: u32 = 8192;
+const OUTPUT_RECOVERY_INSTRUCTION: &str = "The preceding generation reached its output limit and was discarded; none of its text or function calls was accepted or executed. Retry from the complete evidence and tool results already supplied. Use compact JSON and concise arguments without explanatory prose, repeated schemas or copied evidence. Preserve every required field, exact identity, full Boolean branch, scope and immutable control. Do not omit predicates or criteria to shorten the answer.";
+
+fn output_failure(
+    stage: DiscoveryFailureStage,
+    limit: u32,
+    usage: &IntelligenceTokenUsage,
+    attempts: u8,
+) -> MediaError {
+    MediaError::DiscoveryFailed(DiscoveryFailure::new(
+        DiscoveryFailureKind::OutputLimit,
+        stage,
+        true,
+        DiscoveryFailureDetails {
+            max_output_tokens: Some(limit),
+            attempts: Some(attempts),
+            prompt_tokens: usage.prompt_tokens,
+            completion_tokens: usage.completion_tokens,
+        },
+    ))
+}
+fn output_recovery_boundary(
+    used: bool,
+    dispatched: usize,
+    maximum: usize,
+    limit: u32,
+    paid_stopped: bool,
+    remaining: Duration,
+    provider_timeout: Duration,
+) -> Option<&'static str> {
+    if used {
+        Some("output recovery already attempted")
+    } else if limit >= OUTPUT_RECOVERY_LIMIT {
+        Some("output ceiling reached")
+    } else if dispatched >= maximum {
+        Some("model-dispatch bound reached")
+    } else if paid_stopped {
+        Some("paid work stopped")
+    } else if remaining
+        <= provider_timeout.min(Duration::from_secs(90))
+            + Duration::from_secs(5)
+    {
+        Some("insufficient processing time for output recovery")
+    } else {
+        None
+    }
+}
+fn remember_usage_known(
+    known: &std::sync::atomic::AtomicBool,
+    receipt_known: bool,
+) {
+    // A missing receipt is sticky across later known responses and concurrent
+    // receipt completion; explicit Luna comparisons begin with known=true.
+    known.fetch_and(receipt_known, std::sync::atomic::Ordering::Relaxed);
+}
+fn failure_stage(stage: DiscoveryGenerationStage) -> DiscoveryFailureStage {
+    match stage {
+        DiscoveryGenerationStage::Planning => DiscoveryFailureStage::Planning,
+        DiscoveryGenerationStage::Selection => DiscoveryFailureStage::Selection,
     }
 }
 
@@ -277,7 +367,7 @@ Unqualified acting-role requests include movies, series and verified episode gue
 Conflict self-check:
 Report conflicts only for incompatible requirements or unsupported clauses that cannot be represented. Ambiguity, incomplete metadata, unavailable titles and fewer supported results than a requested count are visible limitations, not permission to drop a clause or pad results. Check complete clause mappings and branch references before finalizing.
 
-Return the query-plan schema when done."#;
+Return the query-plan schema when done. Use compact JSON and concise tool arguments, without explanatory prose or repeated schemas/evidence. Preserve every required field and complete Boolean branch."#;
 
 /// Injectable seam for meaningful no-network pipeline fixtures. Production uses
 /// the typed Decisions/chat adapters with one shared durable paid ledger.
@@ -543,6 +633,80 @@ fn evidence_options(
     })
 }
 fn provider_error(error: IntelligenceProviderError) -> MediaError {
+    provider_error_at(error, DiscoveryFailureStage::Execution, 1)
+}
+fn provider_error_at(
+    error: IntelligenceProviderError,
+    stage: DiscoveryFailureStage,
+    attempts: u8,
+) -> MediaError {
+    let (kind, details) = match &error {
+        IntelligenceProviderError::IncompleteOutput {
+            reason,
+            max_output_tokens,
+            usage,
+        } => (
+            match reason {
+                IntelligenceOutputFinishReason::OutputLimit => {
+                    DiscoveryFailureKind::OutputLimit
+                }
+                IntelligenceOutputFinishReason::ContentFilter => {
+                    DiscoveryFailureKind::ContentFilter
+                }
+                IntelligenceOutputFinishReason::Interrupted => {
+                    DiscoveryFailureKind::Interrupted
+                }
+                IntelligenceOutputFinishReason::InvalidFinish => {
+                    DiscoveryFailureKind::ProviderOutput
+                }
+            },
+            DiscoveryFailureDetails {
+                max_output_tokens: Some(*max_output_tokens),
+                attempts: Some(attempts),
+                prompt_tokens: usage.prompt_tokens,
+                completion_tokens: usage.completion_tokens,
+            },
+        ),
+        IntelligenceProviderError::MalformedOutput { .. }
+        | IntelligenceProviderError::SchemaViolation { .. }
+        | IntelligenceProviderError::RetryExhausted { .. } => (
+            DiscoveryFailureKind::ProviderOutput,
+            DiscoveryFailureDetails {
+                attempts: Some(attempts),
+                ..Default::default()
+            },
+        ),
+        IntelligenceProviderError::Timeout { .. } => (
+            DiscoveryFailureKind::Timeout,
+            DiscoveryFailureDetails {
+                attempts: Some(attempts),
+                ..Default::default()
+            },
+        ),
+        IntelligenceProviderError::Unavailable { .. }
+        | IntelligenceProviderError::RateLimited { .. }
+        | IntelligenceProviderError::ModelUnavailable { .. }
+        | IntelligenceProviderError::NotConfigured { .. } => (
+            DiscoveryFailureKind::ProviderUnavailable,
+            DiscoveryFailureDetails {
+                attempts: Some(attempts),
+                ..Default::default()
+            },
+        ),
+        _ => return provider_non_output_error(error),
+    };
+    MediaError::DiscoveryFailed(DiscoveryFailure::new(
+        kind,
+        stage,
+        kind != DiscoveryFailureKind::ContentFilter
+            && !matches!(
+                error,
+                IntelligenceProviderError::NotConfigured { .. }
+            ),
+        details,
+    ))
+}
+fn provider_non_output_error(error: IntelligenceProviderError) -> MediaError {
     if matches!(error, IntelligenceProviderError::Cancelled { .. }) {
         MediaError::Cancelled("Discovery cancelled".into())
     } else if matches!(
@@ -925,9 +1089,34 @@ impl IntelligenceRunManager {
                 .await?;
         }
         target_binding::revalidate_references(run, references).await?;
+        let recovery_request = request.max_output_tokens.is_some();
+        // The owning stage checks uniqueness, cap and dispatch ordinal. Repeat
+        // its changing deadline/paid-stop gates before the conservative request
+        // reservation and after that await, immediately before provider dispatch.
+        let recovery_boundary = || {
+            recovery_request
+                .then(|| {
+                    output_recovery_boundary(
+                        false,
+                        0,
+                        1,
+                        0,
+                        provider.paid_work_stopped(),
+                        deadline.saturating_duration_since(Instant::now()),
+                        run.provider_timeout,
+                    )
+                })
+                .flatten()
+        };
+        if let Some(boundary) = recovery_boundary() {
+            return Ok(PipelineChatResult::OutputRecoveryBlocked(boundary));
+        }
         run.repository
             .start_provider_request(run.proposal_id)
             .await?;
+        if let Some(boundary) = recovery_boundary() {
+            return Ok(PipelineChatResult::OutputRecoveryBlocked(boundary));
+        }
         // Recheck after fresh authority/reference gates and the conservative
         // request reservation, immediately before a correction redispatch.
         if let Some(ordinal) = correction_ordinal
@@ -942,6 +1131,7 @@ impl IntelligenceRunManager {
             return Ok(PipelineChatResult::CorrectionBlocked(boundary));
         }
         let controls = options(run, deadline)?;
+        let stage = failure_stage(request.stage);
         let selection_stage =
             request.stage == DiscoveryGenerationStage::Selection;
         let response = time::timeout(
@@ -949,10 +1139,51 @@ impl IntelligenceRunManager {
             provider.chat(request, controls),
         )
         .await
-        .map_err(|_| invalid("Discovery stage deadline reached"))?;
+        .map_err(|_| {
+            run.usage_known
+                .store(false, std::sync::atomic::Ordering::Relaxed);
+            provider_error_at(
+                IntelligenceProviderError::Timeout {
+                    message: "Discovery stage deadline reached".into(),
+                },
+                stage,
+                if recovery_request { 2 } else { 1 },
+            )
+        })?;
         let response = match response {
             Ok(response) => response,
             Err(error) => {
+                if let IntelligenceProviderError::IncompleteOutput {
+                    reason,
+                    max_output_tokens,
+                    usage,
+                } = &error
+                {
+                    let known = run
+                        .repository
+                        .finish_provider_usage(
+                            run.proposal_id,
+                            usage,
+                            run.usage_known
+                                .load(std::sync::atomic::Ordering::Relaxed),
+                        )
+                        .await?;
+                    remember_usage_known(&run.usage_known, known);
+                    self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
+                        Some("Discovery generation did not complete".into()),json!({"stage":stage,"finish_reason":reason,
+                            "max_output_tokens":max_output_tokens,"recovery_attempt":recovery_request,"usage":usage}),None).await?;
+                    if *reason == IntelligenceOutputFinishReason::OutputLimit {
+                        return Ok(PipelineChatResult::OutputLimit {
+                            max_output_tokens: *max_output_tokens,
+                            usage: usage.clone(),
+                        });
+                    }
+                } else {
+                    // A dispatched error without a usage receipt remains unknown,
+                    // including format corrections followed by a known response.
+                    run.usage_known
+                        .store(false, std::sync::atomic::Ordering::Relaxed);
+                }
                 if selection_stage
                     && let Some(category) = final_result_error(&error)
                 {
@@ -960,7 +1191,11 @@ impl IntelligenceRunManager {
                         category,
                     ));
                 }
-                return Err(provider_error(error));
+                return Err(provider_error_at(
+                    error,
+                    stage,
+                    if recovery_request { 2 } else { 1 },
+                ));
             }
         };
         let usage = IntelligenceTokenUsage {
@@ -969,13 +1204,15 @@ impl IntelligenceRunManager {
             total_tokens: response.usage["total_tokens"].as_u64(),
             cost_microusd: None,
         };
-        run.repository
+        let known = run
+            .repository
             .finish_provider_usage(
                 run.proposal_id,
                 &usage,
                 run.usage_known.load(std::sync::atomic::Ordering::Relaxed),
             )
             .await?;
+        remember_usage_known(&run.usage_known, known);
         self.check_discovery_authority(run).await?;
         self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,Some("Versioned discovery stage completed".into()),json!({"endpoint_model_snapshot":response.model_snapshot,"response_model":response.response_model,"provider":response.provider,"usage":response.usage}),None).await?;
         Ok(PipelineChatResult::Response(response))
@@ -1214,8 +1451,13 @@ impl IntelligenceRunManager {
         let mut information = std::collections::BTreeSet::new();
         let mut unchanged_turns = 0;
         let mut finalizing = false;
+        let mut output_recovery_used = false;
+        let mut recovery_output_tokens = None;
+        let mut rejected_output = None;
         for dispatch in 0..PLANNER_MODEL_DISPATCHES {
-            if !finalizing
+            let recovering_output = recovery_output_tokens.is_some();
+            if !recovering_output
+                && !finalizing
                 && (unchanged_turns >= PLANNER_UNCHANGED_TURNS
                     || dispatch
                         >= PLANNER_MODEL_DISPATCHES - PLANNER_FINAL_DISPATCHES)
@@ -1223,14 +1465,17 @@ impl IntelligenceRunManager {
                 finalizing = true;
                 messages.push(message("user", "Finalize the complete version 2 plan now using the compiler and preview results already supplied. Repeated previews supply no new information. Copy every whole deterministic filter from those results, preserve all requested Boolean clauses, and choose classification_disposition consistent with the filters and semantic criteria. Leave unsupported or unresolved requirements visible; do not invent facts, narrow an unqualified scope, or replace a semantic quality with a metadata proxy. Tools are disabled for this final answer and its bounded validation repairs."));
             }
-            normalize_messages(&mut messages)?;
-            let response = self
+            if !recovering_output {
+                normalize_messages(&mut messages)?;
+            }
+            let outcome = self
                 .pipeline_chat(
                     run,
                     provider,
                     DiscoveryChatTurnRequest {
                         stage: DiscoveryGenerationStage::Planning,
                         profile: profile(settings.planner_profile),
+                        max_output_tokens: recovery_output_tokens.take(),
                         messages: messages.clone(),
                         tools: if finalizing {
                             Vec::new()
@@ -1244,8 +1489,76 @@ impl IntelligenceRunManager {
                     deadline,
                     None,
                 )
-                .await?
-                .into_response()?;
+                .await?;
+            let response = match outcome {
+                PipelineChatResult::OutputRecoveryBlocked(boundary) => {
+                    self.append_event(
+                        run.run_id,
+                        IntelligenceRunEventKind::StatusChanged,
+                        Some(ApiRunStatus::Running),
+                        None,
+                        None,
+                        Some(
+                            "Planner output recovery stopped before redispatch"
+                                .into(),
+                        ),
+                        json!({"stage":"planning","boundary":boundary}),
+                        None,
+                    )
+                    .await?;
+                    let (limit, usage) =
+                        rejected_output.as_ref().ok_or_else(|| {
+                            invalid("Missing output recovery context")
+                        })?;
+                    return Err(output_failure(
+                        DiscoveryFailureStage::Planning,
+                        *limit,
+                        usage,
+                        1,
+                    ));
+                }
+                PipelineChatResult::OutputLimit {
+                    max_output_tokens,
+                    usage,
+                } => {
+                    let correction =
+                        message("user", OUTPUT_RECOVERY_INSTRUCTION);
+                    let mut corrected = messages.clone();
+                    corrected.push(correction);
+                    let boundary = output_recovery_boundary(
+                        output_recovery_used,
+                        dispatch + 1,
+                        PLANNER_MODEL_DISPATCHES,
+                        max_output_tokens,
+                        provider.paid_work_stopped(),
+                        deadline.saturating_duration_since(Instant::now()),
+                        run.provider_timeout,
+                    )
+                    .or_else(|| {
+                        (corrected.len() > 90
+                            || serde_json::to_vec(&corrected)
+                                .map_or(true, |b| b.len() > 96 * 1024))
+                        .then_some("output recovery input bound reached")
+                    });
+                    self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
+                        Some("Planner output recovery boundary checked".into()),json!({"stage":"planning","recovery_available":boundary.is_none(),
+                            "boundary":boundary,"model_dispatch_ordinal":dispatch+1,"next_output_limit":OUTPUT_RECOVERY_LIMIT}),None).await?;
+                    if boundary.is_some() {
+                        return Err(output_failure(
+                            DiscoveryFailureStage::Planning,
+                            max_output_tokens,
+                            &usage,
+                            if recovering_output { 2 } else { 1 },
+                        ));
+                    }
+                    rejected_output = Some((max_output_tokens, usage));
+                    output_recovery_used = true;
+                    recovery_output_tokens = Some(OUTPUT_RECOVERY_LIMIT);
+                    messages = corrected;
+                    continue;
+                }
+                outcome => outcome.into_response()?,
+            };
             if response.tool_calls.is_empty() {
                 let mut expression_bindings = Value::Null;
                 let validated = (|| -> Result<DiscoveryQueryPlan> {
@@ -3067,6 +3380,8 @@ impl IntelligenceRunManager {
                 .collect::<Result<std::collections::BTreeSet<_>>>()?;
             let mut repairing_final = false;
             let mut correction_rejection_summary = None;
+            let mut recovery_output_tokens = None;
+            let mut rejected_output = None;
             loop {
                 let finalize_now = repairing_final
                     || chunk_tool_turns == SELECTOR_TOOL_TURNS_PER_CHUNK
@@ -3094,6 +3409,7 @@ impl IntelligenceRunManager {
                 self.revalidate_pipeline_evidence(run, request, &inspected)
                     .await?;
                 model_dispatches += 1;
+                let recovering_output = recovery_output_tokens.is_some();
                 let outcome = self
                     .pipeline_chat(
                         run,
@@ -3101,6 +3417,7 @@ impl IntelligenceRunManager {
                         DiscoveryChatTurnRequest {
                             stage: DiscoveryGenerationStage::Selection,
                             profile: profile(settings.selector_profile),
+                            max_output_tokens: recovery_output_tokens.take(),
                             messages: messages.clone(),
                             tools: if finalize_now {
                                 Vec::new()
@@ -3116,9 +3433,74 @@ impl IntelligenceRunManager {
                     )
                     .await?;
                 let (response, format_rejection) = match outcome {
+                    PipelineChatResult::OutputRecoveryBlocked(boundary) => {
+                        self.append_event(run.run_id, IntelligenceRunEventKind::StatusChanged,
+                            Some(ApiRunStatus::Running), None, None,
+                            Some("Selector output recovery stopped before redispatch".into()),
+                            json!({"stage":"selection","boundary":boundary}),None).await?;
+                        let (limit, usage) =
+                            rejected_output.as_ref().ok_or_else(|| {
+                                invalid("Missing output recovery context")
+                            })?;
+                        return Err(output_failure(
+                            DiscoveryFailureStage::Selection,
+                            *limit,
+                            usage,
+                            1,
+                        ));
+                    }
                     PipelineChatResult::Response(response) => {
                         actual_model = Some(response.model_snapshot.clone());
                         (Some(response), None)
+                    }
+                    PipelineChatResult::OutputLimit {
+                        max_output_tokens,
+                        usage,
+                    } => {
+                        let correction = message(
+                            "user",
+                            format!(
+                                "{} Finalize now with the complete items schema using only supported supplied candidates. No tools are available; every retained identity remains server-owned.",
+                                OUTPUT_RECOVERY_INSTRUCTION
+                            ),
+                        );
+                        let mut corrected = messages.clone();
+                        corrected.push(correction);
+                        let boundary = output_recovery_boundary(
+                            correction_used,
+                            model_dispatches,
+                            SELECTOR_MODEL_DISPATCHES_TOTAL,
+                            max_output_tokens,
+                            provider.paid_work_stopped(),
+                            deadline.saturating_duration_since(Instant::now()),
+                            run.provider_timeout,
+                        )
+                        .or_else(|| {
+                            (corrected.len() > 90
+                                || serde_json::to_vec(&corrected)
+                                    .map_or(true, |b| b.len() > 96 * 1024))
+                            .then_some("output recovery input bound reached")
+                        });
+                        self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
+                            Some("Selector output recovery boundary checked".into()),json!({"stage":"selection","recovery_available":boundary.is_none(),
+                                "boundary":boundary,"model_dispatch_ordinal":model_dispatches,"next_output_limit":OUTPUT_RECOVERY_LIMIT}),None).await?;
+                        if boundary.is_some() {
+                            return Err(output_failure(
+                                DiscoveryFailureStage::Selection,
+                                max_output_tokens,
+                                &usage,
+                                if recovering_output { 2 } else { 1 },
+                            ));
+                        }
+                        rejected_output = Some((max_output_tokens, usage));
+                        correction_used = true;
+                        repairing_final = true;
+                        recovery_output_tokens = Some(OUTPUT_RECOVERY_LIMIT);
+                        correction_rejection_summary = Some(
+                            "Final selection reached its output limit".into(),
+                        );
+                        messages = corrected;
+                        continue;
                     }
                     PipelineChatResult::FinalResultRejected(category) => (
                         None,
@@ -3470,6 +3852,89 @@ mod tests {
         assert_eq!(packed_page_advance(&fetched, &selectable, 1), 3);
         // An oversized first selectable row must not skip the entire page.
         assert_eq!(packed_page_advance(&fetched, &selectable, 0), 1);
+    }
+
+    #[test]
+    fn missing_usage_cannot_be_revived_by_a_later_known_recovery_receipt() {
+        let known = std::sync::atomic::AtomicBool::new(true);
+        remember_usage_known(&known, true);
+        assert!(known.load(std::sync::atomic::Ordering::Relaxed));
+        remember_usage_known(&known, false);
+        remember_usage_known(&known, true);
+        assert!(!known.load(std::sync::atomic::Ordering::Relaxed));
+    }
+
+    #[test]
+    fn output_recovery_reserves_full_window_and_never_crosses_cap_or_dispatch_bounds()
+     {
+        let call = Duration::from_secs(60);
+        let remaining = Duration::from_secs(120);
+        assert_eq!(
+            output_recovery_boundary(
+                false, 23, 24, 4096, false, remaining, call
+            ),
+            None
+        );
+        for (used, dispatched, cap, stopped, time_left, expected) in [
+            (
+                true,
+                1,
+                4096,
+                false,
+                remaining,
+                "output recovery already attempted",
+            ),
+            (
+                false,
+                24,
+                4096,
+                false,
+                remaining,
+                "model-dispatch bound reached",
+            ),
+            (false, 1, 8192, false, remaining, "output ceiling reached"),
+            (false, 1, 4096, true, remaining, "paid work stopped"),
+            (
+                false,
+                1,
+                4096,
+                false,
+                Duration::from_secs(65),
+                "insufficient processing time for output recovery",
+            ),
+        ] {
+            assert_eq!(
+                output_recovery_boundary(
+                    used, dispatched, 24, cap, stopped, time_left, call
+                ),
+                Some(expected)
+            );
+        }
+        assert_eq!(
+            output_recovery_boundary(
+                false,
+                1,
+                24,
+                4096,
+                false,
+                Duration::from_secs(66),
+                call
+            ),
+            None
+        );
+        // Fresh gates may consume the window after the stage initially permits recovery.
+        assert_eq!(
+            output_recovery_boundary(
+                false,
+                0,
+                1,
+                0,
+                false,
+                Duration::from_secs(65),
+                call
+            ),
+            Some("insufficient processing time for output recovery")
+        );
     }
 
     #[test]

@@ -21,6 +21,27 @@ use crate::api::types::intelligence::{
 pub type IntelligenceProviderResult<T> =
     std::result::Result<T, IntelligenceProviderError>;
 
+/// Fixed response termination categories. Untrusted native strings never enter
+/// diagnostics, and none authorizes an identical automatic provider retry.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum IntelligenceOutputFinishReason {
+    OutputLimit,
+    ContentFilter,
+    Interrupted,
+    InvalidFinish,
+}
+impl fmt::Display for IntelligenceOutputFinishReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::OutputLimit => "output_limit",
+            Self::ContentFilter => "content_filter",
+            Self::Interrupted => "interrupted",
+            Self::InvalidFinish => "invalid_finish",
+        })
+    }
+}
+
 /// Provider-neutral error taxonomy for model discovery and completion calls.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum IntelligenceProviderError {
@@ -51,6 +72,17 @@ pub enum IntelligenceProviderError {
     /// Provider returned a body that could not be parsed as the requested JSON.
     #[error("malformed intelligence provider output: {message}")]
     MalformedOutput { message: String },
+    /// Attributed generation stopped without a complete result. Only fixed
+    /// reason and numeric accounting cross this boundary; partial text and
+    /// function calls are discarded. Recovery is owned by the bounded stage.
+    #[error(
+        "intelligence provider output did not complete: {reason} (output limit {max_output_tokens})"
+    )]
+    IncompleteOutput {
+        reason: IntelligenceOutputFinishReason,
+        max_output_tokens: u32,
+        usage: IntelligenceTokenUsage,
+    },
     /// Provider returned JSON that did not satisfy the requested schema.
     #[error(
         "intelligence provider output violated schema at {path}: {message}"
@@ -106,7 +138,8 @@ impl IntelligenceProviderError {
             Self::InvalidRequest { .. } => {
                 IntelligenceErrorCode::InvalidRequest
             }
-            Self::MalformedOutput { .. }
+            Self::IncompleteOutput { .. }
+            | Self::MalformedOutput { .. }
             | Self::SchemaViolation { .. }
             | Self::RetryExhausted { .. }
             | Self::ProviderRejectedOptions { .. }
@@ -135,6 +168,14 @@ impl IntelligenceProviderError {
 
     fn details(&self) -> Value {
         match self {
+            Self::IncompleteOutput {
+                reason,
+                max_output_tokens,
+                usage,
+            } => json!({
+                "reason":reason,"max_output_tokens":max_output_tokens,
+                "prompt_tokens":usage.prompt_tokens,"completion_tokens":usage.completion_tokens,
+                "total_tokens":usage.total_tokens}),
             Self::SchemaViolation { path, .. } => json!({ "path": path }),
             Self::RetryExhausted { attempts, .. } => {
                 json!({ "attempts": attempts })

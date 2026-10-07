@@ -21,8 +21,9 @@ use super::{
 };
 use crate::{
     domain::intelligence::{
-        IntelligenceProviderError, IntelligenceProviderRequestOptions,
-        IntelligenceProviderResult, validate_json_schema,
+        IntelligenceOutputFinishReason, IntelligenceProviderError,
+        IntelligenceProviderRequestOptions, IntelligenceProviderResult,
+        IntelligenceTokenUsage, validate_json_schema,
     },
     infra::intelligence::discovery_budget::{
         DiscoveryProviderFunds, SharedDiscoveryBudget, usd_to_microusd,
@@ -52,6 +53,10 @@ pub struct DiscoveryReadOnlyTool {
 pub struct DiscoveryChatTurnRequest {
     pub stage: DiscoveryGenerationStage,
     pub profile: DiscoveryModelProfile,
+    /// Server-owned one-shot recovery budget. It cannot select a route or
+    /// exceed the fixed 8192 ceiling; absent preserves frozen packet hashes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_output_tokens: Option<u32>,
     pub messages: Vec<Value>,
     pub tools: Vec<DiscoveryReadOnlyTool>,
     /// Strict structured-output schema sent to the pinned hosted provider.
@@ -136,6 +141,7 @@ pub(super) struct Quote {
 
 pub(super) struct PaidResponse {
     pub value: Value,
+    pub max_output_tokens: u32,
     pub quote: Quote,
     // Set only after the research POST's documented server-tools routing
     // metadata confirms the pinned serving route. Chat/Decisions cannot use
@@ -388,9 +394,14 @@ impl RouterClient {
             0
         };
         let input_bound = bytes.len() as u64 + 1024 + additional;
-        if quote.minimum_price_tier.is_some_and(|minimum| input_bound >= minimum) {
+        if quote
+            .minimum_price_tier
+            .is_some_and(|minimum| input_bound >= minimum)
+        {
             return Err(IntelligenceProviderError::ProviderRejectedOptions {
-                message: "pinned Luna price tier intersects bounded request input".into(),
+                message:
+                    "pinned Luna price tier intersects bounded request input"
+                        .into(),
             });
         }
         if input_bound + u64::from(output_tokens) > quote.context_length
@@ -524,6 +535,7 @@ impl RouterClient {
                         };
                         return Ok(PaidResponse {
                             value,
+                            max_output_tokens: output_tokens,
                             quote,
                             research_metadata_verified,
                         });
@@ -694,11 +706,18 @@ impl RouterClient {
                     malformed("pinned Luna pricing overrides are malformed")
                 })?;
                 for tier in overrides {
-                    let minimum = tier.get("min_prompt_tokens")
+                    let minimum = tier
+                        .get("min_prompt_tokens")
                         .and_then(Value::as_u64)
                         .filter(|minimum| *minimum > 0)
-                        .ok_or_else(|| malformed("pinned Luna price tier is malformed"))?;
-                    minimum_price_tier = Some(minimum_price_tier.map_or(minimum, |previous: u64| previous.min(minimum)));
+                        .ok_or_else(|| {
+                            malformed("pinned Luna price tier is malformed")
+                        })?;
+                    minimum_price_tier = Some(
+                        minimum_price_tier.map_or(minimum, |previous: u64| {
+                            previous.min(minimum)
+                        }),
+                    );
                 }
             }
         }
@@ -818,7 +837,16 @@ impl DiscoveryReliabilityProvider {
         {
             return Err(invalid("unbounded discovery conversation or tools"));
         }
-        let settings = self.inner.settings(request.stage, request.profile)?;
+        let mut settings =
+            self.inner.settings(request.stage, request.profile)?;
+        if let Some(limit) = request.max_output_tokens {
+            if limit != 8192 || limit <= settings.max_output_tokens {
+                return Err(invalid(
+                    "invalid bounded output-recovery override",
+                ));
+            }
+            settings.max_output_tokens = limit;
+        }
         if settings.model == LUNA_MODEL {
             validate_luna_transcript(&request.messages)?;
         }
@@ -1167,13 +1195,39 @@ fn parse_chat(
         .value
         .pointer("/choices/0")
         .ok_or_else(|| malformed("router omitted chat choice"))?;
-    if !matches!(
-        choice.get("finish_reason").and_then(Value::as_str),
-        Some("stop" | "tool_calls")
-    ) {
-        return Err(malformed(
-            "partial or filtered model output was discarded",
-        ));
+    let incomplete = match choice.get("finish_reason").and_then(Value::as_str) {
+        Some("stop" | "tool_calls") => None,
+        Some("length") => Some(IntelligenceOutputFinishReason::OutputLimit),
+        Some("content_filter") => {
+            Some(IntelligenceOutputFinishReason::ContentFilter)
+        }
+        Some("error") => Some(IntelligenceOutputFinishReason::Interrupted),
+        _ => Some(IntelligenceOutputFinishReason::InvalidFinish),
+    };
+    if let Some(reason) = incomplete {
+        // Attribution was checked first. Never parse, execute or replay any
+        // part of a truncated tool batch, even a syntactically complete call.
+        return Err(IntelligenceProviderError::IncompleteOutput {
+            reason,
+            max_output_tokens: paid.max_output_tokens,
+            usage: IntelligenceTokenUsage {
+                prompt_tokens: paid
+                    .value
+                    .pointer("/usage/prompt_tokens")
+                    .and_then(Value::as_u64),
+                completion_tokens: paid
+                    .value
+                    .pointer("/usage/completion_tokens")
+                    .and_then(Value::as_u64),
+                total_tokens: paid
+                    .value
+                    .pointer("/usage/total_tokens")
+                    .and_then(Value::as_u64),
+                // The shared ledger already reconciled actual cost. Never
+                // settle it again from a diagnostic or stage retry.
+                cost_microusd: None,
+            },
+        });
     }
     let mut message = choice
         .get("message")
@@ -2067,6 +2121,7 @@ mod tests {
                 "required":["ok"],"additionalProperties":false}),
             ),
             validation_schema: None,
+            max_output_tokens: None,
         }
     }
 
@@ -2183,14 +2238,15 @@ mod tests {
     #[test]
     fn native_call_normalization_preserves_super_reasoning_metadata() {
         let quote = research_quote();
-        let details = json!([{"type":"reasoning.encrypted","data":"opaque-fixture"}]);
+        let details =
+            json!([{"type":"reasoning.encrypted","data":"opaque-fixture"}]);
         let value = json!({"model":quote.model_snapshot,"provider":"Nvidia",
-            "choices":[{"finish_reason":"tool_calls","message":{
-                "role":"assistant","content":null,"reasoning_details":details,
-                "tool_calls":[
-                    {"id":"call-1","index":0,"type":"function","function":{"name":"supported_fields","arguments":"{}"}},
-                    {"id":"call-2","index":1,"type":"function","function":{"name":"expression_preview","arguments":" { } "}}
-                ]}}]});
+        "choices":[{"finish_reason":"tool_calls","message":{
+            "role":"assistant","content":null,"reasoning_details":details,
+            "tool_calls":[
+                {"id":"call-1","index":0,"type":"function","function":{"name":"supported_fields","arguments":"{}"}},
+                {"id":"call-2","index":1,"type":"function","function":{"name":"expression_preview","arguments":" { } "}}
+            ]}}]});
         let tools: Vec<_> = ["supported_fields", "expression_preview"]
             .into_iter()
             .map(|name| DiscoveryReadOnlyTool {
@@ -2202,6 +2258,7 @@ mod tests {
         let parsed = parse_chat(
             PaidResponse {
                 research_metadata_verified: false,
+                max_output_tokens: 4096,
                 value,
                 quote,
             },
@@ -2211,10 +2268,13 @@ mod tests {
         .unwrap();
         assert_eq!(parsed.message["reasoning_details"], details);
         assert_eq!(parsed.tool_calls.len(), 2);
-        assert_eq!(parsed.message["tool_calls"], json!([
-            {"id":"call-1","type":"function","function":{"name":"supported_fields","arguments":"{}"}},
-            {"id":"call-2","type":"function","function":{"name":"expression_preview","arguments":" { } "}}
-        ]));
+        assert_eq!(
+            parsed.message["tool_calls"],
+            json!([
+                {"id":"call-1","type":"function","function":{"name":"supported_fields","arguments":"{}"}},
+                {"id":"call-2","type":"function","function":{"name":"expression_preview","arguments":" { } "}}
+            ])
+        );
     }
 
     #[tokio::test]
@@ -2430,26 +2490,48 @@ mod tests {
             (96 * 1024, 90000, false),
         ] {
             let directory = tempfile::tempdir().unwrap();
-            let (provider, transport) = provider(&directory, vec![Reply::Json(200, luna_response(false))]);
+            let (provider, transport) = provider(
+                &directory,
+                vec![Reply::Json(200, luna_response(false))],
+            );
             let mut manifest = luna_manifest();
-            manifest["data"]["endpoints"][0]["pricing"]["overrides"][0]["min_prompt_tokens"] = json!(tier);
+            manifest["data"]["endpoints"][0]["pricing"]["overrides"][0]["min_prompt_tokens"] =
+                json!(tier);
             *transport.endpoint_manifest.lock().await = Some(manifest);
             let mut request = luna_request(DiscoveryGenerationStage::Selection);
-            request.messages = vec![json!({"role":"user","content":"x".repeat(content_bytes)})];
-            let result = provider.complete_chat_turn(request, Default::default()).await;
+            request.messages = vec![
+                json!({"role":"user","content":"x".repeat(content_bytes)}),
+            ];
+            let result = provider
+                .complete_chat_turn(request, Default::default())
+                .await;
             assert_eq!(result.is_ok(), dispatch);
-            assert_eq!(transport.posts.lock().await.len(), usize::from(dispatch));
+            assert_eq!(
+                transport.posts.lock().await.len(),
+                usize::from(dispatch)
+            );
             let snapshot = provider.budget_snapshot().unwrap();
             assert_eq!(snapshot.reservations, usize::from(dispatch));
             if dispatch {
                 let bodies = transport.bodies.lock().await;
                 let mut before_routing = bodies[0].clone();
                 before_routing.as_object_mut().unwrap().remove("provider");
-                let bound = serde_json::to_vec(&before_routing).unwrap().len() + 1024;
+                let bound =
+                    serde_json::to_vec(&before_routing).unwrap().len() + 1024;
                 assert!(bound > 96 * 1024 && bound < 128 * 1024);
-                assert_eq!(snapshot.outstanding_microusd, usd_to_microusd(bound as f64 * 0.000000125 + 4096.0 * 0.0000005).unwrap());
+                assert_eq!(
+                    snapshot.outstanding_microusd,
+                    usd_to_microusd(
+                        bound as f64 * 0.000000125 + 4096.0 * 0.0000005
+                    )
+                    .unwrap()
+                );
             } else {
-                assert_eq!(transport.gets.lock().await.len(), 1, "rejection precedes authenticated funds admission");
+                assert_eq!(
+                    transport.gets.lock().await.len(),
+                    1,
+                    "rejection precedes authenticated funds admission"
+                );
             }
         }
     }
@@ -2708,7 +2790,7 @@ mod tests {
             completion: 0.0,
             context_length: 1000000,
             max_completion: 8192,
-        minimum_price_tier: None,
+            minimum_price_tier: None,
         };
         let endpoint = json!({"provider":"Nvidia","model":super::super::SUPER_MODEL,"selected":true});
         let valid = json!({"model":super::super::SUPER_MODEL,"openrouter_metadata":{"attempt":1,"strategy":"free",
@@ -2780,7 +2862,7 @@ mod tests {
             completion: 0.0,
             context_length: 32000,
             max_completion: 4096,
-        minimum_price_tier: None,
+            minimum_price_tier: None,
         };
         let marker = "DO_NOT_LOG_PRIVATE_KEY_OR_REQUEST_TEXT";
         let value = json!({"model":"fixture-model","provider":marker,
@@ -2811,7 +2893,7 @@ mod tests {
             completion: 0.0,
             context_length: 1000000,
             max_completion: 8192,
-        minimum_price_tier: None,
+            minimum_price_tier: None,
         }
     }
 
@@ -3374,6 +3456,7 @@ mod tests {
                     tools: vec![],
                     response_schema: None,
                     validation_schema: None,
+                    max_output_tokens: None,
                 },
                 Default::default(),
             )
@@ -3419,6 +3502,180 @@ mod tests {
     }
 
     #[test]
+    fn incomplete_outputs_discard_even_complete_calls_and_preserve_only_numeric_usage()
+     {
+        let tool = DiscoveryReadOnlyTool {
+            name: "supported_fields".into(),
+            description: "fixture".into(),
+            parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
+        };
+        for (finish, reason) in [
+            (json!("length"), IntelligenceOutputFinishReason::OutputLimit),
+            (
+                json!("content_filter"),
+                IntelligenceOutputFinishReason::ContentFilter,
+            ),
+            (json!("error"), IntelligenceOutputFinishReason::Interrupted),
+            (Value::Null, IntelligenceOutputFinishReason::InvalidFinish),
+            (
+                json!("private-unrecognized-finish"),
+                IntelligenceOutputFinishReason::InvalidFinish,
+            ),
+        ] {
+            let value = json!({"model":super::super::SUPER_MODEL,"provider":"Nvidia",
+                "choices":[{"finish_reason":finish,"native_finish_reason":"private-native-finish",
+                    "message":{"role":"assistant","content":"private-partial-plan".repeat(4096),
+                        "tool_calls":[{"id":"complete-call","type":"function","function":{"name":"supported_fields","arguments":"{}"}},
+                            {"id":"partial-call","type":"function","function":{"name":"expression_preview","arguments":"{private-partial-argument"}}]}}],
+                "usage":{"prompt_tokens":4114,"completion_tokens":4096,"total_tokens":8210,"cost":0,"private":"do-not-replay"}});
+            let error = parse_chat(
+                PaidResponse {
+                    value,
+                    max_output_tokens: 4096,
+                    quote: research_quote(),
+                    research_metadata_verified: false,
+                },
+                std::slice::from_ref(&tool),
+                None,
+            )
+            .unwrap_err();
+            assert_eq!(
+                error,
+                IntelligenceProviderError::IncompleteOutput {
+                    reason,
+                    max_output_tokens: 4096,
+                    usage: IntelligenceTokenUsage {
+                        prompt_tokens: Some(4114),
+                        completion_tokens: Some(4096),
+                        total_tokens: Some(8210),
+                        cost_microusd: None
+                    }
+                }
+            );
+            assert!(
+                !error.is_retryable(),
+                "An identical automatic provider retry is never authorized"
+            );
+            let diagnostic =
+                serde_json::to_string(&error.to_intelligence_error()).unwrap();
+            for private in [
+                "private-partial-plan",
+                "private-partial-argument",
+                "complete-call",
+                "private-native-finish",
+                "private-unrecognized-finish",
+                "do-not-replay",
+            ] {
+                assert!(!diagnostic.contains(private));
+            }
+        }
+        let value = json!({"model":"wrong-model","provider":"Nvidia","choices":[{"finish_reason":"length"}]});
+        let error = parse_chat(
+            PaidResponse {
+                value,
+                max_output_tokens: 4096,
+                quote: research_quote(),
+                research_metadata_verified: false,
+            },
+            &[],
+            None,
+        )
+        .unwrap_err();
+        assert!(
+            !matches!(
+                error,
+                IntelligenceProviderError::IncompleteOutput { .. }
+            ),
+            "Attribution failure cannot authorize output recovery"
+        );
+    }
+
+    #[tokio::test]
+    async fn output_limit_is_accounted_without_transport_retry_and_larger_recovery_is_freshly_reserved()
+     {
+        for known_cost in [true, false] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut incomplete = luna_response(known_cost);
+            incomplete["choices"][0]["finish_reason"] = json!("length");
+            incomplete["choices"][0]["message"]["content"] =
+                json!("private-partial-output".repeat(4096));
+            incomplete["usage"]["prompt_tokens"] = json!(4114);
+            incomplete["usage"]["completion_tokens"] = json!(4096);
+            incomplete["usage"]["total_tokens"] = json!(8210);
+            let (provider, transport) = provider(
+                &directory,
+                vec![
+                    Reply::Json(200, incomplete),
+                    Reply::Json(200, luna_response(true)),
+                ],
+            );
+            *transport.endpoint_manifest.lock().await = Some(luna_manifest());
+            let request = luna_request(DiscoveryGenerationStage::Planning);
+            assert!(
+                serde_json::to_value(&request)
+                    .unwrap()
+                    .get("max_output_tokens")
+                    .is_none()
+            );
+            let error = provider
+                .complete_chat_turn(request.clone(), Default::default())
+                .await
+                .unwrap_err();
+            assert!(matches!(
+                error,
+                IntelligenceProviderError::IncompleteOutput {
+                    reason: IntelligenceOutputFinishReason::OutputLimit,
+                    ..
+                }
+            ));
+            assert_eq!(
+                transport.posts.lock().await.len(),
+                1,
+                "Transport cannot repeat an output-limit response"
+            );
+            let mut recovery = request;
+            recovery.max_output_tokens = Some(8192);
+            let result = provider
+                .complete_chat_turn(recovery, Default::default())
+                .await
+                .unwrap();
+            assert_eq!(result.content.as_deref(), Some("{\"ok\":true}"));
+            let bodies = transport.bodies.lock().await;
+            assert_eq!(bodies.len(), 2);
+            assert_eq!(bodies[0]["max_tokens"], 4096);
+            assert_eq!(bodies[1]["max_tokens"], 8192);
+            assert_eq!(bodies[0]["messages"], bodies[1]["messages"]);
+            let snapshot = provider.budget_snapshot().unwrap();
+            assert_eq!(snapshot.reservations, 2);
+            assert_eq!(
+                snapshot.settled_microusd,
+                if known_cost { 2000 } else { 1000 }
+            );
+            assert_eq!(snapshot.outstanding_microusd > 0, !known_cost);
+            assert!(snapshot.stopped_reason.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn unapproved_output_override_cannot_quote_reserve_or_dispatch() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, transport) = provider(&directory, vec![]);
+        for limit in [0, 4096, 4097, 8193] {
+            let mut request = luna_request(DiscoveryGenerationStage::Planning);
+            request.max_output_tokens = Some(limit);
+            assert!(matches!(
+                provider
+                    .complete_chat_turn(request, Default::default())
+                    .await,
+                Err(IntelligenceProviderError::InvalidRequest { .. })
+            ));
+        }
+        assert!(transport.posts.lock().await.is_empty());
+        assert!(transport.gets.lock().await.is_empty());
+        assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
+    }
+
+    #[test]
     fn only_final_content_failures_receive_the_safe_correction_origin() {
         let schema = json!({"type":"object","required":["items"],
             "additionalProperties":false,"properties":{"items":{"type":"array"}}});
@@ -3428,6 +3685,7 @@ mod tests {
         };
         let paid = |value: Value| PaidResponse {
             research_metadata_verified: false,
+            max_output_tokens: 4096,
             value,
             quote: Quote {
                 checked_at: Instant::now(),
@@ -3438,7 +3696,7 @@ mod tests {
                 completion: 0.0,
                 context_length: 32000,
                 max_completion: 2048,
-            minimum_price_tier: None,
+                minimum_price_tier: None,
             },
         };
         let prefix = super::super::DISCOVERY_FINAL_RESULT_ERROR_PREFIX;
@@ -3571,6 +3829,7 @@ mod tests {
             "required":["media_id"],"additionalProperties":false});
         let paid = |content: Value| PaidResponse {
             research_metadata_verified: false,
+            max_output_tokens: 4096,
             value: json!({"model":"fixture-model","provider":"fixture-provider",
                 "choices":[{"finish_reason":"stop","message":{"role":"assistant",
                     "content":serde_json::to_string(&content).unwrap()}}],"usage":{"cost":0}}),
@@ -3583,7 +3842,7 @@ mod tests {
                 completion: 0.0,
                 context_length: 32000,
                 max_completion: 2048,
-            minimum_price_tier: None,
+                minimum_price_tier: None,
             },
         };
         let advisory = json!({"media_id":"exact-catalog-id","evidence_fields":"malformed advisory"});

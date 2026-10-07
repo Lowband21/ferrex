@@ -84,13 +84,24 @@ async fn typed_failure_survives_readback_without_provider_text_and_preserves_fir
             .await,
         Err(MediaError::NotFound(_))
     ));
-    sqlx::query("DELETE FROM account_library_grants WHERE account_id=$1")
-        .bind(f.owner)
-        .execute(&pool)
+    let revoked = f
+        .access
+        .update_policy(
+            f.owner,
+            f.owner,
+            ferrex_core::api::types::content_access::UpdateContentAccessRequest {
+                expected_revision: f.corpus.policy_revision(),
+                all_libraries: false,
+                library_ids: vec![],
+            },
+        )
         .await
         .unwrap();
+    assert_eq!(revoked.revision, f.corpus.policy_revision() + 1);
+    assert!(revoked.library_ids.is_empty());
     let current = f.access.resolve_corpus(f.owner).await.unwrap();
-    assert_ne!(current.policy_revision(), f.corpus.policy_revision());
+    assert_eq!(current.policy_revision(), revoked.revision);
+    assert!(current.library_ids().is_empty());
     assert!(matches!(
         fresh_repository.read(&current, run.proposal_id).await,
         Err(MediaError::Conflict(_))

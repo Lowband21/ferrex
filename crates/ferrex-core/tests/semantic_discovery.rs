@@ -46,6 +46,9 @@ mod reviewed_packets;
 #[path = "semantic_discovery/reliability_pipeline.rs"]
 mod reliability_pipeline;
 
+#[path = "semantic_discovery/output_recovery.rs"]
+mod output_recovery;
+
 #[path = "semantic_discovery/identity_selection.rs"]
 mod identity_selection;
 

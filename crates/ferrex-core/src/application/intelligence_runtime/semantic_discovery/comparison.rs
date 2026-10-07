@@ -27,6 +27,7 @@ fn luna_turn_request(
     Ok(DiscoveryChatTurnRequest {
         stage: DiscoveryGenerationStage::Selection,
         profile: DiscoveryModelProfile::Luna,
+        max_output_tokens: None,
         messages: messages
             .iter()
             .map(serde_json::to_value)
