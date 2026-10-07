@@ -21,7 +21,8 @@ use super::{
 };
 use crate::{
     domain::intelligence::{
-        IntelligenceOutputFinishReason, IntelligenceProviderError,
+        IntelligenceOutputFinishReason,
+        IntelligencePlanningDraftRejectionReason, IntelligenceProviderError,
         IntelligenceProviderRequestOptions, IntelligenceProviderResult,
         IntelligenceTokenUsage, validate_json_schema,
     },
@@ -938,10 +939,7 @@ impl DiscoveryReliabilityProvider {
         if request.profile == DiscoveryModelProfile::Astra {
             return Err(astra_disabled());
         }
-        if request.messages.is_empty()
-            || request.messages.len() > 96
-            || request.tools.len() > 8
-        {
+        if request.messages.is_empty() || request.messages.len() > 96 {
             return Err(invalid("unbounded discovery conversation or tools"));
         }
         let settings = self.inner.settings(request.stage, request.profile)?;
@@ -956,11 +954,19 @@ impl DiscoveryReliabilityProvider {
                 "expression_preview",
                 "catalog_facets",
                 "filter_preview",
+                "read_plan",
+                "edit_plan",
+                "submit_plan",
             ],
             DiscoveryGenerationStage::Selection => {
                 &["candidate_page", "candidate_details", "candidate_research"]
             }
         };
+        if request.tools.len() > allowed.len() {
+            return Err(invalid(
+                "discovery request exceeds approved tool inventory",
+            ));
+        }
         let mut names = BTreeSet::new();
         for tool in &request.tools {
             if !allowed.contains(&tool.name.as_str())
@@ -1310,6 +1316,28 @@ fn tool_contract_violation(value: &Value) -> IntelligenceProviderError {
     }
 }
 
+fn planning_draft_rejected(
+    value: &Value,
+    reason: IntelligencePlanningDraftRejectionReason,
+) -> IntelligenceProviderError {
+    IntelligenceProviderError::PlanningDraftRejected {
+        reason,
+        usage: IntelligenceTokenUsage {
+            prompt_tokens: value
+                .pointer("/usage/prompt_tokens")
+                .and_then(Value::as_u64),
+            completion_tokens: value
+                .pointer("/usage/completion_tokens")
+                .and_then(Value::as_u64),
+            total_tokens: value
+                .pointer("/usage/total_tokens")
+                .and_then(Value::as_u64),
+            // Actual router cost was already reconciled before parsing.
+            cost_microusd: None,
+        },
+    }
+}
+
 #[cfg(test)]
 fn parse_chat(
     paid: PaidResponse,
@@ -1382,6 +1410,10 @@ fn parse_chat_contract(
         if message.get("role").and_then(Value::as_str) != Some("assistant") {
             return Err(malformed("function calls require an assistant reply"));
         }
+        // Preflight the entire batch before classifying any argument error as
+        // repairable. An approved malformed first call cannot hide a later
+        // unauthorized name, duplicate identity or invalid native call shape.
+        let mut approved = Vec::with_capacity(raw_calls.len());
         for (ordinal, call) in raw_calls.iter().enumerate() {
             if call.get("type").and_then(Value::as_str) != Some("function")
                 || !call.as_object().is_some_and(|fields| {
@@ -1421,20 +1453,28 @@ fn parse_chat_contract(
                 .iter()
                 .find(|tool| tool.name == name)
                 .ok_or_else(|| tool_contract_violation(&paid.value))?;
+            approved.push((id, name, spec, call));
+        }
+        for (id, name, spec, call) in approved {
+            let argument_failure =
+                || {
+                    if validate_arguments {
+                        malformed(
+                            "tool call arguments require a JSON object string",
+                        )
+                    } else {
+                        planning_draft_rejected(&paid.value,
+                        IntelligencePlanningDraftRejectionReason::ToolArguments)
+                    }
+                };
             let arguments_text = call
                 .pointer("/function/arguments")
                 .and_then(Value::as_str)
-                .ok_or_else(|| {
-                    malformed("tool call arguments were not a JSON string")
-                })?;
+                .ok_or_else(argument_failure)?;
             let arguments: Value = serde_json::from_str(arguments_text)
-                .map_err(|_| {
-                    malformed("tool call arguments were malformed JSON")
-                })?;
+                .map_err(|_| argument_failure())?;
             if !arguments.is_object() {
-                return Err(malformed(
-                    "tool call arguments were not a JSON object",
-                ));
+                return Err(argument_failure());
             }
             if validate_arguments {
                 validate_json_schema(&arguments, &spec.parameters)?;
@@ -1443,7 +1483,9 @@ fn parse_chat_contract(
             // before executing any call, so a well-formed object can receive
             // structured bounded repair feedback. All native call identities,
             // approved names, JSON syntax/object shape and batch limits remain
-            // strict here; Selection also retains its argument schema check.
+            // strict here. Malformed approved Planning arguments discard the
+            // whole batch and return only typed reason/numeric usage for local
+            // repair. Selection retains its argument syntax/schema checks.
             // Native responses can carry an ordinal used to assemble calls.
             // Replay only the validated function contract, preserving the exact
             // call identity, approved name and original JSON argument string.
@@ -1464,7 +1506,14 @@ fn parse_chat_contract(
         .map(ToOwned::to_owned);
     if calls.is_empty() {
         let content = content.as_deref().ok_or_else(|| {
-            malformed("chat response has no content or tools")
+            if validate_arguments {
+                malformed("chat response has no content or tools")
+            } else {
+                planning_draft_rejected(
+                    &paid.value,
+                    IntelligencePlanningDraftRejectionReason::ContentShape,
+                )
+            }
         })?;
         if let Some(schema) = schema {
             let value: Value = serde_json::from_str(content).map_err(|_| {
@@ -2446,6 +2495,286 @@ mod tests {
             assert_eq!(snapshot.settled_microusd, 1000);
             assert_eq!(snapshot.outstanding_microusd, 0);
         }
+    }
+
+    #[tokio::test]
+    async fn malformed_planning_arguments_discard_whole_batch_and_allow_only_explicit_accounted_repair()
+     {
+        for arguments in [
+            json!("{private-unparsed-arguments"),
+            json!("[]"),
+            json!({"unexpected":"private"}),
+        ] {
+            for known_cost in [true, false] {
+                let directory = tempfile::tempdir().unwrap();
+                let mut malformed = luna_response(known_cost);
+                malformed["choices"][0] = json!({"finish_reason":"tool_calls","message":{
+                "role":"assistant","content":null,"tool_calls":[
+                    {"id":"first","type":"function","function":{"name":"compile_query","arguments":arguments}},
+                    {"id":"second","type":"function","function":{"name":"supported_fields","arguments":"{}"}}
+                ]}});
+                malformed["usage"]["prompt_tokens"] = json!(300);
+                malformed["usage"]["completion_tokens"] = json!(20);
+                malformed["usage"]["total_tokens"] = json!(320);
+                let (provider, transport) = provider(
+                    &directory,
+                    vec![
+                        Reply::Json(200, malformed),
+                        Reply::Json(200, luna_response(true)),
+                    ],
+                );
+                *transport.endpoint_manifest.lock().await =
+                    Some(luna_manifest());
+                let mut request =
+                    luna_request(DiscoveryGenerationStage::Planning);
+                request.response_schema = None;
+                request.tools = vec![
+                    DiscoveryReadOnlyTool {
+                        name: "compile_query".into(),
+                        description: "Compile approved expression".into(),
+                        parameters: json!({"type":"object","properties":{"builder":{"type":"string"}},"required":["builder"],"additionalProperties":false}),
+                    },
+                    DiscoveryReadOnlyTool {
+                        name: "supported_fields".into(),
+                        description: "Inspect fields".into(),
+                        parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
+                    },
+                ];
+                let error = provider
+                    .complete_chat_turn(request.clone(), Default::default())
+                    .await
+                    .unwrap_err();
+                assert!(!format!("{error:?}").contains("private"));
+                let IntelligenceProviderError::PlanningDraftRejected {
+                    reason,
+                    usage,
+                } = error
+                else {
+                    panic!("Expected typed complete Planning rejection");
+                };
+                assert_eq!(
+                    reason,
+                    IntelligencePlanningDraftRejectionReason::ToolArguments
+                );
+                assert_eq!(usage.prompt_tokens, Some(300));
+                assert_eq!(usage.completion_tokens, Some(20));
+                assert_eq!(usage.total_tokens, Some(320));
+                assert_eq!(usage.cost_microusd, None);
+                assert_eq!(
+                    transport.posts.lock().await.len(),
+                    1,
+                    "Adapter never automatically retries or exposes the valid sibling"
+                );
+                request.messages.push(json!({"role":"user","content":"Correct approved arguments using their exact schemas; the whole rejected batch was discarded."}));
+                provider
+                    .complete_chat_turn(request, Default::default())
+                    .await
+                    .unwrap();
+                let bodies = transport.bodies.lock().await;
+                assert_eq!(bodies.len(), 2);
+                assert_eq!(bodies[0]["max_tokens"], 128000);
+                assert_eq!(bodies[1]["max_tokens"], 128000);
+                assert!(
+                    bodies[1]["messages"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .all(|message| message.get("tool_calls").is_none())
+                );
+                let ledger = provider.budget_snapshot().unwrap();
+                assert_eq!(ledger.reservations, 2);
+                assert_eq!(
+                    ledger.settled_microusd,
+                    if known_cost { 2000 } else { 1000 }
+                );
+                assert_eq!(ledger.outstanding_microusd > 0, !known_cost);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn malformed_approved_arguments_cannot_mask_later_native_contract_violation()
+     {
+        for defect in
+            ["unknown_name", "duplicate_id", "wrong_type", "excess_calls"]
+        {
+            let directory = tempfile::tempdir().unwrap();
+            let first = json!({"id":"first","type":"function","function":{"name":"supported_fields","arguments":"{"}});
+            let mut second = json!({"id":"second","type":"function","function":{"name":"supported_fields","arguments":"{}"}});
+            match defect {
+                "unknown_name" => {
+                    second["function"]["name"] = json!("unapproved_write")
+                }
+                "duplicate_id" => second["id"] = json!("first"),
+                "wrong_type" => second["type"] = json!("custom"),
+                _ => {}
+            }
+            let calls = if defect == "excess_calls" {
+                vec![first, second, json!({}), json!({}), json!({})]
+            } else {
+                vec![first, second]
+            };
+            let mut reply = luna_response(true);
+            reply["choices"][0] = json!({"finish_reason":"tool_calls","message":{
+                "role":"assistant","content":null,"tool_calls":calls}});
+            let (provider, transport) =
+                provider(&directory, vec![Reply::Json(200, reply)]);
+            *transport.endpoint_manifest.lock().await = Some(luna_manifest());
+            let mut request = luna_request(DiscoveryGenerationStage::Planning);
+            request.tools = vec![DiscoveryReadOnlyTool {
+                name: "supported_fields".into(),
+                description: "Approved fields".into(),
+                parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
+            }];
+            let error = provider
+                .complete_chat_turn(request, Default::default())
+                .await
+                .unwrap_err();
+            assert!(
+                !matches!(
+                    error,
+                    IntelligenceProviderError::PlanningDraftRejected { .. }
+                ),
+                "{defect}"
+            );
+            assert_eq!(transport.posts.lock().await.len(), 1);
+            assert_eq!(provider.budget_snapshot().unwrap().reservations, 1);
+            assert_eq!(
+                provider.budget_snapshot().unwrap().settled_microusd,
+                1000
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn complete_planning_content_shape_and_json_repair_remain_stage_specific()
+     {
+        for stage in [
+            DiscoveryGenerationStage::Planning,
+            DiscoveryGenerationStage::Selection,
+        ] {
+            for content in [
+                Value::Null,
+                json!(42),
+                json!({"private":"provider-object"}),
+                json!("{ malformed complete draft"),
+            ] {
+                let directory = tempfile::tempdir().unwrap();
+                let mut reply = luna_response(true);
+                reply["choices"][0]["message"]["content"] = content.clone();
+                reply["usage"]["prompt_tokens"] = json!(19);
+                reply["usage"]["completion_tokens"] = json!(4);
+                let (provider, transport) =
+                    provider(&directory, vec![Reply::Json(200, reply)]);
+                *transport.endpoint_manifest.lock().await =
+                    Some(luna_manifest());
+                let result = provider
+                    .complete_chat_turn(luna_request(stage), Default::default())
+                    .await;
+                match (stage, content.as_str(), result) {
+                    (
+                        DiscoveryGenerationStage::Planning,
+                        Some(text),
+                        Ok(response),
+                    ) => assert_eq!(response.content.as_deref(), Some(text)),
+                    (
+                        DiscoveryGenerationStage::Planning,
+                        None,
+                        Err(IntelligenceProviderError::PlanningDraftRejected {
+                            reason,
+                            usage,
+                        }),
+                    ) => {
+                        assert_eq!(reason,IntelligencePlanningDraftRejectionReason::ContentShape);
+                        assert_eq!(usage.prompt_tokens, Some(19));
+                        assert_eq!(usage.completion_tokens, Some(4));
+                        assert_eq!(usage.cost_microusd, None);
+                    }
+                    (DiscoveryGenerationStage::Selection, _, Err(error)) => {
+                        assert!(!matches!(
+                            error,
+                            IntelligenceProviderError::PlanningDraftRejected { .. }
+                        ))
+                    }
+                    _ => panic!("Unexpected stage/content repair boundary"),
+                }
+                assert_eq!(transport.posts.lock().await.len(), 1);
+                assert_eq!(
+                    provider.budget_snapshot().unwrap().settled_microusd,
+                    1000
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn native_plan_draft_tools_forward_closed_schemas_and_preserve_edit_transcript()
+     {
+        let directory = tempfile::tempdir().unwrap();
+        let mut edit = luna_response(true);
+        let edit_arguments =
+            serde_json::to_string(&json!({"path":"/version","json":"2"}))
+                .unwrap();
+        edit["choices"][0] = json!({"finish_reason":"tool_calls","message":{
+            "role":"assistant","content":null,"tool_calls":[{"id":"edit-1","type":"function",
+                "function":{"name":"edit_plan","arguments":edit_arguments}}]}});
+        let mut submit = luna_response(true);
+        submit["choices"][0] = json!({"finish_reason":"tool_calls","message":{
+            "role":"assistant","content":null,"tool_calls":[{"id":"submit-1","type":"function",
+                "function":{"name":"submit_plan","arguments":"{}"}}]}});
+        let (provider, transport) = provider(
+            &directory,
+            vec![Reply::Json(200, edit), Reply::Json(200, submit)],
+        );
+        *transport.endpoint_manifest.lock().await = Some(luna_manifest());
+        let mut request = luna_request(DiscoveryGenerationStage::Planning);
+        request.response_schema = None;
+        request.tools = ["supported_fields","entity_lookup","compile_query","expression_preview","catalog_facets",
+            "filter_preview","read_plan","edit_plan","submit_plan"].into_iter().map(|name|DiscoveryReadOnlyTool {
+                name:name.into(),description:"Server-approved Planning action".into(),parameters:if name=="edit_plan" {
+                    json!({"type":"object","properties":{"path":{"type":"string"},"json":{"type":"string"}},"required":["path","json"],"additionalProperties":false})
+                } else {json!({"type":"object","properties":{},"additionalProperties":false})}
+            }).collect();
+        let edited = provider
+            .complete_chat_turn(request.clone(), Default::default())
+            .await
+            .unwrap();
+        assert_eq!(edited.tool_calls[0].name, "edit_plan");
+        request.messages.push(edited.message);
+        request.messages.push(json!({"role":"tool","tool_call_id":"edit-1","content":"{\"edited\":true,\"draft_revision\":1}"}));
+        let submitted = provider
+            .complete_chat_turn(request.clone(), Default::default())
+            .await
+            .unwrap();
+        assert_eq!(submitted.tool_calls[0].name, "submit_plan");
+        let bodies = transport.bodies.lock().await;
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["tools"].as_array().unwrap().len(), 9);
+        assert!(
+            bodies
+                .iter()
+                .all(|body| body.get("response_format").is_none()
+                    && body["max_tokens"] == 128000)
+        );
+        for (wire, spec) in bodies[0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .zip(&request.tools)
+        {
+            assert_eq!(wire["function"]["name"], spec.name);
+            assert_eq!(wire["function"]["parameters"], spec.parameters);
+            assert_eq!(
+                wire["function"]["parameters"]["additionalProperties"],
+                false
+            );
+        }
+        assert_eq!(
+            bodies[1]["messages"][1]["tool_calls"][0]["function"]["arguments"],
+            edit_arguments
+        );
+        assert_eq!(bodies[1]["messages"][2]["tool_call_id"], "edit-1");
+        assert_eq!(provider.budget_snapshot().unwrap().reservations, 2);
     }
 
     #[tokio::test]
