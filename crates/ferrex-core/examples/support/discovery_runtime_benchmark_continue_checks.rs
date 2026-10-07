@@ -97,9 +97,8 @@ impl DiscoveryPipelineProvider for ScriptedContinuation {
         )
         .unwrap();
         if request.stage == DiscoveryGenerationStage::Planning {
-            if self.phase.load(Ordering::SeqCst) != 0
-                || self.planning.fetch_add(1, Ordering::SeqCst) != 0
-            {
+            let planning_ordinal = self.planning.fetch_add(1, Ordering::SeqCst);
+            if self.phase.load(Ordering::SeqCst) != 0 || planning_ordinal >= 2 {
                 return Err(IntelligenceProviderError::InvalidRequest {
                     message: "Continue unexpectedly replanned".into(),
                 });
@@ -108,6 +107,15 @@ impl DiscoveryPipelineProvider for ScriptedContinuation {
                 "era(1980,1989)",
             )
             .unwrap();
+            if planning_ordinal == 0 {
+                return scripted_expression_preview(
+                    serde_json::to_value(&expression).unwrap(),
+                );
+            }
+            verify_scripted_preview(
+                &request.messages,
+                &serde_json::to_value(&expression).unwrap(),
+            )?;
             return final_response(
                 json!({"version":2,"explicit_filters":packet["immutable_explicit_filters"],"hard_filters":packet["immutable_explicit_filters"],"semantic_criteria":[{"id":"mood","question":"Does the overview support a reflective dramatic mood?","scope":"the individual film","positive_criteria":["An overview supports a reflective dramatic mood"],"negative_criteria":[],"required_fields":["description"]}],"assumptions":[],"recognized_clauses":packet["code_recognized_clauses"],"conflicts":[],"logic":{"result_limit":10,"classification_disposition":"mixed","deterministic_filters":[{"id":"era","expression":expression}],"expression":{"op":"all","expressions":[{"op":"filter","id":"era"},{"op":"criterion","id":"mood"}]},"clause_mappings":[{"clause":"ten movies released in the 1980s","filter_ids":["era"],"criterion_ids":[]},{"clause":"a reflective dramatic mood","filter_ids":[],"criterion_ids":["mood"]}]}}),
                 &request,
@@ -165,16 +173,19 @@ impl DiscoveryPipelineProvider for ScriptedContinuation {
         let target = self.target.lock().unwrap().clone().unwrap();
         if phase == 1
             || phase == 3
-            || (phase == 2 && request.identity != target)
+            || ((phase == 2 || phase == 4) && request.identity != target)
         {
             return Err(IntelligenceProviderError::InvalidRequest {message:"Unchanged/current Continue evidence dispatched an unnecessary classifier".into()});
         }
-        let sufficient = if request.identity != target || phase == 2 {
-            0.9
-        } else {
-            0.2
-        };
-        let expected_sources = if request.identity == target && phase == 2 {
+        let sufficient =
+            if request.identity != target || phase == 2 || phase == 4 {
+                0.9
+            } else {
+                0.2
+            };
+        let expected_sources = if request.identity == target && phase == 4 {
+            9
+        } else if request.identity == target && phase == 2 {
             8
         } else if request.identity == target
             && self.research_by_identity.lock().unwrap()[&target] > 1
@@ -255,11 +266,16 @@ impl DiscoveryPipelineProvider for ScriptedContinuation {
                     .as_array()
                     .unwrap()
                     .len()
-                    != 7
+                    != if phase == 4 { 9 } else { 7 }
             {
                 return Err(IntelligenceProviderError::InvalidRequest {message:"Continue research lost fresh parent context or researched a supported row".into()});
             }
-            if phase == 1 { 2..7 } else { 7..8 }
+            match phase {
+                1 => 2..7,
+                2 => 7..8,
+                4 => 8..9,
+                _ => unreachable!(),
+            }
         };
         Ok(DiscoveryResearchResponse {
             identity: request.identity.clone(),
@@ -381,7 +397,7 @@ pub(super) async fn run(
     if rows.len() != 10
         || provider.counts()["research"] != 11
         || provider.counts()["classification"] != 11
-        || provider.counts()["planning"] != 1
+        || provider.counts()["planning"] != 2
         || provider.counts()["selection"] != 2
     {
         return Err("Continue parent stage coverage differs".into());
@@ -426,7 +442,7 @@ pub(super) async fn run(
         return Err("Historical subset fixture was not established".into());
     }
     let mut current = parent.clone();
-    for phase in 1..=3 {
+    for phase in 1..=4 {
         provider.phase.store(phase, Ordering::SeqCst);
         let before = provider.counts();
         let previous = rows
@@ -437,6 +453,37 @@ pub(super) async fn run(
             })
             .unwrap()
             .clone();
+        if phase == 4 {
+            let mut cached = source_context(&previous).to_vec();
+            let fresh = provider.sources(&target_identity, 8..9).remove(0);
+            cached.push(DiscoveryResearchSource {
+                url: fresh.url,
+                excerpt: fresh.excerpt,
+                retrieved_at: fresh.retrieved_at,
+            });
+            for (index, date) in [
+                (9, (Utc::now() - chrono::Duration::days(31)).to_rfc3339()),
+                (
+                    10,
+                    (Utc::now() + chrono::Duration::minutes(10)).to_rfc3339(),
+                ),
+                (11, "not-a-date".into()),
+            ] {
+                let source = provider
+                    .sources(&target_identity, index..index + 1)
+                    .remove(0);
+                cached.push(DiscoveryResearchSource {
+                    url: source.url,
+                    excerpt: source.excerpt,
+                    retrieved_at: date,
+                });
+            }
+            // The cache row itself is fresh. Per-source timestamps must still
+            // reject expired, far-future and malformed snippets.
+            repository
+                .cache_research(&previous.evidence, &query_hash, &cached)
+                .await?;
+        }
         let operation = repository
             .operation_for_proposal(&corpus, current.id)
             .await?;
@@ -483,7 +530,7 @@ pub(super) async fn run(
             .unwrap();
         let after = provider.counts();
         let expected_research = usize::from(phase != 3);
-        let expected_classification = usize::from(phase == 2);
+        let expected_classification = usize::from(phase == 2 || phase == 4);
         if next.len() != 10
             || after["planning"] != before["planning"]
             || after["research"].as_u64().unwrap()
@@ -498,7 +545,11 @@ pub(super) async fn run(
         {
             return Err("Continue dispatched unnecessary planning/research/classification work".into());
         }
-        let expected_sources = if phase == 1 { 7 } else { 8 };
+        let expected_sources = match phase {
+            1 => 7,
+            4 => 9,
+            _ => 8,
+        };
         if source_context(latest).len() != expected_sources
             || source_context(&previous).iter().any(|source| {
                 !source_context(latest)
@@ -525,7 +576,7 @@ pub(super) async fn run(
                     .into(),
             );
         }
-        if phase != 2 {
+        if phase != 2 && phase != 4 {
             let mut expected = previous.judgment.clone().unwrap();
             expected.evidence_hash = latest.evidence_hash.clone();
             if serde_json::to_value(&expected)?
@@ -534,7 +585,7 @@ pub(super) async fn run(
                 return Err("Unchanged source content did not retain the exact prior advisory judgment".into());
             }
         }
-        let history_growth = usize::from(phase == 2);
+        let history_growth = usize::from(phase == 2 || phase == 4);
         if latest.judgment_history.len()
             != previous.judgment_history.len() + history_growth
             || latest.uncertain != (phase == 1)
@@ -582,7 +633,7 @@ pub(super) async fn run(
         if serde_json::to_vec(&persisted_parent)? != parent_bytes {
             return Err("Continue changed its immutable parent proposal".into());
         }
-        receipts.write(json!({"type":"scripted_continue_research_check","phase":phase,"scenario":match phase {1=>"historical_subset_same_sources",2=>"new_source_reclassifies_once",_=>"supported_repeat_reuses_all"},"scripted":true,"paid_dispatch":false,"quality_measured":false,"facts_sha256":facts_hash,"historical_cache_subset_count":5,"parent_source_count":7,"source_count":expected_sources,"counts_before":before,"counts_after":after,"parent_immutable":true,"target_candidate":latest,"proposal":current}))?;
+        receipts.write(json!({"type":"scripted_continue_research_check","phase":phase,"scenario":match phase {1=>"historical_subset_same_sources",2=>"new_source_reclassifies_once",3=>"supported_repeat_reuses_all",_=>"fresh_cache_counterevidence_retires_once"},"scripted":true,"paid_dispatch":false,"quality_measured":false,"facts_sha256":facts_hash,"historical_cache_subset_count":5,"parent_source_count":7,"source_count":expected_sources,"counts_before":before,"counts_after":after,"parent_immutable":true,"invalid_source_dates_rejected":if phase==4 {3} else {0},"target_candidate":latest,"proposal":current}))?;
         rows = next;
     }
     Ok(())

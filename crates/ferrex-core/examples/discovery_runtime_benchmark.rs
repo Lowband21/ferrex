@@ -503,11 +503,52 @@ mod benchmark {
         }
     }
 
+    fn scripted_expression_preview(
+        expression: Value,
+    ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
+        let call = ferrex_core::infra::intelligence::DiscoveryToolCall {
+            id: "scripted-expression-preview".into(),
+            name: "expression_preview".into(),
+            arguments: json!({"expression":expression}),
+        };
+        Ok(DiscoveryChatTurnResponse {
+            message: json!({"role":"assistant","content":null,"tool_calls":[{"id":call.id,"type":"function","function":{"name":call.name,"arguments":serde_json::to_string(&call.arguments).unwrap()}}]}),
+            content: None,
+            tool_calls: vec![call],
+            model_snapshot: "scripted-preview-no-model".into(),
+            response_model: "scripted-preview-no-model".into(),
+            provider: "scripted".into(),
+            usage: json!({"cost":0,"scripted":true}),
+        })
+    }
+    fn verify_scripted_preview(
+        messages: &[Value],
+        expression: &Value,
+    ) -> IntelligenceProviderResult<()> {
+        let result = messages
+            .last()
+            .filter(|message| {
+                message["role"] == "tool"
+                    && message["tool_call_id"] == "scripted-expression-preview"
+            })
+            .and_then(|message| message["content"].as_str())
+            .and_then(|text| serde_json::from_str::<Value>(text).ok());
+        if result
+            .as_ref()
+            .is_none_or(|result| result["expression"] != *expression)
+        {
+            return Err(IntelligenceProviderError::InvalidRequest {message:"Scripted planner did not receive the exact server-previewed complete expression".into()});
+        }
+        Ok(())
+    }
+
     #[derive(Clone, Copy)]
     enum ScriptedPlanMode {
         Valid,
         OrphanThenMissingMappingThenValid,
         MissingMappingThenValid,
+        EndpointRewriteThenCopy,
+        LegacyThenPreview,
         RepeatedOrphan,
         UnauthorizedTool,
     }
@@ -519,17 +560,36 @@ mod benchmark {
                     "orphan_then_mapping_repair"
                 }
                 Self::MissingMappingThenValid => "mapping_repair",
+                Self::EndpointRewriteThenCopy => {
+                    "preview_range_endpoint_rewrite_repair"
+                }
+                Self::LegacyThenPreview => {
+                    "fresh_legacy_then_preview_v2_repair"
+                }
                 Self::RepeatedOrphan => "repair_exhausted",
                 Self::UnauthorizedTool => "unauthorized_tool",
             }
         }
         fn planning_calls(self) -> usize {
             match self {
-                Self::Valid | Self::UnauthorizedTool => 1,
-                Self::MissingMappingThenValid => 2,
+                Self::UnauthorizedTool => 1,
+                Self::Valid => 2,
+                Self::MissingMappingThenValid
+                | Self::EndpointRewriteThenCopy
+                | Self::LegacyThenPreview => 3,
                 Self::OrphanThenMissingMappingThenValid
-                | Self::RepeatedOrphan => 3,
+                | Self::RepeatedOrphan => 4,
             }
+        }
+        fn expression(self) -> ferrex_core::query::expression::QueryExpression {
+            ferrex_core::query::expression::compile_builder(
+                if matches!(self, Self::EndpointRewriteThenCopy) {
+                    "between('release_date', '1980-01-01', '1989-12-31')"
+                } else {
+                    "era(1980,1989)"
+                },
+            )
+            .unwrap()
         }
         fn succeeds(self) -> bool {
             !matches!(self, Self::RepeatedOrphan | Self::UnauthorizedTool)
@@ -590,7 +650,10 @@ mod benchmark {
                     *original = Some((packet.clone(), schema.clone()));
                 }
             }
-            if ordinal > 0 {
+            let legacy =
+                matches!(self.mode, ScriptedPlanMode::LegacyThenPreview);
+            if (!legacy && ordinal > 1) || (legacy && ordinal == 1) {
+                let repair_attempt = if legacy { 1 } else { ordinal - 1 };
                 let feedback = request.messages.last()
                     .filter(|message| message["role"] == "user")
                     .and_then(|message| message["content"].as_str())
@@ -599,7 +662,7 @@ mod benchmark {
                     .and_then(|text| serde_json::Deserializer::from_str(text).into_iter::<Value>().next())
                     .and_then(std::result::Result::ok)
                     .filter(|report| report["category"] == "query_plan_validation"
-                        && report["attempt"].as_u64() == Some(ordinal as u64)
+                        && report["attempt"].as_u64() == Some(repair_attempt as u64)
                         && report["error"].as_str().is_some_and(|error| !error.is_empty() && error.len() <= 256))
                     .ok_or_else(|| IntelligenceProviderError::InvalidRequest {
                         message: "scripted planner repair omitted bounded domain feedback".into(),
@@ -633,28 +696,51 @@ mod benchmark {
                     usage: json!({"cost":0,"scripted":true}),
                 });
             }
-            let expression = ferrex_core::query::expression::compile_builder(
-                "era(1980,1989)",
-            )
-            .map_err(|_| {
-                IntelligenceProviderError::InvalidRequest {
-                    message: "stage check builder rejected".into(),
-                }
-            })?;
+            if legacy && ordinal == 0 {
+                let result = json!({"version":1,"explicit_filters":packet["immutable_explicit_filters"],"hard_filters":packet["immutable_explicit_filters"],"semantic_criteria":[],"assumptions":[],"recognized_clauses":packet["code_recognized_clauses"],"conflicts":[]});
+                // Deliberately return a historical-shaped final answer. The
+                // production manager must reject fresh v1 before publishing,
+                // supply its bounded diagnostic, then allow an actual preview.
+                let _: DiscoveryQueryPlan =
+                    serde_json::from_value(result.clone()).unwrap();
+                let content = serde_json::to_string(&result).unwrap();
+                return Ok(DiscoveryChatTurnResponse {
+                    message: json!({"role":"assistant","content":content}),
+                    content: Some(content),
+                    tool_calls: vec![],
+                    model_snapshot: "scripted-stage-check-no-model".into(),
+                    response_model: "scripted-stage-check-no-model".into(),
+                    provider: "scripted".into(),
+                    usage: json!({"cost":0,"scripted":true}),
+                });
+            }
+            let expression = self.mode.expression();
+            if (!legacy && ordinal == 0) || (legacy && ordinal == 1) {
+                return scripted_expression_preview(
+                    serde_json::to_value(&expression).unwrap(),
+                );
+            }
+            if (!legacy && ordinal == 1) || (legacy && ordinal == 2) {
+                verify_scripted_preview(
+                    &request.messages,
+                    &serde_json::to_value(&expression).unwrap(),
+                )?;
+            }
+            let final_ordinal = ordinal - 1;
             let mut result = json!({"version":2,"explicit_filters":packet["immutable_explicit_filters"],"hard_filters":packet["immutable_explicit_filters"],"semantic_criteria":[],"assumptions":[],"recognized_clauses":packet["code_recognized_clauses"],"conflicts":[],
                 "logic":{"result_limit":null,"classification_disposition":"deterministic","deterministic_filters":[{"id":"era","expression":expression}],"expression":{"op":"filter","id":"era"},"clause_mappings":[{"clause":"movies released in 1980s","filter_ids":["era"],"criterion_ids":[]}]}});
             let orphan = matches!(self.mode, ScriptedPlanMode::RepeatedOrphan)
                 || matches!(
                     self.mode,
                     ScriptedPlanMode::OrphanThenMissingMappingThenValid
-                ) && ordinal == 0;
+                ) && final_ordinal == 0;
             let missing_mapping =
                 matches!(self.mode, ScriptedPlanMode::MissingMappingThenValid)
-                    && ordinal == 0
+                    && final_ordinal == 0
                     || matches!(
                         self.mode,
                         ScriptedPlanMode::OrphanThenMissingMappingThenValid
-                    ) && ordinal == 1;
+                    ) && final_ordinal == 1;
             if orphan {
                 result["logic"]["deterministic_filters"]
                     .as_array_mut()
@@ -663,6 +749,11 @@ mod benchmark {
             }
             if missing_mapping {
                 result["logic"]["clause_mappings"] = json!([]);
+            }
+            if matches!(self.mode, ScriptedPlanMode::EndpointRewriteThenCopy)
+                && final_ordinal == 0
+            {
+                result["logic"]["deterministic_filters"][0]["expression"] = serde_json::to_value(ferrex_core::query::expression::compile_builder("eq('release_date', '1980-01-01') or eq('release_date', '1989-12-31')").unwrap()).unwrap();
             }
             IntelligenceJsonSchema::new("scripted_stage_check", schema)
                 .validate(&result)?;
@@ -789,7 +880,7 @@ mod benchmark {
         let feedback = stage.feedback.lock().unwrap().clone();
         if planning_calls != mode.planning_calls()
             || stage.forbidden.load(Ordering::SeqCst) != 0
-            || feedback.len() != mode.planning_calls() - 1
+            || feedback.len() != mode.planning_calls().saturating_sub(2)
             || result.is_ok() != mode.succeeds()
         {
             return Err("scripted planner repair violated its final-answer/feedback/stage bound".into());
@@ -806,10 +897,20 @@ mod benchmark {
                     "invalid planner output published a proposal".into()
                 );
             }
-            receipts.write(json!({"type":"scripted_planner_repair_check","scenario":mode.label(),"facts_sha256":facts_hash,"scripted":true,"paid_dispatch":false,"quality_measured":false,"planning_calls":planning_calls,"classification_calls":0,"research_calls":0,"selection_calls":0,"validation_feedback":feedback,"published_proposal":false,"operation":operation}))?;
+            receipts.write(json!({"type":"scripted_planner_repair_check","scenario":mode.label(),"facts_sha256":facts_hash,"scripted":true,"paid_dispatch":false,"quality_measured":false,"planning_calls":planning_calls,"expression_preview_calls":usize::from(!matches!(mode,ScriptedPlanMode::UnauthorizedTool)),"final_answer_calls":if matches!(mode,ScriptedPlanMode::UnauthorizedTool) {0} else {planning_calls-1},"expression_rewrite_rejected":matches!(mode,ScriptedPlanMode::EndpointRewriteThenCopy),"fresh_legacy_rejected":matches!(mode,ScriptedPlanMode::LegacyThenPreview),"classification_calls":0,"research_calls":0,"selection_calls":0,"validation_feedback":feedback,"published_proposal":false,"operation":operation}))?;
             return Ok(());
         }
         let proposal = result?;
+        if proposal
+            .query_plan
+            .as_ref()
+            .is_none_or(|plan| plan.version != 2)
+        {
+            return Err(
+                "Fresh scripted planner published a historical unbound plan"
+                    .into(),
+            );
+        }
         let chosen: Vec<_> = proposal
             .choices
             .iter()
@@ -869,7 +970,7 @@ mod benchmark {
                     .into(),
             );
         }
-        receipts.write(json!({"type":if matches!(mode,ScriptedPlanMode::Valid) {"scripted_stage_check"} else {"scripted_planner_repair_check"},"scenario":mode.label(),"facts_sha256":facts_hash,"scripted":true,"paid_dispatch":false,"quality_measured":false,"planning_calls":planning_calls,"classification_calls":0,"research_calls":0,"selection_calls":0,"validation_feedback":feedback,"legacy_requested_count":8,"matched_count":chosen.len(),"expected_exact_media_ids":expected,"proposal":proposal,"save_receipt":receipt}))?;
+        receipts.write(json!({"type":if matches!(mode,ScriptedPlanMode::Valid) {"scripted_stage_check"} else {"scripted_planner_repair_check"},"scenario":mode.label(),"facts_sha256":facts_hash,"scripted":true,"paid_dispatch":false,"quality_measured":false,"planning_calls":planning_calls,"expression_preview_calls":usize::from(!matches!(mode,ScriptedPlanMode::UnauthorizedTool)),"final_answer_calls":if matches!(mode,ScriptedPlanMode::UnauthorizedTool) {0} else {planning_calls-1},"expression_rewrite_rejected":matches!(mode,ScriptedPlanMode::EndpointRewriteThenCopy),"fresh_legacy_rejected":matches!(mode,ScriptedPlanMode::LegacyThenPreview),"classification_calls":0,"research_calls":0,"selection_calls":0,"validation_feedback":feedback,"legacy_requested_count":8,"matched_count":chosen.len(),"expected_exact_media_ids":expected,"proposal":proposal,"save_receipt":receipt}))?;
         Ok(())
     }
 
@@ -1277,6 +1378,8 @@ mod benchmark {
                 &[
                     ScriptedPlanMode::OrphanThenMissingMappingThenValid,
                     ScriptedPlanMode::MissingMappingThenValid,
+                    ScriptedPlanMode::EndpointRewriteThenCopy,
+                    ScriptedPlanMode::LegacyThenPreview,
                     ScriptedPlanMode::RepeatedOrphan,
                     ScriptedPlanMode::UnauthorizedTool,
                 ]

@@ -93,7 +93,8 @@ impl DiscoveryPipelineProvider for ScriptedSelector {
         )
         .unwrap();
         if request.stage == DiscoveryGenerationStage::Planning {
-            if self.planning.fetch_add(1, Ordering::SeqCst) != 0 {
+            let planning_ordinal = self.planning.fetch_add(1, Ordering::SeqCst);
+            if planning_ordinal >= 2 {
                 return rejected(
                     "scripted selector check unexpectedly replanned",
                 );
@@ -102,6 +103,15 @@ impl DiscoveryPipelineProvider for ScriptedSelector {
                 "era(1980,1989)",
             )
             .unwrap();
+            if planning_ordinal == 0 {
+                return scripted_expression_preview(
+                    serde_json::to_value(&expression).unwrap(),
+                );
+            }
+            verify_scripted_preview(
+                &request.messages,
+                &serde_json::to_value(&expression).unwrap(),
+            )?;
             return final_reply(
                 json!({"version":2,"explicit_filters":packet["immutable_explicit_filters"],"hard_filters":packet["immutable_explicit_filters"],"semantic_criteria":[{"id":"mood","question":"Does the overview support a reflective dramatic mood?","scope":"the individual film","positive_criteria":["An overview supports a reflective dramatic mood"],"negative_criteria":[],"required_fields":["description"]}],"assumptions":[],"recognized_clauses":packet["code_recognized_clauses"],"conflicts":[],"logic":{"result_limit":4,"classification_disposition":"mixed","deterministic_filters":[{"id":"era","expression":expression}],"expression":{"op":"all","expressions":[{"op":"filter","id":"era"},{"op":"criterion","id":"mood"}]},"clause_mappings":[{"clause":"four movies released in the 1980s","filter_ids":["era"],"criterion_ids":[]},{"clause":"a reflective dramatic mood","filter_ids":[],"criterion_ids":["mood"]}]}}),
                 &request,
@@ -507,7 +517,7 @@ pub(super) async fn run(
         } else {
             0
         };
-        if provider.planning.load(Ordering::SeqCst) != 1
+        if provider.planning.load(Ordering::SeqCst) != 2
             || provider.selection.load(Ordering::SeqCst)
                 != mode.selector_calls()
             || provider.additional_research.load(Ordering::SeqCst) != additional
@@ -607,7 +617,7 @@ pub(super) async fn run(
             }
             None
         };
-        receipts.write(json!({"type":"scripted_selector_argument_check","scenario":mode.label(),"scripted":true,"paid_dispatch":false,"quality_measured":false,"facts_sha256":facts_hash,"planning_calls":1,"selection_calls":mode.selector_calls(),"initial_research_calls":10,"initial_classification_calls":10,"additional_research_calls":additional,"additional_classification_calls":additional,"repeated_valid_batch_additional_calls":0,"tool_counts":provider.transcript.lock().unwrap().tool_counts.clone(),"forced_tools_off_final":matches!(mode,Mode::UnchangedEvidence),"argument_feedback":feedback,"proposal":proposal,"considered":considered,"save_receipt":save}))?;
+        receipts.write(json!({"type":"scripted_selector_argument_check","scenario":mode.label(),"scripted":true,"paid_dispatch":false,"quality_measured":false,"facts_sha256":facts_hash,"planning_calls":2,"expression_preview_calls":1,"selection_calls":mode.selector_calls(),"initial_research_calls":10,"initial_classification_calls":10,"additional_research_calls":additional,"additional_classification_calls":additional,"repeated_valid_batch_additional_calls":0,"tool_counts":provider.transcript.lock().unwrap().tool_counts.clone(),"forced_tools_off_final":matches!(mode,Mode::UnchangedEvidence),"argument_feedback":feedback,"proposal":proposal,"considered":considered,"save_receipt":save}))?;
     }
     Ok(())
 }
