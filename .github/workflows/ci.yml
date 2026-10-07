@@ -66,7 +66,9 @@ jobs:
             libavdevice-dev \
             libavfilter-dev \
             libswscale-dev \
-            libswresample-dev
+            libswresample-dev \
+            libvulkan1 \
+            mesa-vulkan-drivers
 
       - uses: moonrepo/setup-rust@v1
         env:
@@ -129,7 +131,9 @@ jobs:
             libavdevice-dev \
             libavfilter-dev \
             libswscale-dev \
-            libswresample-dev
+            libswresample-dev \
+            libvulkan1 \
+            mesa-vulkan-drivers
 
       - name: Install dependencies (macOS)
         if: runner.os == 'macOS'
@@ -197,6 +201,33 @@ jobs:
       - name: Doctests (non-Windows)
         if: runner.os != 'Windows'
         run: cargo test --doc --workspace --all-features --target ${{ matrix.target }}
+
+      - name: Input editing regressions
+        if: runner.os != 'Windows'
+        shell: bash
+        run: |
+          input_test_state="$(mktemp -d)"
+          trap 'rm -rf "$input_test_state"' EXIT
+          export XDG_STATE_HOME="$input_test_state/state"
+          export XDG_DATA_HOME="$input_test_state/data"
+          export XDG_CONFIG_HOME="$input_test_state/config"
+          export XDG_CACHE_HOME="$input_test_state/cache"
+          export XDG_RUNTIME_DIR="$input_test_state/runtime"
+          mkdir -m 700 -p "$XDG_STATE_HOME" "$XDG_DATA_HOME" "$XDG_CONFIG_HOME" "$XDG_CACHE_HOME" "$XDG_RUNTIME_DIR"
+          SQLX_OFFLINE=true cargo test -p ferrex-player-ui --no-default-features --lib input_ --target ${{ matrix.target }} -- --test-threads=1
+          if [[ "${{ runner.os }}" == "Linux" ]]; then
+            # Exercise the complete native program with Mesa's CPU renderer.
+            input_test_icd=""
+            for candidate in /usr/share/vulkan/icd.d/lvp_icd*.json; do
+              if [[ -f "$candidate" ]]; then input_test_icd="$candidate"; break; fi
+            done
+            test -n "$input_test_icd"
+            unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+            VK_DRIVER_FILES="$input_test_icd" WGPU_BACKEND=vulkan SQLX_OFFLINE=true \
+              cargo test -p ferrex-player-app --no-default-features --lib \
+              screenshot::input_tests::native_input_edits_survive_tasks_and_error_layout_changes \
+              --target ${{ matrix.target }} -- --exact --ignored --test-threads=1
+          fi
 
       - name: Tests (ferrexctl, non-Windows)
         if: runner.os != 'Windows'

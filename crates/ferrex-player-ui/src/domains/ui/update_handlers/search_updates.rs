@@ -14,7 +14,12 @@ pub fn update_search_query(
     state: &mut State,
     query: String,
 ) -> DomainUpdateResult {
-    state.domains.ui.state.search_query = query.clone();
+    // A controlled input must see its exact new draft in this update, before
+    // another event or a view rebuild. Only effects cross the task boundary.
+    let result = crate::domains::search::update::update(
+        state,
+        SearchMessage::UpdateQuery(query),
+    );
 
     let scroll_restore_task =
         match state.tab_manager.get_tab(state.tab_manager.active_tab_id()) {
@@ -38,8 +43,8 @@ pub fn update_search_query(
             None => Task::none(),
         };
 
-    DomainUpdateResult::task(Task::batch([
-        Task::done(DomainMessage::Search(SearchMessage::UpdateQuery(query))),
-        scroll_restore_task,
-    ]))
+    DomainUpdateResult::with_events(
+        Task::batch([result.task, scroll_restore_task]),
+        result.events,
+    )
 }

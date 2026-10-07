@@ -1029,7 +1029,6 @@ fn show_results(state: &mut State, restore: bool) {
     }
     search.generation = search.generation.wrapping_add(1);
     search.query = proposal.request.prompt.clone();
-    state.domains.ui.state.search_query = search.query.clone();
     search.discovery_id = Some(proposal.id);
     search.discovery = Some(proposal);
     search.results = results;
@@ -1795,8 +1794,6 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         Message::RequestedCount(value) => {
             let e = &mut state.domains.ui.state.exploration;
             if e.pending().is_none()
-                && value.len() <= 5
-                && value.chars().all(|c| c.is_ascii_digit())
                 && let Some(journal) = e.journal.as_mut()
             {
                 journal.requested_count = value;
@@ -2188,7 +2185,10 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             });
             Task::batch([
                 persist(state),
-                iced::widget::operation::focus(view::REFINEMENT_INPUT),
+                crate::common::input_focus::search(
+                    state,
+                    view::REFINEMENT_INPUT,
+                ),
             ])
         }
         Message::Loaded { epoch, result } => {
@@ -2253,7 +2253,6 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     })
                 {
                     state.domains.search.state.query = prompt.clone();
-                    state.domains.ui.state.search_query = prompt;
                 } else {
                     show_results(state, true);
                 }
@@ -2399,6 +2398,12 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                         let Some(prompt) = failed.edited_prompt else {
                             return Task::none();
                         };
+                        if prompt.len() > 2048 {
+                            e.error = Some(
+                                "Keep the request within 2048 bytes.".into(),
+                            );
+                            return Task::none();
+                        }
                         if prompt.trim().is_empty()
                             || prompt.trim() == request.prompt.trim()
                         {
@@ -2407,8 +2412,6 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                         request.prompt = prompt.trim().into();
                     }
                     state.domains.search.state.query = request.prompt.clone();
-                    state.domains.ui.state.search_query =
-                        request.prompt.clone();
                 }
                 Command::Refine(request) => request.request_id = fresh_id,
                 Command::Compare(request) => request.request_id = fresh_id,
@@ -2432,7 +2435,10 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 failed.edited_prompt = Some(request.prompt.clone());
                 return Task::batch([
                     persist(state),
-                    iced::widget::operation::focus("exploration-failed-prompt"),
+                    crate::common::input_focus::search(
+                        state,
+                        "exploration-failed-prompt",
+                    ),
                 ]);
             }
             // A refinement retains its existing contextual editor and decisions.
@@ -2441,7 +2447,8 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     .as_ref()
                     .is_some_and(|journal| journal.draft.is_some())
                 {
-                    return iced::widget::operation::focus(
+                    return crate::common::input_focus::search(
+                        state,
                         view::REFINEMENT_INPUT,
                     );
                 }
@@ -2452,7 +2459,6 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         Message::FailedPrompt(prompt) => {
             let e = &mut state.domains.ui.state.exploration;
             if e.failed_actions_ready()
-                && prompt.len() <= 2048
                 && let Some(failed) = e
                     .journal
                     .as_mut()
@@ -2649,7 +2655,10 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             });
             Task::batch([
                 persist(state),
-                iced::widget::operation::focus(view::REFINEMENT_INPUT),
+                crate::common::input_focus::search(
+                    state,
+                    view::REFINEMENT_INPUT,
+                ),
             ])
         }
         Message::CloseRefine => {
@@ -2710,9 +2719,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     Some(*media_id)
                 }
             };
-            if id.is_some_and(|id| !current_ids(e).contains(&id))
-                || matches!(&target, DiscoveryRefinementTarget::Quality { quality, .. } if quality.len() > 160)
-            {
+            if id.is_some_and(|id| !current_ids(e).contains(&id)) {
                 return Task::none();
             }
             if let Some(draft) =
@@ -2724,7 +2731,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         }
         Message::Instruction(instruction) => {
             let e = &mut state.domains.ui.state.exploration;
-            if !e.can_edit() || instruction.len() > 512 {
+            if !e.can_edit() {
                 return Task::none();
             }
             if let Some(draft) =
@@ -2758,8 +2765,19 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 };
                 draft
             };
+            if draft.instruction.len() > 512 {
+                state.domains.ui.state.exploration.error =
+                    Some("Keep the direction within 512 bytes.".into());
+                return Task::none();
+            }
+            if matches!(&draft.target, DiscoveryRefinementTarget::Quality { quality, .. } if quality.len() > 160)
+            {
+                state.domains.ui.state.exploration.error =
+                    Some("Keep the quality within 160 bytes.".into());
+                return Task::none();
+            }
             if (!continuing && draft.instruction.trim().is_empty())
-                || matches!(&draft.target, DiscoveryRefinementTarget::Quality { quality, .. } if quality.trim().is_empty() || quality.len() > 160)
+                || matches!(&draft.target, DiscoveryRefinementTarget::Quality { quality, .. } if quality.trim().is_empty())
             {
                 return Task::none();
             }
@@ -2912,7 +2930,10 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             });
             Task::batch([
                 persist(state),
-                iced::widget::operation::focus(view::SAVE_TITLE_INPUT),
+                crate::common::input_focus::search(
+                    state,
+                    view::SAVE_TITLE_INPUT,
+                ),
             ])
         }
         Message::CloseSave => {
@@ -2932,7 +2953,6 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         Message::SaveTitle(title) => {
             let e = &mut state.domains.ui.state.exploration;
             if e.can_edit()
-                && title.len() <= 512
                 && let Some(save) =
                     e.journal.as_mut().and_then(|j| j.save.as_mut())
             {
@@ -3002,6 +3022,11 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             let Some(save) = journal.save.as_ref() else {
                 return Task::none();
             };
+            if save.title.len() > 512 {
+                state.domains.ui.state.exploration.error =
+                    Some("Keep the collection name within 512 bytes.".into());
+                return Task::none();
+            }
             if save.title.trim().is_empty() || save.reviewed.is_empty() {
                 return Task::none();
             }

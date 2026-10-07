@@ -57,7 +57,6 @@ fn fixture() -> State {
     search.loaded_groups = rows.len();
     search.results = rows;
     search.presentation = SearchPresentation::Overlay;
-    state.domains.ui.state.search_query = search.query.clone();
     state
 }
 
@@ -339,7 +338,7 @@ fn grouped_fixture() -> State {
     state.domains.search.state.loaded_groups = groups;
     state.domains.search.state.total_results = groups;
     state.domains.search.state.query = "cipher".into();
-    state.domains.ui.state.search_query = "cipher".into();
+    state.domains.search.state.query = "cipher".into();
     state
 }
 
@@ -424,8 +423,6 @@ fn native_discovery_eligibility() {
     let mut state = discovery_fixture();
     state.domains.search.state.query =
         "science fiction from 1979 through 2024".into();
-    state.domains.ui.state.search_query =
-        state.domains.search.state.query.clone();
     let proposal = state.domains.search.state.discovery.as_mut().unwrap();
     proposal.request.prompt = state.domains.search.state.query.clone();
     proposal.eligibility = Some(DiscoveryEligibility {
@@ -520,7 +517,7 @@ fn native_discovery_eligibility() {
     proposal.request.prompt = "classic sci-fi from before CGI".into();
     proposal.notices = vec!["Two selections were omitted because their cited evidence could not be used.".into()];
     state.domains.search.state.query = proposal.request.prompt.clone();
-    state.domains.ui.state.search_query = proposal.request.prompt.clone();
+    state.domains.search.state.query = proposal.request.prompt.clone();
     state.domains.search.state.results.clear();
     state.domains.search.state.loaded_groups = 0;
     state.domains.search.state.total_results = 0;
@@ -665,7 +662,7 @@ fn terminal_failure_fixture() -> State {
     search.loaded_groups = 0;
     search.is_searching = false;
     search.is_discovering = false;
-    state.domains.ui.state.search_query = request.prompt;
+    state.domains.search.state.query = request.prompt;
     state
 }
 

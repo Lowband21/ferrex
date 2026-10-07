@@ -305,9 +305,15 @@ pub fn open_search(
 }
 
 pub fn on_search_opened(
-    _state: &mut State,
+    state: &mut State,
     id: window::Id,
 ) -> DomainUpdateResult {
+    if state.windows.get(WindowKind::Search) != Some(id)
+        || state.domains.search.state.presentation
+            != SearchPresentation::DetachedWindow
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
     let focus_input = super::focus::focus_search_window_input();
     let focus_window = window::gain_focus(id);
     let set_top = window::set_level(id, window::Level::AlwaysOnTop);
@@ -329,9 +335,7 @@ pub fn focus_search(state: &State) -> DomainUpdateResult {
 
 pub fn focus_search_input(state: &State) -> DomainUpdateResult {
     if state.domains.search.state.escape_pending {
-        DomainUpdateResult::task(iced::advanced::widget::operate(
-            iced::advanced::widget::operation::focusable::unfocus(),
-        ))
+        DomainUpdateResult::task(crate::common::input_focus::blur_search(state))
     } else if state.domains.search.state.presentation.is_open() {
         DomainUpdateResult::task(super::focus::focus_active_search_input(state))
     } else {

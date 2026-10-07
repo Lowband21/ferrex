@@ -134,7 +134,6 @@ pub struct UIDomainState {
     pub background_shader_state: BackgroundShaderState,
 
     // Header/navigation state
-    pub search_query: String,
     pub show_library_menu: bool,
     pub library_menu_target: Option<Uuid>,
     pub is_fullscreen: bool,

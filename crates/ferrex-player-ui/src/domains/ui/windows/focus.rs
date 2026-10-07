@@ -1,6 +1,6 @@
+use crate::common::input_focus;
 use iced::Task;
 use iced::widget::Id;
-use iced::widget::operation::focus;
 
 use crate::common::messages::DomainMessage;
 use crate::state::State;
@@ -13,7 +13,7 @@ pub const SEARCH_WINDOW_INPUT_ID: &str = "search-window-input";
 /// identifiers and makes it easier to extend focus rules later on.
 pub fn focus_active_search_input(state: &State) -> Task<DomainMessage> {
     if state.domains.search.state.presentation.is_open() {
-        focus::<DomainMessage>(Id::new(SEARCH_WINDOW_INPUT_ID))
+        input_focus::search(state, Id::new(SEARCH_WINDOW_INPUT_ID))
     } else {
         Task::none()
     }
@@ -21,5 +21,8 @@ pub fn focus_active_search_input(state: &State) -> Task<DomainMessage> {
 
 /// Creates a task that focuses the dedicated search window input.
 pub fn focus_search_window_input() -> Task<DomainMessage> {
-    focus::<DomainMessage>(Id::new(SEARCH_WINDOW_INPUT_ID))
+    input_focus::request(
+        super::WindowKind::Search,
+        Id::new(SEARCH_WINDOW_INPUT_ID),
+    )
 }

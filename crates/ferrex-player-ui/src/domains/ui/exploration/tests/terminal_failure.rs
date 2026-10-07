@@ -709,3 +709,46 @@ async fn terminal_failure_and_fresh_retry_never_cross_a_failed_storage_commit()
         );
     }
 }
+
+#[tokio::test]
+async fn input_failed_prompt_keeps_overlength_draft_and_validates_before_retry()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input-failed-prompt.json");
+    let (mut state, api) = fixture(&path).await;
+    failed_discover(
+        &mut state,
+        &api,
+        Some(DiscoveryFailureKind::ContentFilter),
+    )
+    .await;
+    act(&mut state, Message::EditFailed).await;
+    let prompt = "x".repeat(2049);
+    act(&mut state, Message::FailedPrompt(prompt.clone())).await;
+    restart(&mut state, &path).await;
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .failed_attempt()
+            .unwrap()
+            .edited_prompt
+            .as_ref(),
+        Some(&prompt)
+    );
+    act(&mut state, Message::SubmitEditedFailed).await;
+    assert_eq!(api.discovery_requests().len(), 1);
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("2048")
+    );
+}

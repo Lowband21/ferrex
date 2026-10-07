@@ -61,6 +61,18 @@ pub fn view(
     state: &State,
     window_id: iced::window::Id,
 ) -> Element<'_, DomainMessage, Theme, iced::Renderer> {
+    container(view_content(state, window_id))
+        .id(crate::common::input_focus::scope_id(
+            window_id,
+            state.focus.input_generation(),
+        ))
+        .into()
+}
+
+fn view_content(
+    state: &State,
+    window_id: iced::window::Id,
+) -> Element<'_, DomainMessage> {
     // Rendering also checks the deadline; queued timer cleanup cannot extend
     // the offline browsing allowance or expose a previous account's content.
     if state.is_authenticated

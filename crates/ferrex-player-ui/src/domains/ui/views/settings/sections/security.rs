@@ -78,9 +78,13 @@ pub fn view_security_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
         .style(theme::Container::Card.style()),
     );
 
-    if state.domains.settings.security.showing_pin_change {
-        content = content.push(pin_change_form(state, fonts));
-    }
+    // Keep the password form at the same tree position when the PIN form closes.
+    content =
+        content.push(if state.domains.settings.security.showing_pin_change {
+            pin_change_form(state, fonts)
+        } else {
+            Space::new().into()
+        });
 
     // Password subsection
     content = content.push(section_header("Password", fonts));
@@ -106,9 +110,13 @@ pub fn view_security_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
         .style(theme::Container::Card.style()),
     );
 
-    if state.domains.settings.security.showing_password_change {
-        content = content.push(password_change_form(state, fonts));
-    }
+    content = content.push(
+        if state.domains.settings.security.showing_password_change {
+            password_change_form(state, fonts)
+        } else {
+            Space::new().into()
+        },
+    );
 
     content = content.push(section_header("Remembered Login", fonts));
     content = content.push(
@@ -155,9 +163,11 @@ fn pin_change_form<'a>(
 
     let mut form = column![].spacing(10);
 
-    if has_pin {
-        form = form.push(field_label("Current PIN", fonts));
-        form = form.push(
+    // PIN status can arrive while the form is open. Keep the new/confirm
+    // inputs' tree positions independent of that asynchronous response.
+    let current: Element<'a, UiMessage> = if has_pin {
+        column![
+            field_label("Current PIN", fonts),
             text_input("Current PIN", security.pin_current.as_str())
                 .secure(true)
                 .padding(10)
@@ -165,13 +175,19 @@ fn pin_change_form<'a>(
                 .on_input(|value| {
                     SettingsUiMessage::UpdatePinCurrent(value).into()
                 }),
-        );
-    }
+        ]
+        .spacing(10)
+        .into()
+    } else {
+        Space::new().into()
+    };
+    form = form.push(current);
 
     form =
         form.push(field_label(if has_pin { "New PIN" } else { "PIN" }, fonts));
     form = form.push(
         text_input("New PIN", security.pin_new.as_str())
+            .id("settings.security.pin.new")
             .secure(true)
             .padding(10)
             .size(fonts.caption)

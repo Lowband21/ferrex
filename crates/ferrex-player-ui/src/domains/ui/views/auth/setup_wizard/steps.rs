@@ -384,12 +384,17 @@ pub fn view_pin_step<'a>(
     .align_x(Alignment::Center)
     .width(Length::Fill);
 
-    // Error message
-    if let Some(err) = error {
-        content = content
-            .push(error_message(err, fonts.caption))
-            .push(Space::new().height(16));
-    }
+    // Reserve feedback slots so clearing an error cannot remount the inputs.
+    let error_slot: Element<'_, DomainMessage> = error.map_or_else(
+        || Space::new().into(),
+        |err| error_message(err, fonts.caption).into(),
+    );
+    content = content.push(error_slot);
+    content = content.push(Space::new().height(if error.is_some() {
+        Length::Fixed(16.0)
+    } else {
+        Length::Shrink
+    }));
 
     // PIN entry label
     content =

@@ -51,7 +51,7 @@ fn fingerprint(state: &State) -> String {
         ui.sort_order,
         ui.selected_genres,
         ui.selected_decade,
-        ui.search_query
+        state.domains.search.state.query
     )
 }
 fn capture(state: &State) -> BrowseContext {
@@ -90,7 +90,7 @@ fn capture(state: &State) -> BrowseContext {
         sort_order: ui.sort_order,
         genres: ui.selected_genres.clone(),
         decade: ui.selected_decade,
-        query: ui.search_query.clone(),
+        query: state.domains.search.state.query.clone(),
     }
 }
 fn restore(state: &mut State) -> Task<DomainMessage> {
@@ -109,7 +109,7 @@ fn restore(state: &mut State) -> Task<DomainMessage> {
     ui.sort_order = origin.sort_order;
     ui.selected_genres = origin.genres;
     ui.selected_decade = origin.decade;
-    ui.search_query = origin.query;
+    state.domains.search.state.query = origin.query;
     ui.hovered_media_id = None;
     ui.poster_menu_open = None;
     match state.tab_manager.get_tab_mut(origin.tab) {
@@ -150,9 +150,7 @@ fn restore_workspace(state: &mut State) -> Task<DomainMessage> {
             "collection-continuation-candidates",
             AbsoluteOffset { x: 0., y },
         ),
-        iced::advanced::widget::operate(
-            iced::advanced::widget::operation::focusable::unfocus(),
-        ),
+        ferrex_player_ui::common::input_focus::blur_search(state),
     ])
 }
 fn sync_account(state: &mut State) -> bool {
@@ -572,7 +570,9 @@ fn update_scoped(
             }
             let valid = if state.domains.search.state.presentation.is_open() {
                 state.domains.search.state.results.iter().any(|r| {
-                    r.media_ref.as_ref().and_then(crate::domains::ui::collection_save::search_media_id) == Some(media)
+                    r.media_ref.as_ref().and_then(
+                        crate::domains::ui::collection_save::search_media_id,
+                    ) == Some(media)
                 })
             } else {
                 context.selected == Some(media)
@@ -714,7 +714,9 @@ pub(crate) fn before_navigation(
                     .state
                     .get_selected()
                     .and_then(|result| {
-                        result.media_ref.as_ref().and_then(crate::domains::ui::collection_save::search_media_id)
+                        result.media_ref.as_ref().and_then(
+                        crate::domains::ui::collection_save::search_media_id,
+                    )
                     });
             let search = state.domains.search.state.clone();
             if let Some(context) = session_mut(state)?.reference_search.as_mut()
@@ -895,13 +897,13 @@ pub(crate) fn after_navigation(
             }
             if s.route == Route::ReferenceSearch {
                 if let Some(context) = s.reference_search.clone() {
-                    state.domains.ui.state.search_query =
-                        context.search.query.clone();
                     let y = context.search.window_scroll_offset;
                     let escape_pending = context.search.escape_pending;
                     state.domains.search.state = context.search;
                     let focus = if escape_pending {
-                        iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())
+                        ferrex_player_ui::common::input_focus::blur_search(
+                            state,
+                        )
                     } else {
                         crate::domains::ui::windows::focus::focus_active_search_input(state)
                     };

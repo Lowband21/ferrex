@@ -4,7 +4,7 @@
 //! - Account: Display name, email, avatar
 //! - Authentication: Logout, switch user
 
-use iced::widget::{Space, button, column, container, row, text, text_input};
+use iced::widget::{Space, button, column, container, row, text};
 use iced::{Alignment, Element, Length};
 
 use crate::domains::ui::messages::UiMessage;
@@ -15,7 +15,13 @@ use crate::state::State;
 
 /// Render the profile settings section
 pub fn view_profile_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
-    let profile = &state.domains.settings.profile;
+    let user = match &state.domains.auth.state.auth_flow {
+        crate::domains::auth::types::AuthenticationFlow::Authenticated {
+            user,
+            ..
+        } => Some(user),
+        _ => None,
+    };
     let fonts = state.domains.ui.state.size_provider.font;
 
     let mut content = column![].spacing(24).padding(20).max_width(600);
@@ -30,68 +36,24 @@ pub fn view_profile_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
     // Account subsection
     content = content.push(section_header("Account", fonts));
 
-    // Display name field
+    // No self-service profile endpoint exists in this client. Present account
+    // details as read-only instead of controls whose on_input silently discards edits.
     content = content.push(
         column![
             field_label("Display Name", fonts),
-            text_input("Enter your display name", &profile.display_name)
-                .padding(12)
+            text(user.map_or("Unknown", |user| user.display_name.as_str()))
+                .size(fonts.body),
+            field_label("Email", fonts),
+            text(
+                user.and_then(|user| user.email.as_deref())
+                    .unwrap_or("Not set")
+            )
+            .size(fonts.body),
+            text("Profile editing is not available in this client.")
                 .size(fonts.caption)
-                .on_input(|_| UiMessage::NoOp), // TODO: Wire to ProfileMessage::UpdateDisplayName
+                .color(MediaServerTheme::TEXT_SECONDARY),
         ]
-        .spacing(6),
-    );
-
-    // Email field
-    content = content.push(
-        column![
-            field_label("Email (optional)", fonts),
-            text_input("Enter your email", &profile.email)
-                .padding(12)
-                .size(fonts.caption)
-                .on_input(|_| UiMessage::NoOp), // TODO: Wire to ProfileMessage::UpdateEmail
-        ]
-        .spacing(6),
-    );
-
-    // Success/Error messages
-    if let Some(success) = &profile.success_message {
-        content = content.push(
-            container(
-                text(success)
-                    .size(fonts.caption)
-                    .color(MediaServerTheme::SUCCESS),
-            )
-            .padding([8, 12])
-            .style(theme::Container::SuccessBox.style()),
-        );
-    }
-
-    if let Some(error) = &profile.error {
-        content = content.push(
-            container(
-                text(error)
-                    .size(fonts.caption)
-                    .color(MediaServerTheme::ERROR),
-            )
-            .padding([8, 12])
-            .style(theme::Container::ErrorBox.style()),
-        );
-    }
-
-    // Save button
-    content = content.push(
-        row![
-            button(
-                text("Save Changes")
-                    .size(fonts.caption)
-                    .color(MediaServerTheme::TEXT_PRIMARY),
-            )
-            .padding([10, 20])
-            .style(theme::Button::Primary.style())
-            .on_press(UiMessage::NoOp), // TODO: Wire to ProfileMessage::SaveProfile
-        ]
-        .align_y(Alignment::Center),
+        .spacing(8),
     );
 
     content = content.push(Space::new().height(16));

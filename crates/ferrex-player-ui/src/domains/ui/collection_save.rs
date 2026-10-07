@@ -1524,11 +1524,8 @@ pub(crate) fn restore_origin(
         .unwrap_or_else(Task::none);
     if let Some(search) = &origin.search {
         state.domains.search.state = search.clone();
-        state.domains.ui.state.search_query = search.query.clone();
         let focus = if search.escape_pending {
-            iced::advanced::widget::operate(
-                iced::advanced::widget::operation::focusable::unfocus(),
-            )
+            crate::common::input_focus::blur_search(state)
         } else {
             super::windows::focus::focus_active_search_input(state)
         };

@@ -313,7 +313,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
         size,
     );
     assert_eq!(state.domains.search.state.query, "a");
-    assert_eq!(state.domains.ui.state.search_query, "a");
+    assert_eq!(state.domains.search.state.query, "a");
     assert_eq!(state.domains.search.state.results.len(), count);
     assert!(!api.global_search_requests().is_empty());
     state = stage(

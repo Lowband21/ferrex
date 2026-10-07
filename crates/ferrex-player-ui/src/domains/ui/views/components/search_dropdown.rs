@@ -149,18 +149,22 @@ fn view_tenfoot_search_overlay(state: &State) -> Element<'_, Message> {
             .width(Length::Fixed(44.0))
             .center_x(Length::Fixed(44.0))
             .center_y(Length::Fixed(64.0)),
-        text_input(
-            "Type a title, show, season, or episode…",
-            &search_state.query
-        )
-        .id(TextInputId::new(SEARCH_WINDOW_INPUT_ID))
-        .on_input(|value| DomainMessage::Ui(
-            UiShellMessage::UpdateSearchQuery(value).into(),
-        ))
-        .on_submit(DomainMessage::Ui(UiShellMessage::ExecuteSearch.into()))
-        .padding(Padding::from([14.0, 18.0]))
-        .size(30)
-        .width(Length::Fill),
+        crate::common::editable_input::editable(
+            text_input(
+                "Type a title, show, season, or episode…",
+                &search_state.query
+            )
+            .id(TextInputId::new(SEARCH_WINDOW_INPUT_ID))
+            .on_input(|value| DomainMessage::Ui(
+                UiShellMessage::UpdateSearchQuery(value).into(),
+            ))
+            .on_submit(DomainMessage::Ui(UiShellMessage::ExecuteSearch.into()))
+            .padding(Padding::from([14.0, 18.0]))
+            .size(30)
+            .width(Length::Fill),
+            &search_state.query,
+            TextInputId::from(SEARCH_WINDOW_INPUT_ID)
+        ),
         keyboard_toggle
             .style(ButtonStyle::Secondary.style())
             .width(Length::Fixed(142.0))

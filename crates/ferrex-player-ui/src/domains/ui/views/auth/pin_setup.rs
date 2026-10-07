@@ -65,10 +65,19 @@ pub fn view_pin_setup<'a>(
     ];
 
     // Error message
-    if let Some(err) = error {
-        content = content.push(error_message(err, fonts.caption));
-        content = content.push(spacing());
-    }
+    // Keep both slots present when an edit clears a validation error. Iced
+    // reconciles children by position; widget IDs do not key reconciliation.
+    // Shrink is intentional: Column::push omits fixed zero-size children.
+    let error_slot: Element<'_, DomainMessage> = error.map_or_else(
+        || Space::new().into(),
+        |err| error_message(err, fonts.caption).into(),
+    );
+    content = content.push(error_slot);
+    content = content.push(Space::new().height(if error.is_some() {
+        Length::Fixed(16.0)
+    } else {
+        Length::Shrink
+    }));
 
     // PIN entry
     content = content.push(text("Enter PIN").size(fonts.caption).style(

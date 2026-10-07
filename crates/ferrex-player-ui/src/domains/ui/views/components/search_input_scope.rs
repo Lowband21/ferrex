@@ -54,31 +54,7 @@ struct InputState {
     measured_cards: Vec<(String, f32)>,
     synchronized_cards: std::collections::HashMap<String, f32>,
 }
-#[derive(Default)]
-struct QueryFocus(bool);
-impl Operation for QueryFocus {
-    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
-        operate(self);
-    }
-    fn focusable(
-        &mut self,
-        id: Option<&Id>,
-        _: Rectangle,
-        focus: &mut dyn operation::focusable::Focusable,
-    ) {
-        if [
-            crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
-            crate::domains::ui::exploration::view::REFINEMENT_INPUT,
-            crate::domains::ui::exploration::view::SAVE_TITLE_INPUT,
-            crate::domains::ui::exploration::view::QUALITY_INPUT,
-        ]
-        .iter()
-        .any(|name| id == Some(&Id::from(*name)))
-        {
-            self.0 |= focus.is_focused();
-        }
-    }
-}
+use crate::common::input_focus::TextInputFocus as QueryFocus;
 pub(super) fn result_id(index: usize) -> Id {
     Id::from(format!("search-result:{index}"))
 }
@@ -512,7 +488,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                 // Query editing and submission stay with the actual text input.
                 let owns = match key {
                     keyboard::Key::Named(Named::Enter) => {
-                        self.result_mode && !query_focus.0 && !repeat
+                        self.result_mode && !query_focus.focused && !repeat
                     }
                     keyboard::Key::Named(Named::Tab) => {
                         !self.result_indices.is_empty()
@@ -525,7 +501,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                         if value.eq_ignore_ascii_case("j")
                             || value.eq_ignore_ascii_case("k") =>
                     {
-                        self.result_mode && !query_focus.0
+                        self.result_mode && !query_focus.focused
                     }
                     keyboard::Key::Character(value)
                         if value.eq_ignore_ascii_case("s") =>
@@ -566,7 +542,7 @@ impl Widget<DomainMessage, Theme, Renderer> for SearchInputScope<'_> {
                 renderer,
                 &mut query_focus,
             );
-            if query_focus.0 {
+            if query_focus.focused {
                 shell.publish(DomainMessage::Search(crate::domains::search::messages::SearchMessage::QueryFocused));
             }
         }

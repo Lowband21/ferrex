@@ -220,64 +220,42 @@ pub fn update_settings_ui(
                 DomainUpdateResult::task(task)
             }
         SettingsUiMessage::ShowChangePassword => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    crate::domains::settings::messages::SettingsMessage::ShowChangePassword,
-                )))
+                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::ShowChangePassword)
             }
         SettingsUiMessage::UpdatePasswordCurrent(value) => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    crate::domains::settings::messages::SettingsMessage::UpdatePasswordCurrent(value),
-                )))
+                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::UpdatePasswordCurrent(value))
             }
         SettingsUiMessage::UpdatePasswordNew(value) => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    crate::domains::settings::messages::SettingsMessage::UpdatePasswordNew(value),
-                )))
+                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::UpdatePasswordNew(value))
             }
         SettingsUiMessage::UpdatePasswordConfirm(value) => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    crate::domains::settings::messages::SettingsMessage::UpdatePasswordConfirm(value),
-                )))
+                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::UpdatePasswordConfirm(value))
             }
         SettingsUiMessage::TogglePasswordVisibility => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    crate::domains::settings::messages::SettingsMessage::TogglePasswordVisibility,
-                )))
+                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::TogglePasswordVisibility)
             }
         SettingsUiMessage::SubmitPasswordChange => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    crate::domains::settings::messages::SettingsMessage::SubmitPasswordChange,
-                )))
+                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::SubmitPasswordChange)
             }
         SettingsUiMessage::PasswordChangeResult(_result) => {
                 // UI handles displaying the result
                 DomainUpdateResult::task(Task::none())
             }
         SettingsUiMessage::CancelPasswordChange => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    crate::domains::settings::messages::SettingsMessage::CancelPasswordChange,
-                )))
+                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::CancelPasswordChange)
             }
-        SettingsUiMessage::ShowSetPin => DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                crate::domains::settings::messages::SettingsMessage::ShowSetPin,
-            ))),
+        SettingsUiMessage::ShowSetPin => crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::ShowSetPin),
         SettingsUiMessage::ShowChangePin => DomainUpdateResult::task(Task::done(
                 DomainMessage::Settings(crate::domains::settings::messages::SettingsMessage::ShowChangePin),
             )),
         SettingsUiMessage::UpdatePinCurrent(value) => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    crate::domains::settings::messages::SettingsMessage::UpdatePinCurrent(value),
-                )))
+                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::UpdatePinCurrent(value))
             }
         SettingsUiMessage::UpdatePinNew(value) => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    crate::domains::settings::messages::SettingsMessage::UpdatePinNew(value),
-                )))
+                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::UpdatePinNew(value))
             }
         SettingsUiMessage::UpdatePinConfirm(value) => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    crate::domains::settings::messages::SettingsMessage::UpdatePinConfirm(value),
-                )))
+                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::UpdatePinConfirm(value))
             }
         SettingsUiMessage::SubmitPinChange => DomainUpdateResult::task(Task::done(
                 DomainMessage::Settings(crate::domains::settings::messages::SettingsMessage::SubmitPinChange),
@@ -302,9 +280,7 @@ pub fn update_settings_ui(
                 )))
             }
         SettingsUiMessage::ToggleAutoLogin(enabled) => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    SettingsMessage::ToggleAutoLogin(enabled),
-                )))
+                crate::domains::settings::update::update_settings(state, SettingsMessage::ToggleAutoLogin(enabled))
             }
         SettingsUiMessage::AutoLoginToggled(_result) => {
                 DomainUpdateResult::task(Task::none())
@@ -316,18 +292,14 @@ pub fn update_settings_ui(
             if let ferrex_core::player_prelude::UserScale::Custom(v) = user_scale {
                 state.domains.ui.state.scale_text_input = format!("{:.2}", v);
             }
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::SetUserScale(user_scale),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::SetUserScale(user_scale))
         }
         SettingsUiMessage::SetScalePreset(preset) => {
             // Clear preview and update text input when preset is selected
             state.domains.ui.state.scale_slider_preview = None;
             state.domains.ui.state.scale_text_input =
                 format!("{:.2}", preset.scale_factor());
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::SetScalePreset(preset),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::SetScalePreset(preset))
         }
         SettingsUiMessage::ScaleSliderPreview(value) => {
             // Update preview value during slider drag (UI-only, no domain update)
@@ -341,9 +313,7 @@ pub fn update_settings_ui(
             DomainUpdateResult::task(Task::none())
         }
         SettingsUiMessage::LoadDevices => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    SettingsMessage::LoadDevices,
-                )))
+                crate::domains::settings::update::update_settings(state, SettingsMessage::LoadDevices)
             }
         SettingsUiMessage::DevicesLoaded(_result) => {
                 // This message should now come from settings domain, but kept for compatibility
@@ -351,14 +321,10 @@ pub fn update_settings_ui(
                 DomainUpdateResult::task(Task::none())
             }
         SettingsUiMessage::RefreshDevices => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    crate::domains::settings::messages::SettingsMessage::RefreshDevices,
-                )))
+                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::RefreshDevices)
             }
         SettingsUiMessage::RevokeDevice(device_id) => {
-                DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                    crate::domains::settings::messages::SettingsMessage::RevokeDevice(device_id),
-                )))
+                crate::domains::settings::update::update_settings(state, crate::domains::settings::messages::SettingsMessage::RevokeDevice(device_id))
             }
         SettingsUiMessage::DeviceRevoked(_result) => {
                 log::warn!("DeviceRevoked should now come from settings domain via cross-domain event");
@@ -409,24 +375,16 @@ pub fn update_settings_ui(
             )))
         }
         SettingsUiMessage::UpdateLibraryFormName(name) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::UpdateLibraryFormName(name),
-            )))
+            crate::domains::library::update::update_library(state, LibraryMessage::UpdateLibraryFormName(name))
         }
         SettingsUiMessage::UpdateLibraryFormType(library_type) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::UpdateLibraryFormType(library_type),
-            )))
+            crate::domains::library::update::update_library(state, LibraryMessage::UpdateLibraryFormType(library_type))
         }
         SettingsUiMessage::UpdateLibraryFormPaths(paths) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::UpdateLibraryFormPaths(paths),
-            )))
+            crate::domains::library::update::update_library(state, LibraryMessage::UpdateLibraryFormPaths(paths))
         }
         SettingsUiMessage::UpdateLibraryFormScanInterval(interval) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Library(
-                LibraryMessage::UpdateLibraryFormScanInterval(interval),
-            )))
+            crate::domains::library::update::update_library(state, LibraryMessage::UpdateLibraryFormScanInterval(interval))
         }
         SettingsUiMessage::ToggleLibraryFormEnabled => {
             DomainUpdateResult::task(Task::done(DomainMessage::Library(
@@ -505,78 +463,50 @@ pub fn update_settings_ui(
 
         // Playback settings - route to settings domain
         SettingsUiMessage::SetSeekForwardCoarse(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Playback(PlaybackMessage::SetSeekForwardCoarse(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Playback(PlaybackMessage::SetSeekForwardCoarse(value)))
         }
         SettingsUiMessage::SetSeekBackwardCoarse(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Playback(PlaybackMessage::SetSeekBackwardCoarse(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Playback(PlaybackMessage::SetSeekBackwardCoarse(value)))
         }
         SettingsUiMessage::SetSeekForwardFine(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Playback(PlaybackMessage::SetSeekForwardFine(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Playback(PlaybackMessage::SetSeekForwardFine(value)))
         }
         SettingsUiMessage::SetSeekBackwardFine(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Playback(PlaybackMessage::SetSeekBackwardFine(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Playback(PlaybackMessage::SetSeekBackwardFine(value)))
         }
 
         // Display settings - route to settings domain
         SettingsUiMessage::SetPosterWidth(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Display(DisplayMessage::SetPosterBaseWidth(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Display(DisplayMessage::SetPosterBaseWidth(value)))
         }
         SettingsUiMessage::SetPosterHeight(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Display(DisplayMessage::SetPosterBaseHeight(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Display(DisplayMessage::SetPosterBaseHeight(value)))
         }
         SettingsUiMessage::SetCornerRadius(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Display(DisplayMessage::SetPosterCornerRadius(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Display(DisplayMessage::SetPosterCornerRadius(value)))
         }
         SettingsUiMessage::SetGridSpacing(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Display(DisplayMessage::SetGridPosterGap(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Display(DisplayMessage::SetGridPosterGap(value)))
         }
         SettingsUiMessage::SetRowSpacing(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Display(DisplayMessage::SetGridRowSpacing(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Display(DisplayMessage::SetGridRowSpacing(value)))
         }
         SettingsUiMessage::SetHoverScale(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Display(DisplayMessage::SetAnimationHoverScale(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Display(DisplayMessage::SetAnimationHoverScale(value)))
         }
         SettingsUiMessage::SetAnimationDuration(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Display(DisplayMessage::SetAnimationDefaultDuration(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Display(DisplayMessage::SetAnimationDefaultDuration(value)))
         }
 
         // Performance settings - route to settings domain
         SettingsUiMessage::SetScrollDebounce(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Performance(PerformanceMessage::SetScrollDebounceMs(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Performance(PerformanceMessage::SetScrollDebounceMs(value)))
         }
         SettingsUiMessage::SetScrollMaxVelocity(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Performance(PerformanceMessage::SetScrollMaxVelocity(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Performance(PerformanceMessage::SetScrollMaxVelocity(value)))
         }
         SettingsUiMessage::SetScrollDecay(value) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Performance(PerformanceMessage::SetScrollDecayTauMs(value)),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Performance(PerformanceMessage::SetScrollDecayTauMs(value)))
         }
 
         // RuntimeConfig sub-router - updates runtime config directly and shows toast
@@ -586,16 +516,12 @@ pub fn update_settings_ui(
 
         // Display settings sub-router - routes to settings domain
         SettingsUiMessage::Display(msg) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Display(msg),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Display(msg))
         }
 
         // Theme settings sub-router - routes to settings domain
         SettingsUiMessage::Theme(msg) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Settings(
-                SettingsMessage::Theme(msg),
-            )))
+            crate::domains::settings::update::update_settings(state, SettingsMessage::Theme(msg))
         }
     }
 }

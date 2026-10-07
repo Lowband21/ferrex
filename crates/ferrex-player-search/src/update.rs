@@ -91,6 +91,8 @@ where
             state.error = None;
             if query.trim().is_empty() {
                 state.clear();
+                // Empty search semantics must not rewrite an in-progress draft.
+                state.query = query;
                 return DomainUpdateResult::task(cancel);
             }
             let identity = request_identity(context);

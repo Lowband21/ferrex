@@ -52,7 +52,7 @@ fn scope(state: &State) -> String {
         ui.sort_order,
         ui.selected_genres,
         ui.selected_decade,
-        ui.search_query
+        state.domains.search.state.query
     )
 }
 fn capture(state: &State) -> BrowseContext {
@@ -83,7 +83,7 @@ fn capture(state: &State) -> BrowseContext {
         sort_order: ui.sort_order,
         genres: ui.selected_genres.clone(),
         decade: ui.selected_decade,
-        query: ui.search_query.clone(),
+        query: state.domains.search.state.query.clone(),
     }
 }
 fn restore(state: &mut State) -> Task<DomainMessage> {
@@ -102,7 +102,7 @@ fn restore(state: &mut State) -> Task<DomainMessage> {
     ui.sort_order = origin.sort_order;
     ui.selected_genres = origin.genres;
     ui.selected_decade = origin.decade;
-    ui.search_query = origin.query;
+    state.domains.search.state.query = origin.query;
     ui.hovered_media_id = None;
     ui.poster_menu_open = None;
     match state.tab_manager.get_tab_mut(origin.tab) {
@@ -505,12 +505,12 @@ pub(crate) mod tests {
         let runtime = tokio::runtime::Runtime::new().unwrap();
         let _context = runtime.enter();
         let (mut state, _) = fixture();
-        state.domains.ui.state.search_query = "original browse".into();
+        state.domains.search.state.query = "original browse".into();
         receive_initial(&mut state);
         let _ = update(&mut state, Action::Browse);
-        state.domains.ui.state.search_query = "different browse".into();
+        state.domains.search.state.query = "different browse".into();
         let _ = update(&mut state, Action::Resume);
-        assert_eq!(state.domains.ui.state.search_query, "original browse");
+        assert_eq!(state.domains.search.state.query, "original browse");
         let _ = update(
             &mut state,
             Action::Request(
@@ -585,7 +585,7 @@ pub(crate) mod tests {
         );
         let old = session(&state).unwrap().pending.clone().unwrap();
         let candidate = session(&state).unwrap().connections[1].clone();
-        state.domains.ui.state.search_query = "different scope".into();
+        state.domains.search.state.query = "different scope".into();
         let _ = after_navigation(&mut state, None);
         assert!(session(&state).unwrap().pending.is_none());
         assert_eq!(session(&state).unwrap().route, Route::Away);

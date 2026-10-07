@@ -732,19 +732,7 @@ pub fn handle_auth_flow_update_credential(
             error,
             ..
         } => {
-            match input_type {
-                CredentialType::Password => {
-                    *current_input = SecureCredential::new(input);
-                }
-                CredentialType::Pin { max_length, .. } => {
-                    let normalized = input
-                        .chars()
-                        .filter(|c| c.is_ascii_digit())
-                        .take(*max_length)
-                        .collect::<String>();
-                    *current_input = SecureCredential::new(normalized);
-                }
-            }
+            *current_input = SecureCredential::new(input);
             *error = None;
 
             // Only auto-submit variable-length PINs at the configured maximum;
@@ -1277,14 +1265,6 @@ pub fn handle_auth_flow_update_pin(
 ) -> Task<AuthMessage> {
     use crate::domains::auth::types::AuthenticationFlow;
 
-    let max_length =
-        usize::from(state.domains.auth.state.pin_policy.max_length);
-    let normalized = raw_value
-        .chars()
-        .filter(|c| c.is_ascii_digit())
-        .take(max_length)
-        .collect::<String>();
-
     match &mut state.domains.auth.state.auth_flow {
         AuthenticationFlow::SettingUpPin {
             pin,
@@ -1293,10 +1273,10 @@ pub fn handle_auth_flow_update_pin(
             error,
             ..
         } => {
-            if pin.as_str() != normalized {
+            if pin.as_str() != raw_value {
                 *confirm_pin = SecureCredential::new(String::new());
             }
-            *pin = SecureCredential::new(normalized);
+            *pin = SecureCredential::new(raw_value);
             *pin_entry_target = PinEntryTarget::Pin;
             *error = None;
         }
@@ -1307,10 +1287,10 @@ pub fn handle_auth_flow_update_pin(
             error,
             ..
         } => {
-            if pin.as_str() != normalized {
+            if pin.as_str() != raw_value {
                 *confirm_pin = SecureCredential::new(String::new());
             }
-            *pin = SecureCredential::new(normalized);
+            *pin = SecureCredential::new(raw_value);
             *pin_entry_target = PinEntryTarget::Pin;
             *error = None;
         }
@@ -1327,14 +1307,6 @@ pub fn handle_auth_flow_update_confirm_pin(
 ) -> Task<AuthMessage> {
     use crate::domains::auth::types::AuthenticationFlow;
 
-    let max_length =
-        usize::from(state.domains.auth.state.pin_policy.max_length);
-    let normalized = raw_value
-        .chars()
-        .filter(|c| c.is_ascii_digit())
-        .take(max_length)
-        .collect::<String>();
-
     match &mut state.domains.auth.state.auth_flow {
         AuthenticationFlow::SettingUpPin {
             confirm_pin,
@@ -1342,7 +1314,7 @@ pub fn handle_auth_flow_update_confirm_pin(
             error,
             ..
         } => {
-            *confirm_pin = SecureCredential::new(normalized);
+            *confirm_pin = SecureCredential::new(raw_value);
             *pin_entry_target = PinEntryTarget::ConfirmPin;
             *error = None;
         }
@@ -1352,7 +1324,7 @@ pub fn handle_auth_flow_update_confirm_pin(
             error,
             ..
         } => {
-            *confirm_pin = SecureCredential::new(normalized);
+            *confirm_pin = SecureCredential::new(raw_value);
             *pin_entry_target = PinEntryTarget::ConfirmPin;
             *error = None;
         }

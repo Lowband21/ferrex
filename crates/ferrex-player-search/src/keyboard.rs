@@ -40,9 +40,17 @@ impl TenFootKeyboardKey {
     }
 }
 
+/// Edits are interpreted against the native widget's retained selection.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum QueryEdit {
+    Insert(String),
+    Backspace,
+    Clear,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TenFootKeyboardAction {
-    UpdateQuery(String),
+    Edit(QueryEdit),
     ExecuteSearch,
     CloseKeyboard,
 }
@@ -196,28 +204,19 @@ impl TenFootKeyboardState {
         }
     }
 
-    pub fn action_for_key(
-        key: TenFootKeyboardKey,
-        query: &str,
-    ) -> TenFootKeyboardAction {
+    pub fn action_for_key(key: TenFootKeyboardKey) -> TenFootKeyboardAction {
         match key {
-            TenFootKeyboardKey::Character(ch) => {
-                let mut next = query.to_string();
-                next.push(ch.to_ascii_lowercase());
-                TenFootKeyboardAction::UpdateQuery(next)
-            }
+            TenFootKeyboardKey::Character(ch) => TenFootKeyboardAction::Edit(
+                QueryEdit::Insert(ch.to_ascii_lowercase().to_string()),
+            ),
             TenFootKeyboardKey::Space => {
-                let mut next = query.to_string();
-                next.push(' ');
-                TenFootKeyboardAction::UpdateQuery(next)
+                TenFootKeyboardAction::Edit(QueryEdit::Insert(" ".into()))
             }
             TenFootKeyboardKey::Backspace => {
-                let mut next = query.to_string();
-                next.pop();
-                TenFootKeyboardAction::UpdateQuery(next)
+                TenFootKeyboardAction::Edit(QueryEdit::Backspace)
             }
             TenFootKeyboardKey::Clear => {
-                TenFootKeyboardAction::UpdateQuery(String::new())
+                TenFootKeyboardAction::Edit(QueryEdit::Clear)
             }
             TenFootKeyboardKey::Search => TenFootKeyboardAction::ExecuteSearch,
             TenFootKeyboardKey::Done => TenFootKeyboardAction::CloseKeyboard,
@@ -281,63 +280,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn activation_appends_characters_and_space() {
-        assert_eq!(
-            TenFootKeyboardState::action_for_key(
-                TenFootKeyboardKey::Character('A'),
-                ""
-            ),
-            TenFootKeyboardAction::UpdateQuery("a".to_string())
-        );
-        assert_eq!(
-            TenFootKeyboardState::action_for_key(
-                TenFootKeyboardKey::Character('Z'),
-                "star"
-            ),
-            TenFootKeyboardAction::UpdateQuery("starz".to_string())
-        );
-        assert_eq!(
-            TenFootKeyboardState::action_for_key(
-                TenFootKeyboardKey::Character('7'),
-                "se"
-            ),
-            TenFootKeyboardAction::UpdateQuery("se7".to_string())
-        );
-        assert_eq!(
-            TenFootKeyboardState::action_for_key(
-                TenFootKeyboardKey::Space,
-                "star"
-            ),
-            TenFootKeyboardAction::UpdateQuery("star ".to_string())
-        );
-    }
-
-    #[test]
-    fn activation_backspaces_and_clears() {
-        assert_eq!(
-            TenFootKeyboardState::action_for_key(
-                TenFootKeyboardKey::Backspace,
-                "alien"
-            ),
-            TenFootKeyboardAction::UpdateQuery("alie".to_string())
-        );
-        assert_eq!(
-            TenFootKeyboardState::action_for_key(
-                TenFootKeyboardKey::Backspace,
-                ""
-            ),
-            TenFootKeyboardAction::UpdateQuery(String::new())
-        );
-        assert_eq!(
-            TenFootKeyboardState::action_for_key(
-                TenFootKeyboardKey::Clear,
-                "alien"
-            ),
-            TenFootKeyboardAction::UpdateQuery(String::new())
-        );
-    }
-
-    #[test]
     fn focus_movement_wraps_within_and_across_rows() {
         let mut keyboard = TenFootKeyboardState::default();
         keyboard.open();
@@ -372,17 +314,11 @@ mod tests {
     #[test]
     fn action_keys_map_to_done_and_search_actions() {
         assert_eq!(
-            TenFootKeyboardState::action_for_key(
-                TenFootKeyboardKey::Search,
-                "alien"
-            ),
+            TenFootKeyboardState::action_for_key(TenFootKeyboardKey::Search),
             TenFootKeyboardAction::ExecuteSearch
         );
         assert_eq!(
-            TenFootKeyboardState::action_for_key(
-                TenFootKeyboardKey::Done,
-                "alien"
-            ),
+            TenFootKeyboardState::action_for_key(TenFootKeyboardKey::Done),
             TenFootKeyboardAction::CloseKeyboard
         );
     }

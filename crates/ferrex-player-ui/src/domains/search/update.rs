@@ -164,7 +164,10 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
                 }
                 let scroll_task = scroll_selected_into_view(state);
                 return DomainUpdateResult::task(if entered {
-                    Task::batch([scroll_task, iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())])
+                    Task::batch([
+                        scroll_task,
+                        crate::common::input_focus::blur_search(state),
+                    ])
                 } else {
                     scroll_task
                 });
@@ -201,7 +204,10 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
                 }
                 let scroll_task = scroll_selected_into_view(state);
                 return DomainUpdateResult::task(if entered {
-                    Task::batch([scroll_task, iced::advanced::widget::operate(iced::advanced::widget::operation::focusable::unfocus())])
+                    Task::batch([
+                        scroll_task,
+                        crate::common::input_focus::blur_search(state),
+                    ])
                 } else {
                     scroll_task
                 });
@@ -240,9 +246,7 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
                 search.save_focused = backward && eligible;
                 return DomainUpdateResult::task(Task::batch([
                     scroll_selected_into_view(state),
-                    iced::advanced::widget::operate(
-                        iced::advanced::widget::operation::focusable::unfocus(),
-                    ),
+                    crate::common::input_focus::blur_search(state),
                 ]));
             }
             if (backward && search.save_focused)
@@ -411,10 +415,7 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
                     None
                 };
             }
-            DomainUpdateResult::task(Task::batch([
-                result.task,
-                focus_active_search_input(state).map(|_| DomainMessage::NoOp),
-            ]))
+            result
         }
 
         other => update_data_domain(state, other),
@@ -445,17 +446,10 @@ fn update_data_domain(
     if leaving {
         crate::domains::ui::exploration::leave_results(state);
     }
-    let should_focus = matches!(message, SearchMessage::UpdateQuery(_));
     let result = ferrex_player_search::update::update(state, message);
     let mut tasks = vec![before, into_iced_task(result.task)];
     if view_change {
         tasks.push(crate::domains::ui::exploration::remember_view(state));
-    }
-
-    if should_focus && state.domains.search.state.presentation.is_open() {
-        tasks.push(
-            focus_active_search_input(state).map(|_| DomainMessage::NoOp),
-        );
     }
 
     DomainUpdateResult::task(Task::batch(tasks))
@@ -481,15 +475,23 @@ fn activate_tenfoot_keyboard_key(
     state: &mut State,
     key: TenFootKeyboardKey,
 ) -> DomainUpdateResult {
-    let query = state.domains.search.state.query.clone();
-
     match crate::domains::search::keyboard::TenFootKeyboardState::action_for_key(
-        key, &query,
+        key,
     ) {
-        TenFootKeyboardAction::UpdateQuery(query) => {
-            DomainUpdateResult::task(Task::done(DomainMessage::Ui(
-                UiShellMessage::UpdateSearchQuery(query).into(),
-            )))
+        TenFootKeyboardAction::Edit(edit) => {
+            use crate::common::{editable_input, input_focus};
+            let Some(window) =
+                state.windows.get(input_focus::search_window(state))
+            else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            let generation = state.focus.input_generation();
+            DomainUpdateResult::task(iced::advanced::widget::operate(
+                iced::advanced::widget::operation::scope(
+                    input_focus::scope_id(window, state.focus.input_generation()),
+                    editable_input::edit(iced::widget::Id::from(crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID), edit),
+                )
+            ).map(move |edit| DomainMessage::Ui(UiShellMessage::ApplySearchEdit { generation, edit }.into())))
         }
         TenFootKeyboardAction::ExecuteSearch => {
             close_tenfoot_keyboard_for_results(state);

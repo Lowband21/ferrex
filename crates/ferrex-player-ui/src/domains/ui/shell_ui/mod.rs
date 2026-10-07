@@ -73,6 +73,10 @@ pub enum UiShellMessage {
 
     // Search surface and query management
     UpdateSearchQuery(String),
+    ApplySearchEdit {
+        generation: u64,
+        edit: crate::common::editable_input::EditOutcome,
+    },
     ExecuteSearch,
     OpenSearchOverlay,
     OpenSearchOverlayWithSeed(String),
@@ -124,6 +128,7 @@ impl UiShellMessage {
             Self::ClosePlayerOverlay => "UI::ClosePlayerOverlay",
 
             // Search surface and query management
+            Self::ApplySearchEdit { .. } => "UI::ApplySearchEdit",
             Self::UpdateSearchQuery(_) => "UI::UpdateSearchQuery",
             Self::ExecuteSearch => "UI::ExecuteSearch",
             Self::OpenSearchOverlay => "UI::OpenSearchOverlay",
@@ -198,6 +203,9 @@ impl std::fmt::Debug for UiShellMessage {
             }
             UiShellMessage::ClosePlayerOverlay => {
                 write!(f, "UI::ClosePlayerOverlay")
+            }
+            UiShellMessage::ApplySearchEdit { .. } => {
+                write!(f, "UI::ApplySearchEdit")
             }
             UiShellMessage::UpdateSearchQuery(_) => {
                 write!(f, "UI::UpdateSearchQuery")

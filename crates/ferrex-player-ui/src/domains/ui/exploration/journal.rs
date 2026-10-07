@@ -175,6 +175,8 @@ impl Journal {
         if self.server_url != server_url || self.authority != *authority {
             return Err("Access changed. Start a new exploration with the current library.".into());
         }
+        // Drafts may be invalid while editing. The whole journal has a bounded
+        // byte budget; command limits are enforced at submission, not restore.
         if self.keeps.len() > 10000
             || self.failed_attempt.as_ref().is_some_and(|failed| {
                 failed.command.id().is_nil()
@@ -189,9 +191,8 @@ impl Journal {
                         },
                     )
                     || matches!(failed.command, Command::Create(_))
-                    || failed.edited_prompt.as_ref().is_some_and(|prompt| {
+                    || failed.edited_prompt.as_ref().is_some_and(|_| {
                         !matches!(failed.command, Command::Discover(_))
-                            || prompt.len() > 2048
                     })
             })
             || self
@@ -217,7 +218,6 @@ impl Journal {
             || self.tab_offsets.iter().any(|v| !v.is_finite() || *v < 0.0)
             || self.card_offsets.len() > 256
             || self.additions.len() > 10000
-            || self.requested_count.len() > 5
             || self
                 .considered_cursor
                 .as_ref()
@@ -226,13 +226,8 @@ impl Journal {
                 .card_offsets
                 .values()
                 .any(|v| !v.is_finite() || *v < 0.0)
-            || self
-                .draft
-                .as_ref()
-                .is_some_and(|d| d.instruction.len() > 512)
             || self.save.as_ref().is_some_and(|s| {
-                s.title.len() > 512
-                    || s.reviewed.len() > 10000
+                s.reviewed.len() > 10000
                     || s.pinned.iter().any(|id| !s.reviewed.contains(id))
             })
         {

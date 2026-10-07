@@ -393,9 +393,8 @@ pub fn update_shell_ui(
         UiShellMessage::PopOutSearch => search_surface::pop_out(state),
         UiShellMessage::CloseSearch => search_surface::close(state),
         UiShellMessage::SearchDetachedOpened(id) => {
-            state.search_window_id = Some(id);
-            state.domains.search.state.presentation =
-                crate::domains::search::types::SearchPresentation::DetachedWindow;
+            // Creation already registered the ID and presentation. A late
+            // callback must not resurrect a closed surface or replace its ID.
             windows::controller::on_search_opened(state, id)
         }
         UiShellMessage::MainWindowOpened(id) => {
@@ -407,11 +406,8 @@ pub fn update_shell_ui(
             init_all_tab_view(state);
             emit_initial_all_tab_snapshots_combined(state);
             bump_keep_alive(state);
-            if state.domains.search.state.presentation.is_overlay() {
-                windows::controller::focus_search_input(state)
-            } else {
-                DomainUpdateResult::task(Task::none())
-            }
+            // Iced retains the focused field and selection across activation.
+            DomainUpdateResult::task(Task::none())
         }
         UiShellMessage::MainWindowUnfocused => {
             // No special handling currently; keep behavior simple
@@ -527,7 +523,9 @@ pub fn update_shell_ui(
             {
                 return result;
             }
-            if let Some(result) = crate::domains::ui::search_surface::return_from_detail(state) {
+            if let Some(result) =
+                crate::domains::ui::search_surface::return_from_detail(state)
+            {
                 return result;
             }
             // Navigate to the previous view in history
@@ -709,6 +707,15 @@ pub fn update_shell_ui(
                 }
             }
         }
+        UiShellMessage::ApplySearchEdit { generation, edit } => {
+            if generation != state.focus.input_generation()
+                || edit.previous != state.domains.search.state.query
+                || !state.domains.search.state.presentation.is_open()
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            search_updates::update_search_query(state, edit.value)
+        }
         UiShellMessage::UpdateSearchQuery(query) => {
             let mut result = search_updates::update_search_query(state, query);
 
@@ -876,7 +883,7 @@ mod tests {
         };
         state.domains.ui.state.navigation_history =
             vec![ViewState::Library, ViewState::UserSettings];
-        state.domains.ui.state.search_query = "space opera".to_string();
+        state.domains.search.state.query = "space opera".to_string();
         state.domains.search.state.query = "space opera".to_string();
         state.domains.search.state.presentation = SearchPresentation::Overlay;
         state.domains.player.state.current_url =
@@ -923,7 +930,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             history_before
         );
-        assert_eq!(state.domains.ui.state.search_query, "space opera");
+        assert_eq!(state.domains.search.state.query, "space opera");
         assert_eq!(state.domains.search.state.query, "space opera");
         assert_eq!(
             state.domains.search.state.presentation,

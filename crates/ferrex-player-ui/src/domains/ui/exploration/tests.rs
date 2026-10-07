@@ -900,3 +900,97 @@ mod mandatory_pipeline;
 mod model_recovery;
 #[path = "tests/terminal_failure.rs"]
 mod terminal_failure;
+
+#[tokio::test]
+async fn input_drafts_survive_invalid_intermediate_values_and_journal_restore()
+{
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("input-drafts.json");
+    let (mut state, api) = fixture(&path).await;
+    for raw in ["12x", "123456", ""] {
+        act(&mut state, Message::RequestedCount(raw.into())).await;
+        restart(&mut state, &path).await;
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .exploration
+                .journal
+                .as_ref()
+                .unwrap()
+                .requested_count,
+            raw
+        );
+        state.domains.search.state.query = "a useful request".into();
+        act(&mut state, Message::Start).await;
+        assert!(api.discovery_requests().is_empty());
+    }
+    act(&mut state, Message::RequestedCount("12".into())).await;
+    start(&mut state, &api).await;
+    act(&mut state, Message::Refine(None)).await;
+    let instruction = "é".repeat(300);
+    act(&mut state, Message::Instruction(instruction.clone())).await;
+    restart(&mut state, &path).await;
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .draft
+            .as_ref()
+            .unwrap()
+            .instruction,
+        instruction
+    );
+    act(&mut state, Message::SubmitRefinement).await;
+    assert!(api.refinement_requests().is_empty());
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("512")
+    );
+    act(&mut state, Message::CloseRefine).await;
+    act(&mut state, Message::ReviewSave).await;
+    let title = "x".repeat(513);
+    act(&mut state, Message::SaveTitle(title.clone())).await;
+    restart(&mut state, &path).await;
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .unwrap()
+            .save
+            .as_ref()
+            .unwrap()
+            .title,
+        title
+    );
+    act(&mut state, Message::Create).await;
+    assert!(state.domains.ui.state.exploration.pending().is_none());
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("512")
+    );
+}

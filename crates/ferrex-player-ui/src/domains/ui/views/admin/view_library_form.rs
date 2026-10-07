@@ -62,7 +62,7 @@ pub fn view_library_form<'a>(
     // validation errors appear/disappear.
     let error_box: Element<'a, UiMessage> =
         if state.domains.library.state.library_form_errors.is_empty() {
-            Space::new().height(Length::Fixed(0.0)).into()
+            Space::new().into()
         } else {
             container(
                 column(

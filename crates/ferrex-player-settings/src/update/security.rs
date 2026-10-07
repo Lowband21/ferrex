@@ -136,9 +136,9 @@ pub fn show_change_pin(security: &mut SecurityState) -> SettingsUpdate {
 pub fn update_pin_current(
     security: &mut SecurityState,
     value: String,
-    policy: PinPolicyRules,
+    _policy: PinPolicyRules,
 ) -> SettingsUpdate {
-    security.pin_current = SecureCredential::from(filter_pin(value, policy));
+    security.pin_current = SecureCredential::from(value);
     security.pin_error = None;
     SettingsUpdate::none()
 }
@@ -146,9 +146,9 @@ pub fn update_pin_current(
 pub fn update_pin_new(
     security: &mut SecurityState,
     value: String,
-    policy: PinPolicyRules,
+    _policy: PinPolicyRules,
 ) -> SettingsUpdate {
-    security.pin_new = SecureCredential::from(filter_pin(value, policy));
+    security.pin_new = SecureCredential::from(value);
     security.pin_error = None;
     SettingsUpdate::none()
 }
@@ -156,9 +156,9 @@ pub fn update_pin_new(
 pub fn update_pin_confirm(
     security: &mut SecurityState,
     value: String,
-    policy: PinPolicyRules,
+    _policy: PinPolicyRules,
 ) -> SettingsUpdate {
-    security.pin_confirm = SecureCredential::from(filter_pin(value, policy));
+    security.pin_confirm = SecureCredential::from(value);
     security.pin_error = None;
     SettingsUpdate::none()
 }
@@ -329,14 +329,6 @@ fn validate_pin_change(
     }
 
     Ok(())
-}
-
-fn filter_pin(value: String, policy: PinPolicyRules) -> String {
-    value
-        .chars()
-        .filter(|c| !policy.require_numeric || c.is_ascii_digit())
-        .take(policy.max_length)
-        .collect()
 }
 
 fn clear_password_fields(security: &mut SecurityState) {

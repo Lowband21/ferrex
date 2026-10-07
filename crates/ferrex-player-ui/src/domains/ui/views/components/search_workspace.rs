@@ -129,6 +129,11 @@ fn workspace(
         .size(17.0 * scale)
         .font(iced::Font::with_name("Inter"))
         .style(workspace_input_style(surfaces));
+    let input = crate::common::editable_input::editable(
+        input,
+        &search.query,
+        iced::widget::Id::from(SEARCH_WINDOW_INPUT_ID),
+    );
     let field_actions = row![
         input_action(
             Icon::Search,

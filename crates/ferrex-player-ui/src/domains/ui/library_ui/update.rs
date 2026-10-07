@@ -305,7 +305,7 @@ pub fn update_library_ui(
                     .map(|g| g.api_name().to_string())
                     .collect();
 
-                let search = state.domains.ui.state.search_query.as_str();
+                let search = state.domains.search.state.query.as_str();
                 let trimmed = search.trim();
                 let search = if trimmed.is_empty() {
                     None

@@ -21,11 +21,20 @@ pub enum FocusArea {
 #[derive(Debug, Clone)]
 pub enum FocusMessage {
     Activate(FocusArea),
+    Request {
+        window: crate::domains::ui::windows::WindowKind,
+        action: super::input_focus::Action,
+    },
+    Apply {
+        scope: Id,
+        action: super::input_focus::Action,
+    },
     Clear,
     Traverse {
         backwards: bool,
     },
     TraverseProbeResult {
+        input_generation: u64,
         generation: u64,
         backwards: bool,
         focused: Vec<(Id, bool)>,
@@ -35,6 +44,8 @@ pub enum FocusMessage {
 impl FocusMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Request { .. } => "Focus::Request",
+            Self::Apply { .. } => "Focus::Apply",
             Self::Activate(_) => "Focus::Activate",
             Self::Clear => "Focus::Clear",
             Self::Traverse { backwards: true } => "Focus::TraverseBackward",
@@ -55,6 +66,8 @@ type FocusId = &'static Lazy<Id>;
 #[derive(Debug, Default)]
 pub struct FocusManager {
     active: Option<ActiveArea>,
+    input_scene: Option<String>,
+    input_generation: u64,
     generation: u64,
 }
 
@@ -65,8 +78,25 @@ struct ActiveArea {
 }
 
 impl FocusManager {
+    pub fn input_generation(&self) -> u64 {
+        self.input_generation
+    }
+    pub fn synchronize_input_scene(&mut self, scene: String) {
+        if self.input_scene.as_ref() != Some(&scene) {
+            self.input_scene = Some(scene);
+            self.input_generation = self.input_generation.wrapping_add(1);
+        }
+    }
+
     /// Activate a focus group and request the first field to receive focus.
     pub fn activate(&mut self, area: FocusArea) -> Option<Id> {
+        if self
+            .active
+            .as_ref()
+            .is_some_and(|active| active.area == area)
+        {
+            return None;
+        }
         let fields = area.fields();
         if fields.is_empty() {
             self.active = None;

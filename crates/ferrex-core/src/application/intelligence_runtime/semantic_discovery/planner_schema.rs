@@ -9,7 +9,7 @@ pub(super) fn feedback(value: &Value, schema: &Value) -> Value {
     let mut remaining = MAX_VISITS;
     let issues = inspect(value, schema, schema, "", "", 0, &mut remaining);
     json!({
-        "more_issues_possible": issues.len() >= MAX_ISSUES || remaining == 0,
+        "more_issues_possible": issues.is_empty() || issues.len() >= MAX_ISSUES || remaining == 0,
         "issues": issues,
         "inspect_tool": "read_plan",
         "inspect_arguments": {"include_schema": true}

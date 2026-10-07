@@ -1,0 +1,180 @@
+//! Production view + program + retained Iced cache, including every emitted task.
+use super::collection_save_tests::{Step, stage};
+use super::*;
+use crate::domains::{
+    auth::types::AuthenticationFlow, search::SearchPresentation,
+    ui::shell_ui::UiShellMessage,
+};
+
+fn fixture(config: &AppConfig) -> State {
+    let mut state = PlayerScenario::DesktopLibraryHome.build(config);
+    let api = std::sync::Arc::new(
+        crate::infra::testing::stubs::TestApiService::new("http://127.0.0.1:9"),
+    );
+    // The production subscription verifies access on its first poll. Keep the
+    // API grant consistent with the authenticated, generated scenario.
+    api.set_content_access_snapshot(state.content_access.clone());
+    state.api_service = api.clone();
+    state.domains.search.service = std::sync::Arc::new(
+        crate::domains::search::SearchService::new(Some(api), None),
+    );
+    state
+}
+
+fn start_click(state: &State, id: iced::widget::Id, size: Size) -> String {
+    let window = iced::window::Id::unique();
+    let mut simulator = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        size,
+        ferrex_player_ui::view::view(state, window),
+    );
+    let bounds = simulator
+        .find(iced_test::selector::id(id))
+        .unwrap()
+        .bounds();
+    format!("click ({},{})", bounds.x + 6.0, bounds.center_y())
+}
+
+#[test]
+#[ignore = "requires the native headless renderer; no live desktop or server"]
+fn native_input_edits_survive_tasks_and_error_layout_changes() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let temp = tempfile::tempdir().unwrap();
+    let output = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| temp.path().to_path_buf());
+    std::fs::create_dir_all(&output).unwrap();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let size = Size::new(924.0, 700.0);
+    let mut state = fixture(&config);
+    state.domains.search.state.query = "abcd".into();
+    state.domains.search.state.presentation = SearchPresentation::Overlay;
+    let click = start_click(
+        &state,
+        iced::widget::Id::from(
+            crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
+        ),
+        size,
+    );
+    let state = stage(
+        state,
+        &[
+            Step::Input(&click),
+            Step::Input("type \"X\""),
+            Step::Message(DomainMessage::Ui(
+                UiShellMessage::MainWindowFocused.into(),
+            )),
+            Step::Input("type \"Y\""),
+            Step::Input("type backspace"),
+            Step::Input("type \"Z\""),
+        ],
+        &output.join("input-search.png"),
+        size,
+    );
+    assert_eq!(state.domains.search.state.query, "XZabcd");
+
+    // A validation error used to remove siblings ahead of the secure input.
+    let mut state = fixture(&config);
+    let AuthenticationFlow::Authenticated { user, .. } =
+        &state.domains.auth.state.auth_flow
+    else {
+        panic!("authenticated fixture")
+    };
+    state.domains.auth.state.auth_flow = AuthenticationFlow::SettingUpPin {
+        user: user.clone(),
+        pin: "1234".into(),
+        confirm_pin: "".into(),
+        pin_entry_target: Default::default(),
+        error: Some("PINs do not match".into()),
+    };
+    state.is_authenticated = false;
+    state.domains.auth.state.is_authenticated = false;
+    let click = start_click(
+        &state,
+        crate::common::focus::ids::auth_pin_setup_pin(),
+        size,
+    );
+    let state = stage(
+        state,
+        &[
+            Step::Input(&click),
+            Step::Input("type \"8\""),
+            Step::Input("type \"9\""),
+        ],
+        &output.join("input-pin-after-error.png"),
+        size,
+    );
+    let AuthenticationFlow::SettingUpPin { pin, error, .. } =
+        state.domains.auth.state.auth_flow
+    else {
+        panic!("PIN setup retained")
+    };
+    assert_eq!(pin.as_str(), "891234");
+    assert_eq!(error, None);
+
+    let mut state = fixture(&config);
+    let AuthenticationFlow::Authenticated { user, .. } =
+        &state.domains.auth.state.auth_flow
+    else {
+        panic!("authenticated fixture")
+    };
+    state.domains.auth.state.auth_flow =
+        AuthenticationFlow::EnteringCredentials {
+            user: user.clone(),
+            input_type: crate::domains::auth::types::CredentialType::Password,
+            input: "abcd".into(),
+            show_password: false,
+            remember_device: false,
+            error: Some("Password did not match".into()),
+            attempts_remaining: Some(2),
+            loading: false,
+        };
+    state.is_authenticated = false;
+    state.domains.auth.state.is_authenticated = false;
+    let click = start_click(
+        &state,
+        crate::common::focus::ids::auth_password_entry(),
+        size,
+    );
+    let state = stage(
+        state,
+        &[
+            Step::Input(&click),
+            Step::Input("type \"X\""),
+            Step::Input("type \"Y\""),
+        ],
+        &output.join("input-password-after-error.png"),
+        size,
+    );
+    let AuthenticationFlow::EnteringCredentials { input, error, .. } =
+        state.domains.auth.state.auth_flow
+    else {
+        panic!("credentials retained")
+    };
+    assert_eq!(input.as_str(), "XYabcd");
+    assert_eq!(error, None);
+
+    // A delayed PIN-status result may reveal the current-PIN field ahead of
+    // the edited field. The new PIN must keep both focus and cursor.
+    let mut state = fixture(&config);
+    state.domains.ui.state.view =
+        crate::domains::ui::types::ViewState::UserSettings;
+    state.domains.settings.current_section =
+        crate::domains::settings::state::SettingsSection::Security;
+    state.domains.settings.security.showing_pin_change = true;
+    state.domains.settings.security.has_pin = false;
+    state.domains.settings.security.pin_new = "1234".into();
+    let click = start_click(
+        &state,
+        iced::widget::Id::from("settings.security.pin.new"),
+        size,
+    );
+    let state = stage(state, &[
+        Step::Input(&click),
+        Step::Input("type \"8\""),
+        Step::Message(DomainMessage::Settings(crate::domains::settings::messages::SettingsMessage::UserHasPinResult(true))),
+        Step::Input("type \"9\""),
+    ], &output.join("input-settings-pin-status.png"), size);
+    assert_eq!(state.domains.settings.security.pin_new.as_str(), "891234");
+}

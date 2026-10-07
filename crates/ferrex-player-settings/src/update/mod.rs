@@ -29,7 +29,7 @@ use crate::{
 /// Runtime inputs the reducer needs from adjacent domains.
 #[derive(Debug, Clone, Copy)]
 pub struct SettingsUpdateContext {
-    /// Active PIN policy used to filter and validate PIN edits.
+    /// Active PIN policy used to validate PIN submissions.
     pub pin_policy: PinPolicyRules,
 }
 

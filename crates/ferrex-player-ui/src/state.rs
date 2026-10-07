@@ -264,7 +264,6 @@ impl State {
             last_prefetch_tick: None,
             scroll_manager: ScrollPositionManager::default(),
             background_shader_state: BackgroundShaderState::default(),
-            search_query: String::new(),
             show_library_menu: false,
             library_menu_target: None,
             is_fullscreen: false,

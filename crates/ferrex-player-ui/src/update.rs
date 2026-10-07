@@ -34,10 +34,10 @@
 //! - Events from DomainUpdateResult are batched
 //! - Profiling tracks message processing time
 
-use crate::common::focus::FocusMessage;
 use crate::common::messages::{
     ContentTaskAuthority, DomainMessage, DomainUpdateResult,
 };
+use crate::common::{focus::FocusMessage, input_focus};
 use crate::domains::auth::update::update_auth;
 use crate::domains::library::update::update_library;
 use crate::domains::media::update::update_media;
@@ -171,9 +171,38 @@ pub fn update(
         // Handle global focus coordination
         DomainMessage::Focus(focus_msg) => {
             let task = match focus_msg {
+                FocusMessage::Request { window, action } => {
+                    // Direct requests (including isolated domain adapters) are
+                    // explicit navigation in the current scene.
+                    input_focus::synchronize(state);
+                    state.windows.get(window).map_or_else(
+                        Task::none,
+                        |window| {
+                            iced::advanced::widget::operate(
+                                iced::advanced::widget::operation::scope(
+                                    input_focus::scope_id(
+                                        window,
+                                        state.focus.input_generation(),
+                                    ),
+                                    action.operation(),
+                                ),
+                            )
+                            .map(|()| DomainMessage::NoOp)
+                        },
+                    )
+                }
+                FocusMessage::Apply { scope, action } => {
+                    iced::advanced::widget::operate(
+                        iced::advanced::widget::operation::scope(
+                            scope,
+                            action.operation(),
+                        ),
+                    )
+                    .map(|()| DomainMessage::NoOp)
+                }
                 FocusMessage::Activate(area) => {
                     if let Some(id) = state.focus.activate(area) {
-                        iced::widget::operation::focus(id)
+                        input_focus::main(id)
                     } else {
                         Task::none()
                     }
@@ -187,18 +216,29 @@ pub fn update(
                         Task::none()
                     } else {
                         let generation = state.focus.generation();
+                        let input_generation = state.focus.input_generation();
                         match state.focus.active_field_ids() {
                             None => Task::none(),
                             Some(ids) if ids.len() <= 1 => ids
                                 .into_iter()
                                 .next()
-                                .map(iced::widget::operation::focus)
+                                .map(input_focus::main)
                                 .unwrap_or_else(Task::none),
                             Some(ids) => {
+                                let Some(window) = state.windows.get(crate::domains::ui::windows::WindowKind::Main) else {
+                                    return Task::none();
+                                };
+                                let scope = input_focus::scope_id(
+                                    window,
+                                    input_generation,
+                                );
                                 let probe_tasks = ids.into_iter().map(|id| {
                                     let id_for_query = id.clone();
-                                    iced::widget::operation::is_focused(
-                                        id_for_query,
+                                    iced::advanced::widget::operate(
+                                        iced::advanced::widget::operation::scope(
+                                            scope.clone(),
+                                            iced::advanced::widget::operation::focusable::is_focused(id_for_query),
+                                        ),
                                     )
                                     .map(move |focused| (id.clone(), focused))
                                 });
@@ -207,6 +247,7 @@ pub fn update(
                                     move |focused| {
                                         DomainMessage::Focus(
                                             FocusMessage::TraverseProbeResult {
+                                                input_generation,
                                                 generation,
                                                 backwards,
                                                 focused,
@@ -219,11 +260,14 @@ pub fn update(
                     }
                 }
                 FocusMessage::TraverseProbeResult {
+                    input_generation,
                     generation,
                     backwards,
                     focused,
                 } => {
-                    if !state.focus.is_generation(generation) {
+                    if !state.focus.is_generation(generation)
+                        || input_generation != state.focus.input_generation()
+                    {
                         Task::none()
                     } else {
                         let present: Vec<iced::widget::Id> =
@@ -241,7 +285,7 @@ pub fn update(
                                 &present,
                             )
                         {
-                            iced::widget::operation::focus(next)
+                            input_focus::main(next)
                         } else {
                             Task::none()
                         }
@@ -299,7 +343,33 @@ pub fn update(
 
     // Bind content results through reducer application, including responses
     // queued before an account change or known policy revocation.
-    let tasks = Task::batch(tasks);
+    input_focus::synchronize(state);
+    let generation = state.focus.input_generation();
+    let main = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main);
+    let search = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Search);
+    let tasks = Task::batch(tasks).map(move |message| {
+        if let DomainMessage::Focus(FocusMessage::Request { window, action }) =
+            message
+        {
+            let window = match window {
+                crate::domains::ui::windows::WindowKind::Main => main,
+                crate::domains::ui::windows::WindowKind::Search => search,
+                crate::domains::ui::windows::WindowKind::PlayerOverlay => None,
+            };
+            window.map_or(DomainMessage::NoOp, |window| {
+                DomainMessage::Focus(FocusMessage::Apply {
+                    scope: input_focus::scope_id(window, generation),
+                    action,
+                })
+            })
+        } else {
+            message
+        }
+    });
     if content_task
         && let Some(authority) = ContentTaskAuthority::capture(state)
     {

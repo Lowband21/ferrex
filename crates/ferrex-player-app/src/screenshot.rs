@@ -8,13 +8,17 @@
 pub mod visual_qa;
 
 #[cfg(test)]
-mod channel_acceptance_tests;
+mod atmosphere_tests;
 #[cfg(test)]
-mod channel_presentation_tests;
+mod channel_acceptance_tests;
 #[cfg(test)]
 mod channel_decoder_tests;
 #[cfg(test)]
+mod channel_presentation_tests;
+#[cfg(test)]
 mod channel_upcoming_tests;
+#[cfg(test)]
+mod collection_continuation_tests;
 #[cfg(test)]
 mod collection_create_tests;
 #[cfg(test)]
@@ -24,11 +28,9 @@ mod collection_save_tests;
 #[cfg(test)]
 mod episode_inspection_tests;
 #[cfg(test)]
+mod input_tests;
+#[cfg(test)]
 mod pair_tests;
-#[cfg(test)]
-mod atmosphere_tests;
-#[cfg(test)]
-mod collection_continuation_tests;
 #[cfg(test)]
 mod poster_save_tests;
 #[cfg(test)]

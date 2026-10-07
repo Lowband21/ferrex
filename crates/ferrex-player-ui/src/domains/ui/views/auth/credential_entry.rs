@@ -86,12 +86,12 @@ pub fn view_credential_entry<'a>(
     let has_error = error.is_some();
     let error_slot: Element<'a, DomainMessage> = error
         .map(|err| error_message(err, fonts.caption).into())
-        .unwrap_or_else(|| Space::new().height(Length::Fixed(0.0)).into());
+        .unwrap_or_else(|| Space::new().into());
     content = content.push(error_slot);
     content = content.push(Space::new().height(if has_error {
         Length::Fixed(12.0)
     } else {
-        Length::Fixed(0.0)
+        Length::Shrink
     }));
 
     let show_attempts_warning = attempts_remaining.is_some_and(|a| a < 3);
@@ -106,13 +106,13 @@ pub fn view_credential_entry<'a>(
             })
             .into()
     } else {
-        Space::new().height(Length::Fixed(0.0)).into()
+        Space::new().into()
     };
     content = content.push(attempts_warning);
     content = content.push(Space::new().height(if show_attempts_warning {
         Length::Fixed(8.0)
     } else {
-        Length::Fixed(0.0)
+        Length::Shrink
     }));
 
     // Input field
@@ -289,12 +289,12 @@ pub fn view_pre_auth_login<'a>(
     let has_error = error.is_some();
     let error_slot: Element<'a, DomainMessage> = error
         .map(|err| error_message(err, fonts.caption).into())
-        .unwrap_or_else(|| Space::new().height(Length::Fixed(0.0)).into());
+        .unwrap_or_else(|| Space::new().into());
     content = content.push(error_slot);
     content = content.push(Space::new().height(if has_error {
         Length::Fixed(12.0)
     } else {
-        Length::Fixed(0.0)
+        Length::Shrink
     }));
 
     // Username input
