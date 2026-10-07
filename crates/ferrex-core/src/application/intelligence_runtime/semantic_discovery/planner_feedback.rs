@@ -2,6 +2,9 @@
 use super::*;
 use crate::query::discovery_logic::DiscoveryLogicValidationError;
 
+#[path = "planner_schema.rs"]
+mod planner_schema;
+
 pub(super) struct Rejection {
     pub reason: DiscoveryFailureReason,
     pub counts: DiscoveryFailureDetails,
@@ -49,7 +52,15 @@ impl Rejection {
         let mut counts = self.counts.clone();
         counts.validation_repairs = Some(repairs as u8);
         counts.model_dispatches = Some(dispatches as u16);
-        json!({"stage":"planning","reason":self.reason,"details":counts,"repair_available":repair_available})
+        let mut audit = json!({"stage":"planning","reason":self.reason,"details":counts,"repair_available":repair_available});
+        // These paths and keywords originate in the canonical server schema.
+        // Do not persist instance paths, model values or the private diagnostic.
+        if let Some(issues) = self.feedback["schema"]["issues"].as_array() {
+            audit["schema_issues"] = json!(issues.iter().take(8).map(|issue|
+                json!({"schema_path":issue["schema_path"],"keyword":issue["keyword"]})
+            ).collect::<Vec<_>>());
+        }
+        audit
     }
 }
 
@@ -77,18 +88,21 @@ pub(super) fn validate_draft(
         IntelligenceJsonSchema::new("ferrex_query_plan", plan_schema())
             .validate(&value)
     {
-        return Ok(Err(Rejection::new(
-            DiscoveryFailureReason::PlanSchema,
-            error,
-        )));
+        let mut rejected =
+            Rejection::new(DiscoveryFailureReason::PlanSchema, error);
+        rejected.feedback["schema"] =
+            planner_schema::feedback(&value, &plan_schema());
+        return Ok(Err(rejected));
     }
-    let draft: DiscoveryQueryPlan = match serde_json::from_value(value) {
+    let draft: DiscoveryQueryPlan = match serde_json::from_value(value.clone())
+    {
         Ok(plan) => plan,
         Err(error) => {
-            return Ok(Err(Rejection::new(
-                DiscoveryFailureReason::PlanSchema,
-                error,
-            )));
+            let mut rejected =
+                Rejection::new(DiscoveryFailureReason::PlanSchema, error);
+            rejected.feedback["schema"] =
+                planner_schema::feedback(&value, &plan_schema());
+            return Ok(Err(rejected));
         }
     };
     // Independently report evidence bindings alongside structural diagnostics.
