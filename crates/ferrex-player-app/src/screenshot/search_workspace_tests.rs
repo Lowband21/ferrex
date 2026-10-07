@@ -606,17 +606,22 @@ fn terminal_failure_fixture() -> State {
     operation.rule = DiscoveryRule::from_request(&request);
     operation.record.status =
         ferrex_core::api::types::lab::ProposalStatus::Failed;
-    operation.record.failure = Some(DiscoveryFailure::new(
-        DiscoveryFailureKind::OutputLimit,
-        DiscoveryFailureStage::Planning,
-        true,
-        DiscoveryFailureDetails {
-            max_output_tokens: Some(8192),
-            attempts: Some(2),
-            prompt_tokens: Some(4500),
-            completion_tokens: Some(8192),
-        },
-    ));
+    operation.record.failure = Some(
+        DiscoveryFailure::new(
+            DiscoveryFailureKind::ProviderOutput,
+            DiscoveryFailureStage::Planning,
+            true,
+            DiscoveryFailureDetails {
+                validation_repairs: Some(2),
+                model_dispatches: Some(8),
+                missing_clause_mappings: Some(1),
+                unused_predicates: Some(2),
+                unknown_predicates: Some(0),
+                ..Default::default()
+            },
+        )
+        .with_reason(DiscoveryFailureReason::ClauseMappings),
+    );
     operation.record.error = None;
     operation.proposal_revision = None;
     let decision_revision =
@@ -677,6 +682,7 @@ fn native_discovery_terminal_failure_recovery() {
     fs::create_dir_all(&evidence).unwrap();
     let mut state = terminal_failure_fixture();
     for (name, size) in [
+        ("planning-failure-small", Size::new(646., 369.)),
         ("terminal-failure-short", Size::new(924., 538.)),
         ("terminal-failure-desktop", Size::new(1620., 1080.)),
     ] {
@@ -707,7 +713,25 @@ fn native_discovery_terminal_failure_recovery() {
                     .is_some_and(|bounds| bounds.height > 10.),
                 "the human failure reason must remain visible at {size:?}"
             );
-            let control = ui.find(iced_test::selector::id(id)).unwrap();
+            let mut control = ui.find(iced_test::selector::id(id)).unwrap();
+            if !control
+                .visible_bounds()
+                .is_some_and(|bounds| bounds.height > 20.)
+            {
+                ui.point_at(iced::Point::new(
+                    size.width - 26.,
+                    size.height * 0.7,
+                ));
+                ui.simulate([iced::Event::Mouse(
+                    iced::mouse::Event::WheelScrolled {
+                        delta: iced::mouse::ScrollDelta::Pixels {
+                            x: 0.,
+                            y: -180.,
+                        },
+                    },
+                )]);
+                control = ui.find(iced_test::selector::id(id)).unwrap();
+            }
             assert!(
                 control
                     .visible_bounds()
@@ -716,12 +740,33 @@ fn native_discovery_terminal_failure_recovery() {
             );
             ui.click(iced_test::selector::id(id)).unwrap();
             let messages = ui.into_messages().collect::<Vec<_>>();
-            assert_eq!(messages.len(), 1);
-            assert!(
-                matches!(&messages[0], DomainMessage::Ui(UiMessage::Exploration(message))
-                if std::mem::discriminant(message) == std::mem::discriminant(&expected))
-            );
+            assert_eq!(messages.iter().filter(|message| matches!(message,
+                DomainMessage::Ui(UiMessage::Exploration(message))
+                if std::mem::discriminant(message) == std::mem::discriminant(&expected))).count(), 1);
+            assert!(!messages.iter().any(|message| matches!(
+                message,
+                DomainMessage::Ui(UiMessage::Exploration(
+                    Explore::Start | Explore::SubmitEditedFailed
+                ))
+            )));
         }
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            size,
+            crate::domains::ui::views::components::view_search_overlay(&state)
+                .unwrap(),
+        );
+        ui.point_at(iced::Point::new(size.width - 26., size.height * 0.7));
+        ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+            delta: iced::mouse::ScrollDelta::Pixels { x: 0., y: -1000. },
+        })]);
+        assert!(
+            ui.find(iced_test::selector::id("exploration-failure-diagnostic"))
+                .unwrap()
+                .visible_bounds()
+                .is_some_and(|bounds| bounds.height >= 20.),
+            "planning details must be readable after scrolling at {size:?}"
+        );
         state = stage(
             state,
             &[Step::Frames(4)],
@@ -730,6 +775,51 @@ fn native_discovery_terminal_failure_recovery() {
         );
         assert!(state.domains.ui.state.exploration.pending().is_none());
     }
+    // Provider filtering remains a distinct nonretryable recovery policy.
+    let mut filtered = terminal_failure_fixture();
+    filtered
+        .domains
+        .ui
+        .state
+        .exploration
+        .failed_operation
+        .as_mut()
+        .unwrap()
+        .record
+        .failure = Some(DiscoveryFailure::new(
+        DiscoveryFailureKind::ContentFilter,
+        DiscoveryFailureStage::Planning,
+        false,
+        DiscoveryFailureDetails::default(),
+    ));
+    filtered.domains.ui.state.exploration.failure_details_open = false;
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(646., 369.),
+        crate::domains::ui::views::components::view_search_overlay(&filtered)
+            .unwrap(),
+    );
+    assert!(
+        ui.find(iced_test::selector::id("exploration-retry-failed"))
+            .is_err()
+    );
+    ui.click(iced_test::selector::id("exploration-edit-failed"))
+        .unwrap();
+    assert_eq!(
+        ui.into_messages()
+            .filter(|message| matches!(
+                message,
+                DomainMessage::Ui(UiMessage::Exploration(Explore::EditFailed))
+            ))
+            .count(),
+        1
+    );
+    stage(
+        filtered,
+        &[Step::Frames(4)],
+        &evidence.join("filtered-failure-small.png"),
+        Size::new(646., 369.),
+    );
     // Ordinary completed empty search retains its established message.
     let mut empty = terminal_failure_fixture();
     empty.domains.ui.state.exploration.failed_operation = None;

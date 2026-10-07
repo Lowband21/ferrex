@@ -15,7 +15,7 @@ fn stopped(
             .into(),
     );
     operation.record.failure = kind.map(|kind| {
-        DiscoveryFailure::new(
+        let failure = DiscoveryFailure::new(
             kind,
             DiscoveryFailureStage::Planning,
             kind != DiscoveryFailureKind::ContentFilter,
@@ -24,7 +24,17 @@ fn stopped(
                 attempts: Some(2),
                 ..Default::default()
             },
-        )
+        );
+        if kind == DiscoveryFailureKind::ProviderOutput {
+            let mut failure =
+                failure.with_reason(DiscoveryFailureReason::ClauseMappings);
+            failure.details.validation_repairs = Some(2);
+            failure.details.model_dispatches = Some(8);
+            failure.details.missing_clause_mappings = Some(1);
+            failure
+        } else {
+            failure
+        }
     });
     operation
 }
@@ -86,7 +96,11 @@ fn same_payload_except_id(
 #[tokio::test]
 async fn terminal_failure_survives_restart_and_explicit_retry_uses_fresh_identity_while_ambiguous_replay_does_not()
  {
-    for kind in [None, Some(DiscoveryFailureKind::OutputLimit)] {
+    for kind in [
+        None,
+        Some(DiscoveryFailureKind::OutputLimit),
+        Some(DiscoveryFailureKind::ProviderOutput),
+    ] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("failed.json");
         let (mut state, api) = fixture(&path).await;
@@ -97,6 +111,30 @@ async fn terminal_failure_survives_restart_and_explicit_retry_uses_fresh_identit
         assert!(api.reviewed_reads().contains(&original.request_id));
         assert!(state.domains.ui.state.exploration.current.is_none());
         assert_eq!(state.domains.search.state.query, original.prompt);
+        if kind == Some(DiscoveryFailureKind::ProviderOutput) {
+            let failure = state
+                .domains
+                .ui
+                .state
+                .exploration
+                .failed_operation
+                .as_ref()
+                .unwrap()
+                .record
+                .failure
+                .as_ref()
+                .unwrap();
+            assert_eq!(failure.kind, DiscoveryFailureKind::ProviderOutput);
+            assert_eq!(failure.stage, DiscoveryFailureStage::Planning);
+            assert_eq!(
+                failure.reason,
+                Some(DiscoveryFailureReason::ClauseMappings)
+            );
+            assert!(failure.retryable);
+            assert_eq!(failure.details.validation_repairs, Some(2));
+            assert_eq!(failure.details.model_dispatches, Some(8));
+            assert_eq!(failure.details.missing_clause_mappings, Some(1));
+        }
         assert!(state.domains.ui.state.exploration.failed_retry_available());
         assert!(view::status(&state, 1.0).is_some());
         state.domains.search.state.query =
@@ -150,50 +188,83 @@ async fn terminal_failure_survives_restart_and_explicit_retry_uses_fresh_identit
 #[tokio::test]
 async fn filtered_failure_requires_edited_prompt_and_preserves_original_settings_across_restart()
  {
-    let dir = tempfile::tempdir().unwrap();
-    let path = dir.path().join("filtered.json");
-    let (mut state, api) = fixture(&path).await;
-    let original = failed_discover(
-        &mut state,
-        &api,
-        Some(DiscoveryFailureKind::ContentFilter),
-    )
-    .await;
-    assert!(!state.domains.ui.state.exploration.failed_retry_available());
-    act(&mut state, Message::RetryFailed).await;
-    assert_eq!(api.discovery_requests().len(), 1);
-    act(&mut state, Message::EditFailed).await;
-    act(&mut state, Message::SubmitEditedFailed).await;
-    assert_eq!(
-        api.discovery_requests().len(),
-        1,
-        "opening an editor does not bypass filtering"
-    );
-    act(
-        &mut state,
-        Message::FailedPrompt("A thoughtful character drama".into()),
-    )
-    .await;
-    restart(&mut state, &path).await;
-    assert_eq!(api.discovery_requests().len(), 1);
-    assert_eq!(
-        state
+    {
+        let kind = DiscoveryFailureKind::ContentFilter;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("filtered.json");
+        let (mut state, api) = fixture(&path).await;
+        let original = failed_discover(&mut state, &api, Some(kind)).await;
+        assert!(!state.domains.ui.state.exploration.failed_retry_available());
+        let mut ui = iced_test::Simulator::with_size(
+            iced::Settings::default(),
+            iced::Size::new(646., 369.),
+            view::status(&state, 1.).unwrap(),
+        );
+        assert!(
+            ui.find(iced_test::selector::id("exploration-retry-failed"))
+                .is_err()
+        );
+        ui.click(iced_test::selector::id("exploration-edit-failed"))
+            .unwrap();
+        assert_eq!(
+            ui.into_messages()
+                .filter(|message| matches!(
+                    message,
+                    DomainMessage::Ui(UiMessage::Exploration(
+                        Message::EditFailed
+                    ))
+                ))
+                .count(),
+            1
+        );
+        act(&mut state, Message::RetryFailed).await;
+        assert_eq!(api.discovery_requests().len(), 1);
+        act(&mut state, Message::EditFailed).await;
+        act(&mut state, Message::SubmitEditedFailed).await;
+        assert_eq!(
+            api.discovery_requests().len(),
+            1,
+            "opening an editor does not bypass filtering"
+        );
+        act(
+            &mut state,
+            Message::FailedPrompt("A thoughtful character drama".into()),
+        )
+        .await;
+        restart(&mut state, &path).await;
+        assert_eq!(api.discovery_requests().len(), 1);
+        let failure = state
             .domains
             .ui
             .state
             .exploration
-            .failed_attempt()
+            .failed_operation
+            .as_ref()
             .unwrap()
-            .edited_prompt
-            .as_deref(),
-        Some("A thoughtful character drama")
-    );
-    act(&mut state, Message::SubmitEditedFailed).await;
-    let calls = api.discovery_requests();
-    assert_eq!(calls.len(), 2);
-    let mut expected = original;
-    expected.prompt = "A thoughtful character drama".into();
-    same_payload_except_id(&expected, &calls[1]);
+            .record
+            .failure
+            .as_ref()
+            .unwrap();
+        assert_eq!(failure.kind, kind);
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .exploration
+                .failed_attempt()
+                .unwrap()
+                .edited_prompt
+                .as_deref(),
+            Some("A thoughtful character drama")
+        );
+        act(&mut state, Message::SubmitEditedFailed).await;
+        let calls = api.discovery_requests();
+        assert_eq!(calls.len(), 2);
+        let mut expected = original;
+        expected.prompt = "A thoughtful character drama".into();
+        same_payload_except_id(&expected, &calls[1]);
+    }
 }
 
 #[tokio::test]

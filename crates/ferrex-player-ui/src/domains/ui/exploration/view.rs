@@ -5,8 +5,8 @@ use crate::{
     state::State,
 };
 use ferrex_core::api::types::semantic_discovery::{
-    DiscoveryComparisonProfile, DiscoveryRefinementScope,
-    DiscoveryRefinementTarget,
+    DiscoveryComparisonProfile, DiscoveryFailureStage,
+    DiscoveryRefinementScope, DiscoveryRefinementTarget,
 };
 use ferrex_model::MediaID;
 use iced::{
@@ -26,6 +26,15 @@ const WHITE: Color = Color::from_rgb8(242, 242, 235);
 const MUTED: Color = Color::from_rgb8(179, 192, 194);
 const COPPER: Color = Color::from_rgb8(183, 122, 83);
 const FOCUS: Color = Color::from_rgb8(133, 198, 200);
+fn failure_phase(stage: DiscoveryFailureStage) -> &'static str {
+    match stage {
+        DiscoveryFailureStage::Planning => "Interpreting your request",
+        DiscoveryFailureStage::Research => "Researching candidate titles",
+        DiscoveryFailureStage::Classification => "Checking candidate evidence",
+        DiscoveryFailureStage::Selection => "Choosing suggestions",
+        DiscoveryFailureStage::Execution => "Running discovery",
+    }
+}
 fn input_style(
     theme: &iced::Theme,
     status: text_input::Status,
@@ -687,37 +696,42 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
                     .color(MUTED),
             );
         }
-        let mut actions = row![
-            container(action(
-                "Try again",
-                Message::RetryFailed,
-                e.failed_retry_available(),
-                true,
-                scale
-            ))
-            .id("exploration-retry-failed"),
-            container(action(
-                "Check status",
-                Message::CheckFailed,
-                e.failed_actions_ready(),
-                false,
-                scale
-            ))
-            .id("exploration-check-failed"),
-        ]
-        .spacing(8.0 * scale);
+        let retry_available = e.failed_retry_available();
+        let mut actions = row![].spacing(8.0 * scale);
+        if retry_available {
+            actions = actions.push(
+                container(action(
+                    "Try again",
+                    Message::RetryFailed,
+                    true,
+                    true,
+                    scale,
+                ))
+                .id("exploration-retry-failed"),
+            );
+        }
         if matches!(failed.command, Command::Discover(_) | Command::Refine(_)) {
             actions = actions.push(
                 container(action(
                     "Edit request",
                     Message::EditFailed,
                     e.failed_actions_ready(),
-                    false,
+                    !retry_available,
                     scale,
                 ))
                 .id("exploration-edit-failed"),
             );
         }
+        actions = actions.push(
+            container(action(
+                "Check status",
+                Message::CheckFailed,
+                e.failed_actions_ready(),
+                false,
+                scale,
+            ))
+            .id("exploration-check-failed"),
+        );
         if e.failed_operation.is_some() {
             actions = actions.push(
                 container(action(
@@ -773,13 +787,40 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
         {
             if let Some(failure) = operation.record.failure.as_ref() {
                 let mut details =
-                    format!("{:?} · {:?}", failure.stage, failure.kind);
+                    format!("Phase: {}", failure_phase(failure.stage));
+                if let Some(reason) = failure.reason {
+                    // Only the closed server-owned enum enters diagnostics.
+                    if let Ok(serde_json::Value::String(code)) =
+                        serde_json::to_value(reason)
+                    {
+                        details.push_str(&format!("\nReason: {code}"));
+                    }
+                }
+                if let Some(repairs) = failure.details.validation_repairs {
+                    details
+                        .push_str(&format!("\nValidation repairs: {repairs}"));
+                }
+                if let Some(calls) = failure.details.model_dispatches {
+                    details.push_str(&format!(" · Model calls: {calls}"));
+                }
+                if let Some(count) = failure.details.missing_clause_mappings {
+                    details
+                        .push_str(&format!("\nUnmapped conditions: {count}"));
+                }
+                if let Some(count) = failure.details.unused_predicates {
+                    details.push_str(&format!(" · Unused conditions: {count}"));
+                }
+                if let Some(count) = failure.details.unknown_predicates {
+                    details
+                        .push_str(&format!(" · Undefined conditions: {count}"));
+                }
                 if let Some(cap) = failure.details.max_output_tokens {
                     details
                         .push_str(&format!(" · response limit {cap} tokens"));
                 }
                 if let Some(attempts) = failure.details.attempts {
-                    details.push_str(&format!(" · {attempts} attempts"));
+                    details
+                        .push_str(&format!(" · Provider attempts: {attempts}"));
                 }
                 if let Some(tokens) = failure.details.prompt_tokens {
                     details.push_str(&format!("\nPrompt tokens: {tokens}"));
@@ -787,8 +828,10 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
                 if let Some(tokens) = failure.details.completion_tokens {
                     details.push_str(&format!(" · response tokens: {tokens}"));
                 }
-                content =
-                    content.push(text(details).size(13.0 * scale).color(MUTED));
+                content = content.push(
+                    container(text(details).size(13.0 * scale).color(MUTED))
+                        .id("exploration-failure-diagnostic"),
+                );
             }
             content = content.push(
                 text(format!("Run: {}", operation.record.run_id))
