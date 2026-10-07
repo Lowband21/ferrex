@@ -116,6 +116,154 @@ fn actor_series_includes_verified_guests_and_preserves_scope() {
     });
     assert_eq!(e.evaluate(&m).truth, TruthValue::Unknown);
 }
+
+fn cast_in_scopes(scopes: Vec<CreditScope>) -> QueryExpression {
+    QueryExpression::Predicate {
+        predicate: QueryPredicate::Credit {
+            credit: CreditPredicate {
+                person_id: 7,
+                kind: CreditKind::Cast,
+                job: None,
+                department: None,
+                scopes,
+            },
+        },
+    }
+}
+
+fn every_credit_scope() -> Vec<CreditScope> {
+    vec![
+        CreditScope::Movie,
+        CreditScope::SeriesAggregate,
+        CreditScope::Episode,
+        CreditScope::GuestStar,
+    ]
+}
+
+fn complete_cast(metadata: &mut QueryMetadata, scope: CreditScope) {
+    metadata.complete_credit_scopes.insert(CreditCoverage {
+        kind: CreditKind::Cast,
+        scope,
+    });
+}
+
+#[test]
+fn credit_scope_union_uses_complete_movie_coverage_and_negation() {
+    let expression = cast_in_scopes(every_credit_scope());
+    let excluded = QueryExpression::Not {
+        expression: Box::new(expression.clone()),
+    };
+    let mut metadata = movie();
+    assert_eq!(expression.evaluate(&metadata).truth, TruthValue::Unknown);
+    assert_eq!(excluded.evaluate(&metadata).truth, TruthValue::Unknown);
+    complete_cast(&mut metadata, CreditScope::Movie);
+    assert_eq!(expression.evaluate(&metadata).truth, TruthValue::False);
+    assert_eq!(excluded.evaluate(&metadata).truth, TruthValue::True);
+    assert!(expression.evaluate(&metadata).missing_fields.is_empty());
+
+    let mut credited = credit(7, "Actor");
+    credited.kind = CreditKind::Cast;
+    metadata.credits.push(credited);
+    assert_eq!(expression.evaluate(&metadata).truth, TruthValue::True);
+    assert_eq!(excluded.evaluate(&metadata).truth, TruthValue::False);
+}
+
+#[test]
+fn credit_scope_union_preserves_missing_series_guest_coverage() {
+    let expression = cast_in_scopes(every_credit_scope());
+    let excluded = QueryExpression::Not {
+        expression: Box::new(expression.clone()),
+    };
+    let mut metadata = QueryMetadata::default();
+    metadata.known(
+        QueryField::MediaKind,
+        vec![QueryValue::Text("series".into())],
+    );
+    complete_cast(&mut metadata, CreditScope::SeriesAggregate);
+    complete_cast(&mut metadata, CreditScope::Episode);
+    assert_eq!(expression.evaluate(&metadata).truth, TruthValue::Unknown);
+    assert_eq!(excluded.evaluate(&metadata).truth, TruthValue::Unknown);
+    let mut guest = credit(7, "Actor");
+    guest.kind = CreditKind::Cast;
+    guest.scope = CreditScope::GuestStar;
+    guest.episode_id = Some(uuid::Uuid::new_v4());
+    metadata.credits.push(guest);
+    assert_eq!(expression.evaluate(&metadata).truth, TruthValue::True);
+    metadata.credits.clear();
+    complete_cast(&mut metadata, CreditScope::GuestStar);
+    assert_eq!(expression.evaluate(&metadata).truth, TruthValue::False);
+    assert_eq!(excluded.evaluate(&metadata).truth, TruthValue::True);
+    // A series never needs coverage of a movie endpoint to prove this absence.
+    assert!(!metadata.complete_credit_scopes.contains(&CreditCoverage {
+        kind: CreditKind::Cast,
+        scope: CreditScope::Movie,
+    }));
+}
+
+#[test]
+fn credit_scope_unknown_or_incomplete_kind_cannot_prune_missing_scopes() {
+    let mut metadata = QueryMetadata::default();
+    for scope in [
+        CreditScope::SeriesAggregate,
+        CreditScope::Episode,
+        CreditScope::GuestStar,
+    ] {
+        complete_cast(&mut metadata, scope);
+    }
+    for scopes in [vec![], every_credit_scope()] {
+        let expression = cast_in_scopes(scopes);
+        assert_eq!(expression.evaluate(&metadata).truth, TruthValue::Unknown);
+        let excluded = QueryExpression::Not {
+            expression: Box::new(expression.clone()),
+        };
+        assert_eq!(excluded.evaluate(&metadata).truth, TruthValue::Unknown);
+        metadata.observed(
+            QueryField::MediaKind,
+            vec![QueryValue::Text("series".into())],
+        );
+        assert_eq!(expression.evaluate(&metadata).truth, TruthValue::Unknown);
+        assert_eq!(excluded.evaluate(&metadata).truth, TruthValue::Unknown);
+        metadata.fields.remove(&QueryField::MediaKind);
+    }
+    let mut guest = credit(7, "Actor");
+    guest.kind = CreditKind::Cast;
+    guest.scope = CreditScope::GuestStar;
+    metadata.credits.push(guest);
+    assert_eq!(
+        cast_in_scopes(every_credit_scope())
+            .evaluate(&metadata)
+            .truth,
+        TruthValue::True,
+    );
+}
+
+#[test]
+fn incompatible_credit_scope_is_false_only_with_complete_known_kind() {
+    let expression = cast_in_scopes(vec![CreditScope::Movie]);
+    let excluded = QueryExpression::Not {
+        expression: Box::new(expression.clone()),
+    };
+    let mut metadata = QueryMetadata::default();
+    assert_eq!(expression.evaluate(&metadata).truth, TruthValue::Unknown);
+    metadata.observed(
+        QueryField::MediaKind,
+        vec![QueryValue::Text("series".into())],
+    );
+    assert_eq!(expression.evaluate(&metadata).truth, TruthValue::Unknown);
+    assert_eq!(excluded.evaluate(&metadata).truth, TruthValue::Unknown);
+    metadata.known(
+        QueryField::MediaKind,
+        vec![QueryValue::Text("series".into())],
+    );
+    assert_eq!(expression.evaluate(&metadata).truth, TruthValue::False);
+    assert_eq!(excluded.evaluate(&metadata).truth, TruthValue::True);
+    metadata.known(
+        QueryField::MediaKind,
+        vec![QueryValue::Text("unrecognized".into())],
+    );
+    assert_eq!(expression.evaluate(&metadata).truth, TruthValue::Unknown);
+}
+
 #[test]
 fn builder_rejects_code_unknown_fields_and_ill_typed_predicates() {
     for value in [

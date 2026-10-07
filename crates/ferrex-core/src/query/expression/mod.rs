@@ -169,6 +169,60 @@ pub struct CreditPredicate {
     #[serde(default)]
     pub scopes: Vec<CreditScope>,
 }
+impl CreditPredicate {
+    fn applicable_scopes(&self, metadata: &QueryMetadata) -> Vec<CreditScope> {
+        let known_kind = metadata
+            .fields
+            .get(&QueryField::MediaKind)
+            .filter(|field| field.complete)
+            .and_then(|field| match field.values.as_slice() {
+                [QueryValue::Text(kind)] => Some(normalized(kind)),
+                _ => None,
+            });
+        let compatible = match known_kind.as_deref() {
+            Some("movie") => Some(vec![CreditScope::Movie]),
+            Some("series") => {
+                let mut scopes =
+                    vec![CreditScope::SeriesAggregate, CreditScope::Episode];
+                if self.kind == CreditKind::Cast {
+                    scopes.push(CreditScope::GuestStar);
+                }
+                Some(scopes)
+            }
+            Some("episode") => {
+                let mut scopes = vec![CreditScope::Episode];
+                if self.kind == CreditKind::Cast {
+                    scopes.push(CreditScope::GuestStar);
+                }
+                Some(scopes)
+            }
+            _ => None,
+        };
+        match compatible {
+            Some(scopes) if self.scopes.is_empty() => scopes,
+            Some(scopes) => self
+                .scopes
+                .iter()
+                .copied()
+                .filter(|scope| scopes.contains(scope))
+                .collect(),
+            None if !self.scopes.is_empty() => self.scopes.clone(),
+            None => {
+                // An unknown kind cannot prove that movie or series scopes
+                // are inapplicable. Positive verified credits remain useful.
+                let mut scopes = vec![
+                    CreditScope::Movie,
+                    CreditScope::SeriesAggregate,
+                    CreditScope::Episode,
+                ];
+                if self.kind == CreditKind::Cast {
+                    scopes.push(CreditScope::GuestStar);
+                }
+                scopes
+            }
+        }
+    }
+}
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct QueryCredit {
     pub person_id: i64,
@@ -534,10 +588,15 @@ impl QueryPredicate {
         let mut facts = vec![];
         let truth = match self {
             Self::Credit { credit: p } => {
+                // A scope union means any compatible scope. Requiring a
+                // movie's absent series coverage would turn a complete credit
+                // non-match into Unknown. Only a complete, recognized media
+                // kind may eliminate incompatible scopes (possibly all).
+                let expected = p.applicable_scopes(m);
                 let found = m.credits.iter().find(|c| {
                     c.person_id == p.person_id
                         && c.kind == p.kind
-                        && (p.scopes.is_empty() || p.scopes.contains(&c.scope))
+                        && expected.contains(&c.scope)
                         && p.job.as_ref().is_none_or(|job| {
                             c.job.as_ref().is_some_and(|v| {
                                 normalized(v) == normalized(job)
@@ -562,39 +621,6 @@ impl QueryPredicate {
                     ));
                     TruthValue::True
                 } else {
-                    let expected = if p.scopes.is_empty() {
-                        match m
-                            .fields
-                            .get(&QueryField::MediaKind)
-                            .and_then(|v| v.values.first())
-                        {
-                            Some(QueryValue::Text(k)) if k == "movie" => {
-                                vec![CreditScope::Movie]
-                            }
-                            Some(QueryValue::Text(k)) if k == "series" => {
-                                let mut scopes = vec![
-                                    CreditScope::SeriesAggregate,
-                                    CreditScope::Episode,
-                                ];
-                                if p.kind == CreditKind::Cast {
-                                    scopes.push(CreditScope::GuestStar);
-                                }
-                                scopes
-                            }
-                            _ => {
-                                if p.kind == CreditKind::Cast {
-                                    vec![
-                                        CreditScope::Episode,
-                                        CreditScope::GuestStar,
-                                    ]
-                                } else {
-                                    vec![CreditScope::Episode]
-                                }
-                            }
-                        }
-                    } else {
-                        p.scopes.clone()
-                    };
                     if expected.iter().all(|scope| {
                         m.complete_credit_scopes.contains(&CreditCoverage {
                             kind: p.kind,
