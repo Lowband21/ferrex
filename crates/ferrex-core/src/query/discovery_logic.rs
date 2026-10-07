@@ -2,9 +2,13 @@
 //! their original Boolean scope throughout retrieval and classification.
 mod credit_scope;
 mod media_kind_clauses;
+mod validation;
 use super::expression::*;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
+pub use validation::{
+    DiscoveryLogicValidationDiagnostics, DiscoveryLogicValidationError,
+};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryDeterministicFilter {
@@ -71,103 +75,16 @@ impl DiscoveryPlanLogic {
         &self,
         accepted: &[QueryExpression],
     ) -> Result<(), QueryValidationError> {
-        for filter in &self.deterministic_filters {
-            if !accepted.contains(&filter.expression) {
-                return Err(QueryValidationError(format!(
-                    "Unbound deterministic filter {:?}: copy the complete expression returned by compile_query or expression_preview unchanged; preview a new expression before finalizing",
-                    filter.id,
-                )));
-            }
-        }
-        Ok(())
+        self.validate_expression_bindings_detailed(accepted)
+            .map_err(|error| error.source)
     }
 
     pub fn validate(
         &self,
-        criteria:&[crate::api::types::semantic_discovery::DiscoverySemanticCriterion],
+        criteria: &[crate::api::types::semantic_discovery::DiscoverySemanticCriterion],
     ) -> Result<(), QueryValidationError> {
-        let fail = |s: &str| QueryValidationError(s.into());
-        if self
-            .result_limit
-            .is_some_and(|limit| !(1..=100_000).contains(&limit))
-        {
-            return Err(fail("Explicit result limit must be 1 to 100000"));
-        }
-        if self.deterministic_filters.len() > 128
-            || self.clause_mappings.len() > 128
-        {
-            return Err(fail("Plan has too many filters or mappings"));
-        }
-        let mut filters = BTreeSet::new();
-        for f in &self.deterministic_filters {
-            if f.id.is_empty()
-                || f.id.len() > 64
-                || !filters.insert(f.id.as_str())
-            {
-                return Err(fail(
-                    "Filter identities must be distinct and bounded",
-                ));
-            }
-            f.expression.validate()?;
-        }
-        let criteria: BTreeSet<_> =
-            criteria.iter().map(|c| c.id.as_str()).collect();
-        let mut used_filters = BTreeSet::new();
-        let mut used_criteria = BTreeSet::new();
-        let mut nodes = 0;
-        self.expression.validate_at(
-            0,
-            &mut nodes,
-            &filters,
-            &criteria,
-            &mut used_filters,
-            &mut used_criteria,
-        )?;
-        if filters != used_filters || criteria != used_criteria {
-            return Err(fail(
-                "Every filter and criterion must appear in complete plan logic",
-            ));
-        }
-        let mut mapped_filters = BTreeSet::new();
-        let mut mapped_criteria = BTreeSet::new();
-        for m in &self.clause_mappings {
-            if m.clause.trim().is_empty()
-                || m.clause.len() > 2048
-                || (m.filter_ids.is_empty() && m.criterion_ids.is_empty())
-            {
-                return Err(fail(
-                    "Every clause mapping requires text and a predicate",
-                ));
-            }
-            for id in &m.filter_ids {
-                if !filters.contains(id.as_str()) {
-                    return Err(fail("Clause references unknown filter"));
-                }
-                mapped_filters.insert(id.as_str());
-            }
-            for id in &m.criterion_ids {
-                if !criteria.contains(id.as_str()) {
-                    return Err(fail("Clause references unknown criterion"));
-                }
-                mapped_criteria.insert(id.as_str());
-            }
-        }
-        if mapped_filters != filters || mapped_criteria != criteria {
-            return Err(fail("Every predicate requires a clause mapping"));
-        }
-        let expected = if criteria.is_empty() {
-            DiscoveryClassificationDisposition::Deterministic
-        } else if filters.is_empty() {
-            DiscoveryClassificationDisposition::Semantic
-        } else {
-            DiscoveryClassificationDisposition::Mixed
-        };
-        if self.classification_disposition != expected {
-            return Err(fail(
-                "Classification disposition disagrees with plan predicates",
-            ));
-        }
-        Ok(())
+        self.validate_detailed(criteria)
+            .map_err(|error| error.source)
     }
     /// Whether at least one complete deterministic branch remains eligible.
     /// Semantic leaves are left for explicit review; they neither fill missing
@@ -242,59 +159,6 @@ impl DiscoveryPlanExpression {
             }
             Self::Criterion { .. } => true,
         }
-    }
-    fn validate_at<'a>(
-        &'a self,
-        depth: usize,
-        nodes: &mut usize,
-        filters: &BTreeSet<&'a str>,
-        criteria: &BTreeSet<&'a str>,
-        used_filters: &mut BTreeSet<&'a str>,
-        used_criteria: &mut BTreeSet<&'a str>,
-    ) -> Result<(), QueryValidationError> {
-        *nodes += 1;
-        let fail = |s: &str| QueryValidationError(s.into());
-        if depth > 16 || *nodes > 256 {
-            return Err(fail("Plan logic exceeds complexity bounds"));
-        }
-        match self {
-            Self::All { expressions } | Self::Any { expressions } => {
-                if expressions.is_empty() || expressions.len() > 64 {
-                    return Err(fail("Empty or oversized Boolean plan group"));
-                }
-                for e in expressions {
-                    e.validate_at(
-                        depth + 1,
-                        nodes,
-                        filters,
-                        criteria,
-                        used_filters,
-                        used_criteria,
-                    )?;
-                }
-            }
-            Self::Not { expression } => expression.validate_at(
-                depth + 1,
-                nodes,
-                filters,
-                criteria,
-                used_filters,
-                used_criteria,
-            )?,
-            Self::Filter { id } => {
-                if !filters.contains(id.as_str()) {
-                    return Err(fail("Logic references unknown filter"));
-                }
-                used_filters.insert(id);
-            }
-            Self::Criterion { id } => {
-                if !criteria.contains(id.as_str()) {
-                    return Err(fail("Logic references unknown criterion"));
-                }
-                used_criteria.insert(id);
-            }
-        }
-        Ok(())
     }
     fn evaluate(
         &self,

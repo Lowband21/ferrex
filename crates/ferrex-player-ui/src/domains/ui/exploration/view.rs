@@ -814,6 +814,14 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
                     details
                         .push_str(&format!(" · Undefined conditions: {count}"));
                 }
+                if let Some(count) = failure.details.unresolved_entities {
+                    details
+                        .push_str(&format!("\nUnverified identities: {count}"));
+                }
+                if let Some(count) = failure.details.unbound_filters {
+                    details
+                        .push_str(&format!(" · Unverified filters: {count}"));
+                }
                 if let Some(cap) = failure.details.max_output_tokens {
                     details
                         .push_str(&format!(" · response limit {cap} tokens"));

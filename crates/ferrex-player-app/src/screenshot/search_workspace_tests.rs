@@ -767,6 +767,7 @@ fn native_discovery_terminal_failure_recovery() {
                 .is_some_and(|bounds| bounds.height >= 20.),
             "planning details must be readable after scrolling at {size:?}"
         );
+        drop(ui);
         state = stage(
             state,
             &[Step::Frames(4)],

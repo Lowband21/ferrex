@@ -13,6 +13,8 @@ use serde_json::Value;
 use std::collections::HashSet;
 
 pub(crate) mod eligibility;
+mod validation;
+pub use validation::{DiscoveryPlanValidationError, validate_plan_detailed};
 
 fn invalid(message: impl Into<String>) -> MediaError {
     MediaError::InvalidMedia(message.into())
@@ -228,92 +230,10 @@ pub fn explicit_constraints(
 }
 
 pub fn validate_plan(
-    mut plan: DiscoveryQueryPlan,
+    plan: DiscoveryQueryPlan,
     request: &DiscoveryRequest,
 ) -> Result<DiscoveryQueryPlan> {
-    if plan.version == 1 && plan.semantic_criteria.is_empty() {
-        return Err(invalid(
-            "Planner omitted semantic criteria; the original semantic intent has not been evaluated. Prior results are unchanged",
-        ));
-    }
-    if !matches!(plan.version, 1 | 2)
-        || plan.semantic_criteria.len() > 8
-        || plan.assumptions.len() > 12
-        || plan.semantic_criteria.iter().any(|c| {
-            c.id.is_empty()
-                || c.id.len() > 64
-                || c.question.trim().is_empty()
-                || c.question.len() > 512
-                || c.scope.len() > 1024
-                || c.positive_criteria.len() > 16
-                || c.negative_criteria.len() > 16
-                || c.required_fields.len() > 32
-                || c.positive_criteria
-                    .iter()
-                    .chain(&c.negative_criteria)
-                    .any(|v| v.trim().is_empty() || v.len() > 512)
-        })
-        || plan.assumptions.iter().any(|a| {
-            a.id.is_empty()
-                || a.id.len() > 64
-                || a.interpretation.trim().is_empty()
-                || a.interpretation.len() > 1024
-        })
-    {
-        return Err(invalid(
-            "Unsupported query plan or overlong semantic criteria",
-        ));
-    }
-    let mut ids = HashSet::new();
-    if plan.semantic_criteria.iter().any(|c| !ids.insert(&c.id)) {
-        return Err(invalid("Query criteria must have distinct identities"));
-    }
-    if !plan.conflicts.is_empty() {
-        return Err(MediaError::Conflict(format!(
-            "Interpretation conflicts: {}",
-            plan.conflicts.join("; ")
-        )));
-    }
-    if plan.version == 2 {
-        if plan.semantic_criteria.iter().any(|criterion| {
-            criterion.scope.trim().is_empty()
-                || criterion.positive_criteria.is_empty()
-        }) {
-            return Err(invalid(
-                "Version 2 criteria require explicit scope and positive criteria",
-            ));
-        }
-        let logic = plan.logic.as_ref().ok_or_else(|| {
-            invalid("Version 2 requires complete Boolean logic")
-        })?;
-        logic
-            .validate(&plan.semantic_criteria)
-            .map_err(|error| invalid(error.to_string()))?;
-        // Structured user filters are globally authoritative. Natural-language
-        // predicates live exclusively in their typed branches; flattening an
-        // era or a person out of an OR would change the query's meaning.
-        plan.explicit_filters = request.filters.clone();
-        plan.hard_filters = request.filters.clone();
-        plan.hard_filters.available_only = true;
-        validate_discovery_request(request)?;
-        return Ok(plan);
-    }
-    if plan.logic.is_some() {
-        return Err(invalid("Version 1 cannot carry version 2 logic"));
-    }
-    // The planner may author actual supported filters, but cannot promote a
-    // working interpretation into immutable user constraints. Typed filters
-    // and the code-recognized affirmative decade are the provenance authority.
-    let constraints = explicit_constraints(request)?;
-    let explicit = constraints.filters;
-    plan.recognized_clauses
-        .extend(constraints.recognized_clauses);
-    plan.explicit_filters = explicit.clone();
-    intersect_filters(&explicit, &mut plan.hard_filters)?;
-    let mut check = request.clone();
-    check.filters = plan.hard_filters.clone();
-    validate_discovery_request(&check)?;
-    Ok(plan)
+    validate_plan_detailed(plan, request).map_err(|error| error.source)
 }
 
 fn intersect_filters(

@@ -47,6 +47,8 @@ fn log_discovery_failure(run_id: Uuid, proposal_id: Uuid, error: &MediaError) {
             missing_clause_mappings = failure.details.missing_clause_mappings,
             unused_predicates = failure.details.unused_predicates,
             unknown_predicates = failure.details.unknown_predicates,
+            unresolved_entities = failure.details.unresolved_entities,
+            unbound_filters = failure.details.unbound_filters,
             "Discovery stopped"
         );
     } else {

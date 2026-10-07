@@ -29,9 +29,12 @@ async fn typed_failure_survives_readback_without_provider_text_and_preserves_fir
             attempts: Some(2),
             prompt_tokens: Some(1500),
             completion_tokens: Some(5020),
+            validation_repairs: Some(2),
+            model_dispatches: Some(8),
             ..Default::default()
         },
-    );
+    )
+    .with_reason(DiscoveryFailureReason::ContextBound);
     failure.message =
         "https://secret-provider/path?key=private raw partial body".into();
     f.repository
@@ -50,6 +53,9 @@ async fn typed_failure_survives_readback_without_provider_text_and_preserves_fir
     assert_eq!(safe.details.completion_tokens, Some(5020));
     assert_eq!(safe.details.max_output_tokens, Some(4096));
     assert_eq!(safe.details.attempts, Some(2));
+    assert_eq!(safe.reason, Some(DiscoveryFailureReason::ContextBound));
+    assert_eq!(safe.details.validation_repairs, Some(2));
+    assert_eq!(safe.details.model_dispatches, Some(8));
     assert_eq!(record.error.as_deref(), Some(safe.message.as_str()));
     let row: (String, String, Value) = sqlx::query_as("SELECT d.status,r.status,r.metadata FROM semantic_discovery_runs d JOIN intelligence_runs r ON r.id=d.run_id WHERE d.id=$1").bind(run.proposal_id).fetch_one(&pool).await.unwrap();
     assert_eq!(row.0, "failed");

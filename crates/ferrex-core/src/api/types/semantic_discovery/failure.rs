@@ -47,6 +47,7 @@ pub enum DiscoveryFailureReason {
     CreditScope,
     MediaKindScope,
     ToolExpression,
+    ToolContract,
     ContextBound,
     ModelDispatchBound,
     ValidationRepairBound,
@@ -91,6 +92,9 @@ impl DiscoveryFailureReason {
             Self::ToolExpression => {
                 "The model could not prepare a valid catalog search."
             }
+            Self::ToolContract => {
+                "The model requested an unsupported discovery action."
+            }
             Self::ContextBound => {
                 "Discovery planning reached its context limit before returning a valid plan."
             }
@@ -126,6 +130,10 @@ pub struct DiscoveryFailureDetails {
     pub unused_predicates: Option<u16>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub unknown_predicates: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unresolved_entities: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unbound_filters: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
