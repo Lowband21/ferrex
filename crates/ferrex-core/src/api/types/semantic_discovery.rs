@@ -125,6 +125,25 @@ pub struct DiscoveryProposal {
     pub model: String,
 }
 
+impl DiscoveryProposal {
+    /// Continue reuses a stored evaluation, including a partial evaluation. A
+    /// historical thematic proposal has no plan or snapshot to resume.
+    pub fn can_continue_evaluation(&self) -> bool {
+        let (Some(_), Some(plan), Some(evaluation)) =
+            (&self.request.pipeline, &self.query_plan, &self.evaluation)
+        else {
+            return false;
+        };
+        matches!(plan.version, 1 | 2)
+            && evaluation.version == 1
+            && !evaluation.revision.is_empty()
+            && crate::application::lab_selection::canonical_hash(plan)
+                .is_ok_and(|revision| {
+                    revision == evaluation.query_plan_revision
+                })
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryEligibility {

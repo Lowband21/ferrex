@@ -106,7 +106,15 @@ pub fn prepare_refinement_with_evidence(
     {
         return Err(MediaError::Conflict("Refinement parent changed".into()));
     }
-    if request.steering.instruction.trim().is_empty()
+    if request.continue_evaluation
+        && (parent_rule.pipeline.is_none() || !parent.can_continue_evaluation())
+    {
+        return Err(invalid(
+            "These results have no saved evaluation to continue. Start a new Super discovery.",
+        ));
+    }
+    if (!request.continue_evaluation
+        && request.steering.instruction.trim().is_empty())
         || request.steering.instruction.len() > 512
         || !unique_works(&request.keep_media_ids)
         || !unique_works(&request.exclude_media_ids)
@@ -286,6 +294,17 @@ pub fn prepare_refinement_with_evidence(
         rule.original_filters = Some(effective.filters.clone());
     }
     effective.pinned_media_ids = retained_media_ids.clone();
+    if request.continue_evaluation {
+        // Reject unusable stored plans before reserving a new run or dispatching
+        // inference. Continue never invents a new plan for historical results.
+        crate::application::discovery_constraints::validate_plan(
+            parent
+                .query_plan
+                .clone()
+                .expect("continuation plan checked"),
+            &effective,
+        )?;
+    }
     for id in &retained_media_ids {
         let evidence = parent
             .candidates
