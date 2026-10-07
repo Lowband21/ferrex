@@ -159,30 +159,40 @@ pub fn controls(
         && !e.blocked
         && e.pending().is_none()
         && e.preview.is_none();
-    let experimental =
-        enabled && e.pipeline_capabilities.as_ref().is_some_and(|c| c.enabled);
+    let experimental = enabled && e.super_available();
     let super_mode = journal.pipeline.as_ref().is_some_and(|p| matches!(p.selector_profile, ferrex_core::api::types::semantic_discovery::DiscoveryPipelineProfile::Super));
     let mut controls = row![
         action(
-            "Current",
+            "Legacy",
             Message::Pipeline(0),
             enabled,
-            journal.pipeline.is_none(),
+            journal.pipeline.is_none() && journal.pipeline_selected,
             scale
         ),
         action(
-            "Evaluate · Super",
+            "Discover · Super",
             Message::Pipeline(1),
             experimental,
             super_mode,
             scale
         ),
         action(
-            "Evaluate · gpt-6-luna",
+            "Compare · gpt-6-luna",
             Message::CompareLuna,
             e.comparison_ready(DiscoveryComparisonProfile::Luna),
             false,
             scale
+        ),
+        action(
+            if e.capabilities_loading {
+                "Checking models…"
+            } else {
+                "Refresh models"
+            },
+            Message::RefreshModels,
+            !e.capabilities_loading && !e.loading && !e.blocked,
+            false,
+            scale,
         ),
         text("Titles").size(13.0 * scale).color(MUTED),
         text_input("12", &journal.requested_count)
@@ -208,11 +218,16 @@ pub fn controls(
                 })),
         );
     }
-    Some(
-        container(controls.wrap())
-            .id("discovery-pipeline-controls")
-            .into(),
-    )
+    let mut content = column![controls.wrap()].spacing(6.0 * scale);
+    if let Some(error) = &e.capabilities_error {
+        content = content.push(text(error).size(13.0 * scale).color(COPPER));
+    } else if !e.super_available() {
+        content = content.push(text("Super discovery is unavailable on this server. Refresh models to check again.")
+            .size(13.0 * scale).color(MUTED));
+    }
+    content = content.push(text("Discovery choice applies to the next run. Luna compares the current results.")
+        .size(13.0 * scale).color(MUTED));
+    Some(container(content).id("discovery-pipeline-controls").into())
 }
 
 pub fn interpretation(
@@ -776,7 +791,13 @@ pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
         content = content.push(kept.wrap());
     }
     let mut actions = row![
-        action("Continue", Message::Continue, e.can_edit(), false, scale),
+        action(
+            "Continue",
+            Message::Continue,
+            e.can_continue(),
+            false,
+            scale
+        ),
         action(
             "Refine remaining",
             Message::Refine(None),
@@ -816,6 +837,10 @@ pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
         ));
     }
     content = content.push(actions.wrap());
+    if e.can_edit() && !e.can_continue() {
+        content = content.push(text("Continue is available after Super discovery. Choose Discover · Super for a fresh run.")
+            .size(13.0 * scale).color(MUTED));
+    }
     let current = e
         .current
         .as_ref()

@@ -98,6 +98,9 @@ struct InnerApiState {
     pipeline_capabilities: Option<ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities>,
     reviewed_operations: HashMap<Uuid, ferrex_core::api::types::semantic_discovery::DiscoveryOperation>,
     reviewed_reads: Vec<Uuid>,
+    discovery_submission_error: Option<u16>,
+    discovery_read_error: Option<u16>,
+    discovery_capabilities_error: bool,
     refinement_requests: Vec<ferrex_core::api::types::semantic_discovery::DiscoveryRefinementRequest>,
     live_create_requests: Vec<ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest>,
     live_receipts: HashMap<Uuid, (serde_json::Value, ferrex_core::api::types::live_collections::CreatedLiveCollectionReceipt)>,
@@ -179,6 +182,9 @@ impl TestApiService {
                 discovery_profiles: None,
                 reviewed_operations: HashMap::new(),
                 reviewed_reads: vec![],
+                discovery_submission_error: None,
+                discovery_read_error: None,
+                discovery_capabilities_error: false,
                 refinement_requests: vec![],
                 live_create_requests: vec![],
                 live_receipts: HashMap::new(),
@@ -241,6 +247,15 @@ impl TestApiService {
         capabilities:ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities,
     ) {
         self.inner.write().unwrap().pipeline_capabilities = Some(capabilities);
+    }
+    pub fn set_discovery_submission_error(&self, status: Option<u16>) {
+        self.inner.write().unwrap().discovery_submission_error = status;
+    }
+    pub fn set_discovery_read_error(&self, status: Option<u16>) {
+        self.inner.write().unwrap().discovery_read_error = status;
+    }
+    pub fn set_discovery_capabilities_error(&self, unavailable: bool) {
+        self.inner.write().unwrap().discovery_capabilities_error = unavailable;
     }
     pub fn discovery_requests(
         &self,
@@ -1460,6 +1475,12 @@ impl ApiService for TestApiService {
     > {
         let mut state = self.inner.write().unwrap();
         state.discovery_comparison_requests.push(request);
+        if let Some(status) = state.discovery_submission_error {
+            return Err(RepositoryError::HttpStatus {
+                status,
+                detail: "Fixture submission response".into(),
+            });
+        }
         state.discovery_start.clone().ok_or_else(|| {
             RepositoryError::QueryFailed(
                 "Fixture comparison unavailable".into(),
@@ -1474,8 +1495,17 @@ impl ApiService for TestApiService {
     > {
         let mut state = self.inner.write().unwrap();
         state.reviewed_reads.push(id);
+        if let Some(status) = state.discovery_read_error {
+            return Err(RepositoryError::HttpStatus {
+                status,
+                detail: "Fixture read response".into(),
+            });
+        }
         state.reviewed_operations.get(&id).cloned().ok_or_else(|| {
-            RepositoryError::QueryFailed("Fixture operation not found".into())
+            RepositoryError::HttpStatus {
+                status: 404,
+                detail: "Fixture operation not found".into(),
+            }
         })
     }
     async fn refine_discovery(
@@ -1486,6 +1516,12 @@ impl ApiService for TestApiService {
     > {
         let mut state = self.inner.write().unwrap();
         state.refinement_requests.push(request);
+        if let Some(status) = state.discovery_submission_error {
+            return Err(RepositoryError::HttpStatus {
+                status,
+                detail: "Fixture submission response".into(),
+            });
+        }
         state.discovery_start.clone().ok_or_else(|| {
             RepositoryError::QueryFailed(
                 "Fixture refinement unavailable".into(),
@@ -1622,6 +1658,12 @@ impl ApiService for TestApiService {
         Ok(response)
     }
     async fn discovery_pipeline_capabilities(&self)->RepositoryResult<ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities>{
+        if self.inner.read().unwrap().discovery_capabilities_error {
+            return Err(RepositoryError::HttpStatus {
+                status: 503,
+                detail: "Fixture capabilities unavailable".into(),
+            });
+        }
         Ok(self.inner.read().unwrap().pipeline_capabilities.clone().unwrap_or(ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities{version:1,enabled:false,profiles:Vec::new(),classifier_available:false,max_evaluated_candidates:100_000,max_requested_count:10_000}))
     }
     async fn start_discovery(
@@ -1632,6 +1674,12 @@ impl ApiService for TestApiService {
     > {
         let mut state = self.inner.write().unwrap();
         state.discovery_requests.push(request);
+        if let Some(status) = state.discovery_submission_error {
+            return Err(RepositoryError::HttpStatus {
+                status,
+                detail: "Fixture submission response".into(),
+            });
+        }
         state.discovery_start.clone().ok_or_else(|| {
             RepositoryError::QueryFailed("Discovery fixture unavailable".into())
         })

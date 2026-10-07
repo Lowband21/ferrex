@@ -63,6 +63,21 @@ impl Command {
 pub struct Pending {
     pub command: Command,
     pub cancel_requested: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rejection: Option<RejectionWitness>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RejectionWitness {
+    pub status: Option<u16>,
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct RejectedCommand {
+    pub pending: Pending,
+    pub reason: String,
+    pub http_status: Option<u16>,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -88,6 +103,12 @@ pub struct Journal {
     pub card_offsets: HashMap<String, f32>,
     #[serde(default)]
     pub pipeline: Option<DiscoveryPipelineOptions>,
+    // Old journals already contain a deliberate preference; only new journals
+    // await a capability-backed default or an explicit Legacy choice.
+    #[serde(default = "already_selected")]
+    pub pipeline_selected: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rejected_commands: Vec<RejectedCommand>,
     #[serde(default = "default_requested_count")]
     pub requested_count: String,
     /// Explicit additions are transient reviewed membership, separate from Keeps
@@ -100,6 +121,10 @@ pub struct Journal {
     pub considered_open: bool,
     #[serde(default)]
     pub considered_sort: DiscoveryConsideredSort,
+}
+
+fn already_selected() -> bool {
+    true
 }
 
 impl Journal {
@@ -122,6 +147,8 @@ impl Journal {
             tab_offsets: [0.0; 2],
             card_offsets: HashMap::new(),
             pipeline: None,
+            pipeline_selected: false,
+            rejected_commands: vec![],
             requested_count: default_requested_count(),
             additions: vec![],
             considered_cursor: None,
@@ -144,6 +171,18 @@ impl Journal {
             return Err("Access changed. Start a new exploration with the current library.".into());
         }
         if self.keeps.len() > 10000
+            || self
+                .pending
+                .as_ref()
+                .and_then(|pending| pending.rejection.as_ref())
+                .is_some_and(|witness| {
+                    witness.reason.len() > 2048
+                        || !matches!(witness.status, None | Some(400 | 422))
+                })
+            || self.rejected_commands.len() > 8
+            || self.rejected_commands.iter().any(|entry| {
+                entry.pending.command.id().is_nil() || entry.reason.len() > 2048
+            })
             || self.excluded.len() > 256
             || self.keeps.iter().any(|id| self.excluded.contains(id))
             || self
@@ -398,6 +437,7 @@ mod tests {
         let mut journal = journal();
         journal.pending = Some(Pending {
             cancel_requested: false,
+            rejection: None,
             command: Command::Discover(DiscoveryRequest {
                 pipeline: None,
                 request_id: Uuid::new_v4(),

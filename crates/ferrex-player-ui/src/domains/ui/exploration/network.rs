@@ -1,12 +1,87 @@
-use super::journal::Command;
+use super::journal::{Command, Pending, RejectionWitness};
 use crate::infra::services::api::ApiService;
 use ferrex_core::api::types::{live_collections::*, semantic_discovery::*};
+use ferrex_player_foundation::repository::RepositoryError;
 use std::sync::Arc;
 
 #[derive(Clone, Debug)]
 pub enum Outcome {
     Operation(DiscoveryOperation),
     Created(CreatedLiveCollectionReceipt),
+    Rejected { reason: String, status: Option<u16> },
+}
+
+#[derive(Clone, Debug)]
+pub struct Failure {
+    pub message: String,
+    pub status: Option<u16>,
+    pub rejection: Option<RejectionWitness>,
+}
+impl From<String> for Failure {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            status: None,
+            rejection: None,
+        }
+    }
+}
+impl std::fmt::Display for Failure {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}", self.message)
+    }
+}
+fn failure(error: RepositoryError, submission: bool) -> Failure {
+    let status = match &error {
+        RepositoryError::HttpStatus { status, .. } => Some(*status),
+        _ => None,
+    };
+    let message = error.to_string();
+    let rejection =
+        (submission && matches!(status, Some(400 | 422))).then(|| {
+            RejectionWitness {
+                status,
+                reason: message.chars().take(512).collect(),
+            }
+        });
+    Failure {
+        message,
+        status,
+        rejection,
+    }
+}
+
+/// A rejection witness never replaces readback: an existing operation wins.
+/// Ordinary 404s and unknown submissions have no witness and remain pending.
+pub async fn read_pending(
+    api: &Arc<dyn ApiService>,
+    pending: &Pending,
+    authority: &DiscoveryAuthority,
+    local_rejection: Option<RejectionWitness>,
+) -> Result<Outcome, Failure> {
+    verify(api, authority).await?;
+    let witness = pending
+        .rejection
+        .clone()
+        .filter(|witness| matches!(witness.status, Some(400 | 422)))
+        .or(local_rejection);
+    match read(api, &pending.command).await {
+        Ok(outcome) => Ok(outcome),
+        Err(mut error) => {
+            verify(api, authority).await?;
+            if error.status == Some(404)
+                && !matches!(pending.command, Command::Create(_))
+                && let Some(witness) = witness.as_ref()
+            {
+                return Ok(Outcome::Rejected {
+                    reason: witness.reason.clone(),
+                    status: witness.status,
+                });
+            }
+            error.rejection = witness;
+            Err(error)
+        }
+    }
 }
 
 /// Readback never submits inference or retries a mutation. A user-requested
@@ -14,7 +89,7 @@ pub enum Outcome {
 pub async fn read(
     api: &Arc<dyn ApiService>,
     command: &Command,
-) -> Result<Outcome, String> {
+) -> Result<Outcome, Failure> {
     match command {
         Command::Create(request) => api
             .read_live_collection_creation(request.request_id)
@@ -25,13 +100,13 @@ pub async fn read(
             .await
             .map(Outcome::Operation),
     }
-    .map_err(|error| error.to_string())
+    .map_err(|error| failure(error, false))
 }
 
 pub async fn submit(
     api: &Arc<dyn ApiService>,
     command: Command,
-) -> Result<Outcome, String> {
+) -> Result<Outcome, Failure> {
     let id = command.id();
     match command {
         Command::Create(request) => {
@@ -39,28 +114,28 @@ pub async fn submit(
                 .create_live_collection_from_proposal(request)
                 .await
                 .map(Outcome::Created)
-                .map_err(|error| error.to_string());
+                .map_err(|error| failure(error, false));
         }
         Command::Discover(request) => {
             api.start_discovery(request)
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| failure(error, true))?;
         }
         Command::Refine(request) => {
             api.refine_discovery(request)
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| failure(error, true))?;
         }
         Command::Compare(request) => {
             api.compare_discovery(request)
                 .await
-                .map_err(|error| error.to_string())?;
+                .map_err(|error| failure(error, true))?;
         }
     }
     api.read_discovery_operation(id)
         .await
         .map(Outcome::Operation)
-        .map_err(|error| error.to_string())
+        .map_err(|error| failure(error, false))
 }
 
 pub fn validate_operation(

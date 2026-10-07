@@ -41,6 +41,8 @@ async fn fixture(path: &Path) -> (State, Arc<TestApiService>) {
         restore_from_store(&mut state, scope, grant, Store::at(path.into()));
     drain(&mut state, task).await;
     assert!(!state.domains.ui.state.exploration.blocked);
+    // These existing journeys deliberately exercise historical Legacy proposals.
+    act(&mut state, Message::Pipeline(0)).await;
     (state, api)
 }
 
@@ -825,3 +827,6 @@ async fn mismatched_considered_revision_and_late_pages_cannot_supply_save_member
 }
 
 mod inline_considered;
+
+#[path = "tests/model_recovery.rs"]
+mod model_recovery;

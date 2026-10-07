@@ -5,6 +5,11 @@ use super::*;
 use ferrex_core::{
     application::lab_selection::canonical_hash,
     database::repositories::semantic_discovery::EvaluatedCandidate,
+    database::repository_ports::intelligence::{
+        IntelligenceRepository, IntelligenceRunCreate,
+        IntelligenceRunKind as AuditRunKind, IntelligenceRunListFilter,
+        IntelligenceRunStatus as AuditRunStatus, IntelligenceRunUpdate,
+    },
     error::MediaError,
     infra::intelligence::{
         DiscoveryCriterion, DiscoveryCriterionJudgment,
@@ -338,6 +343,254 @@ fn check_retained(
     Ok(())
 }
 
+// Bounded existing audit read proves a rejected submission did not create the
+// run reservation used by the real handler. No new SQL surface is introduced.
+async fn audit_run_ids(
+    store: &PostgresIntelligenceRepository,
+    corpus: &AuthorizedCorpus,
+) -> Result<Vec<Uuid>> {
+    let rows = store
+        .list_runs(IntelligenceRunListFilter {
+            user_id: Some(corpus.account_id()),
+            limit: 64,
+            ..Default::default()
+        })
+        .await?;
+    if rows.len() >= 64 {
+        return Err(
+            "Early rejection audit exceeded its exact bounded window".into()
+        );
+    }
+    let mut ids: Vec<_> = rows.into_iter().map(|row| row.run_id).collect();
+    ids.sort();
+    Ok(ids)
+}
+
+fn empty_continue_request(
+    base: &DiscoveryProposal,
+    revision: &str,
+) -> DiscoveryRefinementRequest {
+    DiscoveryRefinementRequest {
+        request_id: Uuid::new_v4(),
+        base_proposal_id: base.id,
+        base_revision: revision.into(),
+        reviewed_media_ids: None,
+        continue_evaluation: true,
+        scope: DiscoveryRefinementScope::Remaining,
+        steering: DiscoverySteering {
+            target: DiscoveryRefinementTarget::Results,
+            instruction: String::new(),
+        },
+        keep_media_ids: vec![],
+        exclude_media_ids: vec![],
+    }
+}
+
+async fn rejected_submission(
+    repository: &SemanticDiscoveryRepository,
+    store: &PostgresIntelligenceRepository,
+    corpus: &AuthorizedCorpus,
+    provider: &PopulatedContinuation,
+    receipts: &Receipts,
+    facts_hash: &str,
+    scenario: &str,
+    request: DiscoveryRefinementRequest,
+    expected_error: &str,
+) -> Result<()> {
+    let audit_before = audit_run_ids(store, corpus).await?;
+    let counts_before = provider.counts();
+    let parent_before = repository
+        .operation_for_proposal(corpus, request.base_proposal_id)
+        .await?;
+    let stored_parent = parent_before
+        .record
+        .proposal
+        .as_ref()
+        .ok_or("Rejected-command fixture lost its stored parent")?;
+    if parent_before.record.proposal_id != request.base_proposal_id
+        || stored_parent.id != parent_before.record.proposal_id
+        || stored_parent.run_id != parent_before.record.run_id
+        || stored_parent.request.request_id != parent_before.request_id
+    {
+        return Err("Early rejection fixture started from mismatched operation identity".into());
+    }
+    if repository
+        .lookup_refinement(corpus, &request)
+        .await?
+        .is_some()
+    {
+        return Err(
+            "Rejected-command fixture reused a reserved request identity"
+                .into(),
+        );
+    }
+    // This is the handler's real first preparation seam, before it can call
+    // manager.prepare_discovery_with_refinement and reserve provider work.
+    let error =
+        match repository
+            .prepare_refinement_request(corpus, request.clone())
+            .await
+        {
+            Err(error) => error,
+            Ok(_) => return Err(format!(
+                "Invalid {scenario} reached the manager reservation boundary"
+            )
+            .into()),
+        };
+    if !matches!(error, MediaError::InvalidMedia(_) | MediaError::Conflict(_))
+        || !error.to_string().contains(expected_error)
+    {
+        return Err(format!("Unrelated {scenario} rejection: {error}").into());
+    }
+    let audit_after = audit_run_ids(store, corpus).await?;
+    let counts_after = provider.counts();
+    let parent_after = repository
+        .operation_for_proposal(corpus, request.base_proposal_id)
+        .await?;
+    if audit_before != audit_after
+        || counts_before != counts_after
+        || repository
+            .lookup_refinement(corpus, &request)
+            .await?
+            .is_some()
+        || serde_json::to_vec(&parent_before)?
+            != serde_json::to_vec(&parent_after)?
+    {
+        return Err("Rejected refinement reserved/dispatched work or changed its parent".into());
+    }
+    receipts.write(json!({
+        "type":"scripted_continue_submission_check", "scenario":scenario,
+        "scripted":true,"paid_dispatch":false,"quality_measured":false,
+        "facts_sha256":facts_hash,"request":request,"rejection":error.to_string(),
+        "counts_before":counts_before,"counts_after":counts_after,
+        "audit_run_ids_before":audit_before,"audit_run_ids_after":audit_after,
+        "new_audit_runs":0,"refinement_operation_reserved":false,
+        "provider_dispatched":false,"parent_immutable":true,"parent_operation_identity_checked":true,
+        "boundary":"Real repository preparation rejects before the handler's manager reservation seam; legacy parents are clearly labeled stored control fixtures, never provider-quality evidence."
+    }))?;
+    Ok(())
+}
+
+async fn stored_noncontinuable_parent(
+    repository: &SemanticDiscoveryRepository,
+    store: &PostgresIntelligenceRepository,
+    corpus: &AuthorizedCorpus,
+    parent: &DiscoveryProposal,
+    scenario: &str,
+) -> Result<DiscoveryProposal> {
+    // Seed a historical stored state through existing ports. The original
+    // actual-manager parent, provider counters and its evaluated rows remain
+    // immutable. Each control gets a distinct completed audit and proposal.
+    let mut historical = parent.clone();
+    historical.id = Uuid::new_v4();
+    historical.request.request_id = Uuid::new_v4();
+    match scenario {
+        "legacy_empty_continue" => {
+            historical.request.pipeline = None;
+            historical.query_plan = None;
+            historical.evaluation = None;
+        }
+        "missing_plan_empty_continue" => historical.query_plan = None,
+        "missing_evaluation_empty_continue" => historical.evaluation = None,
+        "mismatched_plan_binding_empty_continue" => {
+            historical.evaluation.as_mut().unwrap().query_plan_revision =
+                "scripted-mismatched-plan-binding".into();
+        }
+        _ => return Err("Unknown historical Continue control".into()),
+    }
+    let run_id = store
+        .create_run(IntelligenceRunCreate {
+            run_id: None,
+            run_kind: AuditRunKind::Recommend,
+            library_id: None,
+            user_id: Some(corpus.account_id()),
+            media_id: None,
+            idempotency_key: None,
+            provider_name: Some("scripted-historical-seed-no-provider".into()),
+            model_name: None,
+            request_hash: None,
+            prompt_excerpt: Some("Stored historical Continue control".into()),
+            metadata: json!({"scripted":true,"paid_dispatch":false,"fixture_seed":scenario}),
+        })
+        .await?;
+    historical.run_id = run_id;
+    repository
+        .reserve(historical.id, run_id, corpus, &historical.request, false)
+        .await?;
+    repository
+        .finish(historical.id, Some(&historical), None, false)
+        .await?;
+    store
+        .update_run(
+            run_id,
+            IntelligenceRunUpdate {
+                status: Some(AuditRunStatus::Succeeded),
+                finished_at: Some(Utc::now()),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let seeded = repository
+        .operation_for_proposal(corpus, historical.id)
+        .await?;
+    let saved = seeded
+        .record
+        .proposal
+        .as_ref()
+        .ok_or("Historical control lost its stored proposal")?;
+    if seeded.request_id != historical.request.request_id
+        || seeded.record.proposal_id != historical.id
+        || seeded.record.run_id != run_id
+        || saved.id != historical.id
+        || saved.run_id != run_id
+        || saved.request.request_id != historical.request.request_id
+    {
+        return Err("Stored historical Continue control has inconsistent operation/proposal/run identity".into());
+    }
+    Ok(historical)
+}
+
+async fn save_exact_reviewed(
+    pool: &PgPool,
+    repository: &SemanticDiscoveryRepository,
+    corpus: &AuthorizedCorpus,
+    proposal: &DiscoveryProposal,
+    ids: &[MediaID],
+    title: &str,
+) -> Result<Value> {
+    let operation = repository
+        .operation_for_proposal(corpus, proposal.id)
+        .await?;
+    let collection = LiveCollectionRepository::new(pool.clone())
+        .create_from_proposal(
+            corpus,
+            CreateLiveCollectionFromProposalRequest {
+                request_id: Uuid::new_v4(),
+                authority: operation.authority,
+                proposal_id: proposal.id,
+                proposal_revision: operation.proposal_revision.unwrap(),
+                evidence_revision: proposal
+                    .evaluation
+                    .as_ref()
+                    .map(|e| e.revision.clone()),
+                reviewed_media_ids: ids.to_vec(),
+                rule: operation.rule,
+                title: title.into(),
+                refresh_interval_minutes: 60,
+                automatic: false,
+                pinned_media_ids: vec![],
+                excluded_media_ids: vec![],
+            },
+        )
+        .await?;
+    if collection.members != ids {
+        return Err(
+            "Continue Save changed its exact reviewed identities/order".into(),
+        );
+    }
+    Ok(serde_json::to_value(collection)?)
+}
+
 pub(super) async fn run(
     pool: &PgPool,
     facts: &Facts,
@@ -369,6 +622,8 @@ pub(super) async fn run(
         timestamp: Utc::now().to_rfc3339(),
     });
     let repository = Arc::new(SemanticDiscoveryRepository::new(pool.clone()));
+    let audit_store =
+        Arc::new(PostgresIntelligenceRepository::new(pool.clone()));
     let runtime = IntelligenceRunManager::from_repositories(
         IntelligenceRunManagerConfig {
             enabled: true,
@@ -376,7 +631,7 @@ pub(super) async fn run(
             default_model: Some(SUPER_MODEL.into()),
             ..Default::default()
         },
-        Arc::new(PostgresIntelligenceRepository::new(pool.clone())),
+        audit_store.clone(),
         Arc::new(PostgresQueryRepository::new(pool.clone())),
         Arc::new(NoIncumbent),
     )
@@ -456,6 +711,82 @@ pub(super) async fn run(
     let operation = repository
         .operation_for_proposal(&corpus, parent.id)
         .await?;
+    let revision = operation.proposal_revision.as_deref().unwrap();
+    for scenario in [
+        "ordinary_empty_refine",
+        "stale_revision_empty_continue",
+        "foreign_identity_empty_continue",
+        "retained_exclusion_empty_continue",
+    ] {
+        let mut invalid = empty_continue_request(&parent, revision);
+        let expected_error = match scenario {
+            "ordinary_empty_refine" => {
+                invalid.continue_evaluation = false;
+                invalid.steering.instruction = " \t\n".into();
+                "Invalid refinement instruction or decisions"
+            }
+            "stale_revision_empty_continue" => {
+                invalid.base_revision =
+                    "scripted-stale-proposal-revision".into();
+                "Refinement parent changed"
+            }
+            "foreign_identity_empty_continue" => {
+                invalid.reviewed_media_ids =
+                    Some(vec![MediaID::Movie(MovieID(Uuid::new_v4()))]);
+                "Reviewed membership is outside this evaluation snapshot"
+            }
+            _ => {
+                invalid.exclude_media_ids = vec![parent_ids[0]];
+                "An exclusion cannot discard a retained reviewed result"
+            }
+        };
+        rejected_submission(
+            &repository,
+            &audit_store,
+            &corpus,
+            &provider,
+            receipts,
+            facts_hash,
+            scenario,
+            invalid,
+            expected_error,
+        )
+        .await?;
+    }
+    for scenario in [
+        "legacy_empty_continue",
+        "missing_plan_empty_continue",
+        "missing_evaluation_empty_continue",
+        "mismatched_plan_binding_empty_continue",
+    ] {
+        let historical = stored_noncontinuable_parent(
+            &repository,
+            &audit_store,
+            &corpus,
+            &parent,
+            scenario,
+        )
+        .await?;
+        let historical_operation = repository
+            .operation_for_proposal(&corpus, historical.id)
+            .await?;
+        let invalid = empty_continue_request(
+            &historical,
+            historical_operation.proposal_revision.as_deref().unwrap(),
+        );
+        rejected_submission(
+            &repository,
+            &audit_store,
+            &corpus,
+            &provider,
+            receipts,
+            facts_hash,
+            scenario,
+            invalid,
+            "no saved evaluation to continue",
+        )
+        .await?;
+    }
     for phase in 1..=7 {
         provider.phase.store(phase, Ordering::SeqCst);
         provider.phase_selection.store(0, Ordering::SeqCst);
@@ -491,7 +822,13 @@ pub(super) async fn run(
             scope: DiscoveryRefinementScope::Remaining,
             steering: DiscoverySteering {
                 target: DiscoveryRefinementTarget::Results,
-                instruction: if phase == 3 {
+                instruction: if phase == 1 {
+                    // Exact UI request: Continue supplies no new instruction.
+                    String::new()
+                } else if phase == 2 {
+                    // Empty after trimming is the same Continue intent.
+                    " \t\n".into()
+                } else if phase == 3 {
                     "Replace the results using the same scoped criterion."
                         .into()
                 } else {
@@ -502,12 +839,14 @@ pub(super) async fn run(
             keep_media_ids: if phase == 7 { vec![target_id] } else { vec![] },
             exclude_media_ids: vec![],
         };
+        let ui_instruction = refinement.steering.instruction.clone();
         let (request, context) = repository
             .prepare_refinement_request(&corpus, refinement)
             .await?;
         let expected_retained =
             reviewed.clone().unwrap_or_else(|| parent_ids.clone());
-        if phase != 3 && context.retained_media_ids != expected_retained
+        if context.request.steering.instruction != ui_instruction
+            || phase != 3 && context.retained_media_ids != expected_retained
             || phase == 3 && !context.retained_media_ids.is_empty()
             || context.request.keep_media_ids
                 != if phase == 7 { vec![target_id] } else { vec![] }
@@ -624,6 +963,19 @@ pub(super) async fn run(
                     if ids != parent_ids {
                         return Err("Continue promoted an omitted candidate or lost a retained one".into());
                     }
+                    if phase == 1 {
+                        saved = Some(
+                            save_exact_reviewed(
+                                pool,
+                                &repository,
+                                &corpus,
+                                child,
+                                &ids,
+                                "Scripted UI empty Continue exact Save",
+                            )
+                            .await?,
+                        );
+                    }
                 }
                 2 => {
                     check_retained(&parent, child, &parent_ids)?;
@@ -645,40 +997,17 @@ pub(super) async fn run(
                     {
                         return Err("Continue did not add only the genuinely selected ninth work".into());
                     }
-                    let op = repository
-                        .operation_for_proposal(&corpus, child.id)
-                        .await?;
-                    let collection =
-                        LiveCollectionRepository::new(pool.clone())
-                            .create_from_proposal(
-                                &corpus,
-                                CreateLiveCollectionFromProposalRequest {
-                                    request_id: Uuid::new_v4(),
-                                    authority: op.authority,
-                                    proposal_id: child.id,
-                                    proposal_revision: op
-                                        .proposal_revision
-                                        .unwrap(),
-                                    evidence_revision: child
-                                        .evaluation
-                                        .as_ref()
-                                        .map(|e| e.revision.clone()),
-                                    reviewed_media_ids: ids.clone(),
-                                    rule: op.rule,
-                                    title:
-                                        "Scripted populated Continue exact Save"
-                                            .into(),
-                                    refresh_interval_minutes: 60,
-                                    automatic: false,
-                                    pinned_media_ids: vec![],
-                                    excluded_media_ids: vec![],
-                                },
-                            )
-                            .await?;
-                    if collection.members != ids {
-                        return Err("Continue Save changed its exact nine reviewed members".into());
-                    }
-                    saved = Some(collection);
+                    saved = Some(
+                        save_exact_reviewed(
+                            pool,
+                            &repository,
+                            &corpus,
+                            child,
+                            &ids,
+                            "Scripted populated Continue exact Save",
+                        )
+                        .await?,
+                    );
                 }
                 3 => {
                     if ids != vec![added_id] {
@@ -727,7 +1056,7 @@ pub(super) async fn run(
         {
             return Err("Continue/Refine changed immutable parent proposal or evaluated rows".into());
         }
-        receipts.write(json!({"type":"scripted_continue_selection_check","phase":phase,"scenario":match phase {1=>"omit_all_retains_eight",2=>"select_only_new_save_nine",3=>"ordinary_refine_replaces",4=>"reviewed_membership_manual_addition",5=>"true_to_false_conflicts",6=>"true_to_unknown_conflicts",_=>"explicit_keep_current_false"},"scripted":true,"paid_dispatch":false,"quality_measured":false,"facts_sha256":facts_hash,"parent_choice_count":8,"parent_authored_rationale_count":8,"parent_user_keep_count":0,"qualified_aggregate_insufficient_criterion_true":true,"counts_before":before,"counts_after":after,"parent_immutable":true,"parent_evaluations_immutable":true,"retained_order_and_reason_bytes_checked":matches!(phase,1|2|4|7),"expected_current_support_conflict":matches!(phase,5|6),"parent_proposal":parent,"proposal":child,"target_candidate":current_target,"saved_collection":saved}))?;
+        receipts.write(json!({"type":"scripted_continue_selection_check","phase":phase,"scenario":match phase {1=>"ui_empty_continue_omit_all_retains_eight",2=>"whitespace_continue_select_only_new_save_nine",3=>"ordinary_refine_replaces",4=>"reviewed_membership_manual_addition",5=>"true_to_false_conflicts",6=>"true_to_unknown_conflicts",_=>"explicit_keep_current_false"},"scripted":true,"paid_dispatch":false,"quality_measured":false,"facts_sha256":facts_hash,"parent_choice_count":8,"parent_authored_rationale_count":8,"parent_user_keep_count":0,"qualified_aggregate_insufficient_criterion_true":true,"counts_before":before,"counts_after":after,"ui_steering_instruction":ui_instruction,"empty_instruction_continue":matches!(phase,1|2),"parent_immutable":true,"parent_evaluations_immutable":true,"retained_order_and_reason_bytes_checked":matches!(phase,1|2|4|7),"expected_current_support_conflict":matches!(phase,5|6),"parent_proposal":parent,"proposal":child,"target_candidate":current_target,"saved_collection":saved}))?;
     }
     Ok(())
 }

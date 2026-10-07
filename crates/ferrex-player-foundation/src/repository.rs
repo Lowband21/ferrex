@@ -23,6 +23,10 @@ pub enum RepositoryError {
     #[error("Query failed: {0}")]
     QueryFailed(String),
 
+    /// An authenticated HTTP response, retained for readback/recovery decisions.
+    #[error("Request failed with status {status}: {detail}")]
+    HttpStatus { status: u16, detail: String },
+
     /// Serialized data could not be decoded into the expected type.
     #[error("Deserialization failed: {0}")]
     DeserializationError(String),

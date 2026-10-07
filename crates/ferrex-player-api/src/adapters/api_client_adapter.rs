@@ -59,6 +59,19 @@ fn map_collection_query_error(error: anyhow::Error) -> RepositoryError {
     RepositoryError::QueryFailed(error.to_string())
 }
 
+fn map_discovery_error(error: anyhow::Error) -> RepositoryError {
+    if let Some(response) =
+        error.downcast_ref::<crate::api_client::HttpStatusError>()
+    {
+        RepositoryError::HttpStatus {
+            status: response.status.as_u16(),
+            detail: response.detail.clone(),
+        }
+    } else {
+        map_collection_query_error(error)
+    }
+}
+
 fn map_collection_create_error(error: anyhow::Error) -> RepositoryError {
     let message = error.to_string();
     if message.contains("409") || message.to_lowercase().contains("conflict") {
@@ -154,6 +167,37 @@ impl ApiClientAdapter {
         }
 
         Ok(all_ids)
+    }
+}
+
+#[cfg(test)]
+mod discovery_error_tests {
+    use super::*;
+
+    #[test]
+    fn discovery_recovery_uses_http_status_and_keeps_untyped_failures_ambiguous()
+     {
+        let response = || crate::api_client::HttpStatusError {
+            status: reqwest::StatusCode::BAD_REQUEST,
+            detail: "400 validation response mentioning a 500 example".into(),
+        };
+        assert!(matches!(
+            map_discovery_error(response().into()),
+            RepositoryError::HttpStatus { status: 400, .. }
+        ));
+        assert!(matches!(
+            map_discovery_error(anyhow::anyhow!(
+                "400 BadRequest text without a response"
+            )),
+            RepositoryError::QueryFailed(_)
+        ));
+        assert!(
+            matches!(
+                map_collection_query_error(response().into()),
+                RepositoryError::QueryFailed(_)
+            ),
+            "ordinary collection mapping is unchanged"
+        );
     }
 }
 
@@ -660,7 +704,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .refine_discovery(request)
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_discovery_error)
     }
 
     async fn read_discovery_operation(
@@ -672,7 +716,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .read_discovery_operation(request_id)
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_discovery_error)
     }
 
     async fn read_discovery_events(
@@ -720,14 +764,14 @@ impl ApiService for ApiClientAdapter {
         self.client
             .compare_discovery(request)
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_discovery_error)
     }
 
     async fn discovery_profiles(&self) -> RepositoryResult<Vec<ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile>>{
         self.client
             .discovery_profiles()
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_discovery_error)
     }
 
     async fn discovery_considered_page(
@@ -760,7 +804,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .discovery_pipeline_capabilities()
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_discovery_error)
     }
 
     async fn start_discovery(
@@ -772,7 +816,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .start_discovery(request)
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_discovery_error)
     }
     async fn read_discovery(
         &self,
