@@ -47,6 +47,10 @@ pub enum MediaError {
     #[error("Stored discovery cannot be resumed: {0}")]
     DiscoveryRetired(String),
 
+    /// Safe typed discovery failure; provider bodies never enter Display.
+    #[error("{0}")]
+    DiscoveryFailed(crate::api::types::semantic_discovery::DiscoveryFailure),
+
     #[error("Concurrency limit exceeded: {0}")]
     ConcurrencyLimit(String),
 

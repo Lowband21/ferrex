@@ -4,6 +4,12 @@ use ferrex_model::{LibraryId, MediaID};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+mod failure;
+pub use failure::{
+    DiscoveryFailure, DiscoveryFailureDetails, DiscoveryFailureKind,
+    DiscoveryFailureStage,
+};
+
 pub const NEMOTRON_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b:free";
 pub const NEMOTRON_PROVIDER: &str = "nvidia";
 /// Memory/validation ceiling; the serialized envelope determines actual exposure.
@@ -328,6 +334,8 @@ pub struct DiscoveryRunRecord {
     pub status: super::lab::ProposalStatus,
     pub proposal: Option<DiscoveryProposal>,
     pub error: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure: Option<DiscoveryFailure>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DiscoveryBudgetPolicy {

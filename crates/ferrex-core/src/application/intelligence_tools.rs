@@ -462,6 +462,10 @@ impl IntelligenceToolError {
                 IntelligenceToolErrorCode::InvalidRequest,
                 "tool request conflicted with current Ferrex state",
             ),
+            MediaError::DiscoveryFailed(_) => Self::new(
+                IntelligenceToolErrorCode::InvalidRequest,
+                "discovery stopped; inspect the authorized operation failure",
+            ),
             MediaError::DiscoveryRetired(_) => Self::new(
                 IntelligenceToolErrorCode::InvalidRequest,
                 "stored discovery settings are no longer supported; start a new discovery",
