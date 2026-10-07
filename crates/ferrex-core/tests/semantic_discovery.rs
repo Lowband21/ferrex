@@ -78,6 +78,8 @@ struct ScriptedProvider {
     calls: Mutex<Vec<IntelligenceChatCompletionRequest>>,
     typed_calls:
         Mutex<Vec<ferrex_core::infra::intelligence::DiscoveryChatTurnRequest>>,
+    classifications: std::sync::atomic::AtomicUsize,
+    researches: std::sync::atomic::AtomicUsize,
     dispatched: Notify,
     revoke_on_bad_pick: Mutex<Option<(PgPool, Uuid)>>,
     mutate_metadata_on_bad_output: Mutex<Option<(PgPool, MediaID)>>,
@@ -117,7 +119,6 @@ impl ScriptedProvider {
         assert_eq!(policy.max_output_tokens, 2500);
         assert_eq!(policy.free_only, self.provider == NEMOTRON_PROVIDER);
         assert!(!policy.reasoning_enabled);
-        assert_eq!(options.max_retries, Some(0));
         assert!(options.cancellation_token.is_some());
         assert!(
             serde_json::to_vec(&request.messages).unwrap().len() <= 64 * 1024
@@ -284,6 +285,7 @@ impl IntelligenceModelProvider for ScriptedProvider {
         request: IntelligenceChatCompletionRequest,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<IntelligenceChatCompletion> {
+        assert_eq!(options.max_retries, Some(0));
         assert_ne!(
             self.model, NEMOTRON_MODEL,
             "Ordinary discovery must use typed pipeline transport"

@@ -42,6 +42,7 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
         request: DiscoveryChatTurnRequest,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
+        assert_eq!(options.max_retries, Some(1));
         self.typed_calls.lock().unwrap().push(request.clone());
         let messages = request
             .messages

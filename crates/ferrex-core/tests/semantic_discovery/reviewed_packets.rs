@@ -73,7 +73,10 @@ fn assert_bound_target(
     if packet.get("references").is_some() {
         // Planning receives the full bound evidence; frozen comparison
         // packets use their separate, bounded reference projection.
-        assert_eq!(bound[0]["summary"], expected.metadata.summary);
+        assert_eq!(
+            bound[0]["summary"],
+            serde_json::to_value(&expected.metadata.summary).unwrap()
+        );
         assert_eq!(packet["request"]["prompt"], proposal.request.prompt);
         let canonical_intent: Value =
             serde_json::from_str(&proposal.request.prompt).unwrap();

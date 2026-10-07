@@ -752,7 +752,7 @@ pub(super) async fn run(
     // manager preparation. A missing/null pipeline is not a session variant.
     let audit_before = audit_run_ids(&audit_store, &corpus).await?;
     let counts_before = provider.counts();
-    let parent_bytes = serde_json::to_vec(&operation)?;
+    let parent_operation_bytes = serde_json::to_vec(&operation)?;
     let mut wire_rejections = Vec::new();
     for null in [false, true] {
         for kind in ["request", "rule", "proposal"] {
@@ -791,7 +791,7 @@ pub(super) async fn run(
         .await?;
     if audit_before != audit_after
         || counts_before != counts_after
-        || parent_bytes != serde_json::to_vec(&parent_after)?
+        || parent_operation_bytes != serde_json::to_vec(&parent_after)?
     {
         return Err(
             "Wire rejection reserved work or changed the typed parent".into()
