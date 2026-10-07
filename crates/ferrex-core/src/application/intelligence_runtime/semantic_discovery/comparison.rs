@@ -27,7 +27,7 @@ fn luna_turn_request(
     Ok(DiscoveryChatTurnRequest {
         stage: DiscoveryGenerationStage::Selection,
         profile: DiscoveryModelProfile::Luna,
-        max_output_tokens: None,
+        output_recovery: false,
         messages: messages
             .iter()
             .map(serde_json::to_value)
@@ -142,23 +142,14 @@ impl IntelligenceRunManager {
         let enabled = self.reliability_provider.lock().ok()?.is_some()
             || std::env::var("FERREX_DISCOVERY_RELIABILITY_ENABLED")
                 .is_ok_and(|value| matches!(value.as_str(), "1" | "true"));
-        let max_output_tokens =
-            std::env::var("FERREX_DISCOVERY_RELIABILITY_MAX_OUTPUT_TOKENS")
-                .ok()
-                .map(|value| value.parse::<u32>())
-                .transpose()
-                .ok()?
-                .unwrap_or(4096);
         (enabled
             && self.config.enabled
             && self.config.provider_name == "openrouter"
-            && self.config.default_model.as_deref() == Some(NEMOTRON_MODEL)
-            && (256..=8192).contains(&max_output_tokens))
+            && self.config.default_model.as_deref() == Some(NEMOTRON_MODEL))
         .then(|| DiscoveryProviderProfile {
             id: "luna".into(),
             model: LUNA_MODEL.into(),
             is_default: false,
-            max_output_tokens,
         })
     }
 
@@ -174,7 +165,6 @@ impl IntelligenceRunManager {
                 id: "local".into(),
                 model,
                 is_default: false,
-                max_output_tokens: 2500,
             })
     }
 

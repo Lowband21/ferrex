@@ -708,7 +708,6 @@ mod tests {
                     id: "super".into(),
                     model: NEMOTRON_MODEL.into(),
                     is_default: true,
-                    max_output_tokens: 2500,
                 }]),
                 json_response(&snapshot),
                 json_response(&ack),

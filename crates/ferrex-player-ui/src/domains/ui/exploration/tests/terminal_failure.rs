@@ -391,7 +391,6 @@ async fn failed_comparison_preserves_parent_and_save_and_rejects_stale_parent_re
         id: "luna".into(),
         model: LUNA_COMPARISON_MODEL.into(),
         is_default: false,
-        max_output_tokens: 4096,
     }]);
     act(&mut state, Message::RefreshModels).await;
     let task = update_task(&mut state, Message::CompareLuna);

@@ -202,7 +202,6 @@ pub async fn profiles(
             id: "super".into(),
             model: NEMOTRON_MODEL.into(),
             is_default: true,
-            max_output_tokens: 2500,
         });
         if let Some(profile) = runtime.luna_discovery_profile() {
             profiles.push(profile);

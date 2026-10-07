@@ -288,7 +288,6 @@ pub struct DiscoveryProviderProfile {
     pub id: String,
     pub model: String,
     pub is_default: bool,
-    pub max_output_tokens: u32,
 }
 
 /// Server-only persisted comparison input. A client cannot supply evidence.

@@ -1488,7 +1488,7 @@ impl ApiService for TestApiService {
     }
 
     async fn discovery_profiles(&self) -> RepositoryResult<Vec<ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile>>{
-        Ok(self.inner.read().unwrap().discovery_profiles.clone().unwrap_or_else(|| vec![ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile { id: "super".into(), model: ferrex_core::api::types::semantic_discovery::NEMOTRON_MODEL.into(), is_default: true, max_output_tokens: 2500 }]))
+        Ok(self.inner.read().unwrap().discovery_profiles.clone().unwrap_or_else(|| vec![ferrex_core::api::types::semantic_discovery::DiscoveryProviderProfile { id: "super".into(), model: ferrex_core::api::types::semantic_discovery::NEMOTRON_MODEL.into(), is_default: true,}]))
     }
     async fn compare_discovery(
         &self,

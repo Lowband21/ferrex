@@ -31,7 +31,9 @@ use crate::{
 };
 
 const API_ROOT: &str = "https://openrouter.ai/api";
-const MAX_REQUEST_BYTES: usize = 128 * 1024;
+// Administrative/error/Decisions protocol envelopes have finite fixed shapes.
+// Successful generation is bounded by the serving model's native tokens and
+// operation deadline, never a guessed token-to-byte multiplier.
 const MAX_RESPONSE_BYTES: usize = 256 * 1024;
 const QUOTE_TTL: Duration = Duration::from_secs(300);
 const WEB_MAX_USES: u32 = 2;
@@ -50,13 +52,14 @@ pub struct DiscoveryReadOnlyTool {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct DiscoveryChatTurnRequest {
     pub stage: DiscoveryGenerationStage,
     pub profile: DiscoveryModelProfile,
-    /// Server-owned one-shot recovery budget. It cannot select a route or
-    /// exceed the fixed 8192 ceiling; absent preserves frozen packet hashes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub max_output_tokens: Option<u32>,
+    /// Server-owned one-shot recovery marker. Both attempts resolve their
+    /// output budget from the selected endpoint; this cannot impose a ceiling.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub output_recovery: bool,
     pub messages: Vec<Value>,
     pub tools: Vec<DiscoveryReadOnlyTool>,
     /// Strict structured-output schema sent to the pinned hosted provider.
@@ -136,7 +139,80 @@ pub(super) struct Quote {
     completion: f64,
     context_length: u64,
     max_completion: u64,
+    max_prompt: Option<u64>,
     minimum_price_tier: Option<u64>,
+}
+
+/// Resolve the actual wire ceiling from this serving endpoint, not a caller or
+/// environment setting. UTF-8 serialized input bytes plus protocol overhead
+/// conservatively bound text input tokens; this is admission accounting, not
+/// an exact native tokenizer measurement. Research reserves its last internal
+/// turn including bounded sources and all earlier native generated tokens.
+fn generation_budget(
+    body: &mut Value,
+    quote: &Quote,
+    research: bool,
+) -> IntelligenceProviderResult<(u32, u64)> {
+    let native = quote.max_completion.min(quote.context_length);
+    let mut output = u32::try_from(native)
+        .ok()
+        .filter(|limit| *limit > 0)
+        .ok_or_else(|| {
+            malformed("provider native output capability is invalid")
+        })?;
+    let prior_turns = if research {
+        u64::from(WEB_RESERVED_TURNS - 1)
+    } else {
+        0
+    };
+    let sources = if research {
+        u64::from(WEB_TOTAL_RESULTS * WEB_CHARACTERS) * 4
+            + u64::from(WEB_TOTAL_RESULTS) * 1024
+    } else {
+        0
+    };
+    let mut previous = None;
+    loop {
+        body["max_tokens"] = json!(output);
+        let bytes = json_bytes(
+            body,
+            usize::try_from(quote.context_length).map_err(|_| {
+                invalid("provider context cannot be represented")
+            })?,
+        )?;
+        let base = (bytes.len() as u64)
+            .checked_add(1024)
+            .and_then(|value| value.checked_add(sources))
+            .ok_or_else(|| invalid("discovery context accounting overflow"))?;
+        let available =
+            quote.context_length.checked_sub(base).ok_or_else(|| {
+                invalid("request exceeds the selected endpoint context window")
+            })?;
+        let mut resolved = native.min(available / (prior_turns + 1));
+        if let Some(max_prompt) = quote.max_prompt {
+            let prompt_room = max_prompt.checked_sub(base)
+                .ok_or_else(|| invalid("request exceeds the selected endpoint prompt capability"))?;
+            if prior_turns > 0 {
+                resolved = resolved.min(prompt_room / prior_turns);
+            }
+        }
+        // Recompute after a decimal-width change so even that byte can be
+        // used. At the one-byte boundary that has no exact fixed point, the
+        // smaller member of the two-cycle is the maximum safe wire value.
+        let next = u32::try_from(resolved).map_err(|_| {
+            invalid("provider output capability cannot be represented")
+        })?;
+        if next == 0 {
+            return Err(invalid(
+                "no output space remains in the selected endpoint context window",
+            ));
+        }
+        if next == output || (previous == Some(next) && next > output) {
+            return Ok((output, base + prior_turns * u64::from(output)));
+        }
+        previous = Some(output);
+        output = next;
+    }
 }
 
 pub(super) struct PaidResponse {
@@ -187,7 +263,7 @@ impl RouterTransport for ReqwestRouterTransport {
         } else {
             request
         };
-        read_response(request.send().await.map_err(http_error)?).await
+        read_response(request.send().await.map_err(http_error)?, false).await
     }
     async fn post(
         &self,
@@ -207,16 +283,23 @@ impl RouterTransport for ReqwestRouterTransport {
         } else {
             request
         };
-        read_response(request.send().await.map_err(http_error)?).await
+        read_response(
+            request.send().await.map_err(http_error)?,
+            path == "v1/chat/completions",
+        )
+        .await
     }
 }
 
 async fn read_response(
     mut response: reqwest::Response,
+    generation: bool,
 ) -> IntelligenceProviderResult<HttpResponse> {
-    if response
-        .content_length()
-        .is_some_and(|size| size > MAX_RESPONSE_BYTES as u64)
+    let bounded_protocol = !generation || !response.status().is_success();
+    if bounded_protocol
+        && response
+            .content_length()
+            .is_some_and(|size| size > MAX_RESPONSE_BYTES as u64)
     {
         return Err(malformed("router response exceeds bounded output size"));
     }
@@ -228,7 +311,9 @@ async fn read_response(
         .and_then(parse_retry_after);
     let mut bytes = Vec::new();
     while let Some(chunk) = response.chunk().await.map_err(http_error)? {
-        if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+        if bounded_protocol
+            && bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES
+        {
             return Err(malformed(
                 "router response exceeds bounded output size",
             ));
@@ -327,7 +412,6 @@ impl RouterClient {
             DiscoveryModelProfile::Luna => DiscoveryStageSettings {
                 model: LUNA_MODEL.into(),
                 provider: "openai".into(),
-                max_output_tokens: configured.max_output_tokens,
             },
             DiscoveryModelProfile::Super => configured.clone(),
         })
@@ -382,18 +466,23 @@ impl RouterClient {
         let _permit = self.workers.acquire().await.map_err(|_| stopped())?;
         let quote =
             self.quote(model, provider, operation != "classify").await?;
-        let bytes = json_bytes(body, MAX_REQUEST_BYTES)?;
+        // Capability-based generation admission also covers later turns that
+        // replay complete native output; the old 128 KiB packet cap cannot
+        // indirectly truncate a model's available context.
+        let (output_tokens, input_bound) = if operation == "classify" {
+            let bytes = json_bytes(
+                body,
+                usize::try_from(quote.context_length).map_err(|_| {
+                    invalid("provider context cannot be represented")
+                })?,
+            )?;
+            (output_tokens, bytes.len() as u64 + 1024)
+        } else {
+            generation_budget(body, &quote, research)?
+        };
         // A UTF-8 byte upper bound is conservative for text tokens. Add fixed
         // protocol overhead. Source and previous output context accumulates in
         // internal server-tool turns, so reserve every turn at its largest size.
-        let additional = if research {
-            u64::from(WEB_TOTAL_RESULTS * WEB_CHARACTERS) * 4
-                + u64::from(WEB_TOTAL_RESULTS) * 1024
-                + u64::from(output_tokens) * u64::from(WEB_RESERVED_TURNS) * 4
-        } else {
-            0
-        };
-        let input_bound = bytes.len() as u64 + 1024 + additional;
         if quote
             .minimum_price_tier
             .is_some_and(|minimum| input_bound >= minimum)
@@ -406,6 +495,7 @@ impl RouterClient {
         }
         if input_bound + u64::from(output_tokens) > quote.context_length
             || u64::from(output_tokens) > quote.max_completion
+            || quote.max_prompt.is_some_and(|limit| input_bound > limit)
         {
             return Err(invalid(
                 "bounded request exceeds pinned provider context or output capability",
@@ -447,7 +537,12 @@ impl RouterClient {
                 {"type":"max_cost","max_cost_in_dollars":reserve as f64 / 1_000_000.0}
             ]);
         }
-        json_bytes(body, MAX_REQUEST_BYTES)?;
+        json_bytes(
+            body,
+            usize::try_from(quote.context_length).map_err(|_| {
+                invalid("provider context cannot be represented")
+            })?,
+        )?;
         let retries = options
             .max_retries
             .unwrap_or(self.config.max_retries)
@@ -751,13 +846,25 @@ impl RouterClient {
             context_length: endpoint
                 .get("context_length")
                 .and_then(Value::as_u64)
-                .ok_or_else(|| malformed("provider omitted context length"))?,
+                .filter(|limit| *limit > 0)
+                .ok_or_else(|| {
+                    malformed("provider omitted valid context length")
+                })?,
             max_completion: endpoint
                 .get("max_completion_tokens")
                 .and_then(Value::as_u64)
+                .filter(|limit| *limit > 0)
                 .ok_or_else(|| {
-                    malformed("provider omitted bounded output capability")
+                    malformed("provider omitted valid native output capability")
                 })?,
+            max_prompt: match endpoint.get("max_prompt_tokens") {
+                None | Some(Value::Null) => None,
+                Some(value) => {
+                    Some(value.as_u64().filter(|limit| *limit > 0).ok_or_else(
+                        || malformed("provider prompt capability is invalid"),
+                    )?)
+                }
+            },
             minimum_price_tier,
         };
         self.quotes.lock().await.insert(key, quote.clone());
@@ -837,16 +944,7 @@ impl DiscoveryReliabilityProvider {
         {
             return Err(invalid("unbounded discovery conversation or tools"));
         }
-        let mut settings =
-            self.inner.settings(request.stage, request.profile)?;
-        if let Some(limit) = request.max_output_tokens {
-            if limit != 8192 || limit <= settings.max_output_tokens {
-                return Err(invalid(
-                    "invalid bounded output-recovery override",
-                ));
-            }
-            settings.max_output_tokens = limit;
-        }
+        let settings = self.inner.settings(request.stage, request.profile)?;
         if settings.model == LUNA_MODEL {
             validate_luna_transcript(&request.messages)?;
         }
@@ -888,18 +986,27 @@ impl DiscoveryReliabilityProvider {
                 &settings.model,
                 &settings.provider,
                 body,
-                settings.max_output_tokens,
+                0,
                 false,
                 options,
             )
             .await?;
-        let mut response = parse_chat(
+        let mut response = parse_chat_contract(
             paid,
             &request.tools,
-            request
-                .validation_schema
-                .as_ref()
-                .or(request.response_schema.as_ref()),
+            if request.stage == DiscoveryGenerationStage::Planning {
+                // The complete draft, including its typed query plan, is
+                // validated by the planner's bounded repair loop. Keep the
+                // schema on the wire without collapsing that failure to a
+                // selector-only string error before the planner can repair it.
+                None
+            } else {
+                request
+                    .validation_schema
+                    .as_ref()
+                    .or(request.response_schema.as_ref())
+            },
+            request.stage != DiscoveryGenerationStage::Planning,
         )?;
         if settings.model == LUNA_MODEL {
             // Replay only bounded conversational fields; transport-specific
@@ -1001,7 +1108,7 @@ impl DiscoveryReliabilityProvider {
                 &settings.model,
                 &settings.provider,
                 body,
-                settings.max_output_tokens,
+                0,
                 true,
                 options,
             )
@@ -1055,7 +1162,7 @@ fn chat_body(
     } else {
         json!({"enabled":true,"exclude":true})
     };
-    json!({"model":settings.model,"messages":messages,"tools":tools,"max_tokens":settings.max_output_tokens,
+    json!({"model":settings.model,"messages":messages,"tools":tools,
         "reasoning":reasoning,"stream":false})
 }
 
@@ -1185,10 +1292,38 @@ fn validate_luna_transcript(
     Ok(())
 }
 
+fn tool_contract_violation(value: &Value) -> IntelligenceProviderError {
+    IntelligenceProviderError::ToolContractViolation {
+        usage: IntelligenceTokenUsage {
+            prompt_tokens: value
+                .pointer("/usage/prompt_tokens")
+                .and_then(Value::as_u64),
+            completion_tokens: value
+                .pointer("/usage/completion_tokens")
+                .and_then(Value::as_u64),
+            total_tokens: value
+                .pointer("/usage/total_tokens")
+                .and_then(Value::as_u64),
+            // Router dispatch already reconciled cost before parsing.
+            cost_microusd: None,
+        },
+    }
+}
+
+#[cfg(test)]
 fn parse_chat(
     paid: PaidResponse,
     tools: &[DiscoveryReadOnlyTool],
     schema: Option<&Value>,
+) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
+    parse_chat_contract(paid, tools, schema, true)
+}
+
+fn parse_chat_contract(
+    paid: PaidResponse,
+    tools: &[DiscoveryReadOnlyTool],
+    schema: Option<&Value>,
+    validate_arguments: bool,
 ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
     verify_response_identity(&paid.value, &paid.quote)?;
     let choice = paid
@@ -1242,7 +1377,7 @@ fn parse_chat(
             .as_array()
             .ok_or_else(|| malformed("invalid tool call list"))?;
         if raw_calls.len() > 4 {
-            return Err(malformed("model exceeded bounded tool call count"));
+            return Err(tool_contract_violation(&paid.value));
         }
         if message.get("role").and_then(Value::as_str) != Some("assistant") {
             return Err(malformed("function calls require an assistant reply"));
@@ -1282,9 +1417,10 @@ fn parse_chat(
                 .pointer("/function/name")
                 .and_then(Value::as_str)
                 .ok_or_else(|| malformed("tool call omitted name"))?;
-            let spec = tools.iter().find(|tool| tool.name == name).ok_or_else(
-                || malformed("model requested an unauthorized tool"),
-            )?;
+            let spec = tools
+                .iter()
+                .find(|tool| tool.name == name)
+                .ok_or_else(|| tool_contract_violation(&paid.value))?;
             let arguments_text = call
                 .pointer("/function/arguments")
                 .and_then(Value::as_str)
@@ -1300,7 +1436,14 @@ fn parse_chat(
                     "tool call arguments were not a JSON object",
                 ));
             }
-            validate_json_schema(&arguments, &spec.parameters)?;
+            if validate_arguments {
+                validate_json_schema(&arguments, &spec.parameters)?;
+            }
+            // Planning validates the same approved argument schema locally
+            // before executing any call, so a well-formed object can receive
+            // structured bounded repair feedback. All native call identities,
+            // approved names, JSON syntax/object shape and batch limits remain
+            // strict here; Selection also retains its argument schema check.
             // Native responses can carry an ordinal used to assemble calls.
             // Replay only the validated function contract, preserving the exact
             // call identity, approved name and original JSON argument string.
@@ -2121,7 +2264,7 @@ mod tests {
                 "required":["ok"],"additionalProperties":false}),
             ),
             validation_schema: None,
-            max_output_tokens: None,
+            output_recovery: false,
         }
     }
 
@@ -2129,6 +2272,382 @@ mod tests {
         json!({"id":"gen-luna-fixture","model":"openai/gpt-6-luna-20260922","provider":"OpenAI",
             "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"ok\":true}"}}],
             "usage":{"cost":if known_cost { json!(0.001) } else { Value::Null }}})
+    }
+
+    #[tokio::test]
+    async fn planner_native_tool_inspection_omits_final_format_then_strictly_finalizes()
+     {
+        let directory = tempfile::tempdir().unwrap();
+        let mut tools_reply = luna_response(true);
+        tools_reply["choices"][0] = json!({"finish_reason":"tool_calls", "message":{
+            "role":"assistant","content":null,"tool_calls":[{"id":"fields-1","type":"function",
+                "function":{"name":"supported_fields","arguments":"{}"}}]}});
+        let (provider, transport) = provider(
+            &directory,
+            vec![
+                Reply::Json(200, tools_reply),
+                Reply::Json(200, luna_response(true)),
+            ],
+        );
+        *transport.endpoint_manifest.lock().await = Some(luna_manifest());
+        let mut inspect = luna_request(DiscoveryGenerationStage::Planning);
+        inspect.response_schema = None;
+        inspect.tools = vec![DiscoveryReadOnlyTool {
+            name: "supported_fields".into(),
+            description: "Inspect approved fields".into(),
+            parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
+        }];
+        let inspected = provider
+            .complete_chat_turn(inspect.clone(), Default::default())
+            .await
+            .unwrap();
+        assert_eq!(inspected.tool_calls.len(), 1);
+        assert_eq!(inspected.tool_calls[0].name, "supported_fields");
+        assert_eq!(inspected.tool_calls[0].arguments, json!({}));
+        let mut finalize = luna_request(DiscoveryGenerationStage::Planning);
+        finalize.messages = inspect.messages;
+        finalize.messages.push(inspected.message);
+        finalize.messages.push(json!({"role":"tool","tool_call_id":"fields-1","content":"{\"fields\":[]}"}));
+        let result = provider
+            .complete_chat_turn(finalize, Default::default())
+            .await
+            .unwrap();
+        assert_eq!(result.content.as_deref(), Some("{\"ok\":true}"));
+        let bodies = transport.bodies.lock().await;
+        assert_eq!(bodies.len(), 2);
+        assert!(bodies[0].get("response_format").is_none());
+        assert_eq!(
+            bodies[0]["tools"][0]["function"]["name"],
+            "supported_fields"
+        );
+        assert_eq!(bodies[1]["response_format"]["json_schema"]["strict"], true);
+        assert_eq!(
+            bodies[1]["response_format"]["json_schema"]["schema"]["required"],
+            json!(["ok"])
+        );
+        assert!(bodies[1]["tools"].as_array().unwrap().is_empty());
+        assert!(bodies.iter().all(|body| body.get("tool_choice").is_none()));
+        assert_eq!(provider.budget_snapshot().unwrap().reservations, 2);
+    }
+
+    #[tokio::test]
+    async fn planning_defers_approved_object_schema_but_preserves_native_tool_contract()
+     {
+        for (stage, name, arguments, accepted) in [
+            (
+                DiscoveryGenerationStage::Planning,
+                "compile_query",
+                r#"{"expression":42}"#,
+                true,
+            ),
+            (
+                DiscoveryGenerationStage::Selection,
+                "candidate_details",
+                r#"{"expression":42}"#,
+                false,
+            ),
+            (
+                DiscoveryGenerationStage::Planning,
+                "compile_query",
+                "[]",
+                false,
+            ),
+            (
+                DiscoveryGenerationStage::Planning,
+                "compile_query",
+                "{",
+                false,
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut reply = luna_response(true);
+            reply["choices"][0] = json!({"finish_reason":"tool_calls","message":{
+                "role":"assistant","content":null,"tool_calls":[{"id":"bound-call","type":"function",
+                "function":{"name":name,"arguments":arguments}}]}});
+            let (provider, transport) =
+                provider(&directory, vec![Reply::Json(200, reply)]);
+            *transport.endpoint_manifest.lock().await = Some(luna_manifest());
+            let mut request = luna_request(stage);
+            request.tools = vec![DiscoveryReadOnlyTool {
+                name: name.into(),
+                description: "Approved read-only action".into(),
+                parameters: json!({"type":"object","properties":{"expression":{"type":"string"}},
+                    "required":["expression"],"additionalProperties":false}),
+            }];
+            let result = provider
+                .complete_chat_turn(request, Default::default())
+                .await;
+            assert_eq!(result.is_ok(), accepted);
+            if accepted {
+                let result = result.unwrap();
+                assert_eq!(result.tool_calls.len(), 1);
+                assert_eq!(result.tool_calls[0].id, "bound-call");
+                assert_eq!(
+                    result.tool_calls[0].arguments,
+                    json!({"expression":42})
+                );
+                assert_eq!(
+                    result.message["tool_calls"][0]["function"]["arguments"],
+                    arguments
+                );
+            }
+            assert_eq!(transport.posts.lock().await.len(), 1);
+            assert_eq!(provider.budget_snapshot().unwrap().reservations, 1);
+            assert_eq!(
+                provider.budget_snapshot().unwrap().settled_microusd,
+                1000
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn rejected_native_tool_batches_are_typed_accounted_and_never_returned()
+     {
+        for excess in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut reply = luna_response(true);
+            let calls: Vec<_> = (0..if excess { 5 } else { 1 }).map(|index|
+                json!({"id":format!("call-{index}"),"type":"function","function":{
+                    "name":"supported_fields","arguments":"{}"}})).collect();
+            reply["choices"][0] = json!({"finish_reason":"tool_calls","message":{
+                "role":"assistant","content":null,"tool_calls":calls}});
+            reply["usage"]["prompt_tokens"] = json!(123);
+            reply["usage"]["completion_tokens"] = json!(45);
+            reply["usage"]["total_tokens"] = json!(168);
+            let (provider, transport) =
+                provider(&directory, vec![Reply::Json(200, reply)]);
+            *transport.endpoint_manifest.lock().await = Some(luna_manifest());
+            let mut request = luna_request(DiscoveryGenerationStage::Planning);
+            if excess {
+                request.tools = vec![DiscoveryReadOnlyTool {
+                    name: "supported_fields".into(),
+                    description: "Approved fields".into(),
+                    parameters: json!({"type":"object","properties":{},"additionalProperties":false}),
+                }];
+            }
+            // With no tools this is a forbidden finalizing call; otherwise the
+            // fifth approved call violates atomic whole-batch admission.
+            let error = provider
+                .complete_chat_turn(request, Default::default())
+                .await
+                .unwrap_err();
+            let IntelligenceProviderError::ToolContractViolation { usage } =
+                error
+            else {
+                panic!("Expected typed tool rejection, got {error:?}");
+            };
+            assert_eq!(usage.prompt_tokens, Some(123));
+            assert_eq!(usage.completion_tokens, Some(45));
+            assert_eq!(usage.total_tokens, Some(168));
+            assert_eq!(usage.cost_microusd, None);
+            assert_eq!(transport.posts.lock().await.len(), 1);
+            let snapshot = provider.budget_snapshot().unwrap();
+            assert_eq!(snapshot.reservations, 1);
+            assert_eq!(snapshot.settled_microusd, 1000);
+            assert_eq!(snapshot.outstanding_microusd, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn native_generation_budget_uses_selected_endpoint_and_remaining_context()
+     {
+        let directory = tempfile::tempdir().unwrap();
+        let mut manifest = luna_manifest();
+        let endpoint = &mut manifest["data"]["endpoints"][0];
+        endpoint["name"] =
+            json!("Nvidia | nvidia/nemotron-3-super-120b-a12b-20230311:free");
+        endpoint["tag"] = json!("nvidia");
+        endpoint["provider_name"] = json!("Nvidia");
+        endpoint["context_length"] = json!(262144);
+        endpoint["max_completion_tokens"] = json!(235929);
+        endpoint["max_prompt_tokens"] = Value::Null;
+        endpoint["pricing"] = json!({"prompt":"0","completion":"0"});
+        let mut response = luna_response(true);
+        response["model"] = json!(super::super::SUPER_MODEL);
+        response["provider"] = json!("Nvidia");
+        response["usage"]["cost"] = json!(0);
+        let (provider, transport) = provider(
+            &directory,
+            vec![
+                Reply::Json(200, response.clone()),
+                Reply::Json(200, response),
+            ],
+        );
+        *transport.endpoint_manifest.lock().await = Some(manifest);
+        for size in [256, 180000] {
+            let mut request = luna_request(DiscoveryGenerationStage::Selection);
+            request.profile = DiscoveryModelProfile::Super;
+            request.messages =
+                vec![json!({"role":"user","content":"x".repeat(size)})];
+            provider
+                .complete_chat_turn(request, Default::default())
+                .await
+                .unwrap();
+        }
+        let bodies = transport.bodies.lock().await;
+        assert_eq!(bodies.len(), 2);
+        assert_eq!(bodies[0]["max_tokens"], 235929);
+        let mut admitted = bodies[1].clone();
+        admitted.as_object_mut().unwrap().remove("provider");
+        let input = serde_json::to_vec(&admitted).unwrap().len() as u64 + 1024;
+        let output = bodies[1]["max_tokens"].as_u64().unwrap();
+        assert!(
+            input > 128 * 1024,
+            "Native context replaces the old packet ceiling"
+        );
+        assert!(output > 8192);
+        assert_eq!(input + output, 262144);
+        assert!(
+            bodies
+                .iter()
+                .all(|body| body["provider"]["only"] == json!(["nvidia"])
+                    && body["provider"]["allow_fallbacks"] == false)
+        );
+        assert_eq!(provider.budget_snapshot().unwrap().reservations, 2);
+        assert_eq!(provider.budget_snapshot().unwrap().outstanding_microusd, 0);
+    }
+
+    #[tokio::test]
+    async fn missing_native_capabilities_and_endpoint_prompt_limits_stop_before_funds()
+     {
+        for (field, value) in [
+            ("context_length", Value::Null),
+            ("max_completion_tokens", Value::Null),
+            ("max_completion_tokens", json!(0)),
+            ("max_prompt_tokens", json!(100)),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let (provider, transport) = provider(&directory, vec![]);
+            let mut manifest = luna_manifest();
+            manifest["data"]["endpoints"][0][field] = value;
+            *transport.endpoint_manifest.lock().await = Some(manifest);
+            assert!(
+                provider
+                    .complete_chat_turn(
+                        luna_request(DiscoveryGenerationStage::Planning),
+                        Default::default()
+                    )
+                    .await
+                    .is_err()
+            );
+            assert_eq!(transport.gets.lock().await.len(), 1);
+            assert!(transport.funds_gets.lock().await.is_empty());
+            assert!(transport.posts.lock().await.is_empty());
+            assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn research_reserves_native_continuations_inside_context_and_prompt_capability()
+     {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, transport) = research_provider(
+            &directory,
+            vec![Reply::Json(200, research_response())],
+        )
+        .await;
+        let settings = &provider.inner.config.research;
+        let mut quote = research_quote();
+        quote.context_length = 262144;
+        quote.max_completion = 235929;
+        quote.max_prompt = Some(180000);
+        provider.inner.quotes.lock().await.insert(
+            format!("{}:{}:true", settings.model, settings.provider),
+            quote,
+        );
+        provider
+            .research(research_request(), Default::default())
+            .await
+            .unwrap();
+        let bodies = transport.bodies.lock().await;
+        let mut base = bodies[0].clone();
+        base.as_object_mut().unwrap().remove("provider");
+        base.as_object_mut()
+            .unwrap()
+            .remove("stop_server_tools_when");
+        let bound = serde_json::to_vec(&base).unwrap().len() as u64
+            + 1024
+            + u64::from(WEB_TOTAL_RESULTS * WEB_CHARACTERS) * 4
+            + u64::from(WEB_TOTAL_RESULTS) * 1024;
+        let output = bodies[0]["max_tokens"].as_u64().unwrap();
+        assert!(output > 8192 && output < 235929);
+        let last_input = bound + 2 * output;
+        assert!(last_input + output <= 262144);
+        assert!(last_input <= 180000);
+        assert!(
+            180000 - last_input < 2,
+            "Prompt capability determines the native continuation budget"
+        );
+        assert_eq!(bodies[0]["stop_server_tools_when"][0]["step_count"], 2);
+        assert_eq!(provider.budget_snapshot().unwrap().reservations, 1);
+        assert_eq!(provider.budget_snapshot().unwrap().settled_microusd, 14000);
+    }
+
+    #[tokio::test]
+    async fn native_generation_transport_accepts_large_complete_bodies_but_protocol_errors_remain_bounded()
+     {
+        use std::io::{BufRead, BufReader, Write};
+        use std::net::TcpListener;
+        let body = serde_json::to_vec(&json!({"choices":[{"message":{"content":"x".repeat(MAX_RESPONSE_BYTES)}}]})).unwrap();
+        for (status, generation, chunked, accepted) in [
+            (200, true, false, true),
+            (200, true, true, true),
+            (200, false, false, false),
+            (400, true, true, false),
+        ] {
+            let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let served = body.clone();
+            let server = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                stream
+                    .set_read_timeout(Some(Duration::from_secs(2)))
+                    .unwrap();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                let mut line = String::new();
+                loop {
+                    line.clear();
+                    reader.read_line(&mut line).unwrap();
+                    if line == "\r\n" || line.is_empty() {
+                        break;
+                    }
+                }
+                let header = if chunked {
+                    format!(
+                        "HTTP/1.1 {status} Fixture\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n"
+                    )
+                } else {
+                    format!(
+                        "HTTP/1.1 {status} Fixture\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                        served.len()
+                    )
+                };
+                let _ = stream.write_all(header.as_bytes());
+                if chunked {
+                    let _ = stream.write_all(
+                        format!("{:x}\r\n", served.len()).as_bytes(),
+                    );
+                    let _ = stream.write_all(&served);
+                    let _ = stream.write_all(b"\r\n0\r\n\r\n");
+                } else {
+                    let _ = stream.write_all(&served);
+                }
+            });
+            let response = reqwest::Client::builder()
+                .timeout(Duration::from_secs(2))
+                .build()
+                .unwrap()
+                .get(format!("http://{address}"))
+                .send()
+                .await
+                .unwrap();
+            let result = read_response(response, generation).await;
+            server.join().unwrap();
+            assert_eq!(result.is_ok(), accepted);
+            if accepted {
+                assert_eq!(result.unwrap().body, body);
+            }
+        }
     }
 
     #[tokio::test]
@@ -2486,7 +3005,7 @@ mod tests {
     async fn rich_tool_packets_preserve_request_and_price_tier_bounds() {
         for (content_bytes, tier, dispatch) in [
             (96 * 1024, 272000, true),
-            (128 * 1024, 272000, false),
+            (128 * 1024, 272000, true),
             (96 * 1024, 90000, false),
         ] {
             let directory = tempfile::tempdir().unwrap();
@@ -2518,11 +3037,11 @@ mod tests {
                 before_routing.as_object_mut().unwrap().remove("provider");
                 let bound =
                     serde_json::to_vec(&before_routing).unwrap().len() + 1024;
-                assert!(bound > 96 * 1024 && bound < 128 * 1024);
+                assert!(bound > content_bytes && bound < content_bytes + 4096);
                 assert_eq!(
                     snapshot.outstanding_microusd,
                     usd_to_microusd(
-                        bound as f64 * 0.000000125 + 4096.0 * 0.0000005
+                        bound as f64 * 0.000000125 + 128000.0 * 0.0000005
                     )
                     .unwrap()
                 );
@@ -2591,11 +3110,11 @@ mod tests {
                 let input_bound =
                     serde_json::to_vec(&before_routing).unwrap().len() + 1024;
                 let expected = usd_to_microusd(
-                    input_bound as f64 * 0.000000125 + 4096.0 * 0.0000005,
+                    input_bound as f64 * 0.000000125 + 128000.0 * 0.0000005,
                 )
                 .unwrap();
                 let plain = usd_to_microusd(
-                    input_bound as f64 * 0.0000001 + 4096.0 * 0.0000005,
+                    input_bound as f64 * 0.0000001 + 128000.0 * 0.0000005,
                 )
                 .unwrap();
                 assert!(expected > plain);
@@ -2772,7 +3291,6 @@ mod tests {
             validate_stage_settings(&DiscoveryStageSettings {
                 model: LUNA_MODEL.into(),
                 provider: "openai/fast".into(),
-                max_output_tokens: 4096
             })
             .is_err()
         );
@@ -2790,6 +3308,7 @@ mod tests {
             completion: 0.0,
             context_length: 1000000,
             max_completion: 8192,
+            max_prompt: None,
             minimum_price_tier: None,
         };
         let endpoint = json!({"provider":"Nvidia","model":super::super::SUPER_MODEL,"selected":true});
@@ -2862,6 +3381,7 @@ mod tests {
             completion: 0.0,
             context_length: 32000,
             max_completion: 4096,
+            max_prompt: None,
             minimum_price_tier: None,
         };
         let marker = "DO_NOT_LOG_PRIVATE_KEY_OR_REQUEST_TEXT";
@@ -2893,6 +3413,7 @@ mod tests {
             completion: 0.0,
             context_length: 1000000,
             max_completion: 8192,
+            max_prompt: None,
             minimum_price_tier: None,
         }
     }
@@ -3456,7 +3977,7 @@ mod tests {
                     tools: vec![],
                     response_schema: None,
                     validation_schema: None,
-                    max_output_tokens: None,
+                    output_recovery: false,
                 },
                 Default::default(),
             )
@@ -3591,7 +4112,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn output_limit_is_accounted_without_transport_retry_and_larger_recovery_is_freshly_reserved()
+    async fn output_limit_is_accounted_without_transport_retry_and_native_recovery_is_freshly_reserved()
      {
         for known_cost in [true, false] {
             let directory = tempfile::tempdir().unwrap();
@@ -3614,7 +4135,7 @@ mod tests {
             assert!(
                 serde_json::to_value(&request)
                     .unwrap()
-                    .get("max_output_tokens")
+                    .get("output_recovery")
                     .is_none()
             );
             let error = provider
@@ -3634,7 +4155,7 @@ mod tests {
                 "Transport cannot repeat an output-limit response"
             );
             let mut recovery = request;
-            recovery.max_output_tokens = Some(8192);
+            recovery.output_recovery = true;
             let result = provider
                 .complete_chat_turn(recovery, Default::default())
                 .await
@@ -3642,8 +4163,8 @@ mod tests {
             assert_eq!(result.content.as_deref(), Some("{\"ok\":true}"));
             let bodies = transport.bodies.lock().await;
             assert_eq!(bodies.len(), 2);
-            assert_eq!(bodies[0]["max_tokens"], 4096);
-            assert_eq!(bodies[1]["max_tokens"], 8192);
+            assert_eq!(bodies[0]["max_tokens"], 128000);
+            assert_eq!(bodies[1]["max_tokens"], 128000);
             assert_eq!(bodies[0]["messages"], bodies[1]["messages"]);
             let snapshot = provider.budget_snapshot().unwrap();
             assert_eq!(snapshot.reservations, 2);
@@ -3657,18 +4178,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn unapproved_output_override_cannot_quote_reserve_or_dispatch() {
+    async fn caller_output_override_cannot_decode_quote_reserve_or_dispatch() {
         let directory = tempfile::tempdir().unwrap();
         let (provider, transport) = provider(&directory, vec![]);
-        for limit in [0, 4096, 4097, 8193] {
-            let mut request = luna_request(DiscoveryGenerationStage::Planning);
-            request.max_output_tokens = Some(limit);
-            assert!(matches!(
-                provider
-                    .complete_chat_turn(request, Default::default())
-                    .await,
-                Err(IntelligenceProviderError::InvalidRequest { .. })
-            ));
+        for limit in [0, 4096, 8192, 128000] {
+            let mut raw = serde_json::to_value(luna_request(
+                DiscoveryGenerationStage::Planning,
+            ))
+            .unwrap();
+            raw["max_output_tokens"] = json!(limit);
+            assert!(
+                serde_json::from_value::<DiscoveryChatTurnRequest>(raw)
+                    .is_err()
+            );
         }
         assert!(transport.posts.lock().await.is_empty());
         assert!(transport.gets.lock().await.is_empty());
@@ -3696,6 +4218,7 @@ mod tests {
                 completion: 0.0,
                 context_length: 32000,
                 max_completion: 2048,
+                max_prompt: None,
                 minimum_price_tier: None,
             },
         };
@@ -3842,6 +4365,7 @@ mod tests {
                 completion: 0.0,
                 context_length: 32000,
                 max_completion: 2048,
+                max_prompt: None,
                 minimum_price_tier: None,
             },
         };

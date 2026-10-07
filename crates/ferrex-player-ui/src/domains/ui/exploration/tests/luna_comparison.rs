@@ -5,7 +5,6 @@ fn luna_profile() -> DiscoveryProviderProfile {
         id: "luna".into(),
         model: LUNA_COMPARISON_MODEL.into(),
         is_default: false,
-        max_output_tokens: 4096,
     }
 }
 fn evaluated(operation: &mut DiscoveryOperation, revision: &str) {

@@ -54,7 +54,6 @@ pub enum DiscoveryModelProfile {
 pub struct DiscoveryStageSettings {
     pub model: String,
     pub provider: String,
-    pub max_output_tokens: u32,
 }
 
 impl Default for DiscoveryStageSettings {
@@ -62,7 +61,6 @@ impl Default for DiscoveryStageSettings {
         Self {
             model: SUPER_MODEL.into(),
             provider: "nvidia".into(),
-            max_output_tokens: 4096,
         }
     }
 }
@@ -146,10 +144,6 @@ impl DiscoveryReliabilityProvider {
             .parent()
             .ok_or_else(|| invalid("invalid budget ledger path"))?
             .join("research-cache");
-        let output = env_number(
-            "FERREX_DISCOVERY_RELIABILITY_MAX_OUTPUT_TOKENS",
-            4096_u32,
-        )?;
         let stage =
             |name: &str| -> IntelligenceProviderResult<DiscoveryStageSettings> {
                 let settings = DiscoveryStageSettings {
@@ -161,7 +155,6 @@ impl DiscoveryReliabilityProvider {
                         "FERREX_DISCOVERY_RELIABILITY_{name}_PROVIDER"
                     ))
                     .unwrap_or_else(|_| "nvidia".into()),
-                    max_output_tokens: output,
                 };
                 validate_stage_settings(&settings)?;
                 Ok(settings)
@@ -225,7 +218,6 @@ fn validate_stage_settings(
     ) || settings.provider.trim().is_empty()
         || settings.provider.len() > 128
         || (settings.model == LUNA_MODEL && settings.provider != "openai")
-        || !(256..=8192).contains(&settings.max_output_tokens)
     {
         return Err(invalid(
             "unsupported discovery model or unbounded stage settings",
