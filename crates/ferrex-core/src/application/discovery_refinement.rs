@@ -164,7 +164,11 @@ pub fn prepare_refinement_with_evidence(
     let retained_media_ids: Vec<_> = base_order
         .iter()
         .copied()
-        .filter(|id| !scope.contains(id) || request.keep_media_ids.contains(id))
+        .filter(|id| {
+            request.continue_evaluation
+                || !scope.contains(id)
+                || request.keep_media_ids.contains(id)
+        })
         .collect();
     if request
         .exclude_media_ids
@@ -172,7 +176,7 @@ pub fn prepare_refinement_with_evidence(
         .any(|id| retained_media_ids.contains(id))
     {
         return Err(invalid(
-            "An exclusion cannot discard a Keep or an out-of-scope result",
+            "An exclusion cannot discard a retained reviewed result; remove it from the reviewed set first",
         ));
     }
     let mut rule = parent_rule.clone();

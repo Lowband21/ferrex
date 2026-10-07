@@ -4,7 +4,7 @@
 //! are absolute FACTS.json FROZEN_LABELS.json NEW_RECEIPTS.jsonl luna|super
 //! --validate-only|--seed-only|--stage-check|--planner-repair-check|
 //! --selector-argument-check|--continue-research-check|--planner-progress-check|
-//! --credit-scope-check|--dispatch.
+//! --credit-scope-check|--branch-binding-check|--dispatch.
 //! Dispatch additionally requires FERREX_DISCOVERY_BENCHMARK_DISPATCH=1 and an
 //! empty local DATABASE_URL named ferrex_discovery_benchmark_*. This program
 //! never creates/drops databases, reads live catalog data, or resets a ledger.
@@ -143,6 +143,11 @@ mod benchmark {
     }
     mod credit_scope_checks {
         include!("support/discovery_runtime_benchmark_credit_scope_checks.rs");
+    }
+    mod branch_binding_checks {
+        include!(
+            "support/discovery_runtime_benchmark_branch_binding_checks.rs"
+        );
     }
 
     fn digest(bytes: &[u8]) -> String {
@@ -1294,10 +1299,11 @@ mod benchmark {
                     | "--continue-research-check"
                     | "--planner-progress-check"
                     | "--credit-scope-check"
+                    | "--branch-binding-check"
                     | "--dispatch"
             )
         {
-            return Err("usage: FACTS LABELS NEW_RECEIPTS luna|super --validate-only|--seed-only|--stage-check|--planner-repair-check|--selector-argument-check|--continue-research-check|--planner-progress-check|--credit-scope-check|--dispatch".into());
+            return Err("usage: FACTS LABELS NEW_RECEIPTS luna|super --validate-only|--seed-only|--stage-check|--planner-repair-check|--selector-argument-check|--continue-research-check|--planner-progress-check|--credit-scope-check|--branch-binding-check|--dispatch".into());
         }
         let facts_bytes = read_bounded(Path::new(&args[0]))?;
         let gold_bytes = read_bounded(Path::new(&args[1]))?;
@@ -1357,6 +1363,18 @@ mod benchmark {
         }
         ferrex_core::MIGRATOR.run(&pool).await?;
         let receipts = Receipts::create(output)?;
+        if args[4] == "--branch-binding-check" {
+            branch_binding_checks::run(
+                &pool,
+                &facts,
+                &receipts,
+                profile,
+                &digest(&facts_bytes),
+            )
+            .await?;
+            pool.close().await;
+            return Ok(());
+        }
         if args[4] == "--credit-scope-check" {
             credit_scope_checks::run(
                 &pool,

@@ -2440,6 +2440,54 @@ impl IntelligenceRunManager {
                 .unwrap_or(evaluated)
                 .max(request.pinned_media_ids.len());
         }
+        // Research and classification can replace rows after the earlier
+        // authorization check. Seed the final result from their current state.
+        let pins = run
+            .repository
+            .evaluated_for_ids(run.proposal_id, &request.pinned_media_ids)
+            .await?;
+        if pins.len() != request.pinned_media_ids.len() {
+            return Err(MediaError::Conflict(
+                "A retained reviewed identity lost its current evaluation; prior results remain intact".into(),
+            ));
+        }
+        self.revalidate_pipeline_evidence(
+            run,
+            &request,
+            &pins.iter().map(|c| c.evidence.clone()).collect::<Vec<_>>(),
+        )
+        .await?;
+        if let Some(parent) = continuation {
+            let previous = run
+                .repository
+                .evaluated_for_ids(parent, &request.pinned_media_ids)
+                .await?;
+            for current in &pins {
+                let id = current.evidence.metadata.media_id;
+                let explicit_keep =
+                    run.refinement.as_ref().is_some_and(|context| {
+                        context.request.keep_media_ids.contains(&id)
+                    });
+                let previously_supported = previous
+                    .iter()
+                    .find(|candidate| {
+                        candidate.evidence.metadata.media_id == id
+                    })
+                    .and_then(|candidate| {
+                        candidate_logic(&plan, candidate, true)
+                    })
+                    .is_some_and(|result| result.truth == TruthValue::True);
+                if !explicit_keep
+                    && previously_supported
+                    && !candidate_logic(&plan, current, true)
+                        .is_some_and(|result| result.truth == TruthValue::True)
+                {
+                    return Err(MediaError::Conflict(
+                        "Current evidence no longer supports a retained Continue result; review or refine the prior set before replacing it".into(),
+                    ));
+                }
+            }
+        }
         let mut choices = Vec::new();
         let mut chosen_evidence = Vec::new();
         let retained_rationales = if let Some(context) = &run.refinement {

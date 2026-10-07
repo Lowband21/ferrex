@@ -184,8 +184,9 @@ pub struct DiscoveryRefinementRequest {
     /// Reviewed order including manual additions from the server-owned snapshot.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reviewed_media_ids: Option<Vec<MediaID>>,
-    /// Reuse this exact plan and completed evaluation work while permitting
-    /// model suggestions to improve. Omitted on historical refinements.
+    /// Reuse this exact plan and completed evaluation work, preserving reviewed
+    /// membership and order while adding further suggestions. Omitted on
+    /// historical refinements.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub continue_evaluation: bool,
     pub scope: DiscoveryRefinementScope,
