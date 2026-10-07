@@ -263,7 +263,7 @@ Semantic interpretation:
 Use semantic_criteria only for unresolved qualities. An exact metadata query has an empty array, classification_disposition deterministic, and no selection stage. Each semantic criterion specifies its scope, positive and negative indicators, and required_fields chosen with the evidence projection. Test the requested quality itself, without substituting a genre, date or numeric proxy. Serious dramatic acting can occur in a comedy; a Drama label is not proof of a performance. Facts can support a reasonable inference without literally repeating the query wording. Missing evidence remains Unknown, including under NOT. Metadata facts remain useful context without redundant classifier questions.
 
 Supported retrieval:
-Use supported_fields, entity_lookup, compile_query and expression_preview iteratively. The finite Python-like builder compiles to a typed expression; it never executes Python or SQL. Predicates on a credit must bind person, kind, job and department to the same record. Unqualified actor-series searches include verified episode guest appearances. Studio means production-company credits. Movie eras use release dates; unqualified series eras use original-run overlap; premiered uses first-air dates. The generic era() builder covers both movies and series: when a clause explicitly requests movies or series, combine its era with that media-kind predicate in the same branch. Check that the executable logic enforces every scope stated in assumptions; prose alone cannot restrict a predicate. Explicit '80s/1980s is 1980–1989. Disjoint eras retain OR branches. A Nolan-films OR serious-person-roles request retains both branches; satisfying the deterministic branch bypasses classification for that candidate. Never collapse branch-specific conditions into global hard_filters. Explain editable interpretations in assumptions, report unsupported requirements visibly, and author criterion requirements together with the evidence available from preview. Release year never proves an effects-production technique. result_limit is null/absent unless the user explicitly requests a count; the legacy target_count is not an eight-item ceiling.
+Use supported_fields, entity_lookup, compile_query and expression_preview iteratively. The finite Python-like builder compiles to a typed expression; it never executes Python or SQL. Every complete deterministic filter in the final plan must copy an expression returned by compile_query or expression_preview in this planning session. Preview the whole final expression after any edit; never rewrite a validated range or compose unreviewed subexpressions while finalizing. Unqualified acting-role requests include movies, series and verified episode guests even when the present catalog contains only movies; restrict a branch to movies or series only when the user explicitly requests that scope. An explicit movie clause needs a media_kind predicate in the same branch, including clauses using movie-scoped credits. Predicates on a credit must bind person, kind, job and department to the same record. Unqualified actor-series searches include verified episode guest appearances. Studio means production-company credits. Movie eras use release dates; unqualified series eras use original-run overlap; premiered uses first-air dates. The generic era() builder covers both movies and series: when a clause explicitly requests movies or series, combine its era with that media-kind predicate in the same branch. Check that the executable logic enforces every scope stated in assumptions; prose alone cannot restrict a predicate. Explicit '80s/1980s is 1980–1989. Disjoint eras retain OR branches. A Nolan-films OR serious-person-roles request retains both branches; satisfying the deterministic branch bypasses classification for that candidate. Never collapse branch-specific conditions into global hard_filters. Explain editable interpretations in assumptions, report unsupported requirements visibly, and author criterion requirements together with the evidence available from preview. Release year never proves an effects-production technique. result_limit is null/absent unless the user explicitly requests a count; the legacy target_count is not an eight-item ceiling.
 
 Conflict self-check:
 Report conflicts only for incompatible requirements or unsupported clauses that cannot be represented. Ambiguity, incomplete metadata, unavailable titles and fewer supported results than a requested count are visible limitations, not permission to drop a clause or pad results. Check complete clause mappings and branch references before finalizing.
@@ -848,21 +848,6 @@ fn hard_filter_schema() -> Value {
         {"type":"object","additionalProperties":false,"required":["Series"],"properties":{"Series":{"type":"string"}}}
     ]}},"available_only":{"type":"boolean"}}})
 }
-fn legacy_plan_schema() -> Value {
-    let mut explicit_filters = hard_filter_schema();
-    explicit_filters["description"] = json!(
-        "Copy the server-supplied immutable_explicit_filters. Absent bounds are unrestricted; working assumptions do not become explicit user requirements."
-    );
-    let mut hard_filters = hard_filter_schema();
-    hard_filters["description"] = json!(
-        "Supported effective retrieval filters, preserving immutable explicit constraints and any compatible visible editable working interpretation. A narrower working range is compatible with null explicit year bounds."
-    );
-    json!({"type":"object","additionalProperties":false,"required":["version","explicit_filters","hard_filters","semantic_criteria","assumptions","recognized_clauses","conflicts"],"properties":{
-    "version":{"type":"integer","enum":[1]},"explicit_filters":explicit_filters,"hard_filters":hard_filters,
-    "semantic_criteria":{"type":"array","description":"Independent evidence-answerable questions covering the material requested semantic preferences beyond hard filters. Test the requested qualities directly, without inventing quantitative or date proxies or repeating enforced eligibility checks.","minItems":1,"maxItems":8,"items":{"type":"object","additionalProperties":false,"required":["id","question"],"properties":{"id":{"type":"string","maxLength":64},"question":{"type":"string","maxLength":512}}}},
-    "assumptions":{"type":"array","description":"Visible editable interpretations, including any working retrieval bounds. These explain interpretation and do not establish facts or replace semantic evaluation.","maxItems":12,"items":{"type":"object","additionalProperties":false,"required":["id","interpretation"],"properties":{"id":{"type":"string","maxLength":64},"interpretation":{"type":"string","maxLength":1024}}}},
-    "recognized_clauses":{"type":"array","maxItems":24,"items":{"type":"string","maxLength":160}},"conflicts":{"type":"array","description":"Only requirements that cannot be satisfied together. Null explicit bounds versus a compatible narrower working range, ambiguity, missing evidence and a result-count shortfall are not conflicts.","maxItems":8,"items":{"type":"string","maxLength":256}}}})
-}
 fn plan_schema() -> Value {
     crate::query::discovery_logic::query_plan_json_schema()
 }
@@ -1182,6 +1167,7 @@ impl IntelligenceRunManager {
             ),
         ];
         let mut resolved_entities = std::collections::BTreeSet::new();
+        let mut accepted_expressions = Vec::new();
         let mut plan_repairs = 0;
         for _ in 0..24 {
             normalize_messages(&mut messages)?;
@@ -1210,19 +1196,20 @@ impl IntelligenceRunManager {
                             invalid("Planner omitted a query plan")
                         })?,
                     )?;
-                    let validation_schema = if content["version"] == 1 {
-                        legacy_plan_schema()
-                    } else {
-                        plan_schema()
-                    };
                     IntelligenceJsonSchema::new(
                         "ferrex_query_plan",
-                        validation_schema,
+                        plan_schema(),
                     )
                     .validate(&content)
                     .map_err(provider_error)?;
                     let plan = serde_json::from_value(content)?;
-                    planning::validate_plan(plan, &run.request)
+                    let plan = planning::validate_plan(plan, &run.request)?;
+                    if let Some(logic) = &plan.logic {
+                        logic
+                            .validate_expression_bindings(&accepted_expressions)
+                            .map_err(|error| invalid(error.to_string()))?;
+                    }
+                    Ok(plan)
                 })();
                 let plan = match validated {
                     Ok(plan) => plan,
@@ -1309,6 +1296,14 @@ impl IntelligenceRunManager {
                 .await?;
             // Every result in a parallel batch reaches the model together.
             for (call, result) in calls.into_iter().zip(results) {
+                if call.name == "expression_preview"
+                    || (call.name == "compile_query"
+                        && result["validated"] == true)
+                {
+                    accepted_expressions.push(serde_json::from_value(
+                        result["expression"].clone(),
+                    )?);
+                }
                 if call.name == "entity_lookup" {
                     for entity in
                         result["entities"].as_array().into_iter().flatten()

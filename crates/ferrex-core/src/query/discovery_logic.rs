@@ -57,6 +57,29 @@ pub struct DiscoveryLogicEvaluation {
     pub missing_fields: BTreeSet<QueryField>,
 }
 impl DiscoveryPlanLogic {
+    /// Bind a fresh planner response to complete expressions returned by its
+    /// successful compiler or preview tools. The caller owns this session's
+    /// accepted expressions; model-authored JSON is not an acceptance receipt.
+    ///
+    /// Exact typed structure is intentional: a rewrite may change a range,
+    /// negation, or same-credit scope even when all predicates remain valid.
+    /// A legitimate rewrite can be previewed and then copied unchanged. This
+    /// does not reinterpret prose or claim equivalence from finite catalog hits.
+    pub fn validate_expression_bindings(
+        &self,
+        accepted: &[QueryExpression],
+    ) -> Result<(), QueryValidationError> {
+        for filter in &self.deterministic_filters {
+            if !accepted.contains(&filter.expression) {
+                return Err(QueryValidationError(format!(
+                    "Unbound deterministic filter {:?}: copy the complete expression returned by compile_query or expression_preview unchanged; preview a new expression before finalizing",
+                    filter.id,
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate(
         &self,
         criteria:&[crate::api::types::semantic_discovery::DiscoverySemanticCriterion],
@@ -380,4 +403,111 @@ pub fn query_plan_json_schema() -> serde_json::Value {
     ]);
     schema["additionalProperties"] = json!(false);
     schema
+}
+
+#[cfg(test)]
+mod binding_tests {
+    use super::*;
+
+    fn plan(expression: QueryExpression) -> DiscoveryPlanLogic {
+        DiscoveryPlanLogic {
+            result_limit: None,
+            deterministic_filters: vec![DiscoveryDeterministicFilter {
+                id: "requested_interval".into(),
+                expression,
+            }],
+            expression: DiscoveryPlanExpression::Filter {
+                id: "requested_interval".into(),
+            },
+            clause_mappings: vec![DiscoveryClauseMapping {
+                clause: "works in the requested inclusive interval".into(),
+                filter_ids: vec!["requested_interval".into()],
+                criterion_ids: vec![],
+            }],
+            classification_disposition:
+                DiscoveryClassificationDisposition::Deterministic,
+        }
+    }
+
+    #[test]
+    fn inclusive_interval_cannot_be_rewritten_to_endpoint_equalities() {
+        let compiled = compile_builder(
+            "between('release_date', '1970-01-01', '1979-12-31')",
+        )
+        .unwrap();
+        let rewritten = compile_builder(
+            "eq('release_date', '1970-01-01') or eq('release_date', '1979-12-31')",
+        )
+        .unwrap();
+        let mut metadata = QueryMetadata::default();
+        metadata.known(
+            QueryField::ReleaseDate,
+            vec![QueryValue::Date("1975-06-15".into())],
+        );
+        assert_eq!(compiled.evaluate(&metadata).truth, TruthValue::True);
+        assert_eq!(rewritten.evaluate(&metadata).truth, TruthValue::False);
+        let changed = plan(rewritten);
+        changed.validate(&[]).unwrap();
+        let error = changed
+            .validate_expression_bindings(std::slice::from_ref(&compiled))
+            .unwrap_err();
+        assert!(error.0.contains("requested_interval"));
+        assert!(error.0.contains("expression_preview"));
+        plan(compiled.clone())
+            .validate_expression_bindings(&[compiled])
+            .unwrap();
+    }
+
+    #[test]
+    fn binding_requires_the_complete_filter_not_accepted_fragments() {
+        let actor = compile_builder("credit(person=7, kind='cast')").unwrap();
+        let excluded = compile_builder("not eq('genre', 'Horror')").unwrap();
+        let expression = QueryExpression::All {
+            expressions: vec![actor.clone(), excluded.clone()],
+        };
+        let logic = plan(expression.clone());
+        assert!(logic.validate_expression_bindings(&[]).is_err());
+        assert!(
+            logic
+                .validate_expression_bindings(&[actor, excluded])
+                .is_err()
+        );
+        // A directly authored typed expression remains supported after its
+        // successful preview has returned this complete expression.
+        logic
+            .validate_expression_bindings(std::slice::from_ref(&expression))
+            .unwrap();
+        let mut changed = expression;
+        let QueryExpression::All { expressions } = &mut changed else {
+            unreachable!()
+        };
+        expressions[0] =
+            compile_builder("credit(person=8, kind='cast')").unwrap();
+        assert!(
+            plan(changed)
+                .validate_expression_bindings(&[logic.deterministic_filters[0]
+                    .expression
+                    .clone()])
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn purely_semantic_plan_needs_no_deterministic_binding() {
+        let logic = DiscoveryPlanLogic {
+            result_limit: None,
+            deterministic_filters: vec![],
+            expression: DiscoveryPlanExpression::Criterion {
+                id: "quality".into(),
+            },
+            clause_mappings: vec![DiscoveryClauseMapping {
+                clause: "requested quality".into(),
+                filter_ids: vec![],
+                criterion_ids: vec!["quality".into()],
+            }],
+            classification_disposition:
+                DiscoveryClassificationDisposition::Semantic,
+        };
+        logic.validate_expression_bindings(&[]).unwrap();
+    }
 }
