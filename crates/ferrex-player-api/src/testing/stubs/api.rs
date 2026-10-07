@@ -105,6 +105,7 @@ struct InnerApiState {
     refinement_requests: Vec<ferrex_core::api::types::semantic_discovery::DiscoveryRefinementRequest>,
     live_create_requests: Vec<ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest>,
     live_receipts: HashMap<Uuid, (serde_json::Value, ferrex_core::api::types::live_collections::CreatedLiveCollectionReceipt)>,
+    creation_request_read_errors: HashMap<Uuid, u16>,
     lose_live_create_response: bool,
     global_search_response:
         Option<ferrex_core::api::types::search::GlobalSearchResponse>,
@@ -190,6 +191,7 @@ impl TestApiService {
                 refinement_requests: vec![],
                 live_create_requests: vec![],
                 live_receipts: HashMap::new(),
+                creation_request_read_errors: HashMap::new(),
                 lose_live_create_response: false,
                 global_search_response: None,
                 global_search_fixture: Vec::new(),
@@ -262,6 +264,18 @@ impl TestApiService {
             .unwrap()
             .discovery_request_read_errors
             .insert(id, status);
+    }
+    pub fn set_creation_request_read_error(
+        &self,
+        id: Uuid,
+        status: Option<u16>,
+    ) {
+        let mut state = self.inner.write().unwrap();
+        if let Some(status) = status {
+            state.creation_request_read_errors.insert(id, status);
+        } else {
+            state.creation_request_read_errors.remove(&id);
+        }
     }
     pub fn set_discovery_capabilities_error(&self, unavailable: bool) {
         self.inner.write().unwrap().discovery_capabilities_error = unavailable;
@@ -1601,9 +1615,14 @@ impl ApiService for TestApiService {
     ) -> RepositoryResult<
         ferrex_core::api::types::live_collections::CreatedLiveCollectionReceipt,
     > {
-        self.inner
-            .read()
-            .unwrap()
+        let state = self.inner.read().unwrap();
+        if let Some(status) = state.creation_request_read_errors.get(&id) {
+            return Err(RepositoryError::HttpStatus {
+                status: *status,
+                detail: "Fixture creation read response".into(),
+            });
+        }
+        state
             .live_receipts
             .get(&id)
             .map(|(_, r)| r.clone())

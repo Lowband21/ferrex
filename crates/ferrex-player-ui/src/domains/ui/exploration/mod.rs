@@ -452,18 +452,17 @@ async fn resolve_history(
     if let Some(id) = source.pending_id {
         network::verify(api, grant).await?;
         let result = if source.pending_creation {
-            api.read_live_collection_creation(id).await
-                .map(Outcome::Created)
-                .map_err(|error| Failure { message: error.to_string(), status: match error {
-                    ferrex_player_foundation::repository::RepositoryError::HttpStatus { status, .. } => Some(status),
-                    _ => None,
-                }, rejection: None })
+            network::read_creation(api, id).await
         } else {
             network::read_operation(api, id).await
         };
         network::verify(api, grant).await?;
         match result {
-            Ok(Outcome::Retired) => {}
+            Ok(Outcome::Retired) => {
+                if source.pending_creation {
+                    restored.notice = Some("Saved collection history was archived. The existing collection is unchanged. Start a new discovery when ready.".into());
+                }
+            }
             Ok(Outcome::Operation(operation))
                 if operation.request_id == id
                     && reviewable_operation(&operation) =>
@@ -564,11 +563,20 @@ async fn restore_compatible(
         }
     }
     let receipt = if let Some(id) = journal.created_request {
-        let receipt = api.read_live_collection_creation(id).await.map_err(|_| "Could not verify the saved collection. Check the connection and try again.")?;
-        if receipt.request_id != id || receipt.authority != *grant {
-            return Err("Access to the saved collection changed.".into());
+        network::verify(api, grant).await?;
+        let result = network::read_creation(api, id).await;
+        network::verify(api, grant).await?;
+        match result {
+            Ok(Outcome::Retired) => {
+                let mut restored = resolve_history(api, store, server_url, grant, source).await?;
+                if restored.quarantined.is_none() && restored.receipt.is_none() {
+                    restored.notice = Some("Saved collection history was archived. The existing collection is unchanged. Start a new discovery when ready.".into());
+                }
+                return Ok(restored);
+            }
+            Ok(Outcome::Created(receipt)) if receipt.request_id == id && receipt.authority == *grant => Some(receipt),
+            _ => return Err("Could not verify the saved collection. Check the connection and try again.".into()),
         }
-        Some(receipt)
     } else {
         None
     };

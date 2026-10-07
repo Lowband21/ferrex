@@ -92,15 +92,26 @@ pub async fn read(
     command: &Command,
 ) -> Result<Outcome, Failure> {
     match command {
-        Command::Create(request) => api
-            .read_live_collection_creation(request.request_id)
-            .await
-            .map(Outcome::Created),
-        _ => {
-            return read_operation(api, command.id()).await;
+        Command::Create(request) => {
+            read_creation(api, request.request_id).await
         }
+        _ => read_operation(api, command.id()).await,
     }
-    .map_err(|error| failure(error, false))
+}
+
+/// Receipt retirement is a GET-only fence after server ownership/access checks.
+/// It proves neither a failed Save nor a missing collection.
+pub async fn read_creation(
+    api: &Arc<dyn ApiService>,
+    id: uuid::Uuid,
+) -> Result<Outcome, Failure> {
+    match api.read_live_collection_creation(id).await {
+        Ok(receipt) => Ok(Outcome::Created(receipt)),
+        Err(RepositoryError::HttpStatus { status: 410, .. }) => {
+            Ok(Outcome::Retired)
+        }
+        Err(error) => Err(failure(error, false)),
+    }
 }
 
 /// The server fences an authorized stored row before decoding its retired

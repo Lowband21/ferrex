@@ -72,6 +72,17 @@ fn map_discovery_error(error: anyhow::Error) -> RepositoryError {
     }
 }
 
+fn map_creation_read_error(error: anyhow::Error) -> RepositoryError {
+    if error
+        .downcast_ref::<crate::api_client::HttpStatusError>()
+        .is_some_and(|response| response.status == reqwest::StatusCode::GONE)
+    {
+        map_discovery_error(error)
+    } else {
+        map_collection_query_error(error)
+    }
+}
+
 fn map_collection_create_error(error: anyhow::Error) -> RepositoryError {
     let message = error.to_string();
     if message.contains("409") || message.to_lowercase().contains("conflict") {
@@ -198,6 +209,77 @@ mod discovery_error_tests {
             ),
             "ordinary collection mapping is unchanged"
         );
+    }
+
+    #[tokio::test]
+    async fn creation_receipt_get_preserves_real_transport_410_without_changing_post_or_other_errors()
+     {
+        use crate::services::api::ApiService;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let id = Uuid::new_v4();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut request = Vec::new();
+            while !request.windows(4).any(|part| part == b"\r\n\r\n") {
+                let mut chunk = [0; 1024];
+                let count = stream.read(&mut chunk).await.unwrap();
+                assert!(count > 0 && request.len() + count < 8192);
+                request.extend_from_slice(&chunk[..count]);
+            }
+            let line = String::from_utf8_lossy(&request)
+                .lines()
+                .next()
+                .unwrap()
+                .to_owned();
+            assert!(line.starts_with("GET ") && line.contains(&id.to_string()));
+            let body = r#"{"error":"DiscoveryRetired","message":"Stored receipt requires a new execution contract"}"#;
+            stream.write_all(format!("HTTP/1.1 410 Gone\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()).as_bytes()).await.unwrap();
+        });
+        let client = Arc::new(ApiClient::new(format!("http://{address}")));
+        client
+            .set_token(Some(ferrex_core::player_prelude::AuthToken {
+                access_token: "isolated-fixture-access".into(),
+                refresh_token: "isolated-fixture-refresh".into(),
+                expires_in: 900,
+                session_id: None,
+                device_session_id: None,
+                user_id: None,
+                scope: Default::default(),
+            }))
+            .await;
+        let adapter = ApiClientAdapter::new(client);
+        let result = adapter.read_live_collection_creation(id).await;
+        assert!(matches!(
+            result,
+            Err(RepositoryError::HttpStatus { status: 410, .. })
+        ));
+        server.await.unwrap();
+        let response = |status| crate::api_client::HttpStatusError {
+            status,
+            detail: "Typed HTTP fixture".into(),
+        };
+        assert!(matches!(
+            map_creation_read_error(anyhow::anyhow!("410 untyped text")),
+            RepositoryError::QueryFailed(_)
+        ));
+        for status in [
+            reqwest::StatusCode::NOT_FOUND,
+            reqwest::StatusCode::SERVICE_UNAVAILABLE,
+        ] {
+            assert!(matches!(
+                map_creation_read_error(response(status).into()),
+                RepositoryError::QueryFailed(_)
+            ));
+        }
+        assert!(matches!(
+            map_collection_create_error(
+                response(reqwest::StatusCode::GONE).into()
+            ),
+            RepositoryError::CreateFailed(_)
+        ));
     }
 }
 
@@ -752,7 +834,7 @@ impl ApiService for ApiClientAdapter {
         self.client
             .read_live_collection_creation(request_id)
             .await
-            .map_err(map_collection_query_error)
+            .map_err(map_creation_read_error)
     }
 
     async fn compare_discovery(

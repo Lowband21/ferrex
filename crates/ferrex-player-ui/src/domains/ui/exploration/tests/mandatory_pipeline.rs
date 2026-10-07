@@ -255,3 +255,133 @@ async fn changed_authority_preserves_raw_history_without_archiving_or_dispatch()
     assert!(archived_bytes(&path).is_empty());
     assert!(api.discovery_requests().is_empty());
 }
+
+#[tokio::test]
+async fn creation_read_410_archives_pending_and_accepted_save_without_replaying_or_changing_collection()
+ {
+    for pending_save in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("retired-save.json");
+        let (mut state, api) = fixture(&path).await;
+        start(&mut state, &api).await;
+        act(&mut state, Message::Keep(ids()[0])).await;
+        act(&mut state, Message::ReviewSave).await;
+        act(&mut state, Message::SavePin(ids()[1])).await;
+        if pending_save {
+            api.lose_next_live_create_response();
+        }
+        act(&mut state, Message::Create).await;
+        assert_eq!(
+            state.domains.ui.state.exploration.pending().is_some(),
+            pending_save
+        );
+        let id = api.live_create_requests()[0].request_id;
+        let collection = serde_json::to_value(
+            api.read_live_collection_creation(id).await.unwrap(),
+        )
+        .unwrap();
+        let original = std::fs::read(&path).unwrap();
+        api.set_creation_request_read_error(id, Some(410));
+        restart(&mut state, &path).await;
+        let e = &state.domains.ui.state.exploration;
+        assert!(!e.blocked);
+        assert!(e.quarantined.is_none());
+        assert!(e.pending().is_none());
+        assert!(
+            e.receipt.is_none(),
+            "a retirement fence never fabricates a receipt"
+        );
+        assert!(e.journal.as_ref().unwrap().created_request.is_none());
+        assert_eq!(
+            e.journal.as_ref().unwrap().pipeline.selector_profile,
+            DiscoveryPipelineProfile::Super
+        );
+        assert_eq!(archived_bytes(&path), vec![original]);
+        assert_eq!(api.live_create_requests().len(), 1);
+        assert_eq!(api.discovery_requests().len(), 1);
+        assert!(api.refinement_requests().is_empty());
+        api.set_creation_request_read_error(id, None);
+        assert_eq!(
+            serde_json::to_value(
+                api.read_live_collection_creation(id).await.unwrap()
+            )
+            .unwrap(),
+            collection,
+            "collection identity/membership/pins remain unchanged"
+        );
+    }
+}
+
+#[tokio::test]
+async fn historical_save_404_or_503_stays_quarantined_until_verified_receipt_without_replay()
+ {
+    for status in [404, 503] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("unknown-save.json");
+        let (mut state, api) = fixture(&path).await;
+        start(&mut state, &api).await;
+        act(&mut state, Message::ReviewSave).await;
+        api.lose_next_live_create_response();
+        act(&mut state, Message::Create).await;
+        let command = state
+            .domains
+            .ui
+            .state
+            .exploration
+            .pending()
+            .unwrap()
+            .command
+            .clone();
+        let id = command.id();
+        let receipt = serde_json::to_value(
+            api.read_live_collection_creation(id).await.unwrap(),
+        )
+        .unwrap();
+        let original = write_old(&state, &path, Some(command), false);
+        api.set_creation_request_read_error(id, Some(status));
+        restart(&mut state, &path).await;
+        for message in [Message::CheckStatus, Message::Retry, Message::Cancel] {
+            act(&mut state, message).await;
+            assert!(state.domains.ui.state.exploration.quarantined.is_some());
+            assert_eq!(std::fs::read(&path).unwrap(), original);
+            assert!(archived_bytes(&path).is_empty());
+        }
+        api.set_creation_request_read_error(id, None);
+        act(&mut state, Message::CheckStatus).await;
+        let e = &state.domains.ui.state.exploration;
+        assert!(!e.blocked);
+        assert!(e.quarantined.is_none());
+        assert_eq!(
+            serde_json::to_value(e.receipt.as_ref().unwrap()).unwrap(),
+            receipt
+        );
+        assert_eq!(archived_bytes(&path), vec![original]);
+        assert_eq!(api.live_create_requests().len(), 1);
+        assert_eq!(api.discovery_requests().len(), 1);
+        assert!(api.refinement_requests().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn stale_authority_cannot_use_creation_410_to_archive_pending_save() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("save-authority.json");
+    let (mut state, api) = fixture(&path).await;
+    start(&mut state, &api).await;
+    act(&mut state, Message::ReviewSave).await;
+    api.lose_next_live_create_response();
+    act(&mut state, Message::Create).await;
+    let id = api.live_create_requests()[0].request_id;
+    let original = std::fs::read(&path).unwrap();
+    api.set_creation_request_read_error(id, Some(410));
+    let mut snapshot = state.content_access.clone().unwrap();
+    snapshot.policy_revision += 1;
+    api.set_content_access_snapshot(Some(snapshot));
+    restart(&mut state, &path).await;
+    assert!(state.domains.ui.state.exploration.blocked);
+    assert!(state.domains.ui.state.exploration.receipt.is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(archived_bytes(&path).is_empty());
+    assert_eq!(api.live_create_requests().len(), 1);
+    assert!(api.refinement_requests().is_empty());
+}
