@@ -1175,11 +1175,12 @@ fn parse_chat(
             "partial or filtered model output was discarded",
         ));
     }
-    let message = choice
+    let mut message = choice
         .get("message")
         .cloned()
         .ok_or_else(|| malformed("router omitted chat message"))?;
     let mut calls = Vec::new();
+    let mut replay_calls = Vec::new();
     let mut ids = BTreeSet::new();
     if let Some(raw_calls) = message.get("tool_calls").filter(|v| !v.is_null())
     {
@@ -1189,7 +1190,32 @@ fn parse_chat(
         if raw_calls.len() > 4 {
             return Err(malformed("model exceeded bounded tool call count"));
         }
-        for call in raw_calls {
+        if message.get("role").and_then(Value::as_str) != Some("assistant") {
+            return Err(malformed("function calls require an assistant reply"));
+        }
+        for (ordinal, call) in raw_calls.iter().enumerate() {
+            if call.get("type").and_then(Value::as_str) != Some("function")
+                || !call.as_object().is_some_and(|fields| {
+                    fields.keys().all(|key| {
+                        matches!(
+                            key.as_str(),
+                            "id" | "type" | "function" | "index"
+                        )
+                    })
+                })
+                || call
+                    .get("index")
+                    .is_some_and(|index| index.as_u64() != Some(ordinal as u64))
+                || !call.get("function").and_then(Value::as_object).is_some_and(
+                    |fields| {
+                        fields.keys().all(|key| {
+                            matches!(key.as_str(), "name" | "arguments")
+                        })
+                    },
+                )
+            {
+                return Err(malformed("invalid native function call shape"));
+            }
             let id = call
                 .get("id")
                 .and_then(Value::as_str)
@@ -1205,23 +1231,35 @@ fn parse_chat(
             let spec = tools.iter().find(|tool| tool.name == name).ok_or_else(
                 || malformed("model requested an unauthorized tool"),
             )?;
-            let arguments = call
+            let arguments_text = call
                 .pointer("/function/arguments")
                 .and_then(Value::as_str)
                 .ok_or_else(|| {
                     malformed("tool call arguments were not a JSON string")
                 })?;
-            let arguments: Value =
-                serde_json::from_str(arguments).map_err(|_| {
+            let arguments: Value = serde_json::from_str(arguments_text)
+                .map_err(|_| {
                     malformed("tool call arguments were malformed JSON")
                 })?;
+            if !arguments.is_object() {
+                return Err(malformed(
+                    "tool call arguments were not a JSON object",
+                ));
+            }
             validate_json_schema(&arguments, &spec.parameters)?;
+            // Native responses can carry an ordinal used to assemble calls.
+            // Replay only the validated function contract, preserving the exact
+            // call identity, approved name and original JSON argument string.
+            replay_calls.push(json!({"id":id,"type":"function","function":{"name":name,"arguments":arguments_text}}));
             calls.push(DiscoveryToolCall {
                 id: id.into(),
                 name: name.into(),
                 arguments,
             });
         }
+    }
+    if !replay_calls.is_empty() {
+        message["tool_calls"] = Value::Array(replay_calls);
     }
     let content = message
         .get("content")
@@ -2042,14 +2080,14 @@ mod tests {
     async fn luna_planning_selection_and_extractive_research_use_bounded_tools()
     {
         for (stage, name) in [
-            (DiscoveryGenerationStage::Planning, "catalog_facets"),
+            (DiscoveryGenerationStage::Planning, "supported_fields"),
             (DiscoveryGenerationStage::Selection, "candidate_details"),
         ] {
             let directory = tempfile::tempdir().unwrap();
             let mut call = luna_response(true);
             call["choices"][0]["finish_reason"] = json!("tool_calls");
             call["choices"][0]["message"] = json!({"role":"assistant","content":null,"annotations":[],
-                "tool_calls":[{"id":"call-1","type":"function","function":{"name":name,"arguments":"{}"}}]});
+                "tool_calls":[{"id":"call-1","index":0,"type":"function","function":{"name":name,"arguments":"{}"}}]});
             let (provider, transport) = provider(
                 &directory,
                 vec![
@@ -2070,9 +2108,21 @@ mod tests {
                 .unwrap();
             assert_eq!(response.tool_calls[0].name, name);
             assert!(response.message.get("annotations").is_none());
+            let replay = json!({"id":"call-1","type":"function","function":{"name":name,"arguments":"{}"}});
+            assert_eq!(response.message["tool_calls"], json!([replay]));
             input.messages.push(response.message);
             input.messages.push(json!({"role":"tool","tool_call_id":"call-1","content":"bounded authorized tool result"}));
             input.tools.clear();
+            let mut noncanonical = input.clone();
+            noncanonical.messages[1]["tool_calls"][0]["index"] = json!(0);
+            assert!(matches!(
+                provider
+                    .complete_chat_turn(noncanonical, Default::default())
+                    .await,
+                Err(IntelligenceProviderError::InvalidRequest { .. })
+            ));
+            assert_eq!(transport.posts.lock().await.len(), 1);
+            assert_eq!(provider.budget_snapshot().unwrap().reservations, 1);
             assert!(
                 provider
                     .complete_chat_turn(input, Default::default())
@@ -2087,6 +2137,8 @@ mod tests {
                 && body["provider"]["only"] == json!(["openai"])
                 && body["provider"]["allow_fallbacks"] == false));
             assert_eq!(provider.budget_snapshot().unwrap().reservations, 2);
+            assert_eq!(transport.posts.lock().await.len(), 2);
+            assert_eq!(bodies[1]["messages"][1]["tool_calls"], json!([replay]));
             assert_eq!(transport.funds_gets.lock().await.len(), 4);
         }
         let directory = tempfile::tempdir().unwrap();
@@ -2126,6 +2178,113 @@ mod tests {
             provider.budget_snapshot().unwrap().settled_microusd,
             14_000
         );
+    }
+
+    #[test]
+    fn native_call_normalization_preserves_super_reasoning_metadata() {
+        let quote = research_quote();
+        let details = json!([{"type":"reasoning.encrypted","data":"opaque-fixture"}]);
+        let value = json!({"model":quote.model_snapshot,"provider":"Nvidia",
+            "choices":[{"finish_reason":"tool_calls","message":{
+                "role":"assistant","content":null,"reasoning_details":details,
+                "tool_calls":[
+                    {"id":"call-1","index":0,"type":"function","function":{"name":"supported_fields","arguments":"{}"}},
+                    {"id":"call-2","index":1,"type":"function","function":{"name":"expression_preview","arguments":" { } "}}
+                ]}}]});
+        let tools: Vec<_> = ["supported_fields", "expression_preview"]
+            .into_iter()
+            .map(|name| DiscoveryReadOnlyTool {
+                name: name.into(),
+                description: "bounded read-only fixture".into(),
+                parameters: json!({"type":"object","properties":{},"required":[],"additionalProperties":false}),
+            })
+            .collect();
+        let parsed = parse_chat(
+            PaidResponse {
+                research_metadata_verified: false,
+                value,
+                quote,
+            },
+            &tools,
+            None,
+        )
+        .unwrap();
+        assert_eq!(parsed.message["reasoning_details"], details);
+        assert_eq!(parsed.tool_calls.len(), 2);
+        assert_eq!(parsed.message["tool_calls"], json!([
+            {"id":"call-1","type":"function","function":{"name":"supported_fields","arguments":"{}"}},
+            {"id":"call-2","type":"function","function":{"name":"expression_preview","arguments":" { } "}}
+        ]));
+    }
+
+    #[tokio::test]
+    async fn invalid_native_function_calls_never_enter_replay_or_retry() {
+        let valid = json!({"id":"call-1","index":0,"type":"function","function":{"name":"supported_fields","arguments":"{}"}});
+        let mut failures = Vec::new();
+        for index in [json!(1), json!(-1), json!("0"), Value::Null, json!(0.0)]
+        {
+            let mut call = valid.clone();
+            call["index"] = index;
+            failures.push(vec![call]);
+        }
+        for (field, value) in [
+            ("type", json!("custom")),
+            ("id", json!("")),
+            ("unknown_native_field", json!(true)),
+        ] {
+            let mut call = valid.clone();
+            call[field] = value;
+            failures.push(vec![call]);
+        }
+        for (field, value) in [
+            ("name", json!("unapproved_tool")),
+            ("arguments", json!({})),
+            ("arguments", json!("[]")),
+            ("arguments", json!("not JSON")),
+            ("arguments", json!("{\"extra\":true}")),
+            ("unknown_function_field", json!(true)),
+        ] {
+            let mut call = valid.clone();
+            call["function"][field] = value;
+            failures.push(vec![call]);
+        }
+        let mut missing_type = valid.clone();
+        missing_type.as_object_mut().unwrap().remove("type");
+        failures.push(vec![missing_type]);
+        let mut duplicate = valid.clone();
+        duplicate["index"] = json!(1);
+        failures.push(vec![valid, duplicate]);
+        for calls in failures {
+            let directory = tempfile::tempdir().unwrap();
+            let mut value = luna_response(true);
+            value["choices"][0]["finish_reason"] = json!("tool_calls");
+            value["choices"][0]["message"] =
+                json!({"role":"assistant","content":null,"tool_calls":calls});
+            let (provider, transport) =
+                provider(&directory, vec![Reply::Json(200, value)]);
+            *transport.endpoint_manifest.lock().await = Some(luna_manifest());
+            let mut request = luna_request(DiscoveryGenerationStage::Planning);
+            request.tools = vec![DiscoveryReadOnlyTool {
+                name: "supported_fields".into(),
+                description: "Read supported query fields".into(),
+                parameters: json!({"type":"object","properties":{},"required":[],"additionalProperties":false}),
+            }];
+            let error = provider
+                .complete_chat_turn(request, Default::default())
+                .await
+                .unwrap_err();
+            assert!(
+                !error.to_string().contains(
+                    super::super::DISCOVERY_FINAL_RESULT_ERROR_PREFIX
+                )
+            );
+            assert_eq!(transport.posts.lock().await.len(), 1);
+            let ledger = provider.budget_snapshot().unwrap();
+            assert_eq!(ledger.reservations, 1);
+            assert_eq!(ledger.charged_microusd, 1000);
+            assert_eq!(ledger.outstanding_microusd, 0);
+            assert_eq!(ledger.settled_microusd, 1000);
+        }
     }
 
     #[tokio::test]
