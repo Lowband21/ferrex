@@ -180,11 +180,14 @@ impl Journal {
                 failed.command.id().is_nil()
                     || failed.proposal_id.is_nil()
                     || failed.run_id.is_nil()
-                    || failed.decision_revision.len() != 64
-                    || !failed
-                        .decision_revision
-                        .bytes()
-                        .all(|v| v.is_ascii_hexdigit())
+                    || failed.decision_revision.strip_prefix("v1:").is_none_or(
+                        |digest| {
+                            digest.len() != 64
+                                || !digest
+                                    .bytes()
+                                    .all(|v| v.is_ascii_hexdigit())
+                        },
+                    )
                     || matches!(failed.command, Command::Create(_))
                     || failed.edited_prompt.as_ref().is_some_and(|prompt| {
                         !matches!(failed.command, Command::Discover(_))

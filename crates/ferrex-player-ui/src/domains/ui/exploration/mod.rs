@@ -668,7 +668,7 @@ async fn restore_compatible(
 pub enum Message {
     Loaded {
         epoch: Uuid,
-        result: Result<Restored, String>,
+        result: Result<Box<Restored>, String>,
     },
     Persisted {
         epoch: Uuid,
@@ -689,8 +689,8 @@ pub enum Message {
     FailureArchived {
         epoch: Uuid,
         id: Uuid,
-        journal: Journal,
-        operation: DiscoveryOperation,
+        journal: Box<Journal>,
+        operation: Box<DiscoveryOperation>,
         result: Result<bool, String>,
     },
     FailedChecked {
@@ -698,7 +698,7 @@ pub enum Message {
         id: Uuid,
         retry: bool,
         edited: bool,
-        result: Result<DiscoveryOperation, String>,
+        result: Result<Box<DiscoveryOperation>, String>,
     },
     CheckFailed,
     RetryFailed,
@@ -900,7 +900,7 @@ fn restore_from_store(
                 }
             }
             network::verify(&api, &grant).await?;
-            Ok(Restored {
+            Ok(Box::new(Restored {
                 journal,
                 quarantined: compatible.quarantined,
                 reset: compatible.reset,
@@ -913,7 +913,7 @@ fn restore_from_store(
                 pipeline_capabilities,
                 capabilities_error,
                 considered_cards,
-            })
+            }))
         },
         move |result| scoped(scope.clone(), Message::Loaded { epoch, result }),
     )
@@ -1352,7 +1352,7 @@ fn check_failed(
                         .await?;
                     network::verify(&api, &grant).await?;
                 }
-                Ok(operation)
+                Ok(Box::new(operation))
             }
             .await;
             Message::FailedChecked {
@@ -2204,6 +2204,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     return Task::none();
                 }
                 Ok(restored) => {
+                    let restored = *restored;
                     e.blocked = restored.quarantined.is_some();
                     e.quarantined = restored.quarantined;
                     e.error = restored.notice;
@@ -2341,8 +2342,8 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             e.busy = false;
             match result {
                 Ok(true) => {
-                    e.journal = Some(journal);
-                    e.failed_operation = Some(operation);
+                    e.journal = Some(*journal);
+                    e.failed_operation = Some(*operation);
                     e.failure_details_open = false;
                     e.error = None;
                 }
@@ -2376,7 +2377,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     return Task::none();
                 }
             };
-            e.failed_operation = Some(operation);
+            e.failed_operation = Some(*operation);
             if !retry {
                 return Task::none();
             }
@@ -3232,8 +3233,8 @@ fn finish(
                             Message::FailureArchived {
                                 epoch,
                                 id,
-                                journal,
-                                operation,
+                                journal: Box::new(journal),
+                                operation: Box::new(operation),
                                 result,
                             }
                         },

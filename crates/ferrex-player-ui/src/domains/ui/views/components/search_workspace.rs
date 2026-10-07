@@ -400,11 +400,34 @@ fn workspace(
             .wrap(),
         );
     }
+    let exploration = &state.domains.ui.state.exploration;
+    // A terminal attempt without a published proposal cannot establish that
+    // the catalogue has no matches. Reviewed parent results still render normally.
+    let stopped_without_results = exploration
+        .failed_operation
+        .as_ref()
+        .is_some_and(|operation| {
+            operation.record.status
+                == ferrex_core::api::types::lab::ProposalStatus::Failed
+                && operation.record.proposal.is_none()
+        })
+        && exploration.pending().is_none()
+        && exploration
+            .journal
+            .as_ref()
+            .is_some_and(|journal| journal.failed_attempt.is_some())
+        && exploration
+            .displayed()
+            .and_then(|operation| operation.record.proposal.as_ref())
+            .is_none()
+        && search.discovery.is_none()
+        && search.results.is_empty();
     if search.visible_result_indices().is_empty()
         && !search.query.trim().is_empty()
         && !search.is_searching
         && !search.is_discovering
         && search.error.is_none()
+        && !stopped_without_results
     {
         body = body.push(
             container(
@@ -435,7 +458,8 @@ fn workspace(
                 .size(18.0 * scale)
                 .color(MUTED),
             )
-            .padding(12.0 * scale),
+            .padding(12.0 * scale)
+            .id("search-empty-results"),
         );
     }
     // Keep every returned episode attached to its series while retaining the

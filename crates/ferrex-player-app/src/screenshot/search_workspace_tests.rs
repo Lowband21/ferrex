@@ -595,6 +595,180 @@ fn reviewed_fixture() -> State {
     state
 }
 
+/// A confirmed, hydrated terminal failure with no published proposal. This
+/// serialized journal holds only the original command and decision bindings.
+fn terminal_failure_fixture() -> State {
+    let mut state = reviewed_fixture();
+    let mut operation =
+        state.domains.ui.state.exploration.current.take().unwrap();
+    let mut request = operation.record.proposal.take().unwrap().request;
+    request.prompt = "Adam Sandler in substantial dramatic roles".into();
+    operation.rule = DiscoveryRule::from_request(&request);
+    operation.record.status =
+        ferrex_core::api::types::lab::ProposalStatus::Failed;
+    operation.record.failure = Some(DiscoveryFailure::new(
+        DiscoveryFailureKind::OutputLimit,
+        DiscoveryFailureStage::Planning,
+        true,
+        DiscoveryFailureDetails {
+            max_output_tokens: Some(8192),
+            attempts: Some(2),
+            prompt_tokens: Some(4500),
+            completion_tokens: Some(8192),
+        },
+    ));
+    operation.record.error = None;
+    operation.proposal_revision = None;
+    let decision_revision =
+        ferrex_core::application::lab_selection::canonical_hash(
+            &serde_json::json!({
+                "current_request": null, "current_revision": null,
+                "keeps": [], "excluded": [], "additions": [],
+                "draft": null, "save": null
+            }),
+        )
+        .unwrap();
+    let mut journal = serde_json::to_value(
+        state.domains.ui.state.exploration.journal.as_ref().unwrap(),
+    )
+    .unwrap();
+    journal["current_request"] = serde_json::Value::Null;
+    journal["failed_attempt"] = serde_json::json!({
+        "command": {"kind": "discover", "request": request},
+        "proposal_id": operation.record.proposal_id,
+        "run_id": operation.record.run_id,
+        "decision_revision": decision_revision,
+    });
+    state.domains.ui.state.exploration.journal =
+        Some(serde_json::from_value(journal).unwrap());
+    state.domains.ui.state.exploration.failed_operation = Some(operation);
+    state.domains.ui.state.exploration.failure_details_open = true;
+    state.domains.ui.state.exploration.pipeline_capabilities =
+        Some(DiscoveryPipelineCapabilities {
+            version: 1,
+            enabled: true,
+            profiles: vec![DiscoveryPipelineProfile::Super],
+            classifier_available: true,
+            max_evaluated_candidates: 100_000,
+            max_requested_count: 10_000,
+        });
+    let search = &mut state.domains.search.state;
+    search.query = request.prompt.clone();
+    search.discovery = None;
+    search.results.clear();
+    search.total_results = 0;
+    search.loaded_groups = 0;
+    search.is_searching = false;
+    search.is_discovering = false;
+    state.domains.ui.state.search_query = request.prompt;
+    state
+}
+
+/// The actual production failure view and action messages at the user's short
+/// window and a larger desktop. No action is dispatched to a controller/API.
+#[test]
+#[ignore = "native terminal discovery failure recovery composition"]
+fn native_discovery_terminal_failure_recovery() {
+    use crate::domains::ui::exploration::{self, Message as Explore};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    let mut state = terminal_failure_fixture();
+    for (name, size) in [
+        ("terminal-failure-short", Size::new(924., 538.)),
+        ("terminal-failure-desktop", Size::new(1620., 1080.)),
+    ] {
+        for (id, expected) in [
+            ("exploration-retry-failed", Explore::RetryFailed),
+            ("exploration-edit-failed", Explore::EditFailed),
+            ("exploration-failure-details", Explore::FailureDetails),
+        ] {
+            let mut ui = iced_test::Simulator::with_size(
+                iced::Settings::default(),
+                size,
+                crate::domains::ui::views::components::view_search_overlay(
+                    &state,
+                )
+                .unwrap(),
+            );
+            assert!(
+                ui.find(iced_test::selector::id("search-empty-results"))
+                    .is_err(),
+                "a stopped discovery cannot report that no catalogue matches exist"
+            );
+            let reason = ui
+                .find(iced_test::selector::id("exploration-failure-reason"))
+                .unwrap();
+            assert!(
+                reason
+                    .visible_bounds()
+                    .is_some_and(|bounds| bounds.height > 10.),
+                "the human failure reason must remain visible at {size:?}"
+            );
+            let control = ui.find(iced_test::selector::id(id)).unwrap();
+            assert!(
+                control
+                    .visible_bounds()
+                    .is_some_and(|bounds| bounds.height > 20.),
+                "{id} must remain visible at {size:?}"
+            );
+            ui.click(iced_test::selector::id(id)).unwrap();
+            let messages = ui.into_messages().collect::<Vec<_>>();
+            assert_eq!(messages.len(), 1);
+            assert!(
+                matches!(&messages[0], DomainMessage::Ui(UiMessage::Exploration(message))
+                if std::mem::discriminant(message) == std::mem::discriminant(&expected))
+            );
+        }
+        state = stage(
+            state,
+            &[Step::Frames(4)],
+            &evidence.join(format!("{name}.png")),
+            size,
+        );
+        assert!(state.domains.ui.state.exploration.pending().is_none());
+    }
+    // Ordinary completed empty search retains its established message.
+    let mut empty = terminal_failure_fixture();
+    empty.domains.ui.state.exploration.failed_operation = None;
+    empty
+        .domains
+        .ui
+        .state
+        .exploration
+        .journal
+        .as_mut()
+        .unwrap()
+        .failed_attempt = None;
+    let mut empty_ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(924., 538.),
+        crate::domains::ui::views::components::view_search_overlay(&empty)
+            .unwrap(),
+    );
+    assert!(
+        empty_ui
+            .find(iced_test::selector::id("search-empty-results"))
+            .is_ok()
+    );
+    // A narrow production-status reading surface must wrap the same fixed
+    // allowlisted reason, rather than clip it or invent longer provider text.
+    let mut ui = iced_test::Simulator::with_size(
+        iced::Settings::default(),
+        Size::new(260., 600.),
+        exploration::view::status(&state, 1.).unwrap(),
+    );
+    let reason = ui
+        .find(iced_test::selector::id("exploration-failure-reason"))
+        .unwrap();
+    assert!(
+        reason.bounds().height > 30. && reason.bounds().width <= 260.,
+        "the complete human reason must wrap within the available width"
+    );
+}
+
 #[test]
 fn exploration_text_focus_keeps_query_editing_with_an_inspector_open() {
     use crate::domains::ui::exploration::{self, Message as Explore};
