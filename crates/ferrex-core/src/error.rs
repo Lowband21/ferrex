@@ -43,6 +43,10 @@ pub enum MediaError {
     #[error("Conflict: {0}")]
     Conflict(String),
 
+    /// Stored discovery data cannot satisfy the current executable contract.
+    #[error("Stored discovery cannot be resumed: {0}")]
+    DiscoveryRetired(String),
+
     #[error("Concurrency limit exceeded: {0}")]
     ConcurrencyLimit(String),
 

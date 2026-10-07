@@ -26,9 +26,8 @@ fn default_count() -> usize {
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryRequest {
     pub request_id: Uuid,
-    /// Explicit opt-in; omitted historical requests keep their canonical bytes.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pipeline: Option<DiscoveryPipelineOptions>,
+    /// Required reviewed discovery settings. Missing or null settings are invalid.
+    pub pipeline: DiscoveryPipelineOptions,
     pub prompt: String,
     #[serde(default)]
     pub library_ids: Vec<LibraryId>,
@@ -126,11 +125,11 @@ pub struct DiscoveryProposal {
 }
 
 impl DiscoveryProposal {
-    /// Continue reuses a stored evaluation, including a partial evaluation. A
-    /// historical thematic proposal has no plan or snapshot to resume.
+    /// Continue reuses the matching stored plan and evaluation, including a
+    /// partial evaluation.
     pub fn can_continue_evaluation(&self) -> bool {
-        let (Some(_), Some(plan), Some(evaluation)) =
-            (&self.request.pipeline, &self.query_plan, &self.evaluation)
+        let (Some(plan), Some(evaluation)) =
+            (&self.query_plan, &self.evaluation)
         else {
             return false;
         };
@@ -224,8 +223,8 @@ pub struct DiscoveryRule {
     /// Original explicit constraints remain distinct from editable planner assumptions.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub original_filters: Option<HardFilters>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub pipeline: Option<DiscoveryPipelineOptions>,
+    /// Required settings for every accepted discovery rule.
+    pub pipeline: DiscoveryPipelineOptions,
     pub prompt: String,
     pub library_ids: Vec<LibraryId>,
     pub filters: HardFilters,
@@ -551,70 +550,5 @@ pub struct DiscoveryConsideredIdentitiesRequest {
 }
 
 #[cfg(test)]
-mod rationale_tests {
-    use super::*;
-    use crate::application::{
-        discovery_refinement::proposal_revision, lab_selection::canonical_hash,
-    };
-    use serde_json::{Value, json};
-
-    fn legacy_pair() -> (Value, DiscoveryProposal, DiscoveryRule) {
-        let wire: Value = serde_json::from_str(include_str!(
-            "../../../tests/semantic_discovery/fixtures/legacy_v2_wire_contract.json"
-        ))
-        .unwrap();
-        let proposal = serde_json::from_value(wire[0].clone()).unwrap();
-        let rule = serde_json::from_value(wire[1].clone()).unwrap();
-        (wire, proposal, rule)
-    }
-
-    #[test]
-    fn absent_rationale_preserves_deployed_proposal_and_request_digests() {
-        let (wire, proposal, rule) = legacy_pair();
-        assert!(proposal.choices[0].selection_rationale.is_none());
-        assert_eq!(serde_json::to_value((&proposal, &rule)).unwrap(), wire);
-        assert_eq!(
-            proposal_revision(&proposal, &rule).unwrap(),
-            "v1:4df14e3c10500560df00f9a1fe92c682ff4d99d2055ebc4ddbbf5cc6c10b5821"
-        );
-        assert_eq!(
-            canonical_hash(&proposal.request).unwrap(),
-            canonical_hash(&wire[0]["request"]).unwrap()
-        );
-    }
-
-    #[test]
-    fn rationale_text_and_version_are_immutable_proposal_content() {
-        let (wire, mut proposal, rule) = legacy_pair();
-        let original_revision = proposal_revision(&proposal, &rule).unwrap();
-        let request_digest = canonical_hash(&proposal.request).unwrap();
-        let rationale = DiscoverySelectionRationale {
-            version: DISCOVERY_SELECTION_RATIONALE_VERSION,
-            text: "Its tense pursuit fits your request for an urgent 1980s story; production technique remains uncertain.".into(),
-        };
-        proposal.choices[0].selection_rationale = Some(rationale.clone());
-        let with_rationale = serde_json::to_value(&proposal).unwrap();
-        assert_eq!(
-            with_rationale["choices"][0]["selection_rationale"],
-            json!({"version":1,"text":rationale.text})
-        );
-        assert_eq!(with_rationale["request"], wire[0]["request"]);
-        assert_eq!(with_rationale["candidates"], wire[0]["candidates"]);
-        assert_ne!(
-            proposal_revision(&proposal, &rule).unwrap(),
-            original_revision
-        );
-        assert_eq!(canonical_hash(&proposal.request).unwrap(), request_digest);
-
-        // A later/unknown stored version must not be silently rewritten to v1.
-        let mut future = with_rationale;
-        future["choices"][0]["selection_rationale"]["version"] = json!(77);
-        let restored: DiscoveryProposal =
-            serde_json::from_value(future.clone()).unwrap();
-        assert_eq!(serde_json::to_value(&restored).unwrap(), future);
-        assert_eq!(
-            proposal_revision(&restored, &rule).unwrap(),
-            canonical_hash(&(future, &rule)).unwrap()
-        );
-    }
-}
+#[path = "semantic_discovery/rationale_tests.rs"]
+mod rationale_tests;

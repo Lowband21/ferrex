@@ -87,6 +87,9 @@ impl From<MediaError> for AppError {
             MediaError::NotFound(msg) => Self::not_found(msg),
             MediaError::InvalidMedia(msg) => Self::bad_request(msg),
             MediaError::Conflict(msg) => Self::conflict(msg),
+            MediaError::DiscoveryRetired(msg) => {
+                Self::new(StatusCode::GONE, msg)
+            }
             MediaError::ConcurrencyLimit(msg) => Self::rate_limited(msg),
             MediaError::Cancelled(msg) => {
                 Self::new(StatusCode::REQUEST_TIMEOUT, msg)

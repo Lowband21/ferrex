@@ -88,11 +88,20 @@ pub fn validate_discovery_request(request: &DiscoveryRequest) -> Result<()> {
     {
         return Err(invalid("Discovery request exceeds its bounds"));
     }
-    if request.pipeline.as_ref().is_some_and(|options| {
-        !(1..=100_000).contains(&options.max_evaluated_candidates)
-    }) {
+    if !(1..=100_000).contains(&request.pipeline.max_evaluated_candidates) {
         return Err(invalid(
             "Evaluation processing limit must be 1 to 100000 candidates",
+        ));
+    }
+    if !matches!(
+        request.pipeline.planner_profile,
+        DiscoveryPipelineProfile::Super | DiscoveryPipelineProfile::Luna
+    ) || !matches!(
+        request.pipeline.selector_profile,
+        DiscoveryPipelineProfile::Super | DiscoveryPipelineProfile::Luna
+    ) {
+        return Err(invalid(
+            "Discovery requires a supported planning and selection profile",
         ));
     }
     if request.language.as_ref().is_some_and(|language| {
