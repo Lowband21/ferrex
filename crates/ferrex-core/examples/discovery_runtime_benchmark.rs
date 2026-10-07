@@ -2,7 +2,7 @@
 //!
 //! Build with --no-default-features --features database,scan-runtime. Arguments
 //! are absolute FACTS.json FROZEN_LABELS.json NEW_RECEIPTS.jsonl luna|super
-//! --validate-only|--seed-only|--stage-check|--dispatch.
+//! --validate-only|--seed-only|--stage-check|--planner-repair-check|--dispatch.
 //! Dispatch additionally requires FERREX_DISCOVERY_BENCHMARK_DISPATCH=1 and an
 //! empty local DATABASE_URL named ferrex_discovery_benchmark_*. This program
 //! never creates/drops databases, reads live catalog data, or resets a ledger.
@@ -106,7 +106,7 @@ mod benchmark {
         complete_fixture_fields: Vec<String>,
         sources: Vec<String>,
     }
-    #[derive(Deserialize, Serialize)]
+    #[derive(Clone, Deserialize, Serialize)]
     #[serde(deny_unknown_fields)]
     struct Case {
         id: String,
@@ -495,9 +495,45 @@ mod benchmark {
         }
     }
 
+    #[derive(Clone, Copy)]
+    enum ScriptedPlanMode {
+        Valid,
+        OrphanThenMissingMappingThenValid,
+        MissingMappingThenValid,
+        RepeatedOrphan,
+        UnauthorizedTool,
+    }
+    impl ScriptedPlanMode {
+        fn label(self) -> &'static str {
+            match self {
+                Self::Valid => "valid",
+                Self::OrphanThenMissingMappingThenValid => {
+                    "orphan_then_mapping_repair"
+                }
+                Self::MissingMappingThenValid => "mapping_repair",
+                Self::RepeatedOrphan => "repair_exhausted",
+                Self::UnauthorizedTool => "unauthorized_tool",
+            }
+        }
+        fn planning_calls(self) -> usize {
+            match self {
+                Self::Valid | Self::UnauthorizedTool => 1,
+                Self::MissingMappingThenValid => 2,
+                Self::OrphanThenMissingMappingThenValid
+                | Self::RepeatedOrphan => 3,
+            }
+        }
+        fn succeeds(self) -> bool {
+            !matches!(self, Self::RepeatedOrphan | Self::UnauthorizedTool)
+        }
+    }
+
     struct ScriptedEraStage {
+        mode: ScriptedPlanMode,
         planning: AtomicUsize,
         forbidden: AtomicUsize,
+        packet_and_schema: Mutex<Option<(Value, Value)>>,
+        feedback: Mutex<Vec<Value>>,
     }
     #[async_trait]
     impl DiscoveryPipelineProvider for ScriptedEraStage {
@@ -506,9 +542,12 @@ mod benchmark {
             request: DiscoveryChatTurnRequest,
             _: IntelligenceProviderRequestOptions,
         ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
-            if request.stage != DiscoveryGenerationStage::Planning
-                || self.planning.fetch_add(1, Ordering::SeqCst) != 0
-            {
+            if request.stage != DiscoveryGenerationStage::Planning {
+                self.forbidden.fetch_add(1, Ordering::SeqCst);
+                return incumbent_error();
+            }
+            let ordinal = self.planning.fetch_add(1, Ordering::SeqCst);
+            if ordinal >= self.mode.planning_calls() {
                 self.forbidden.fetch_add(1, Ordering::SeqCst);
                 return incumbent_error();
             }
@@ -526,6 +565,66 @@ mod benchmark {
                     message: "invalid stage check planning packet".into(),
                 }
             })?;
+            let schema = request.response_schema.ok_or_else(|| {
+                IntelligenceProviderError::InvalidRequest {
+                    message: "stage check requires production planner schema"
+                        .into(),
+                }
+            })?;
+            {
+                let mut original = self.packet_and_schema.lock().unwrap();
+                if let Some((initial_packet, initial_schema)) = &*original {
+                    if initial_packet != &packet || initial_schema != &schema {
+                        self.forbidden.fetch_add(1, Ordering::SeqCst);
+                        return incumbent_error();
+                    }
+                } else {
+                    *original = Some((packet.clone(), schema.clone()));
+                }
+            }
+            if ordinal > 0 {
+                let feedback = request.messages.last()
+                    .filter(|message| message["role"] == "user")
+                    .and_then(|message| message["content"].as_str())
+                    .filter(|text| text.starts_with("Repair the query plan using the validation report below."))
+                    .and_then(|text| text.find('{').map(|start| &text[start..]))
+                    .and_then(|text| serde_json::Deserializer::from_str(text).into_iter::<Value>().next())
+                    .and_then(std::result::Result::ok)
+                    .filter(|report| report["category"] == "query_plan_validation"
+                        && report["attempt"].as_u64() == Some(ordinal as u64)
+                        && report["error"].as_str().is_some_and(|error| !error.is_empty() && error.len() <= 256))
+                    .ok_or_else(|| IntelligenceProviderError::InvalidRequest {
+                        message: "scripted planner repair omitted bounded domain feedback".into(),
+                    })?;
+                self.feedback.lock().unwrap().push(feedback);
+                if request
+                    .messages
+                    .iter()
+                    .filter(|message| message["role"] == "assistant")
+                    .count()
+                    != ordinal
+                {
+                    self.forbidden.fetch_add(1, Ordering::SeqCst);
+                    return incumbent_error();
+                }
+            }
+            if matches!(self.mode, ScriptedPlanMode::UnauthorizedTool) {
+                return Ok(DiscoveryChatTurnResponse {
+                    message: json!({"role":"assistant","content":null,"tool_calls":[{"id":"unauthorized-call","type":"function","function":{"name":"arbitrary_tool","arguments":"{}"}}]}),
+                    content: None,
+                    tool_calls: vec![
+                        ferrex_core::infra::intelligence::DiscoveryToolCall {
+                            id: "unauthorized-call".into(),
+                            name: "arbitrary_tool".into(),
+                            arguments: json!({}),
+                        },
+                    ],
+                    model_snapshot: "scripted-stage-check-no-model".into(),
+                    response_model: "scripted-stage-check-no-model".into(),
+                    provider: "scripted-stage-check".into(),
+                    usage: json!({"cost":0,"scripted":true}),
+                });
+            }
             let expression = ferrex_core::query::expression::compile_builder(
                 "era(1980,1989)",
             )
@@ -534,16 +633,53 @@ mod benchmark {
                     message: "stage check builder rejected".into(),
                 }
             })?;
-            let result = json!({"version":2,"explicit_filters":packet["immutable_explicit_filters"],"hard_filters":packet["immutable_explicit_filters"],"semantic_criteria":[],"assumptions":[],"recognized_clauses":packet["code_recognized_clauses"],"conflicts":[],
+            let mut result = json!({"version":2,"explicit_filters":packet["immutable_explicit_filters"],"hard_filters":packet["immutable_explicit_filters"],"semantic_criteria":[],"assumptions":[],"recognized_clauses":packet["code_recognized_clauses"],"conflicts":[],
                 "logic":{"result_limit":null,"classification_disposition":"deterministic","deterministic_filters":[{"id":"era","expression":expression}],"expression":{"op":"filter","id":"era"},"clause_mappings":[{"clause":"movies released in 1980s","filter_ids":["era"],"criterion_ids":[]}]}});
-            let schema = request.response_schema.ok_or_else(|| {
-                IntelligenceProviderError::InvalidRequest {
-                    message: "stage check requires production planner schema"
-                        .into(),
-                }
-            })?;
+            let orphan = matches!(self.mode, ScriptedPlanMode::RepeatedOrphan)
+                || matches!(
+                    self.mode,
+                    ScriptedPlanMode::OrphanThenMissingMappingThenValid
+                ) && ordinal == 0;
+            let missing_mapping =
+                matches!(self.mode, ScriptedPlanMode::MissingMappingThenValid)
+                    && ordinal == 0
+                    || matches!(
+                        self.mode,
+                        ScriptedPlanMode::OrphanThenMissingMappingThenValid
+                    ) && ordinal == 1;
+            if orphan {
+                result["logic"]["deterministic_filters"]
+                    .as_array_mut()
+                    .unwrap()
+                    .push(json!({"id":"orphan","expression":expression}));
+            }
+            if missing_mapping {
+                result["logic"]["clause_mappings"] = json!([]);
+            }
             IntelligenceJsonSchema::new("scripted_stage_check", schema)
                 .validate(&result)?;
+            let typed_plan: DiscoveryQueryPlan =
+                serde_json::from_value(result.clone()).map_err(|_| {
+                    IntelligenceProviderError::InvalidRequest {
+                        message: "scripted plan DTO rejected".into(),
+                    }
+                })?;
+            let typed_request: DiscoveryRequest =
+                serde_json::from_value(packet["request"].clone()).map_err(
+                    |_| IntelligenceProviderError::InvalidRequest {
+                        message: "scripted request DTO rejected".into(),
+                    },
+                )?;
+            if ferrex_core::application::discovery_constraints::validate_plan(
+                typed_plan,
+                &typed_request,
+            )
+            .is_err()
+                != (orphan || missing_mapping)
+            {
+                self.forbidden.fetch_add(1, Ordering::SeqCst);
+                return incumbent_error();
+            }
             let content = serde_json::to_string(&result).map_err(|_| {
                 IntelligenceProviderError::InvalidRequest {
                     message: "stage check serialization failed".into(),
@@ -584,12 +720,19 @@ mod benchmark {
         receipts: &Receipts,
         profile: DiscoveryPipelineProfile,
         facts_hash: &str,
+        mode: ScriptedPlanMode,
     ) -> Result<()> {
-        let case = facts.cases.iter().find(|case| case.id == "era_exact" && case.prompt == "movies released in 1980s").ok_or("stage check requires the unchanged era_exact public fixture case")?;
-        let (corpus, access, library) = seed(pool, facts, case).await?;
+        let mut case = facts.cases.iter().find(|case| case.id == "era_exact" && case.prompt == "movies released in 1980s").ok_or("stage check requires the unchanged era_exact public fixture case")?.clone();
+        if !matches!(mode, ScriptedPlanMode::Valid) {
+            case.id = format!("era_exact_{}", mode.label());
+        }
+        let (corpus, access, library) = seed(pool, facts, &case).await?;
         let stage = Arc::new(ScriptedEraStage {
+            mode,
             planning: AtomicUsize::new(0),
             forbidden: AtomicUsize::new(0),
+            packet_and_schema: Mutex::new(None),
+            feedback: Mutex::new(Vec::new()),
         });
         let runtime = IntelligenceRunManager::from_repositories(
             IntelligenceRunManagerConfig {
@@ -632,7 +775,33 @@ mod benchmark {
                 false,
             )
             .await?;
-        let proposal = runtime.execute_discovery(run).await?;
+        let proposal_id = run.proposal_id;
+        let result = runtime.execute_discovery(run).await;
+        let planning_calls = stage.planning.load(Ordering::SeqCst);
+        let feedback = stage.feedback.lock().unwrap().clone();
+        if planning_calls != mode.planning_calls()
+            || stage.forbidden.load(Ordering::SeqCst) != 0
+            || feedback.len() != mode.planning_calls() - 1
+            || result.is_ok() != mode.succeeds()
+        {
+            return Err("scripted planner repair violated its final-answer/feedback/stage bound".into());
+        }
+        if !mode.succeeds() {
+            let operation = repository
+                .operation_for_proposal(&corpus, proposal_id)
+                .await?;
+            if operation.record.status
+                != ferrex_core::api::types::lab::ProposalStatus::Failed
+                || operation.record.proposal.is_some()
+            {
+                return Err(
+                    "invalid planner output published a proposal".into()
+                );
+            }
+            receipts.write(json!({"type":"scripted_planner_repair_check","scenario":mode.label(),"facts_sha256":facts_hash,"scripted":true,"paid_dispatch":false,"quality_measured":false,"planning_calls":planning_calls,"classification_calls":0,"research_calls":0,"selection_calls":0,"validation_feedback":feedback,"published_proposal":false,"operation":operation}))?;
+            return Ok(());
+        }
+        let proposal = result?;
         let chosen: Vec<_> = proposal
             .choices
             .iter()
@@ -655,7 +824,7 @@ mod benchmark {
             || chosen.iter().copied().collect::<HashSet<_>>() != expected
             || chosen.len() != expected.len()
             || stage.forbidden.load(Ordering::SeqCst) != 0
-            || stage.planning.load(Ordering::SeqCst) != 1
+            || planning_calls != mode.planning_calls()
         {
             return Err("scripted deterministic stage did not bypass classification/research/selection or preserve every exact era match".into());
         }
@@ -692,7 +861,7 @@ mod benchmark {
                     .into(),
             );
         }
-        receipts.write(json!({"type":"scripted_stage_check","facts_sha256":facts_hash,"scripted":true,"paid_dispatch":false,"quality_measured":false,"planning_calls":1,"classification_calls":0,"research_calls":0,"selection_calls":0,"legacy_requested_count":8,"matched_count":chosen.len(),"expected_exact_media_ids":expected,"proposal":proposal,"save_receipt":receipt}))?;
+        receipts.write(json!({"type":if matches!(mode,ScriptedPlanMode::Valid) {"scripted_stage_check"} else {"scripted_planner_repair_check"},"scenario":mode.label(),"facts_sha256":facts_hash,"scripted":true,"paid_dispatch":false,"quality_measured":false,"planning_calls":planning_calls,"classification_calls":0,"research_calls":0,"selection_calls":0,"validation_feedback":feedback,"legacy_requested_count":8,"matched_count":chosen.len(),"expected_exact_media_ids":expected,"proposal":proposal,"save_receipt":receipt}))?;
         Ok(())
     }
 
@@ -1000,10 +1169,11 @@ mod benchmark {
                 "--validate-only"
                     | "--seed-only"
                     | "--stage-check"
+                    | "--planner-repair-check"
                     | "--dispatch"
             )
         {
-            return Err("usage: FACTS LABELS NEW_RECEIPTS luna|super --validate-only|--seed-only|--stage-check|--dispatch".into());
+            return Err("usage: FACTS LABELS NEW_RECEIPTS luna|super --validate-only|--seed-only|--stage-check|--planner-repair-check|--dispatch".into());
         }
         let facts_bytes = read_bounded(Path::new(&args[0]))?;
         let gold_bytes = read_bounded(Path::new(&args[1]))?;
@@ -1063,15 +1233,31 @@ mod benchmark {
         }
         ferrex_core::MIGRATOR.run(&pool).await?;
         let receipts = Receipts::create(output)?;
-        if args[4] == "--stage-check" {
-            scripted_stage_check(
-                &pool,
-                &facts,
-                &receipts,
-                profile,
-                &digest(&facts_bytes),
-            )
-            .await?;
+        if matches!(
+            args[4].as_str(),
+            "--stage-check" | "--planner-repair-check"
+        ) {
+            let modes: &[ScriptedPlanMode] = if args[4] == "--stage-check" {
+                &[ScriptedPlanMode::Valid]
+            } else {
+                &[
+                    ScriptedPlanMode::OrphanThenMissingMappingThenValid,
+                    ScriptedPlanMode::MissingMappingThenValid,
+                    ScriptedPlanMode::RepeatedOrphan,
+                    ScriptedPlanMode::UnauthorizedTool,
+                ]
+            };
+            for &mode in modes {
+                scripted_stage_check(
+                    &pool,
+                    &facts,
+                    &receipts,
+                    profile,
+                    &digest(&facts_bytes),
+                    mode,
+                )
+                .await?;
+            }
             pool.close().await;
             return Ok(());
         }

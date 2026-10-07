@@ -35,6 +35,7 @@ const SELECTOR_MODEL_DISPATCHES_TOTAL: usize = 256;
 // Leave room for complete identity assertions and concise answer-level reasons
 // within the existing default 4096-token generation bound.
 const SELECTOR_OUTPUT_CHUNK: usize = 12;
+const SELECTOR_UNCHANGED_TURNS: usize = 3;
 const EVIDENCE_UNAVAILABLE: &str =
     "Discovery evidence temporarily unavailable: ";
 
@@ -235,6 +236,21 @@ fn selector_lookup(
         }
     }
     Ok(SelectorLookup::Identities(distinct))
+}
+fn repairable_selector_argument(error: &MediaError) -> bool {
+    // Only locally rejected read-only lookup arguments are repairable. Keep
+    // authorization, changed evidence, unknown tools and provider failures on
+    // their normal fail-closed path; never guess or rewrite an identity.
+    matches!(error, MediaError::InvalidMedia(message) if matches!(message.as_str(),
+        "Invalid candidate page offset"
+        | "Research requires an exact candidate reference"
+        | "Details require exact candidate references"
+        | "Invalid candidate reference"
+        | "Candidate detail lookup requires one to eight exact identities"
+        | "Candidate reference is outside this server snapshot"
+        | "Invalid exact candidate identity"
+        | "Unsupported candidate media kind"
+        | "Requested candidate reference was not evaluated"))
 }
 
 /// Exact production planner instruction, also captured by comparison probes.
@@ -701,6 +717,15 @@ fn candidate_packet(
     let packet =
         evidence_packet_for_plan(&c.evidence, &unresolved_plan(plan, c));
     json!({"evidence":packet,"evidence_hash":c.evidence_hash,"classifier":annotation,"uncertain":c.uncertain,"inspected":c.inspected})
+}
+fn candidate_information_hash(
+    candidate: &EvaluatedCandidate,
+    plan: &DiscoveryQueryPlan,
+) -> Result<String> {
+    let mut packet = candidate_packet(candidate, plan);
+    // Inspection bookkeeping is not new evidence for the model.
+    packet.as_object_mut().unwrap().remove("inspected");
+    canonical_hash(&packet)
 }
 fn pack_candidates(
     mut candidates: Vec<EvaluatedCandidate>,
@@ -2594,6 +2619,18 @@ impl IntelligenceRunManager {
     ) -> Result<Vec<(Vec<EvaluatedCandidate>, Vec<MediaID>, Option<String>)>>
     {
         // Validate the whole batch before dispatching any paid evidence job.
+        // Check every name first: an earlier malformed authorized argument
+        // must not hide a later unauthorized tool in this same batch.
+        if calls.iter().any(|call| {
+            !matches!(
+                call.name.as_str(),
+                "candidate_page" | "candidate_details" | "candidate_research"
+            )
+        }) {
+            return Err(invalid(
+                "Selector requested a tool outside its authorized read-only contract",
+            ));
+        }
         let lookups = calls
             .iter()
             .map(|call| selector_lookup(call, run))
@@ -2756,8 +2793,9 @@ impl IntelligenceRunManager {
         let mut total_tool_calls = 0usize;
         let mut model_dispatches = 0usize;
         let mut correction_used = false;
+        let mut argument_repairs = 0usize;
         let mut initial_offset = 0usize;
-        let mut oversized_seed = false;
+        let mut oversized_evidence_packet = false;
         // Research and reclassification cannot spend the last model-call
         // window; the next dispatch can still produce final structured output.
         let finalization_reserve =
@@ -2811,7 +2849,7 @@ impl IntelligenceRunManager {
                     // A singleton cannot fit the seed budget. Leave that full
                     // row reviewable and inspect subsequent rows independently.
                     initial_offset += 1;
-                    oversized_seed = true;
+                    oversized_evidence_packet = true;
                 }
                 continue;
             }
@@ -2842,6 +2880,11 @@ impl IntelligenceRunManager {
                 selection::RATIONALE_INSTRUCTION
             ));
             let mut chunk_tool_turns = 0usize;
+            let mut unchanged_tool_turns = 0usize;
+            let mut supplied_information = seed
+                .iter()
+                .map(|candidate| candidate_information_hash(candidate, plan))
+                .collect::<Result<std::collections::BTreeSet<_>>>()?;
             let mut repairing_final = false;
             let mut correction_rejection_summary = None;
             loop {
@@ -2850,12 +2893,13 @@ impl IntelligenceRunManager {
                     || total_tool_turns >= SELECTOR_TOOL_TURNS_TOTAL
                     || total_tool_calls >= SELECTOR_TOOL_CALLS_TOTAL
                     || model_dispatches + 1 >= SELECTOR_MODEL_DISPATCHES_TOTAL
+                    || unchanged_tool_turns >= SELECTOR_UNCHANGED_TURNS
                     || deadline.saturating_duration_since(Instant::now())
                         <= finalization_reserve
                             + run.provider_timeout.min(Duration::from_secs(90));
                 if finalize_now && !repairing_final {
                     messages[0]["content"] = json!(format!(
-                        "{}\nThe tool-turn, tool-call, model-dispatch or processing-time boundary is reached. Finalize now using the already supplied evidence and returning only supported matches; leave unresolved candidates under Also considered. No further tools are available.",
+                        "{}\nThe tool, unchanged-evidence, model-dispatch or processing-time boundary is reached. Finalize now using the already supplied evidence and returning only supported matches; leave unresolved candidates under Also considered. No further tools are available.",
                         messages[0]["content"].as_str().unwrap()
                     ));
                 }
@@ -3088,6 +3132,7 @@ impl IntelligenceRunManager {
                 let fixed_bytes = serde_json::to_vec(&messages[..2])?.len()
                     + serde_json::to_vec(&response.message)?.len()
                     + 1024;
+                let batch_call_count = response.tool_calls.len();
                 let tool_packet_budget = (92 * 1024usize)
                     .saturating_sub(fixed_bytes)
                     / response.tool_calls.len().max(1);
@@ -3104,18 +3149,38 @@ impl IntelligenceRunManager {
                         research_unavailable,
                         choices,
                     )
-                    .await?;
+                    .await;
                 // One information turn returns every result together, in the
                 // original call order, before the next model dispatch.
                 total_tool_turns += 1;
                 chunk_tool_turns += 1;
                 total_tool_calls += response.tool_calls.len();
+                let results = match results {
+                    Ok(results) => results,
+                    Err(error)
+                        if repairable_selector_argument(&error)
+                            && argument_repairs < 2 =>
+                    {
+                        argument_repairs += 1;
+                        messages.push(response.message);
+                        for call in response.tool_calls {
+                            let report = json!({"category":"candidate_argument_validation","attempt":argument_repairs,"batch_dispatched":false,"error":redacted_excerpt(&error.to_string(),256),"instruction":"The whole batch was rejected before research dispatch. Re-copy exact references from the supplied server candidate evidence, or use candidate_page to read them. Do not infer, rewrite or substitute an identity. Return final supported items when no further lookup is needed."});
+                            messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&report)?}));
+                        }
+                        continue;
+                    }
+                    Err(error) => return Err(error),
+                };
                 messages.push(response.message);
+                let mut new_information = false;
                 for (call, (mut candidates, fetched_ids, status)) in
                     response.tool_calls.into_iter().zip(results)
                 {
                     let fetched_count = fetched_ids.len();
                     let selectable_count = candidates.len();
+                    let first_reference = candidates
+                        .first()
+                        .map(|c| c.evidence.reference.clone());
                     let selectable_ids: Vec<_> = candidates
                         .iter()
                         .map(|c| c.evidence.metadata.media_id)
@@ -3125,11 +3190,26 @@ impl IntelligenceRunManager {
                     let packet_complete = candidates.len() == selectable_count;
                     // Retained choices are intentionally omitted from payloads.
                     // They still advance the page and cannot imply truncation.
-                    let advanced = packed_page_advance(
+                    let mut advanced = packed_page_advance(
                         &fetched_ids,
                         &selectable_ids,
                         candidates.len(),
                     );
+                    let blocked_singleton = candidates.is_empty()
+                        && selectable_count == 1
+                        && batch_call_count == 1;
+                    if blocked_singleton {
+                        // Fewer references cannot fix a singleton packet. Expose
+                        // its identity, preserve the full row, and inspect later
+                        // identities without repeating an impossible cursor.
+                        advanced += 1;
+                        oversized_evidence_packet = true;
+                    }
+                    let packet_bound_notice = (!packet_complete).then_some(if blocked_singleton {
+                        "This complete singleton evidence exceeds the tool packet bound and remains under Also considered. The next offset skips only this disclosed blocked identity; no required credits were truncated."
+                    } else {
+                        "Complete candidate evidence exceeds this batch's tool packet bound; use a single tool call with fewer references in the next batch. No required credits were truncated."
+                    });
                     let page_limit = call.arguments["limit"]
                         .as_u64()
                         .unwrap_or(24)
@@ -3149,6 +3229,8 @@ impl IntelligenceRunManager {
                     )
                     .await?;
                     for c in &candidates {
+                        new_information |= supplied_information
+                            .insert(candidate_information_hash(c, plan)?);
                         if let Some(existing) = inspected.iter_mut().find(|e| {
                             e.metadata.media_id == c.evidence.metadata.media_id
                         }) {
@@ -3157,8 +3239,16 @@ impl IntelligenceRunManager {
                             inspected.push(c.evidence.clone());
                         }
                     }
-                    messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&json!({"candidates":candidates.iter().map(|c|candidate_packet(c,plan)).collect::<Vec<_>>(),"next_offset":call.arguments["offset"].as_u64().map(|o|o+advanced as u64),"page_exhausted":page_exhausted,"retained_candidates_omitted":fetched_count-selectable_count,"evidence_status":status,"packet_complete":packet_complete,"packet_bound_notice":(!packet_complete).then_some("Complete candidate evidence exceeds this tool packet bound; request fewer references in one call. No required credits were truncated")}))?}));
+                    // Exhaustion, truncation and evidence status are information
+                    // too; changing an offset alone is not fresh support.
+                    new_information |= supplied_information.insert(canonical_hash(&json!({"page_exhausted":page_exhausted,"retained_candidates_omitted":fetched_count-selectable_count,"evidence_status":status,"packet_complete":packet_complete,"blocked_reference":blocked_singleton.then_some(&first_reference),"packet_bound_notice":packet_bound_notice}))?);
+                    messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&json!({"candidates":candidates.iter().map(|c|candidate_packet(c,plan)).collect::<Vec<_>>(),"next_offset":call.arguments["offset"].as_u64().map(|o|o+advanced as u64),"page_exhausted":page_exhausted,"retained_candidates_omitted":fetched_count-selectable_count,"evidence_status":status,"packet_complete":packet_complete,"blocked_reference":blocked_singleton.then_some(first_reference),"packet_bound_notice":packet_bound_notice}))?}));
                 }
+                unchanged_tool_turns = if new_information {
+                    0
+                } else {
+                    unchanged_tool_turns + 1
+                };
             }
         }
         if choices.len() < request.target_count
@@ -3172,9 +3262,9 @@ impl IntelligenceRunManager {
                 "Final selection coverage is partial because the explicit tool-turn, tool-call, model-dispatch or deadline processing bound was reached",
             ));
         }
-        if oversized_seed {
+        if oversized_evidence_packet {
             return Err(invalid(
-                "Final selection coverage is partial because a complete candidate packet exceeds the seed evidence bound; its full stored evidence remains under Also considered",
+                "Final selection coverage is partial because a complete candidate packet exceeds the selector evidence bound; its full stored evidence remains under Also considered",
             ));
         }
         Ok(actual_model)
