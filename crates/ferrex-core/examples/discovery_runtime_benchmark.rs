@@ -4,7 +4,7 @@
 //! are absolute FACTS.json FROZEN_LABELS.json NEW_RECEIPTS.jsonl luna|super
 //! --validate-only|--seed-only|--stage-check|--planner-repair-check|
 //! --selector-argument-check|--continue-research-check|--planner-progress-check|
-//! --credit-scope-check|--branch-binding-check|--dispatch.
+//! --credit-scope-check|--branch-binding-check|--continue-selection-check|--dispatch.
 //! Dispatch additionally requires FERREX_DISCOVERY_BENCHMARK_DISPATCH=1 and an
 //! empty local DATABASE_URL named ferrex_discovery_benchmark_*. This program
 //! never creates/drops databases, reads live catalog data, or resets a ledger.
@@ -135,6 +135,11 @@ mod benchmark {
     }
     mod continue_checks {
         include!("support/discovery_runtime_benchmark_continue_checks.rs");
+    }
+    mod continue_selection_checks {
+        include!(
+            "support/discovery_runtime_benchmark_continue_selection_checks.rs"
+        );
     }
     mod planner_progress_checks {
         include!(
@@ -600,9 +605,9 @@ mod benchmark {
         fn expression(self) -> ferrex_core::query::expression::QueryExpression {
             ferrex_core::query::expression::compile_builder(
                 if matches!(self, Self::EndpointRewriteThenCopy) {
-                    "between('release_date', '1980-01-01', '1989-12-31')"
+                    "eq('media_kind','movie') and between('release_date', '1980-01-01', '1989-12-31')"
                 } else {
-                    "era(1980,1989)"
+                    "eq('media_kind','movie') and era(1980,1989)"
                 },
             )
             .unwrap()
@@ -744,7 +749,7 @@ mod benchmark {
             }
             let final_ordinal = ordinal - 1;
             let mut result = json!({"version":2,"explicit_filters":packet["immutable_explicit_filters"],"hard_filters":packet["immutable_explicit_filters"],"semantic_criteria":[],"assumptions":[],"recognized_clauses":packet["code_recognized_clauses"],"conflicts":[],
-                "logic":{"result_limit":null,"classification_disposition":"deterministic","deterministic_filters":[{"id":"era","expression":expression}],"expression":{"op":"filter","id":"era"},"clause_mappings":[{"clause":"movies released in 1980s","filter_ids":["era"],"criterion_ids":[]}]}});
+                "logic":{"result_limit":null,"classification_disposition":"deterministic","deterministic_filters":[{"id":"era","expression":expression}],"expression":{"op":"filter","id":"era"},"clause_mappings":[{"clause":packet["request"]["prompt"],"filter_ids":["era"],"criterion_ids":[]}]}});
             let orphan = matches!(self.mode, ScriptedPlanMode::RepeatedOrphan)
                 || matches!(
                     self.mode,
@@ -1300,10 +1305,11 @@ mod benchmark {
                     | "--planner-progress-check"
                     | "--credit-scope-check"
                     | "--branch-binding-check"
+                    | "--continue-selection-check"
                     | "--dispatch"
             )
         {
-            return Err("usage: FACTS LABELS NEW_RECEIPTS luna|super --validate-only|--seed-only|--stage-check|--planner-repair-check|--selector-argument-check|--continue-research-check|--planner-progress-check|--credit-scope-check|--branch-binding-check|--dispatch".into());
+            return Err("usage: FACTS LABELS NEW_RECEIPTS luna|super --validate-only|--seed-only|--stage-check|--planner-repair-check|--selector-argument-check|--continue-research-check|--planner-progress-check|--credit-scope-check|--branch-binding-check|--continue-selection-check|--dispatch".into());
         }
         let facts_bytes = read_bounded(Path::new(&args[0]))?;
         let gold_bytes = read_bounded(Path::new(&args[1]))?;
@@ -1363,6 +1369,18 @@ mod benchmark {
         }
         ferrex_core::MIGRATOR.run(&pool).await?;
         let receipts = Receipts::create(output)?;
+        if args[4] == "--continue-selection-check" {
+            continue_selection_checks::run(
+                &pool,
+                &facts,
+                &receipts,
+                profile,
+                &digest(&facts_bytes),
+            )
+            .await?;
+            pool.close().await;
+            return Ok(());
+        }
         if args[4] == "--branch-binding-check" {
             branch_binding_checks::run(
                 &pool,

@@ -43,13 +43,13 @@ impl Mode {
             } else {
                 format!("1989-12-{ordinal:02}")
             };
-            json!({"builder":format!("between('release_date', '1980-01-01', '{end}')")})
+            json!({"builder":format!("eq('media_kind','movie') and between('release_date', '1980-01-01', '{end}')")})
         } else {
             let expression = ferrex_core::query::expression::compile_builder(
                 if matches!(self, Self::FreshPreviewReset) && ordinal >= 3 {
-                    "between('release_date', '1980-01-01', '1985-12-31')"
+                    "eq('media_kind','movie') and between('release_date', '1980-01-01', '1985-12-31')"
                 } else {
-                    "between('release_date', '1980-01-01', '1989-12-31')"
+                    "eq('media_kind','movie') and between('release_date', '1980-01-01', '1989-12-31')"
                 },
             )
             .unwrap();
@@ -201,10 +201,10 @@ impl DiscoveryPipelineProvider for ScriptedPlanner {
             });
         }
         let expression = ferrex_core::query::expression::compile_builder(
-            "between('release_date', '1980-01-01', '1989-12-31')",
+            "eq('media_kind','movie') and between('release_date', '1980-01-01', '1989-12-31')",
         )
         .unwrap();
-        let mut value = json!({"version":2,"explicit_filters":packet["immutable_explicit_filters"],"hard_filters":packet["immutable_explicit_filters"],"semantic_criteria":[],"assumptions":[],"recognized_clauses":packet["code_recognized_clauses"],"conflicts":[],"logic":{"result_limit":null,"classification_disposition":"deterministic","deterministic_filters":[{"id":"era","expression":expression}],"expression":{"op":"filter","id":"era"},"clause_mappings":[{"clause":"movies released in 1980s","filter_ids":["era"],"criterion_ids":[]}]}});
+        let mut value = json!({"version":2,"explicit_filters":packet["immutable_explicit_filters"],"hard_filters":packet["immutable_explicit_filters"],"semantic_criteria":[],"assumptions":[],"recognized_clauses":packet["code_recognized_clauses"],"conflicts":[],"logic":{"result_limit":null,"classification_disposition":"deterministic","deterministic_filters":[{"id":"era","expression":expression}],"expression":{"op":"filter","id":"era"},"clause_mappings":[{"clause":packet["request"]["prompt"],"filter_ids":["era"],"criterion_ids":[]}]}});
         if matches!(self.mode, Mode::ReservedFinalRepairs) {
             match ordinal - self.mode.first_final() {
                 0 => value["logic"]["deterministic_filters"]
