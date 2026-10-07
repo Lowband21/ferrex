@@ -39,8 +39,14 @@ fn log_discovery_failure(run_id: Uuid, proposal_id: Uuid, error: &MediaError) {
             %proposal_id,
             failure_kind = ?failure.kind,
             stage = ?failure.stage,
+            reason = ?failure.reason,
             attempts = failure.details.attempts,
             max_output_tokens = failure.details.max_output_tokens,
+            validation_repairs = failure.details.validation_repairs,
+            model_dispatches = failure.details.model_dispatches,
+            missing_clause_mappings = failure.details.missing_clause_mappings,
+            unused_predicates = failure.details.unused_predicates,
+            unknown_predicates = failure.details.unknown_predicates,
             "Discovery stopped"
         );
     } else {

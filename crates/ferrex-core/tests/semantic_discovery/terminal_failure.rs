@@ -29,6 +29,7 @@ async fn typed_failure_survives_readback_without_provider_text_and_preserves_fir
             attempts: Some(2),
             prompt_tokens: Some(1500),
             completion_tokens: Some(5020),
+            ..Default::default()
         },
     );
     failure.message =

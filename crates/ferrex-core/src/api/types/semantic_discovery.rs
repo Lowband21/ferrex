@@ -7,7 +7,7 @@ use uuid::Uuid;
 mod failure;
 pub use failure::{
     DiscoveryFailure, DiscoveryFailureDetails, DiscoveryFailureKind,
-    DiscoveryFailureStage,
+    DiscoveryFailureReason, DiscoveryFailureStage,
 };
 
 pub const NEMOTRON_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b:free";

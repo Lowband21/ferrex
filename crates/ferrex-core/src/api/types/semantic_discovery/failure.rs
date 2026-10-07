@@ -30,6 +30,80 @@ pub enum DiscoveryFailureStage {
     Execution,
 }
 
+/// Server-selected validation or planning boundary. These codes never contain
+/// model-authored predicate identities, excerpts or arbitrary error strings.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryFailureReason {
+    PlanSchema,
+    PlanStructure,
+    ClauseMappings,
+    UnusedPredicates,
+    UnknownPredicates,
+    MissingSemantics,
+    ImmutableFilters,
+    UnresolvedEntity,
+    UnboundExpression,
+    CreditScope,
+    MediaKindScope,
+    ToolExpression,
+    ContextBound,
+    ModelDispatchBound,
+    ValidationRepairBound,
+}
+
+impl DiscoveryFailureReason {
+    fn message(self) -> &'static str {
+        match self {
+            Self::PlanSchema => {
+                "The model did not return the required discovery plan format."
+            }
+            Self::PlanStructure => {
+                "The model returned an incomplete or invalid discovery plan."
+            }
+            Self::ClauseMappings => {
+                "The model couldn't link every search condition to your request."
+            }
+            Self::UnusedPredicates => {
+                "The model left some search conditions out of its plan."
+            }
+            Self::UnknownPredicates => {
+                "The model's plan refers to search conditions it did not define."
+            }
+            Self::MissingSemantics => {
+                "The model left out qualities you asked for."
+            }
+            Self::ImmutableFilters => {
+                "The model changed filters you had already set."
+            }
+            Self::UnresolvedEntity => {
+                "The discovery plan could not verify a requested person's or work's identity."
+            }
+            Self::UnboundExpression => {
+                "The model used a search filter that Ferrex had not verified."
+            }
+            Self::CreditScope => {
+                "The discovery plan did not preserve the requested acting or credit scope."
+            }
+            Self::MediaKindScope => {
+                "The discovery plan did not preserve the requested movie or series scope."
+            }
+            Self::ToolExpression => {
+                "The model could not prepare a valid catalog search."
+            }
+            Self::ContextBound => {
+                "Discovery planning reached its context limit before returning a valid plan."
+            }
+            Self::ModelDispatchBound => {
+                "Discovery planning reached its model-call limit before returning a valid plan."
+            }
+            Self::ValidationRepairBound => {
+                "The model still could not produce a valid search plan after its repair attempts."
+            }
+        }
+    }
+}
+
 /// Fixed numeric fields only; unknown usage stays absent, never becomes zero.
 #[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
 pub struct DiscoveryFailureDetails {
@@ -41,12 +115,25 @@ pub struct DiscoveryFailureDetails {
     pub prompt_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub completion_tokens: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub validation_repairs: Option<u8>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_dispatches: Option<u16>,
+    /// Distinct predicates lacking a clause mapping, not inferred prose clauses.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub missing_clause_mappings: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unused_predicates: Option<u16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_predicates: Option<u16>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiscoveryFailure {
     pub kind: DiscoveryFailureKind,
     pub stage: DiscoveryFailureStage,
+    /// Omission preserves the serialized content of pre-reason failures.
+    pub reason: Option<DiscoveryFailureReason>,
     pub message: String,
     /// An explicit user retry may create a new request after fresh authority checks.
     /// This never authorizes automatic retry or provider dispatch.
@@ -98,18 +185,39 @@ impl DiscoveryFailure {
         Self {
             kind,
             stage,
+            reason: None,
             message: kind.message().into(),
             retryable,
             details,
         }
     }
     pub fn sanitized(&self) -> Self {
-        Self::new(self.kind, self.stage, self.retryable, self.details.clone())
+        let mut value = Self::new(
+            self.kind,
+            self.stage,
+            self.retryable,
+            self.details.clone(),
+        );
+        if let Some(reason) = self.reason {
+            value = value.with_reason(reason);
+        }
+        value
+    }
+    pub fn with_reason(mut self, reason: DiscoveryFailureReason) -> Self {
+        self.reason = Some(reason);
+        self.message = reason.message().into();
+        self
+    }
+    fn safe_message(&self) -> &'static str {
+        self.reason.map_or_else(
+            || self.kind.message(),
+            DiscoveryFailureReason::message,
+        )
     }
 }
 impl fmt::Display for DiscoveryFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(self.kind.message())
+        f.write_str(self.safe_message())
     }
 }
 // Even manually constructed or persisted failures cannot disclose arbitrary text.
@@ -118,10 +226,16 @@ impl Serialize for DiscoveryFailure {
         &self,
         serializer: S,
     ) -> Result<S::Ok, S::Error> {
-        let mut value = serializer.serialize_struct("DiscoveryFailure", 5)?;
+        let mut value = serializer.serialize_struct(
+            "DiscoveryFailure",
+            5 + usize::from(self.reason.is_some()),
+        )?;
         value.serialize_field("kind", &self.kind)?;
         value.serialize_field("stage", &self.stage)?;
-        value.serialize_field("message", self.kind.message())?;
+        if let Some(reason) = self.reason {
+            value.serialize_field("reason", &reason)?;
+        }
+        value.serialize_field("message", self.safe_message())?;
         value.serialize_field("retryable", &self.retryable)?;
         value.serialize_field("details", &self.details)?;
         value.end()
@@ -135,17 +249,19 @@ impl<'de> Deserialize<'de> for DiscoveryFailure {
         struct Fields {
             kind: DiscoveryFailureKind,
             stage: DiscoveryFailureStage,
+            #[serde(default)]
+            reason: Option<DiscoveryFailureReason>,
             retryable: bool,
             #[serde(default)]
             details: DiscoveryFailureDetails,
         }
         let value = Fields::deserialize(deserializer)?;
-        Ok(Self::new(
-            value.kind,
-            value.stage,
-            value.retryable,
-            value.details,
-        ))
+        let mut failure =
+            Self::new(value.kind, value.stage, value.retryable, value.details);
+        if let Some(reason) = value.reason {
+            failure = failure.with_reason(reason);
+        }
+        Ok(failure)
     }
 }
 
@@ -170,5 +286,33 @@ mod tests {
             serde_json::from_value(serialized).unwrap();
         assert_eq!(again.message, again.to_string());
         assert_eq!(again.details.completion_tokens, Some(5020));
+    }
+
+    #[test]
+    fn planning_reason_is_fixed_and_survives_sanitization_without_rewriting_old_failure_wire()
+     {
+        let old = serde_json::json!({"kind":"validation","stage":"planning","message":"Discovery could not produce a valid result for this request.","retryable":false,"details":{}});
+        let historical: DiscoveryFailure =
+            serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(serde_json::to_value(historical.sanitized()).unwrap(), old);
+        let mut failure =
+            historical.with_reason(DiscoveryFailureReason::ClauseMappings);
+        failure.details.validation_repairs = Some(2);
+        failure.details.model_dispatches = Some(8);
+        failure.details.missing_clause_mappings = Some(1);
+        failure.message = "private model clause and provider response".into();
+        let encoded = serde_json::to_value(failure.sanitized()).unwrap();
+        assert_eq!(encoded["reason"], "clause_mappings");
+        assert_eq!(encoded["details"]["validation_repairs"], 2);
+        assert_eq!(encoded["details"]["model_dispatches"], 8);
+        assert!(!encoded.to_string().contains("private"));
+        let decoded: DiscoveryFailure =
+            serde_json::from_value(encoded).unwrap();
+        assert_eq!(
+            decoded.reason,
+            Some(DiscoveryFailureReason::ClauseMappings)
+        );
+        assert_eq!(decoded.message, decoded.to_string());
+        assert_eq!(decoded.details.missing_clause_mappings, Some(1));
     }
 }
