@@ -754,6 +754,12 @@ async fn interrupted_authorized_partial_proposals_remain_reviewable_after_restar
         snapshot.complete = false;
         snapshot.partial_reason = Some("Evaluation was interrupted; Continue to evaluate remaining evidence.".into());
         partial.record.status = status;
+        partial.record.failure = Some(DiscoveryFailure::new(
+            DiscoveryFailureKind::OutputLimit,
+            DiscoveryFailureStage::Selection,
+            true,
+            DiscoveryFailureDetails::default(),
+        ));
         if status == ProposalStatus::Cancelled {
             state
                 .domains
@@ -791,6 +797,16 @@ async fn interrupted_authorized_partial_proposals_remain_reviewable_after_restar
         );
         assert!(view::interpretation(&state, 1.0).is_some());
         assert!(view::considered(&state, 1.0).is_some());
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .exploration
+                .failed_attempt()
+                .is_none(),
+            "an authorized partial proposal stays on the Continue path"
+        );
         act(&mut state, Message::Keep(ids()[0])).await;
         restart(&mut state, &path).await;
         assert!(state.domains.ui.state.exploration.can_edit());

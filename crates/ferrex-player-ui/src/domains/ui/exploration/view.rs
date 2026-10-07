@@ -562,7 +562,11 @@ pub fn is_showing(state: &State) -> bool {
 
 pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
     let e = &state.domains.ui.state.exploration;
-    if e.current.is_none() && e.pending().is_none() && e.error.is_none() {
+    if e.current.is_none()
+        && e.pending().is_none()
+        && e.error.is_none()
+        && e.failed_attempt().is_none()
+    {
         return None;
     }
     let mut content = column![].spacing(8.0 * scale);
@@ -647,6 +651,151 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
             ));
         }
         content = content.push(line.wrap());
+    } else if let Some(failed) = e.failed_attempt() {
+        content = content.push(
+            text(if matches!(failed.command, Command::Discover(_)) {
+                "Discovery stopped"
+            } else {
+                "Update stopped"
+            })
+            .size(16.0 * scale)
+            .color(WHITE),
+        );
+        let reason = e
+            .failed_operation
+            .as_ref()
+            .and_then(|op| op.record.failure.as_ref())
+            .map(|failure| failure.message.as_str())
+            .unwrap_or("The server did not provide a detailed reason.");
+        content = content.push(
+            container(text(reason).size(14.0 * scale).color(COPPER))
+                .id("exploration-failure-reason"),
+        );
+        if e.current.is_some() {
+            content = content.push(
+                text(
+                    "Your previous results and decisions are still available.",
+                )
+                .size(13.0 * scale)
+                .color(MUTED),
+            );
+        }
+        if let Command::Discover(request) = &failed.command {
+            content = content.push(
+                text(format!("Request: {}", request.prompt))
+                    .size(13.0 * scale)
+                    .color(MUTED),
+            );
+        }
+        let mut actions = row![
+            container(action(
+                "Try again",
+                Message::RetryFailed,
+                e.failed_retry_available(),
+                true,
+                scale
+            ))
+            .id("exploration-retry-failed"),
+            container(action(
+                "Check status",
+                Message::CheckFailed,
+                e.failed_actions_ready(),
+                false,
+                scale
+            ))
+            .id("exploration-check-failed"),
+        ]
+        .spacing(8.0 * scale);
+        if matches!(failed.command, Command::Discover(_) | Command::Refine(_)) {
+            actions = actions.push(
+                container(action(
+                    "Edit request",
+                    Message::EditFailed,
+                    e.failed_actions_ready(),
+                    false,
+                    scale,
+                ))
+                .id("exploration-edit-failed"),
+            );
+        }
+        if e.failed_operation.is_some() {
+            actions = actions.push(
+                container(action(
+                    if e.failure_details_open {
+                        "Hide details"
+                    } else {
+                        "Details"
+                    },
+                    Message::FailureDetails,
+                    true,
+                    false,
+                    scale,
+                ))
+                .id("exploration-failure-details"),
+            );
+        }
+        content = content.push(actions.wrap());
+        if let Some(prompt) = failed.edited_prompt.as_ref() {
+            let changed = matches!(&failed.command, Command::Discover(request) if !prompt.trim().is_empty() && prompt.trim() != request.prompt.trim());
+            content = content.push(
+                text_input("Describe what you want to watch", prompt)
+                    .id("exploration-failed-prompt")
+                    .style(input_style)
+                    .size(16.0 * scale)
+                    .font(iced::Font::with_name("Inter"))
+                    .padding(9.0 * scale)
+                    .on_input(|value| message(Message::FailedPrompt(value))),
+            );
+            content = content.push(
+                row![
+                    action(
+                        "Discover",
+                        Message::SubmitEditedFailed,
+                        changed
+                            && e.failed_actions_ready()
+                            && e.failed_command_available(&failed.command),
+                        true,
+                        scale
+                    ),
+                    action(
+                        "Cancel edit",
+                        Message::CancelFailedEdit,
+                        e.failed_actions_ready(),
+                        false,
+                        scale
+                    ),
+                ]
+                .spacing(8.0 * scale),
+            );
+        }
+        if e.failure_details_open
+            && let Some(operation) = e.failed_operation.as_ref()
+        {
+            if let Some(failure) = operation.record.failure.as_ref() {
+                let mut details =
+                    format!("{:?} · {:?}", failure.stage, failure.kind);
+                if let Some(cap) = failure.details.max_output_tokens {
+                    details
+                        .push_str(&format!(" · response limit {cap} tokens"));
+                }
+                if let Some(attempts) = failure.details.attempts {
+                    details.push_str(&format!(" · {attempts} attempts"));
+                }
+                if let Some(tokens) = failure.details.prompt_tokens {
+                    details.push_str(&format!("\nPrompt tokens: {tokens}"));
+                }
+                if let Some(tokens) = failure.details.completion_tokens {
+                    details.push_str(&format!(" · response tokens: {tokens}"));
+                }
+                content =
+                    content.push(text(details).size(13.0 * scale).color(MUTED));
+            }
+            content = content.push(
+                text(format!("Run: {}", operation.record.run_id))
+                    .size(13.0 * scale)
+                    .color(MUTED),
+            );
+        }
     } else if e.preview.is_some() && is_showing(state) {
         content = content.push(
             row![

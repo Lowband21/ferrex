@@ -575,6 +575,7 @@ fn reviewed_fixture() -> State {
             status: ferrex_core::api::types::lab::ProposalStatus::Succeeded,
             proposal: Some(proposal.clone()),
             error: None,
+            failure: None,
         },
         proposal_revision: Some("isolated-native-fixture-v1".into()),
         rule,

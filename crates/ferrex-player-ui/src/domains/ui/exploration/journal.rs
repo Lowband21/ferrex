@@ -80,6 +80,18 @@ pub struct RejectedCommand {
     pub http_status: Option<u16>,
 }
 
+/// A confirmed terminal operation, separate from an unresolved submission.
+/// Its original command remains immutable; editing only stages a new prompt.
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct FailedAttempt {
+    pub command: Command,
+    pub proposal_id: Uuid,
+    pub run_id: Uuid,
+    pub decision_revision: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_prompt: Option<String>,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Journal {
     pub version: u32,
@@ -104,6 +116,8 @@ pub struct Journal {
     pub pipeline: DiscoveryPipelineOptions,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rejected_commands: Vec<RejectedCommand>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failed_attempt: Option<FailedAttempt>,
     #[serde(default = "default_requested_count")]
     pub requested_count: String,
     /// Explicit additions are transient reviewed membership, separate from Keeps
@@ -139,6 +153,7 @@ impl Journal {
             card_offsets: HashMap::new(),
             pipeline: DiscoveryPipelineOptions::default(),
             rejected_commands: vec![],
+            failed_attempt: None,
             requested_count: default_requested_count(),
             additions: vec![],
             considered_cursor: None,
@@ -161,6 +176,21 @@ impl Journal {
             return Err("Access changed. Start a new exploration with the current library.".into());
         }
         if self.keeps.len() > 10000
+            || self.failed_attempt.as_ref().is_some_and(|failed| {
+                failed.command.id().is_nil()
+                    || failed.proposal_id.is_nil()
+                    || failed.run_id.is_nil()
+                    || failed.decision_revision.len() != 64
+                    || !failed
+                        .decision_revision
+                        .bytes()
+                        .all(|v| v.is_ascii_hexdigit())
+                    || matches!(failed.command, Command::Create(_))
+                    || failed.edited_prompt.as_ref().is_some_and(|prompt| {
+                        !matches!(failed.command, Command::Discover(_))
+                            || prompt.len() > 2048
+                    })
+            })
             || self
                 .pending
                 .as_ref()

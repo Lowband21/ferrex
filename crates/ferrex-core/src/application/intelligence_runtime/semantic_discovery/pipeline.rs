@@ -1572,7 +1572,13 @@ impl IntelligenceRunManager {
                         plan_schema(),
                     )
                     .validate(&content)
-                    .map_err(provider_error)?;
+                    .map_err(|error| {
+                        provider_error_at(
+                            error,
+                            DiscoveryFailureStage::Planning,
+                            1,
+                        )
+                    })?;
                     let plan = serde_json::from_value(content)?;
                     let plan = planning::validate_plan(plan, &run.request)?;
                     if let Some(logic) = &plan.logic {

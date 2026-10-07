@@ -186,6 +186,7 @@ fn operation(
             status: ProposalStatus::Succeeded,
             proposal: Some(proposal),
             error: None,
+            failure: None,
         },
         proposal_revision: Some(Uuid::new_v4().to_string()),
         rule,
@@ -897,3 +898,5 @@ mod inline_considered;
 mod mandatory_pipeline;
 #[path = "tests/model_recovery.rs"]
 mod model_recovery;
+#[path = "tests/terminal_failure.rs"]
+mod terminal_failure;

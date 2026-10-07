@@ -766,6 +766,7 @@ mod tests {
             status: ProposalStatus::Failed,
             proposal: None,
             error: Some("No verified choices".into()),
+            failure: None,
         };
         let (api, calls, server) = server(vec![
             json_response(&snapshot),
@@ -809,6 +810,7 @@ mod tests {
             status: ProposalStatus::Failed,
             proposal: None,
             error: Some("private fixture content".into()),
+            failure: None,
         };
         let (api, _, server) = server(vec![
             json_response(&snapshot),

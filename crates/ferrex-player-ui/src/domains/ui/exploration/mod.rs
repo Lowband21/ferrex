@@ -19,8 +19,9 @@ use ferrex_core::api::types::{
 use ferrex_model::MediaID;
 use iced::Task;
 use journal::{
-    Command, HistoricalJournal, Journal, Pending, RefinementDraft,
-    RejectedCommand, RejectionWitness, SaveDraft, Store, StoredJournal,
+    Command, FailedAttempt, HistoricalJournal, Journal, Pending,
+    RefinementDraft, RejectedCommand, RejectionWitness, SaveDraft, Store,
+    StoredJournal,
 };
 use network::{Failure, Outcome};
 use std::time::{Duration, Instant};
@@ -113,6 +114,8 @@ pub struct ExplorationState {
     pub current: Option<DiscoveryOperation>,
     pub preview: Option<DiscoveryOperation>,
     pub receipt: Option<CreatedLiveCollectionReceipt>,
+    pub failed_operation: Option<DiscoveryOperation>,
+    pub failure_details_open: bool,
     pub profiles: Vec<DiscoveryProviderProfile>,
     pub pipeline_capabilities: Option<DiscoveryPipelineCapabilities>,
     pub capabilities_loading: bool,
@@ -147,6 +150,8 @@ impl Default for ExplorationState {
             current: None,
             preview: None,
             receipt: None,
+            failed_operation: None,
+            failure_details_open: false,
             profiles: vec![],
             pipeline_capabilities: None,
             capabilities_loading: false,
@@ -172,6 +177,62 @@ impl Default for ExplorationState {
     }
 }
 impl ExplorationState {
+    fn failed_attempt(&self) -> Option<&FailedAttempt> {
+        self.journal.as_ref()?.failed_attempt.as_ref()
+    }
+    fn failed_binding(&self) -> Result<String, String> {
+        let journal =
+            self.journal.as_ref().ok_or("Reconnect before retrying.")?;
+        ferrex_core::application::lab_selection::canonical_hash(&serde_json::json!({
+            "current_request": journal.current_request,
+            "current_revision": self.current.as_ref().and_then(|op| op.proposal_revision.as_ref()),
+            "keeps": journal.keeps,
+            "excluded": journal.excluded,
+            "additions": journal.additions,
+            "draft": journal.draft,
+            "save": journal.save,
+        })).map_err(|_| "The saved decisions could not be verified.".into())
+    }
+    fn failed_actions_ready(&self) -> bool {
+        !self.loading
+            && !self.blocked
+            && !self.busy
+            && self.pending().is_none()
+            && self.preview.is_none()
+    }
+    fn failed_retry_available(&self) -> bool {
+        let (Some(failed), Some(operation)) =
+            (self.failed_attempt(), self.failed_operation.as_ref())
+        else {
+            return false;
+        };
+        self.failed_actions_ready()
+            && self.failed_binding().as_ref().ok()
+                == Some(&failed.decision_revision)
+            && operation
+                .record
+                .failure
+                .as_ref()
+                .is_none_or(|failure| failure.retryable)
+            && self.failed_command_available(&failed.command)
+    }
+    fn failed_command_available(&self, command: &Command) -> bool {
+        match command {
+            Command::Compare(request) => self.comparison_ready(request.profile),
+            Command::Discover(request) => {
+                self.pipeline_available(&request.pipeline)
+            }
+            Command::Refine(_) => self.current.as_ref().is_some_and(|parent| {
+                self.pipeline_available(&parent.rule.pipeline)
+            }),
+            Command::Create(_) => false,
+        }
+    }
+    fn pipeline_available(&self, options: &DiscoveryPipelineOptions) -> bool {
+        self.pipeline_capabilities
+            .as_ref()
+            .is_some_and(|caps| pipeline_supported(options, caps))
+    }
     pub fn pending(&self) -> Option<&Pending> {
         self.journal.as_ref()?.pending.as_ref()
     }
@@ -415,6 +476,7 @@ pub struct Restored {
     current: Option<DiscoveryOperation>,
     preview: Option<DiscoveryOperation>,
     receipt: Option<CreatedLiveCollectionReceipt>,
+    failed_operation: Option<DiscoveryOperation>,
     profiles: Vec<DiscoveryProviderProfile>,
     pipeline_capabilities: Option<DiscoveryPipelineCapabilities>,
     capabilities_error: Option<String>,
@@ -624,6 +686,27 @@ pub enum Message {
         reason: String,
         result: Result<bool, String>,
     },
+    FailureArchived {
+        epoch: Uuid,
+        id: Uuid,
+        journal: Journal,
+        operation: DiscoveryOperation,
+        result: Result<bool, String>,
+    },
+    FailedChecked {
+        epoch: Uuid,
+        id: Uuid,
+        retry: bool,
+        edited: bool,
+        result: Result<DiscoveryOperation, String>,
+    },
+    CheckFailed,
+    RetryFailed,
+    EditFailed,
+    FailedPrompt(String),
+    SubmitEditedFailed,
+    CancelFailedEdit,
+    FailureDetails,
     RefreshModels,
     ModelsLoaded {
         epoch: Uuid,
@@ -772,6 +855,15 @@ fn restore_from_store(
             let current = compatible.current;
             let preview = compatible.preview;
             let receipt = compatible.receipt;
+            let (failed_operation, failed_notice) =
+                if let Some(failed) = journal.failed_attempt.as_ref() {
+                    match read_failed_operation(&api, failed, &grant).await {
+                        Ok(operation) => (Some(operation), None),
+                        Err(error) => (None, Some(error)),
+                    }
+                } else {
+                    (None, None)
+                };
             let (profiles, pipeline_capabilities, capabilities_error) =
                 model_availability(&api).await;
             let mut considered_cards = std::collections::HashMap::new();
@@ -812,10 +904,11 @@ fn restore_from_store(
                 journal,
                 quarantined: compatible.quarantined,
                 reset: compatible.reset,
-                notice: compatible.notice,
+                notice: failed_notice.or(compatible.notice),
                 current,
                 preview,
                 receipt,
+                failed_operation,
                 profiles,
                 pipeline_capabilities,
                 capabilities_error,
@@ -1025,6 +1118,255 @@ fn invalid_continuation(
     })
 }
 
+fn validate_failed_operation(
+    operation: &DiscoveryOperation,
+    failed: &FailedAttempt,
+    grant: &DiscoveryAuthority,
+) -> Result<(), String> {
+    network::validate_operation(operation, grant)?;
+    if operation.request_id != failed.command.id()
+        || operation.record.proposal_id != failed.proposal_id
+        || operation.record.run_id != failed.run_id
+        || operation.record.status != ProposalStatus::Failed
+        || operation.record.proposal.is_some()
+        || reviewable_operation(operation)
+    {
+        return Err("The stopped request no longer matches this exploration. Check its status before continuing.".into());
+    }
+    match &failed.command {
+        Command::Discover(request) => {
+            // Failed operations expose the original persisted rule. Unlike a
+            // completed proposal, it has not acquired model-authored eligibility.
+            let expected = DiscoveryRule::from_request(request);
+            let actual =
+                ferrex_core::application::lab_selection::canonical_hash(
+                    &operation.rule,
+                )
+                .map_err(
+                    |_| "The stopped request settings could not be verified.",
+                )?;
+            let expected =
+                ferrex_core::application::lab_selection::canonical_hash(
+                    &expected,
+                )
+                .map_err(
+                    |_| "The original request settings could not be verified.",
+                )?;
+            if actual != expected {
+                return Err(
+                    "The stopped request has different discovery settings."
+                        .into(),
+                );
+            }
+            // Native generation submits no pins. The rule cannot prove a
+            // nonempty original pin list without an authoritative request digest.
+            if !request.pinned_media_ids.is_empty() {
+                return Err("This request retains titles that cannot be verified for a new attempt. Continue from the reviewed results instead.".into());
+            }
+        }
+        Command::Refine(request)
+            if serde_json::to_value(operation.refinement.as_ref()).ok()
+                != serde_json::to_value(Some(request)).ok() =>
+        {
+            return Err(
+                "The stopped update no longer matches its original request."
+                    .into(),
+            );
+        }
+        Command::Create(_) => {
+            return Err(
+                "Check the saved collection status before continuing.".into()
+            );
+        }
+        Command::Compare(request)
+            if operation.comparison.as_ref().is_none_or(|comparison| {
+                serde_json::to_value(&comparison.request).ok()
+                    != serde_json::to_value(request).ok()
+            }) =>
+        {
+            return Err("The stopped comparison no longer matches its original request.".into());
+        }
+        _ => {}
+    }
+    Ok(())
+}
+
+async fn read_failed_operation(
+    api: &std::sync::Arc<dyn crate::infra::services::api::ApiService>,
+    failed: &FailedAttempt,
+    grant: &DiscoveryAuthority,
+) -> Result<DiscoveryOperation, String> {
+    network::verify(api, grant).await?;
+    let result = network::read_operation(api, failed.command.id()).await;
+    network::verify(api, grant).await?;
+    let operation = match result {
+        Ok(Outcome::Operation(operation)) => operation,
+        _ => return Err("Could not verify the stopped request. Check its status when connected; no new request was sent.".into()),
+    };
+    validate_failed_operation(&operation, failed, grant)?;
+    Ok(operation)
+}
+
+fn pipeline_supported(
+    options: &DiscoveryPipelineOptions,
+    caps: &DiscoveryPipelineCapabilities,
+) -> bool {
+    caps.version == 1
+        && caps.enabled
+        && caps.profiles.contains(&options.planner_profile)
+        && caps.profiles.contains(&options.selector_profile)
+        && (!options.classifier_enabled || caps.classifier_available)
+        && options.max_evaluated_candidates <= caps.max_evaluated_candidates
+}
+
+async fn verify_failed_model(
+    api: &std::sync::Arc<dyn crate::infra::services::api::ApiService>,
+    command: &Command,
+    operation: &DiscoveryOperation,
+) -> Result<(), String> {
+    let available = match command {
+        Command::Discover(request) => {
+            let caps = api.discovery_pipeline_capabilities().await.map_err(|_| "Could not check discovery availability. Refresh models before trying again.")?;
+            pipeline_supported(&request.pipeline, &caps)
+                && request.target_count <= caps.max_requested_count
+        }
+        Command::Refine(_) => {
+            let caps = api.discovery_pipeline_capabilities().await.map_err(|_| "Could not check discovery availability. Refresh models before trying again.")?;
+            pipeline_supported(&operation.rule.pipeline, &caps)
+                && operation.rule.target_count <= caps.max_requested_count
+        }
+        Command::Compare(request) => {
+            let profiles = api.discovery_profiles().await.map_err(|_| "Could not check comparison availability. Refresh models before trying again.")?;
+            profiles.iter().any(|profile| match request.profile {
+                DiscoveryComparisonProfile::Local => profile.id == "local",
+                DiscoveryComparisonProfile::Luna => {
+                    profile.id == "luna"
+                        && profile.model == LUNA_COMPARISON_MODEL
+                }
+            })
+        }
+        Command::Create(_) => false,
+    };
+    if available {
+        Ok(())
+    } else {
+        Err("The requested model or discovery settings are no longer available. Refresh models before trying again.".into())
+    }
+}
+
+async fn verify_retry_parent(
+    api: &std::sync::Arc<dyn crate::infra::services::api::ApiService>,
+    command: &Command,
+    parent: Option<&DiscoveryOperation>,
+    grant: &DiscoveryAuthority,
+) -> Result<(), String> {
+    let (base_id, base_revision) = match command {
+        Command::Refine(request) => {
+            (request.base_proposal_id, &request.base_revision)
+        }
+        Command::Compare(request) => {
+            (request.base_proposal_id, &request.base_revision)
+        }
+        _ => return Ok(()),
+    };
+    let parent = parent.ok_or("The reviewed results are unavailable. Restore them before trying again.")?;
+    network::verify(api, grant).await?;
+    let result = network::read_operation(api, parent.request_id).await;
+    network::verify(api, grant).await?;
+    let fresh = match result {
+        Ok(Outcome::Operation(operation)) => operation,
+        _ => return Err("Could not verify the reviewed results. Check status before trying again.".into()),
+    };
+    network::validate_operation(&fresh, grant)?;
+    if fresh.request_id != parent.request_id
+        || fresh.record.proposal_id != base_id
+        || fresh.proposal_revision.as_ref() != Some(base_revision)
+        || !reviewable_operation(&fresh)
+        || matches!(command, Command::Refine(request) if request.continue_evaluation
+            && fresh.record.proposal.as_ref().is_none_or(|proposal| !proposal.can_continue_evaluation()))
+    {
+        return Err(
+            "The reviewed results changed. Review them before trying again."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
+fn check_failed(
+    state: &mut State,
+    retry: bool,
+    edited: bool,
+) -> Task<DomainMessage> {
+    let Some((scope, grant)) = authority(state) else {
+        return Task::none();
+    };
+    let e = &mut state.domains.ui.state.exploration;
+    let Some(failed) = e.failed_attempt().cloned() else {
+        return Task::none();
+    };
+    if !e.failed_actions_ready() {
+        return Task::none();
+    }
+    if retry
+        && e.failed_binding().as_ref().ok() != Some(&failed.decision_revision)
+    {
+        e.error = Some("Your results or decisions changed. Review the current request before trying again.".into());
+        return Task::none();
+    }
+    if retry && !e.failed_command_available(&failed.command) {
+        e.error = Some("The requested model is unavailable. Refresh models before trying again.".into());
+        return Task::none();
+    }
+    if retry && !edited && !e.failed_retry_available() {
+        return Task::none();
+    }
+    if retry
+        && edited
+        && !matches!(&failed.command, Command::Discover(request)
+        if failed.edited_prompt.as_ref().is_some_and(|prompt|
+            !prompt.trim().is_empty() && prompt.trim() != request.prompt.trim()))
+    {
+        return Task::none();
+    }
+    e.loading = true;
+    e.error = None;
+    let epoch = e.epoch;
+    let id = failed.command.id();
+    let parent = e.current.clone();
+    let api = state.api_service.clone();
+    Task::perform(
+        async move {
+            let result = async {
+                let operation =
+                    read_failed_operation(&api, &failed, &grant).await?;
+                if retry {
+                    verify_retry_parent(
+                        &api,
+                        &failed.command,
+                        parent.as_ref(),
+                        &grant,
+                    )
+                    .await?;
+                    verify_failed_model(&api, &failed.command, &operation)
+                        .await?;
+                    network::verify(&api, &grant).await?;
+                }
+                Ok(operation)
+            }
+            .await;
+            Message::FailedChecked {
+                epoch,
+                id,
+                retry,
+                edited,
+                result,
+            }
+        },
+        move |message| scoped(scope.clone(), message),
+    )
+}
+
 fn run_pending(
     state: &mut State,
     submit: bool,
@@ -1149,6 +1491,9 @@ fn begin(state: &mut State, command: Command) -> Task<DomainMessage> {
         cancel_requested: false,
         rejection: None,
     });
+    journal.failed_attempt = None;
+    e.failed_operation = None;
+    e.failure_details_open = false;
     e.cancel_sent = false;
     state.domains.search.state.generation =
         state.domains.search.state.generation.wrapping_add(1);
@@ -1876,6 +2221,8 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     }
                     e.preview_considered = None;
                     e.receipt = restored.receipt;
+                    e.failed_operation = restored.failed_operation;
+                    e.failure_details_open = false;
                     e.profiles = restored.profiles;
                     e.pipeline_capabilities = restored.pipeline_capabilities;
                     e.capabilities_error = restored.capabilities_error;
@@ -1891,7 +2238,24 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 return update_task(state, Message::Start);
             }
             if state.domains.search.state.query.trim().is_empty() {
-                show_results(state, true);
+                if let Some(prompt) = state
+                    .domains
+                    .ui
+                    .state
+                    .exploration
+                    .failed_attempt()
+                    .and_then(|failed| match &failed.command {
+                        Command::Discover(request) => {
+                            Some(request.prompt.clone())
+                        }
+                        _ => None,
+                    })
+                {
+                    state.domains.search.state.query = prompt.clone();
+                    state.domains.ui.state.search_query = prompt;
+                } else {
+                    show_results(state, true);
+                }
             }
             Task::batch([
                 persist(state),
@@ -1959,6 +2323,160 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     ))
                 }
             }
+            Task::none()
+        }
+        Message::FailureArchived {
+            epoch,
+            id,
+            journal,
+            operation,
+            result,
+        } => {
+            let e = &mut state.domains.ui.state.exploration;
+            if e.epoch != epoch
+                || e.pending().is_none_or(|pending| pending.command.id() != id)
+            {
+                return Task::none();
+            }
+            e.busy = false;
+            match result {
+                Ok(true) => {
+                    e.journal = Some(journal);
+                    e.failed_operation = Some(operation);
+                    e.failure_details_open = false;
+                    e.error = None;
+                }
+                Ok(false) => e.error = Some("Saving the stopped request was superseded. Check status again.".into()),
+                Err(error) => e.error = Some(format!("Could not save the stopped request. Check status to recover it. {error}")),
+            }
+            Task::none()
+        }
+        Message::CheckFailed => check_failed(state, false, false),
+        Message::RetryFailed => check_failed(state, true, false),
+        Message::SubmitEditedFailed => check_failed(state, true, true),
+        Message::FailedChecked {
+            epoch,
+            id,
+            retry,
+            edited,
+            result,
+        } => {
+            let e = &mut state.domains.ui.state.exploration;
+            if e.epoch != epoch
+                || e.failed_attempt()
+                    .is_none_or(|failed| failed.command.id() != id)
+            {
+                return Task::none();
+            }
+            e.loading = false;
+            let operation = match result {
+                Ok(operation) => operation,
+                Err(error) => {
+                    e.error = Some(error);
+                    return Task::none();
+                }
+            };
+            e.failed_operation = Some(operation);
+            if !retry {
+                return Task::none();
+            }
+            let failed = e.failed_attempt().unwrap().clone();
+            if e.failed_binding().as_ref().ok()
+                != Some(&failed.decision_revision)
+                || !e.failed_command_available(&failed.command)
+                || (!edited && !e.failed_retry_available())
+            {
+                e.error = Some("Your results, decisions or available models changed. Review the request before trying again.".into());
+                return Task::none();
+            }
+            let mut command = failed.command;
+            let fresh_id = Uuid::now_v7();
+            match &mut command {
+                Command::Discover(request) => {
+                    request.request_id = fresh_id;
+                    if edited {
+                        let Some(prompt) = failed.edited_prompt else {
+                            return Task::none();
+                        };
+                        if prompt.trim().is_empty()
+                            || prompt.trim() == request.prompt.trim()
+                        {
+                            return Task::none();
+                        }
+                        request.prompt = prompt.trim().into();
+                    }
+                    state.domains.search.state.query = request.prompt.clone();
+                    state.domains.ui.state.search_query =
+                        request.prompt.clone();
+                }
+                Command::Refine(request) => request.request_id = fresh_id,
+                Command::Compare(request) => request.request_id = fresh_id,
+                Command::Create(_) => return Task::none(),
+            }
+            begin(state, command)
+        }
+        Message::EditFailed => {
+            let e = &mut state.domains.ui.state.exploration;
+            if !e.failed_actions_ready() {
+                return Task::none();
+            }
+            let Some(failed) = e
+                .journal
+                .as_mut()
+                .and_then(|journal| journal.failed_attempt.as_mut())
+            else {
+                return Task::none();
+            };
+            if let Command::Discover(request) = &failed.command {
+                failed.edited_prompt = Some(request.prompt.clone());
+                return Task::batch([
+                    persist(state),
+                    iced::widget::operation::focus("exploration-failed-prompt"),
+                ]);
+            }
+            // A refinement retains its existing contextual editor and decisions.
+            if matches!(failed.command, Command::Refine(_)) {
+                if e.journal
+                    .as_ref()
+                    .is_some_and(|journal| journal.draft.is_some())
+                {
+                    return iced::widget::operation::focus(
+                        view::REFINEMENT_INPUT,
+                    );
+                }
+                return update_task(state, Message::Refine(None));
+            }
+            Task::none()
+        }
+        Message::FailedPrompt(prompt) => {
+            let e = &mut state.domains.ui.state.exploration;
+            if e.failed_actions_ready()
+                && prompt.len() <= 2048
+                && let Some(failed) = e
+                    .journal
+                    .as_mut()
+                    .and_then(|journal| journal.failed_attempt.as_mut())
+                && failed.edited_prompt.is_some()
+            {
+                failed.edited_prompt = Some(prompt);
+            }
+            persist(state)
+        }
+        Message::CancelFailedEdit => {
+            let e = &mut state.domains.ui.state.exploration;
+            if e.failed_actions_ready()
+                && let Some(failed) = e
+                    .journal
+                    .as_mut()
+                    .and_then(|journal| journal.failed_attempt.as_mut())
+            {
+                failed.edited_prompt = None;
+            }
+            persist(state)
+        }
+        Message::FailureDetails => {
+            let e = &mut state.domains.ui.state.exploration;
+            e.failure_details_open = !e.failure_details_open;
             Task::none()
         }
         Message::RetryRestore => {
@@ -2676,6 +3194,52 @@ fn finish(
                 && op.record.status == ProposalStatus::Succeeded)
                 || !reviewable_operation(op)
             {
+                if !pending.cancel_requested
+                    && op.record.status == ProposalStatus::Failed
+                {
+                    let Some(store) = e.store.clone() else {
+                        return Task::none();
+                    };
+                    let decision_revision = match e.failed_binding() {
+                        Ok(revision) => revision,
+                        Err(error) => {
+                            e.error = Some(error);
+                            return Task::none();
+                        }
+                    };
+                    let mut journal = e.journal.clone().unwrap();
+                    let failed = FailedAttempt {
+                        command: journal.pending.take().unwrap().command,
+                        proposal_id: op.record.proposal_id,
+                        run_id: op.record.run_id,
+                        decision_revision,
+                        edited_prompt: None,
+                    };
+                    if let Err(error) =
+                        validate_failed_operation(op, &failed, &grant)
+                    {
+                        e.error = Some(error);
+                        return Task::none();
+                    }
+                    journal.failed_attempt = Some(failed);
+                    e.busy = true;
+                    let operation = op.clone();
+                    let ticket = store.ticket();
+                    return Task::perform(
+                        async move {
+                            let result =
+                                store.write(ticket, journal.clone()).await;
+                            Message::FailureArchived {
+                                epoch,
+                                id,
+                                journal,
+                                operation,
+                                result,
+                            }
+                        },
+                        move |message| scoped(scope.clone(), message),
+                    );
+                }
                 e.journal.as_mut().unwrap().pending = None;
                 e.error = if pending.cancel_requested {
                     None

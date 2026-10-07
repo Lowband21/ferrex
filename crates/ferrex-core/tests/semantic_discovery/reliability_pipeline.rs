@@ -941,13 +941,28 @@ async fn assert_safe_interrupted_partial(
     f: &Fixture,
     proposal_id: Uuid,
     evaluated_count: usize,
-    terminal_error: &str,
+    expected_failure_kind: DiscoveryFailureKind,
 ) {
     // The captured grant is used only to inspect the historical audit record.
     // Revoked access must separately fail with a freshly resolved authority.
     let record = f.repository.read(&f.corpus, proposal_id).await.unwrap();
     assert_eq!(record.status, ProposalStatus::Failed);
-    assert_eq!(record.error.as_deref(), Some(terminal_error));
+    let failure = record
+        .failure
+        .as_ref()
+        .expect("Interrupted attempt retains its typed failure");
+    assert_eq!(failure.kind, expected_failure_kind);
+    assert_eq!(failure.stage, DiscoveryFailureStage::Execution);
+    assert!(!failure.retryable);
+    assert_eq!(failure.details, DiscoveryFailureDetails::default());
+    let expected = DiscoveryFailure::new(
+        expected_failure_kind,
+        DiscoveryFailureStage::Execution,
+        false,
+        Default::default(),
+    );
+    assert_eq!(record.error.as_deref(), Some(expected.to_string().as_str()));
+    assert_eq!(record.error.as_deref(), Some(failure.to_string().as_str()));
     let proposal = record.proposal.unwrap();
     assert_eq!(proposal.selection_contract_version, Some(3));
     assert!(proposal.choices.is_empty());
@@ -1411,7 +1426,11 @@ async fn runtime_fatal_fix_tool_research_cancellation_revocation_and_paid_stop_d
                 &f,
                 proposal_id,
                 6,
-                &error.to_string(),
+                if revoke {
+                    DiscoveryFailureKind::AccessChanged
+                } else {
+                    DiscoveryFailureKind::Cancelled
+                },
             )
             .await;
             if revoke {
@@ -1556,18 +1575,35 @@ async fn observed_super_plan_with_omitted_semantics_stops_before_evaluation_and_
             .unwrap();
         let proposal_id = prepared.proposal_id;
         let error = runtime.execute_discovery(prepared).await.unwrap_err();
-        let rejections = provider.planning_schema_rejections.lock().unwrap();
+        let rejections =
+            provider.planning_schema_rejections.lock().unwrap().clone();
         assert_eq!(rejections.len(), 3);
         assert!(
             rejections
                 .iter()
                 .all(|rejection| rejection == &rejections[0])
         );
-        assert!(
-            matches!(&error, ferrex_core::error::MediaError::InvalidMedia(message) if message == &rejections[0]),
-            "{error}"
+        // The precise local semantic validation above and identical wire-schema
+        // rejections remain diagnostic evidence. Public failures use the safe
+        // typed category instead of publishing a provider/schema error string.
+        let ferrex_core::error::MediaError::DiscoveryFailed(failure) = &error
+        else {
+            panic!("Expected typed planner output failure: {error}");
+        };
+        assert_eq!(failure.kind, DiscoveryFailureKind::ProviderOutput);
+        assert_eq!(failure.stage, DiscoveryFailureStage::Planning);
+        assert!(failure.retryable);
+        assert_eq!(failure.details.attempts, Some(1));
+        assert_eq!(
+            failure.to_string(),
+            DiscoveryFailure::new(
+                DiscoveryFailureKind::ProviderOutput,
+                DiscoveryFailureStage::Planning,
+                true,
+                failure.details.clone()
+            )
+            .to_string()
         );
-        drop(rejections);
         assert_eq!(provider.chats.load(Ordering::Relaxed), 3);
         assert_eq!(provider.classifications.load(Ordering::Relaxed), 0);
         assert_eq!(provider.researches.load(Ordering::Relaxed), 0);
@@ -1575,6 +1611,9 @@ async fn observed_super_plan_with_omitted_semantics_stops_before_evaluation_and_
         let failed = f.repository.read(&f.corpus, proposal_id).await.unwrap();
         assert!(matches!(failed.status, ProposalStatus::Failed));
         assert!(failed.proposal.is_none());
+        assert_eq!(failed.failure.as_ref(), Some(failure));
+        assert_eq!(failed.error.as_deref(), Some(failure.to_string().as_str()));
+        assert_ne!(failed.error.as_deref(), Some(rejections[0].as_str()));
         let evaluations: i64 = sqlx::query_scalar(
             "SELECT COUNT(*) FROM semantic_discovery_evaluations WHERE proposal_id=$1",
         )
@@ -2320,8 +2359,13 @@ async fn cancelled_pipeline_and_stale_authority_do_not_publish_a_reviewable_prop
     ));
     assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 1);
     let before_read = provider.calls();
-    assert_safe_interrupted_partial(&f, proposal_id, 4, &error.to_string())
-        .await;
+    assert_safe_interrupted_partial(
+        &f,
+        proposal_id,
+        4,
+        DiscoveryFailureKind::AccessChanged,
+    )
+    .await;
     assert_fresh_authority_rejects(&f, proposal_id).await;
     assert_eq!(provider.calls(), before_read);
 }
@@ -2631,7 +2675,7 @@ async fn final_selection_fix_rechecks_changed_evidence_before_a_correction(
             &f,
             proposal_id,
             if reference_context { 5 } else { 6 },
-            &error.to_string(),
+            DiscoveryFailureKind::AccessChanged,
         )
         .await;
         assert_eq!(provider.calls(), before_read);
