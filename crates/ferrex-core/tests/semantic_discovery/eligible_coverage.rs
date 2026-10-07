@@ -52,6 +52,9 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
     f.request.prompt =
         "older animated comedies prior to 2010 for date night".into();
     f.request.filters = HardFilters {
+        // Explicit typed requirements replace the removed lexical intent pass.
+        max_year: Some(2009),
+        genres_all: vec!["Animation".into(), "Comedy".into()],
         genres_any: vec!["Drama".into(), "Comedy".into()],
         exclude_media_ids: vec![MediaID::Movie(MovieID(ids[243]))],
         ..Default::default()
@@ -61,7 +64,7 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
     f.request.target_count = 8;
     let original = serde_json::to_value(&f.request).unwrap();
     let provider =
-        ScriptedProvider::new(vec![Step::AnimationIntent, Step::PickAll]);
+        ScriptedProvider::new(vec![Step::AnimationPlan, Step::PickAll]);
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
     let prepared = runtime
         .prepare_discovery(
@@ -83,8 +86,8 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
     assert_eq!(proposal.coverage.scanned_works, 244);
     assert_eq!(proposal.coverage.eligible_works, 120);
     assert!(proposal.coverage.complete);
-    assert!(proposal.candidates.len() > 48);
-    assert_eq!(proposal.coverage.candidate_works, proposal.candidates.len());
+    assert_eq!(proposal.evaluation.as_ref().unwrap().evaluated_count, 120);
+    assert_eq!(proposal.coverage.candidate_works, 120);
     assert_eq!(proposal.choices.len(), 8);
     assert!(
         proposal
@@ -168,9 +171,17 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
         serde_json::to_value(&comparison.eligibility).unwrap(),
         serde_json::to_value(&proposal.eligibility).unwrap()
     );
+    let packet: Value = serde_json::from_str(
+        &local_provider.calls.lock().unwrap()[0].messages[1].content,
+    )
+    .unwrap();
     assert_eq!(
-        local_provider.calls.lock().unwrap()[0].messages,
-        provider.calls.lock().unwrap()[1].messages
+        packet["hard_filters"],
+        serde_json::to_value(&eligibility.filters).unwrap()
+    );
+    assert_eq!(
+        packet["candidates"].as_array().unwrap().len(),
+        proposal.candidates.len()
     );
     let live = LiveCollectionRepository::new(pool.clone());
     let saved = live
@@ -215,7 +226,7 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
     // A conflicting pin cannot be relaxed into the otherwise eligible subset.
     f.request.request_id = Uuid::new_v4();
     f.request.pinned_media_ids = vec![MediaID::Movie(MovieID(ids[120]))];
-    let blocked = ScriptedProvider::new(vec![Step::AnimationIntent]);
+    let blocked = ScriptedProvider::new(vec![Step::AnimationPlan]);
     let runtime = manager(&pool, blocked.clone(), Duration::from_secs(120));
     let run = runtime
         .prepare_discovery(
@@ -234,7 +245,7 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
             .await
             .unwrap_err()
             .to_string()
-            .contains("pinned work")
+            .contains("Keep")
     );
     assert_eq!(blocked.calls.lock().unwrap().len(), 1);
     assert_eq!(

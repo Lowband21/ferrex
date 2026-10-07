@@ -1,7 +1,8 @@
 use super::*;
 use ferrex_core::{
     api::types::live_collections::{
-        CreateLiveCollectionFromProposalRequest, RefreshLiveCollectionRequest,
+        CreateLiveCollectionFromProposalRequest, LiveCollectionPolicyState,
+        RefreshLiveCollectionRequest,
     },
     database::repositories::live_collections::LiveCollectionRepository,
     error::MediaError,
@@ -53,7 +54,10 @@ fn assert_bound_target(
         .find(|e| e.metadata.media_id == target_id)
         .unwrap();
     assert_eq!(target["evidence_reference"], expected.reference);
-    let references = packet["reference_context"].as_array().unwrap();
+    let references = packet["references"]
+        .as_array()
+        .or_else(|| packet["reference_context"].as_array())
+        .unwrap();
     assert_eq!(references.len(), 2);
     let bound: Vec<_> = references
         .iter()
@@ -66,11 +70,27 @@ fn assert_bound_target(
     );
     assert_eq!(bound[0]["title"], title);
     assert!(references.iter().any(|e| e["title"] == "Known Reference"));
-    assert!(bound[0]["summary"].as_str().unwrap().len() <= 360);
+    if packet.get("references").is_some() {
+        // Planning receives the full bound evidence; frozen comparison
+        // packets use their separate, bounded reference projection.
+        assert_eq!(bound[0]["summary"], expected.metadata.summary);
+        assert_eq!(packet["request"]["prompt"], proposal.request.prompt);
+        let canonical_intent: Value =
+            serde_json::from_str(&proposal.request.prompt).unwrap();
+        assert_eq!(
+            packet["intent"]["original_intent"],
+            canonical_intent["original_intent"]
+        );
+    } else {
+        assert!(bound[0]["summary"].as_str().unwrap().len() <= 360);
+    }
     if let Some(candidates) = packet.get("candidates") {
         assert_eq!(
             packet["hard_filters"],
-            serde_json::to_value(&proposal.request.filters).unwrap()
+            serde_json::to_value(
+                &proposal.query_plan.as_ref().unwrap().hard_filters
+            )
+            .unwrap()
         );
         assert_eq!(packet["target_count"], proposal.request.target_count);
         assert!(
@@ -97,11 +117,11 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
         f.request.prompt = "Suggest a few dramas".into();
         f.request.target_count = 2;
         let provider = ScriptedProvider::new(vec![
-            Step::Intent,
+            Step::Plan,
             Step::PickAll,
-            Step::Intent,
+            Step::Plan,
             Step::PickAll,
-            Step::Intent,
+            Step::Plan,
             Step::PickAll,
         ]);
         let runtime =
@@ -173,7 +193,7 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
             .await
             .unwrap();
         let child = runtime.execute_discovery(run).await.unwrap();
-        for call in &provider.calls.lock().unwrap()[2..4] {
+        for call in &provider.calls.lock().unwrap()[2..3] {
             assert_bound_target(
                 call,
                 &target_title,
@@ -208,12 +228,13 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
             .await
             .unwrap();
         local.execute_discovery(run).await.unwrap();
-        assert_eq!(
-            local_provider.calls.lock().unwrap()[0].messages,
-            provider.calls.lock().unwrap()[3].messages,
-            "Local comparison must receive the same bound steering and evidence as Super"
+        assert_bound_target(
+            &local_provider.calls.lock().unwrap()[0],
+            &target_title,
+            quality,
+            &child,
+            target_id,
         );
-
         let live = LiveCollectionRepository::new(pool.clone());
         let saved = live
             .create_from_proposal(
@@ -240,11 +261,15 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
             .await
             .unwrap();
         let persisted = live.state(f.owner, saved.collection_id).await.unwrap();
+        let LiveCollectionPolicyState::Configured { policy } = persisted.policy
+        else {
+            panic!("A newly accepted typed policy must remain configured");
+        };
         assert_eq!(
-            persisted.policy.discovery.prompt,
+            policy.discovery.prompt,
             reviewed.rule.to_request(Uuid::new_v4()).unwrap().prompt
         );
-        assert!(persisted.policy.discovery.pinned_media_ids.is_empty());
+        assert!(policy.discovery.pinned_media_ids.is_empty());
         // Fresh refresh resolves the durable identity from current catalog data,
         // not a stale title/alias stored when the rule was accepted.
         let renamed = "Current steering reference";
@@ -278,7 +303,7 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
             .await
             .unwrap();
         let refreshed = runtime.execute_discovery(run).await.unwrap();
-        for call in &provider.calls.lock().unwrap()[4..6] {
+        for call in &provider.calls.lock().unwrap()[4..5] {
             assert_bound_target(call, renamed, quality, &refreshed, target_id);
         }
         let receipt = live
@@ -351,7 +376,7 @@ async fn comparison_correction_never_rediscloses_changed_unselected_or_reference
     for mutate_reference in [false, true] {
         let f = fixture(&pool, 5).await;
         let super_provider =
-            ScriptedProvider::new(vec![Step::Intent, Step::Pick]);
+            ScriptedProvider::new(vec![Step::Plan, Step::Pick]);
         let super_runtime =
             manager(&pool, super_provider.clone(), Duration::from_secs(120));
         let run = super_runtime
@@ -448,7 +473,7 @@ async fn live_rule_intent_correction_revalidates_its_bound_reference(
         },
         instruction: "More of this appeal".into(),
     });
-    let provider = ScriptedProvider::new(vec![Step::BadIntent]);
+    let provider = ScriptedProvider::new(vec![Step::BadPlan]);
     *provider.mutate_metadata_on_bad_output.lock().unwrap() =
         Some((pool.clone(), target_id));
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));

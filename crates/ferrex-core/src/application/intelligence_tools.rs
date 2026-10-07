@@ -462,6 +462,10 @@ impl IntelligenceToolError {
                 IntelligenceToolErrorCode::InvalidRequest,
                 "tool request conflicted with current Ferrex state",
             ),
+            MediaError::DiscoveryRetired(_) => Self::new(
+                IntelligenceToolErrorCode::InvalidRequest,
+                "stored discovery settings are no longer supported; start a new discovery",
+            ),
             MediaError::ConcurrencyLimit(_) => Self::new(
                 IntelligenceToolErrorCode::InvalidRequest,
                 "tool request exceeded a Ferrex concurrency limit",

@@ -203,7 +203,7 @@ async fn parent(
 ) {
     let mut f = fixture(pool, 6).await;
     f.request.target_count = 3;
-    let ordinary = ScriptedProvider::new(vec![Step::Intent, Step::PickAll]);
+    let ordinary = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
     let runtime = manager(pool, ordinary.clone(), Duration::from_secs(120));
     let prepared = runtime
         .prepare_discovery(
@@ -271,20 +271,20 @@ async fn luna_comparison_binds_exact_packet_corrects_once_and_replays_without_di
     let packet: Value =
         serde_json::from_str(calls[0].messages[1]["content"].as_str().unwrap())
             .unwrap();
-    let ordinary_packet: Value = serde_json::from_str(
-        &ordinary.calls.lock().unwrap()[1].messages[1].content,
-    )
-    .unwrap();
-    for key in [
-        "intent",
-        "hard_filters",
-        "target_count",
-        "pinned_references",
-        "candidates",
-        "reference_context",
-        "coverage",
-    ] {
-        assert_eq!(packet[key], ordinary_packet[key], "frozen {key}");
+    assert_eq!(packet["target_count"], parent.request.target_count);
+    assert_eq!(
+        packet["hard_filters"],
+        serde_json::to_value(&parent.query_plan.as_ref().unwrap().hard_filters)
+            .unwrap()
+    );
+    for evidence in &parent.candidates {
+        assert!(
+            packet["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|candidate| candidate["reference"] == evidence.reference)
+        );
     }
     assert_eq!(calls[1].messages[..2], calls[0].messages);
     let operation = f
@@ -424,7 +424,7 @@ async fn pipeline_parent(
     use ferrex_core::database::repositories::semantic_discovery::EvaluatedCandidate;
     let mut f = fixture(pool, 300).await;
     f.request.target_count = 3;
-    let ordinary = ScriptedProvider::new(vec![Step::Intent, Step::PickAll]);
+    let ordinary = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
     let runtime = manager(pool, ordinary.clone(), Duration::from_secs(120));
     let prepared = runtime
         .prepare_discovery(
@@ -438,15 +438,9 @@ async fn pipeline_parent(
         .await
         .unwrap();
     let mut source = runtime.execute_discovery(prepared).await.unwrap();
-    source.request.pipeline = Some(DiscoveryPipelineOptions::default());
-    let hard_filters = source.eligibility.as_ref().unwrap().filters.clone();
-    source.eligibility.as_mut().unwrap().version = 2;
-    let plan = DiscoveryQueryPlan {
-        logic: None,
-        version:1,explicit_filters:source.request.filters.clone(),hard_filters,
-        semantic_criteria:vec![DiscoverySemanticCriterion { id:"character".into(),question:"Does available evidence support a character-led dramatic story?".into(), ..Default::default() }],
-        assumptions:vec![],recognized_clauses:vec![],conflicts:vec![],
-    };
+    // Preserve the actual reviewed parent request and executable plan. Only
+    // advisory classifier values below are made adversarial for this comparison.
+    let plan = source.query_plan.clone().unwrap();
     let plan_revision = f
         .repository
         .begin_evaluation(source.id, &plan)
@@ -482,7 +476,7 @@ async fn pipeline_parent(
                 media_id: item.evidence.metadata.media_id,
                 model_snapshot: "fixture-jev".into(),
                 rubric_revision: "fixture-character".into(),
-                query_plan_version: 1,
+                query_plan_version: plan.version,
                 evidence_hash: evidence_hash.clone(),
                 match_probability: Some(if primary { 0.01 } else { 0.8 }),
                 evidence_sufficient: Some(!all.len().is_multiple_of(3)),
@@ -543,8 +537,9 @@ async fn pipeline_parent(
             .await
             .unwrap(),
     );
-    // The legacy seed run is already terminal; the normal finish API correctly
-    // refuses to replace it. Seed the full v3 fixture explicitly instead.
+    // The actual reviewed seed run is already terminal. This test explicitly
+    // persists adversarial advisory values without changing its typed pipeline,
+    // executable plan, authority, or selected membership.
     sqlx::query(
         "UPDATE semantic_discovery_runs SET request=$2,proposal=$3 WHERE id=$1",
     )

@@ -49,7 +49,7 @@ async fn shared_expression_authorization_pagination_and_unknown_negation(
     };
     assert!(
         repo.query_media(&query).await.is_err(),
-        "uncapability-gated legacy query must reject AST"
+        "unversioned manual query must reject AST"
     );
     let all = repo
         .query_media_authorized(&query, &f.corpus)
@@ -58,7 +58,7 @@ async fn shared_expression_authorization_pagination_and_unknown_negation(
     assert_eq!(
         all.len(),
         35,
-        "all qualifying matches survive the legacy default count"
+        "all qualifying matches survive the default count"
     );
     let page = repo
         .query_media_authorized(
@@ -656,7 +656,7 @@ async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
     writer.rollback().await.unwrap();
     tx.rollback().await.unwrap();
 
-    // An unrelated rich fact still invalidates the evidence revision; legacy
+    // An unrelated rich fact still invalidates the evidence revision; historical
     // title/year/genre hashes cannot detect this change.
     sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||'{\"keywords\":[{\"id\":456,\"name\":\"New fact\"}]}'::jsonb WHERE media_id=$1")
         .bind(ids[0].as_uuid()).execute(&pool).await.unwrap();

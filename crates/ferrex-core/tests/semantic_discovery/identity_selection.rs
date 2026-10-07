@@ -10,7 +10,7 @@ async fn execute_fixture(
     ferrex_core::error::Result<DiscoveryProposal>,
 ) {
     let mut f = fixture(pool, 5).await;
-    f.request.target_count = 2;
+    f.request.target_count = if keep_pin { 3 } else { 2 };
     if !keep_pin {
         f.request.pinned_media_ids.clear();
     }
@@ -32,32 +32,36 @@ async fn execute_fixture(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn mixed_selection_falls_back_after_malformed_correction_and_records_identity_audit(
+async fn invalid_corrected_selection_keeps_only_server_retained_identity(
     pool: PgPool,
 ) {
     let (f, provider, result) = execute_fixture(
         &pool,
-        vec![Step::Intent, Step::MixedIdentity, Step::BadPick],
+        vec![Step::Plan, Step::MixedIdentity, Step::BadPick],
         true,
     )
     .await;
     let proposal = result.unwrap();
-    assert_eq!(proposal.selection_contract_version, Some(2));
+    assert_eq!(proposal.selection_contract_version, Some(3));
     assert_eq!(proposal.choices.len(), 1);
     assert_eq!(proposal.choices[0].media_id, f.request.pinned_media_ids[0]);
-    assert!(proposal.notices.iter().any(|n| n.contains("omitted")));
-    assert_eq!(provider.calls.lock().unwrap().len(), 3);
-    assert_dispatch_accounting(&pool, proposal.run_id, 3, 3, 3).await;
-    let audit: Value=sqlx::query_scalar("SELECT payload FROM intelligence_run_events WHERE run_id=$1 AND payload ? 'rejection' ORDER BY sequence LIMIT 1")
-        .bind(proposal.run_id).fetch_one(&pool).await.unwrap();
-    assert_eq!(audit["selection_contract_version"], 2);
-    assert_eq!(audit["rejection"]["expected_identity"]["year"], 2024);
-    assert_eq!(audit["rejection"]["reported_identity"]["year"], 1951);
     assert!(
-        audit["rejection"]["reference"]
-            .as_str()
+        proposal
+            .evaluation
+            .as_ref()
             .unwrap()
-            .starts_with('C')
+            .partial_reason
+            .as_ref()
+            .unwrap()
+            .contains("Final selection stopped")
+    );
+    assert_eq!(provider.calls.lock().unwrap().len(), 3);
+    let audit: Value = sqlx::query_scalar("SELECT payload FROM intelligence_run_events WHERE run_id=$1 AND payload ? 'validation' ORDER BY sequence LIMIT 1")
+        .bind(proposal.run_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(audit["selection_contract_version"], 3);
+    assert_eq!(
+        audit["validation"]["rejection_counts"]["identity_mismatch"],
+        1
     );
     let recovered = f
         .repository
@@ -70,7 +74,7 @@ async fn mixed_selection_falls_back_after_malformed_correction_and_records_ident
             .proposal
             .unwrap()
             .selection_contract_version,
-        Some(2)
+        Some(3)
     );
 }
 
@@ -78,36 +82,53 @@ async fn mixed_selection_falls_back_after_malformed_correction_and_records_ident
 async fn latest_valid_correction_replaces_the_prior_subset(pool: PgPool) {
     let (_, provider, result) = execute_fixture(
         &pool,
-        vec![Step::Intent, Step::MixedIdentity, Step::PickSecond],
+        vec![
+            Step::Plan,
+            Step::MixedIdentity,
+            Step::PickSecond,
+            Step::PickAll,
+        ],
         false,
     )
     .await;
     let proposal = result.unwrap();
     let calls = provider.calls.lock().unwrap();
     let last = selection_from_packet(&calls[2], 2);
-    assert_eq!(proposal.choices.len(), 1);
-    assert_eq!(
-        proposal.choices[0].evidence_reference,
-        last["items"][1]["reference"]
-    );
-    assert_eq!(calls.len(), 3);
+    assert_eq!(proposal.choices.len(), 2);
+    assert!(proposal.choices.iter().any(
+        |choice| choice.evidence_reference == last["items"][1]["reference"]
+    ));
+    assert_eq!(calls.len(), 4);
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn identity_partial_results_do_not_expand_the_shared_correction_budget(
+async fn planning_and_final_repairs_have_independent_bounded_budgets(
     pool: PgPool,
 ) {
     let (_, provider, result) = execute_fixture(
         &pool,
-        vec![Step::BadIntent, Step::Intent, Step::MixedIdentity],
+        vec![
+            Step::BadPlan,
+            Step::Plan,
+            Step::MixedIdentity,
+            Step::BadPick,
+        ],
         false,
     )
     .await;
     let proposal = result.unwrap();
-    assert_eq!(proposal.choices.len(), 1);
-    assert_eq!(provider.calls.lock().unwrap().len(), 3);
-    assert_dispatch_accounting(&pool, proposal.run_id, 3, 3, 3).await;
-    assert!(proposal.notices.iter().any(|n| n.contains("omitted")));
+    assert!(proposal.choices.is_empty());
+    assert_eq!(provider.calls.lock().unwrap().len(), 4);
+    assert!(
+        proposal
+            .evaluation
+            .as_ref()
+            .unwrap()
+            .partial_reason
+            .as_ref()
+            .unwrap()
+            .contains("Final selection stopped")
+    );
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -116,32 +137,37 @@ async fn all_identity_mismatches_return_empty_but_cannot_drop_a_required_pin(
 ) {
     let (_, provider, result) = execute_fixture(
         &pool,
-        vec![Step::Intent, Step::WrongIdentity, Step::WrongIdentity],
+        vec![Step::Plan, Step::WrongIdentity, Step::WrongIdentity],
         false,
     )
     .await;
     let proposal = result.unwrap();
     assert!(proposal.choices.is_empty());
-    assert_eq!(proposal.selection_contract_version, Some(2));
+    assert_eq!(proposal.selection_contract_version, Some(3));
     assert!(
         proposal
-            .notices
-            .iter()
-            .any(|n| n.contains("No suggestions"))
+            .evaluation
+            .as_ref()
+            .unwrap()
+            .partial_reason
+            .as_ref()
+            .unwrap()
+            .contains("identity mismatch")
     );
     assert_eq!(provider.calls.lock().unwrap().len(), 3);
-    let (_, _, pinned) = execute_fixture(
+    let (pinned_fixture, _, pinned) = execute_fixture(
         &pool,
-        vec![Step::Intent, Step::WrongIdentity, Step::WrongIdentity],
+        vec![Step::Plan, Step::WrongIdentity, Step::WrongIdentity],
         true,
     )
     .await;
-    assert!(
-        pinned
-            .unwrap_err()
-            .to_string()
-            .contains("required Keep or pin")
+    let pinned = pinned.unwrap();
+    assert_eq!(pinned.choices.len(), 1);
+    assert_eq!(
+        pinned.choices[0].media_id,
+        pinned_fixture.request.pinned_media_ids[0]
     );
+    assert!(!pinned.evaluation.as_ref().unwrap().complete);
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -150,20 +176,21 @@ async fn correction_transport_failure_does_not_publish_an_earlier_subset(
 ) {
     let (f, provider, result) = execute_fixture(
         &pool,
-        vec![Step::Intent, Step::MixedIdentity, Step::Unavailable],
+        vec![Step::Plan, Step::MixedIdentity, Step::Unavailable],
         false,
     )
     .await;
-    assert!(result.is_err());
+    let proposal = result.unwrap();
+    assert!(proposal.choices.is_empty());
+    assert!(!proposal.evaluation.as_ref().unwrap().complete);
     assert_eq!(provider.calls.lock().unwrap().len(), 3);
     let operation = f
         .repository
         .operation(&f.corpus, f.request.request_id)
         .await
         .unwrap();
-    assert!(operation.record.proposal.is_none());
-    assert!(matches!(operation.record.status, ProposalStatus::Failed));
-    assert_dispatch_accounting(&pool, operation.record.run_id, 3, 2, 3).await;
+    assert!(operation.record.proposal.unwrap().choices.is_empty());
+    assert!(matches!(operation.record.status, ProposalStatus::Succeeded));
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -171,8 +198,7 @@ async fn identity_correction_cannot_redisclose_after_revocation(pool: PgPool) {
     let mut f = fixture(&pool, 5).await;
     f.request.target_count = 2;
     f.request.pinned_media_ids.clear();
-    let provider =
-        ScriptedProvider::new(vec![Step::Intent, Step::MixedIdentity]);
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::MixedIdentity]);
     *provider.revoke_on_bad_pick.lock().unwrap() =
         Some((pool.clone(), f.owner));
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
@@ -192,20 +218,12 @@ async fn identity_correction_cannot_redisclose_after_revocation(pool: PgPool) {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn legacy_comparison_uses_the_same_partial_identity_validator(
+async fn explicit_frozen_local_comparison_preserves_identity_and_keep(
     pool: PgPool,
 ) {
     let (f, _, result) =
-        execute_fixture(&pool, vec![Step::Intent, Step::PickAll], true).await;
-    let mut parent = result.unwrap();
-    parent.selection_contract_version = None;
-    parent.eligibility = None;
-    sqlx::query("UPDATE semantic_discovery_runs SET proposal=$2 WHERE id=$1")
-        .bind(parent.id)
-        .bind(serde_json::to_value(&parent).unwrap())
-        .execute(&pool)
-        .await
-        .unwrap();
+        execute_fixture(&pool, vec![Step::Plan, Step::PickAll], true).await;
+    let parent = result.unwrap();
     let operation = f
         .repository
         .operation(&f.corpus, f.request.request_id)
@@ -246,8 +264,11 @@ async fn legacy_comparison_uses_the_same_partial_identity_validator(
     let compared = local.execute_discovery(run).await.unwrap();
     assert_eq!(compared.choices.len(), 1);
     assert_eq!(compared.choices[0].media_id, f.request.pinned_media_ids[0]);
-    assert_eq!(compared.selection_contract_version, Some(2));
-    assert!(compared.eligibility.is_none());
+    assert_eq!(compared.selection_contract_version, Some(3));
+    assert_eq!(
+        serde_json::to_value(compared.eligibility).unwrap(),
+        serde_json::to_value(parent.eligibility).unwrap()
+    );
     let packet: Value = serde_json::from_str(
         &provider.calls.lock().unwrap()[0].messages[1].content,
     )
@@ -277,27 +298,27 @@ async fn assert_dispatch_accounting(
     run_id: Uuid,
     reserved: usize,
     responses: usize,
-    limit: usize,
+    _limit: usize,
 ) {
-    let events: Vec<Value> = sqlx::query_scalar("SELECT payload FROM intelligence_run_events WHERE run_id=$1 ORDER BY sequence").bind(run_id).fetch_all(pool).await.unwrap();
-    let reservations: Vec<_> = events
+    let events:Vec<Value>=sqlx::query_scalar("SELECT payload FROM intelligence_run_events WHERE run_id=$1 ORDER BY sequence").bind(run_id).fetch_all(pool).await.unwrap();
+    let chats = events
         .iter()
-        .filter_map(|e| e.get("model_dispatch_reservation"))
-        .collect();
-    assert_eq!(reservations.len(), reserved);
+        .filter(|event| event.get("endpoint_model_snapshot").is_some())
+        .count();
+    assert_eq!(chats, responses);
+    let charged: i32 = sqlx::query_scalar(
+        "SELECT charged_requests FROM semantic_discovery_runs WHERE run_id=$1",
+    )
+    .bind(run_id)
+    .fetch_one(pool)
+    .await
+    .unwrap();
+    let classified:i64=sqlx::query_scalar("SELECT COUNT(*) FROM semantic_discovery_evaluated_candidates WHERE proposal_id=(SELECT id FROM semantic_discovery_runs WHERE run_id=$1) AND judgment IS NOT NULL").bind(run_id).fetch_one(pool).await.unwrap();
+    let classified = usize::try_from(classified).unwrap();
     assert_eq!(
-        events
-            .iter()
-            .filter(|e| e.get("model_dispatch_response").is_some())
-            .count(),
-        responses
+        usize::try_from(charged).unwrap(),
+        reserved + classified + classified.min(64)
     );
-    for (index, reservation) in reservations.iter().enumerate() {
-        assert_eq!(reservation["ordinal"], index + 1);
-        assert_eq!(reservation["limit"], limit);
-        assert_eq!(reservation["max_retries"], 0);
-        assert_eq!(reservation["format_fallback"], false);
-    }
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -306,7 +327,7 @@ async fn dispatch_persistence_failures_prevent_inference(pool: PgPool) {
         // Failure injection stays inside this disposable database. The audit
         // failure and budget-ledger failure must both stop before the provider.
         if fail_audit {
-            sqlx::raw_sql("CREATE FUNCTION reject_dispatch_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.payload ? 'model_dispatch_reservation' THEN RAISE EXCEPTION 'fixture audit persistence failed'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_dispatch BEFORE INSERT ON intelligence_run_events FOR EACH ROW EXECUTE FUNCTION reject_dispatch_audit();").execute(&pool).await.unwrap();
+            sqlx::raw_sql("CREATE FUNCTION reject_dispatch_audit() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.status='running' THEN RAISE EXCEPTION 'fixture audit persistence failed'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_dispatch BEFORE INSERT ON intelligence_run_events FOR EACH ROW EXECUTE FUNCTION reject_dispatch_audit();").execute(&pool).await.unwrap();
         } else {
             sqlx::raw_sql("DROP TRIGGER reject_dispatch ON intelligence_run_events; CREATE FUNCTION reject_dispatch_charge() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.charged_requests > OLD.charged_requests THEN RAISE EXCEPTION 'fixture accounting persistence failed'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_dispatch BEFORE UPDATE ON semantic_discovery_runs FOR EACH ROW EXECUTE FUNCTION reject_dispatch_charge();").execute(&pool).await.unwrap();
         }
@@ -319,14 +340,8 @@ async fn dispatch_persistence_failures_prevent_inference(pool: PgPool) {
             .await
             .unwrap();
         assert!(matches!(operation.record.status, ProposalStatus::Failed));
-        assert_dispatch_accounting(
-            &pool,
-            operation.record.run_id,
-            usize::from(!fail_audit),
-            0,
-            3,
-        )
-        .await;
+        assert_dispatch_accounting(&pool, operation.record.run_id, 0, 0, 3)
+            .await;
     }
 }
 
@@ -338,7 +353,7 @@ async fn cancellation_discards_a_partial_selection_and_replay_never_resets_dispa
     f.request.target_count = 2;
     f.request.pinned_media_ids.clear();
     let provider = ScriptedProvider::new(vec![
-        Step::Intent,
+        Step::Plan,
         Step::MixedIdentity,
         Step::Pending,
     ]);
@@ -383,7 +398,13 @@ async fn cancellation_discards_a_partial_selection_and_replay_never_resets_dispa
         .await
         .unwrap();
     assert!(matches!(operation.record.status, ProposalStatus::Cancelled));
-    assert!(operation.record.proposal.is_none());
+    assert!(
+        operation
+            .record
+            .proposal
+            .as_ref()
+            .is_none_or(|proposal| proposal.choices.is_empty())
+    );
     assert_dispatch_accounting(&pool, run_id, 3, 2, 3).await;
     assert!(
         runtime
@@ -413,7 +434,7 @@ async fn cancellation_discards_a_partial_selection_and_replay_never_resets_dispa
     assert!(
         own.events
             .iter()
-            .any(|e| e.payload.get("model_dispatch_reservation").is_some())
+            .any(|e| e.payload.get("endpoint_model_snapshot").is_some())
     );
     let foreign = runtime.run_events(request, Some(Uuid::new_v4())).await;
     assert!(
@@ -430,7 +451,7 @@ async fn catalog_display_disagreement_is_diagnosed_without_a_model_retry(
     sqlx::query("UPDATE movie_references SET title='Conflicting display title' WHERE id=$1")
         .bind(f.request.pinned_media_ids[0].as_uuid()).execute(&pool).await.unwrap();
     f.corpus = f.access.resolve_corpus(f.owner).await.unwrap();
-    let provider = ScriptedProvider::new(vec![Step::Intent, Step::Pick]);
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::Pick]);
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
     let run = runtime
         .prepare_discovery(
@@ -488,7 +509,8 @@ async fn selector_reason_is_separate_from_catalog_facts_and_survives_stored_revi
     };
     let mut f = fixture(&pool, 10).await;
     f.request.target_count = 2;
-    let provider = ScriptedProvider::new(vec![Step::Intent, Step::PickAll]);
+    f.request.pinned_media_ids.clear();
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
     let prepared = runtime
         .prepare_discovery(

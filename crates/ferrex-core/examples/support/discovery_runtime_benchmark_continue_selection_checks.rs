@@ -466,7 +466,7 @@ async fn rejected_submission(
         "audit_run_ids_before":audit_before,"audit_run_ids_after":audit_after,
         "new_audit_runs":0,"refinement_operation_reserved":false,
         "provider_dispatched":false,"parent_immutable":true,"parent_operation_identity_checked":true,
-        "boundary":"Real repository preparation rejects before the handler's manager reservation seam; legacy parents are clearly labeled stored control fixtures, never provider-quality evidence."
+        "boundary":"Real repository preparation rejects before the handler's manager reservation seam; malformed evaluation controls keep explicit pipeline configuration and are not provider-quality evidence."
     }))?;
     Ok(())
 }
@@ -485,11 +485,6 @@ async fn stored_noncontinuable_parent(
     historical.id = Uuid::new_v4();
     historical.request.request_id = Uuid::new_v4();
     match scenario {
-        "legacy_empty_continue" => {
-            historical.request.pipeline = None;
-            historical.query_plan = None;
-            historical.evaluation = None;
-        }
         "missing_plan_empty_continue" => historical.query_plan = None,
         "missing_evaluation_empty_continue" => historical.evaluation = None,
         "mismatched_plan_binding_empty_continue" => {
@@ -638,12 +633,12 @@ pub(super) async fn run(
     .with_discovery_pipeline_provider(provider.clone());
     let request = DiscoveryRequest {
         request_id: Uuid::new_v4(),
-        pipeline: Some(DiscoveryPipelineOptions {
+        pipeline: DiscoveryPipelineOptions {
             planner_profile: profile,
             selector_profile: profile,
             classifier_enabled: true,
             max_evaluated_candidates: 64,
-        }),
+        },
         prompt: case.prompt,
         library_ids: vec![library],
         filters: HardFilters::default(),
@@ -753,8 +748,66 @@ pub(super) async fn run(
         )
         .await?;
     }
+    // Decode malformed wire before any typed request can reach repository or
+    // manager preparation. A missing/null pipeline is not a session variant.
+    let audit_before = audit_run_ids(&audit_store, &corpus).await?;
+    let counts_before = provider.counts();
+    let parent_bytes = serde_json::to_vec(&operation)?;
+    let mut wire_rejections = Vec::new();
+    for null in [false, true] {
+        for kind in ["request", "rule", "proposal"] {
+            let mut wire = match kind {
+                "request" => serde_json::to_value(&parent.request)?,
+                "rule" => serde_json::to_value(&operation.rule)?,
+                _ => serde_json::to_value(&parent)?,
+            };
+            let config = if kind == "proposal" {
+                wire["request"].as_object_mut().unwrap()
+            } else {
+                wire.as_object_mut().unwrap()
+            };
+            if null {
+                config.insert("pipeline".into(), Value::Null);
+            } else {
+                config.remove("pipeline");
+            }
+            let error = match kind {
+                "request" => {
+                    serde_json::from_value::<DiscoveryRequest>(wire).err()
+                }
+                "rule" => serde_json::from_value::<DiscoveryRule>(wire).err(),
+                _ => serde_json::from_value::<DiscoveryProposal>(wire).err(),
+            }
+            .ok_or(
+                "Missing/null pipeline was admitted as a typed discovery value",
+            )?;
+            wire_rejections.push(json!({"kind":kind,"pipeline":if null {"null"} else {"missing"},"rejection":error.to_string()}));
+        }
+    }
+    let audit_after = audit_run_ids(&audit_store, &corpus).await?;
+    let counts_after = provider.counts();
+    let parent_after = repository
+        .operation_for_proposal(&corpus, parent.id)
+        .await?;
+    if audit_before != audit_after
+        || counts_before != counts_after
+        || parent_bytes != serde_json::to_vec(&parent_after)?
+    {
+        return Err(
+            "Wire rejection reserved work or changed the typed parent".into()
+        );
+    }
+    receipts.write(json!({
+        "type":"scripted_continue_submission_check","scenario":"missing_or_null_pipeline_wire_rejected",
+        "scripted":true,"paid_dispatch":false,"quality_measured":false,"facts_sha256":facts_hash,
+        "wire_rejection_count":6,"wire_rejections":wire_rejections,
+        "counts_before":counts_before,"counts_after":counts_after,
+        "audit_run_ids_before":audit_before,"audit_run_ids_after":audit_after,
+        "new_audit_runs":0,"refinement_operation_reserved":false,"provider_dispatched":false,
+        "parent_immutable":true,"parent_operation_identity_checked":true,
+        "boundary":"Required pipeline decoding rejects before typed preparation, audit reservation or provider dispatch."
+    }))?;
     for scenario in [
-        "legacy_empty_continue",
         "missing_plan_empty_continue",
         "missing_evaluation_empty_continue",
         "mismatched_plan_binding_empty_continue",
@@ -783,7 +836,7 @@ pub(super) async fn run(
             facts_hash,
             scenario,
             invalid,
-            "no saved evaluation to continue",
+            "matching saved evaluation to continue",
         )
         .await?;
     }

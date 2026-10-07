@@ -575,7 +575,7 @@ mod benchmark {
         OrphanThenMissingMappingThenValid,
         MissingMappingThenValid,
         EndpointRewriteThenCopy,
-        LegacyThenPreview,
+        UnsupportedV1ThenPreview,
         RepeatedOrphan,
         UnauthorizedTool,
     }
@@ -590,8 +590,8 @@ mod benchmark {
                 Self::EndpointRewriteThenCopy => {
                     "preview_range_endpoint_rewrite_repair"
                 }
-                Self::LegacyThenPreview => {
-                    "fresh_legacy_then_preview_v2_repair"
+                Self::UnsupportedV1ThenPreview => {
+                    "fresh_unsupported_v1_then_preview_v2_repair"
                 }
                 Self::RepeatedOrphan => "repair_exhausted",
                 Self::UnauthorizedTool => "unauthorized_tool",
@@ -603,7 +603,7 @@ mod benchmark {
                 Self::Valid => 2,
                 Self::MissingMappingThenValid
                 | Self::EndpointRewriteThenCopy
-                | Self::LegacyThenPreview => 3,
+                | Self::UnsupportedV1ThenPreview => 3,
                 Self::OrphanThenMissingMappingThenValid
                 | Self::RepeatedOrphan => 4,
             }
@@ -677,10 +677,13 @@ mod benchmark {
                     *original = Some((packet.clone(), schema.clone()));
                 }
             }
-            let legacy =
-                matches!(self.mode, ScriptedPlanMode::LegacyThenPreview);
-            if (!legacy && ordinal > 1) || (legacy && ordinal == 1) {
-                let repair_attempt = if legacy { 1 } else { ordinal - 1 };
+            let unsupported_v1 =
+                matches!(self.mode, ScriptedPlanMode::UnsupportedV1ThenPreview);
+            if (!unsupported_v1 && ordinal > 1)
+                || (unsupported_v1 && ordinal == 1)
+            {
+                let repair_attempt =
+                    if unsupported_v1 { 1 } else { ordinal - 1 };
                 let feedback = request.messages.last()
                     .filter(|message| message["role"] == "user")
                     .and_then(|message| message["content"].as_str())
@@ -723,7 +726,7 @@ mod benchmark {
                     usage: json!({"cost":0,"scripted":true}),
                 });
             }
-            if legacy && ordinal == 0 {
+            if unsupported_v1 && ordinal == 0 {
                 let result = json!({"version":1,"explicit_filters":packet["immutable_explicit_filters"],"hard_filters":packet["immutable_explicit_filters"],"semantic_criteria":[],"assumptions":[],"recognized_clauses":packet["code_recognized_clauses"],"conflicts":[]});
                 // Deliberately return a historical-shaped final answer. The
                 // production manager must reject fresh v1 before publishing,
@@ -742,12 +745,16 @@ mod benchmark {
                 });
             }
             let expression = self.mode.expression();
-            if (!legacy && ordinal == 0) || (legacy && ordinal == 1) {
+            if (!unsupported_v1 && ordinal == 0)
+                || (unsupported_v1 && ordinal == 1)
+            {
                 return scripted_expression_preview(
                     serde_json::to_value(&expression).unwrap(),
                 );
             }
-            if (!legacy && ordinal == 1) || (legacy && ordinal == 2) {
+            if (!unsupported_v1 && ordinal == 1)
+                || (unsupported_v1 && ordinal == 2)
+            {
                 verify_scripted_preview(
                     &request.messages,
                     &serde_json::to_value(&expression).unwrap(),
@@ -876,12 +883,12 @@ mod benchmark {
             Arc::new(SemanticDiscoveryRepository::new(pool.clone()));
         let request = DiscoveryRequest {
             request_id: Uuid::new_v4(),
-            pipeline: Some(DiscoveryPipelineOptions {
+            pipeline: DiscoveryPipelineOptions {
                 planner_profile: profile,
                 selector_profile: profile,
                 classifier_enabled: true,
                 max_evaluated_candidates: 64,
-            }),
+            },
             prompt: case.prompt.clone(),
             library_ids: vec![library],
             filters: HardFilters::default(),
@@ -924,7 +931,7 @@ mod benchmark {
                     "invalid planner output published a proposal".into()
                 );
             }
-            receipts.write(json!({"type":"scripted_planner_repair_check","scenario":mode.label(),"facts_sha256":facts_hash,"scripted":true,"paid_dispatch":false,"quality_measured":false,"planning_calls":planning_calls,"expression_preview_calls":usize::from(!matches!(mode,ScriptedPlanMode::UnauthorizedTool)),"final_answer_calls":if matches!(mode,ScriptedPlanMode::UnauthorizedTool) {0} else {planning_calls-1},"expression_rewrite_rejected":matches!(mode,ScriptedPlanMode::EndpointRewriteThenCopy),"fresh_legacy_rejected":matches!(mode,ScriptedPlanMode::LegacyThenPreview),"classification_calls":0,"research_calls":0,"selection_calls":0,"validation_feedback":feedback,"published_proposal":false,"operation":operation}))?;
+            receipts.write(json!({"type":"scripted_planner_repair_check","scenario":mode.label(),"facts_sha256":facts_hash,"scripted":true,"paid_dispatch":false,"quality_measured":false,"planning_calls":planning_calls,"expression_preview_calls":usize::from(!matches!(mode,ScriptedPlanMode::UnauthorizedTool)),"final_answer_calls":if matches!(mode,ScriptedPlanMode::UnauthorizedTool) {0} else {planning_calls-1},"expression_rewrite_rejected":matches!(mode,ScriptedPlanMode::EndpointRewriteThenCopy),"fresh_v1_rejected":matches!(mode,ScriptedPlanMode::UnsupportedV1ThenPreview),"classification_calls":0,"research_calls":0,"selection_calls":0,"validation_feedback":feedback,"published_proposal":false,"operation":operation}))?;
             return Ok(());
         }
         let proposal = result?;
@@ -997,7 +1004,7 @@ mod benchmark {
                     .into(),
             );
         }
-        receipts.write(json!({"type":if matches!(mode,ScriptedPlanMode::Valid) {"scripted_stage_check"} else {"scripted_planner_repair_check"},"scenario":mode.label(),"facts_sha256":facts_hash,"scripted":true,"paid_dispatch":false,"quality_measured":false,"planning_calls":planning_calls,"expression_preview_calls":usize::from(!matches!(mode,ScriptedPlanMode::UnauthorizedTool)),"final_answer_calls":if matches!(mode,ScriptedPlanMode::UnauthorizedTool) {0} else {planning_calls-1},"expression_rewrite_rejected":matches!(mode,ScriptedPlanMode::EndpointRewriteThenCopy),"fresh_legacy_rejected":matches!(mode,ScriptedPlanMode::LegacyThenPreview),"classification_calls":0,"research_calls":0,"selection_calls":0,"validation_feedback":feedback,"legacy_requested_count":8,"matched_count":chosen.len(),"expected_exact_media_ids":expected,"proposal":proposal,"save_receipt":receipt}))?;
+        receipts.write(json!({"type":if matches!(mode,ScriptedPlanMode::Valid) {"scripted_stage_check"} else {"scripted_planner_repair_check"},"scenario":mode.label(),"facts_sha256":facts_hash,"scripted":true,"paid_dispatch":false,"quality_measured":false,"planning_calls":planning_calls,"expression_preview_calls":usize::from(!matches!(mode,ScriptedPlanMode::UnauthorizedTool)),"final_answer_calls":if matches!(mode,ScriptedPlanMode::UnauthorizedTool) {0} else {planning_calls-1},"expression_rewrite_rejected":matches!(mode,ScriptedPlanMode::EndpointRewriteThenCopy),"fresh_v1_rejected":matches!(mode,ScriptedPlanMode::UnsupportedV1ThenPreview),"classification_calls":0,"research_calls":0,"selection_calls":0,"validation_feedback":feedback,"default_requested_count":8,"matched_count":chosen.len(),"expected_exact_media_ids":expected,"proposal":proposal,"save_receipt":receipt}))?;
         Ok(())
     }
 
@@ -1471,7 +1478,7 @@ mod benchmark {
                     ScriptedPlanMode::OrphanThenMissingMappingThenValid,
                     ScriptedPlanMode::MissingMappingThenValid,
                     ScriptedPlanMode::EndpointRewriteThenCopy,
-                    ScriptedPlanMode::LegacyThenPreview,
+                    ScriptedPlanMode::UnsupportedV1ThenPreview,
                     ScriptedPlanMode::RepeatedOrphan,
                     ScriptedPlanMode::UnauthorizedTool,
                 ]
@@ -1560,12 +1567,12 @@ mod benchmark {
                     "benchmark-{}-request",
                     case.id
                 )),
-                pipeline: Some(DiscoveryPipelineOptions {
+                pipeline: DiscoveryPipelineOptions {
                     planner_profile: profile,
                     selector_profile: profile,
                     classifier_enabled: true,
                     max_evaluated_candidates: 64,
-                }),
+                },
                 prompt: case.prompt.clone(),
                 library_ids: vec![library],
                 filters: HardFilters::default(),

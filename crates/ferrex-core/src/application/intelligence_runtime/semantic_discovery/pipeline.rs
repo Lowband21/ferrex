@@ -1,4 +1,4 @@
-//! Opt-in planned discovery. Corpus evaluation is persisted independently of
+//! Reviewed planned discovery. Corpus evaluation is persisted independently of
 //! the final selector's bounded context. Supported results and unresolved
 //! candidates remain independently reviewable.
 use super::*;
@@ -272,7 +272,7 @@ Supported retrieval:
 For an unqualified actor or acting-role clause, compile credit(person=resolved_id, kind="cast") with no scope argument. Its empty scopes mean all relevant supported scopes, including verified episode guests. Entity-lookup scopes describe observed catalog coverage; they are not a user-requested scope restriction. A narrow credit scope requires an explicit media-kind gate in that same Boolean branch and a corresponding user-requested scope. Do not add a movie gate merely because current matching rows are movies. A gate in another OR branch does not restrict this branch.
 Use supported_fields, entity_lookup, compile_query and expression_preview iteratively. The finite Python-like builder compiles to a typed expression; it never executes Python or SQL. Compile or preview each deterministic_filters entry's complete expression separately, up to four independent calls in parallel. Copy each returned expression unchanged into that same filter. A preview of a combined retrieval expression does not bind its children as separate filters. After editing a filter, preview that complete filter again; never rewrite a validated range or extract unreviewed subexpressions while finalizing.
 The separate logic.expression combines filter references and semantic criterion references. For A OR (B AND semantic C), compile or preview A and B independently, then author Any(Filter A, All(Filter B, Criterion C)). Do not put the combined A OR B into Filter A: doing so would let B bypass its semantic criterion. Include each branch's user-requested media-kind gate inside the expression previewed for that branch.
-Unqualified acting-role requests include movies, series and verified episode guests even when the present catalog contains only movies; restrict a branch to movies or series only when the user explicitly requests that scope. Film, films, movie and movies explicitly request Movie in that clause; the genre phrase film noir alone does not. An explicit movie clause needs a media_kind predicate in the same branch, including clauses using movie-scoped credits. Clause mappings copy complete fragments from the user's request, preserving the words that specify media kind. Separate mappings for OR branches and clauses with different media kinds. For a director's films OR another person's serious acting roles, the director filter must include Movie, while the unqualified acting branch stays broad. A negated media-kind predicate cannot prove a positive movie or series scope. Predicates on a credit must bind person, kind, job and department to the same record. Unqualified actor-series searches include verified episode guest appearances. Studio means production-company credits. Movie eras use release dates; unqualified series eras use original-run overlap; premiered uses first-air dates. The generic era() builder covers both movies and series: when a clause explicitly requests movies or series, combine its era with that media-kind predicate in the same branch. Check that the executable logic enforces every scope stated in assumptions; prose alone cannot restrict a predicate. Explicit '80s/1980s is 1980–1989. Disjoint eras retain OR branches. A films OR serious-person-roles request retains both branches; satisfying the deterministic branch bypasses classification for that candidate. Never collapse branch-specific conditions into global hard_filters. Explain editable interpretations in assumptions, report unsupported requirements visibly, and author criterion requirements together with the evidence available from preview. Release year never proves an effects-production technique. result_limit is null/absent unless the user explicitly requests a count; the legacy target_count is not an eight-item ceiling.
+Unqualified acting-role requests include movies, series and verified episode guests even when the present catalog contains only movies; restrict a branch to movies or series only when the user explicitly requests that scope. Film, films, movie and movies explicitly request Movie in that clause; the genre phrase film noir alone does not. An explicit movie clause needs a media_kind predicate in the same branch, including clauses using movie-scoped credits. Clause mappings copy complete fragments from the user's request, preserving the words that specify media kind. Separate mappings for OR branches and clauses with different media kinds. For a director's films OR another person's serious acting roles, the director filter must include Movie, while the unqualified acting branch stays broad. A negated media-kind predicate cannot prove a positive movie or series scope. Predicates on a credit must bind person, kind, job and department to the same record. Unqualified actor-series searches include verified episode guest appearances. Studio means production-company credits. Movie eras use release dates; unqualified series eras use original-run overlap; premiered uses first-air dates. The generic era() builder covers both movies and series: when a clause explicitly requests movies or series, combine its era with that media-kind predicate in the same branch. Check that the executable logic enforces every scope stated in assumptions; prose alone cannot restrict a predicate. Explicit '80s/1980s is 1980–1989. Disjoint eras retain OR branches. A films OR serious-person-roles request retains both branches; satisfying the deterministic branch bypasses classification for that candidate. Never collapse branch-specific conditions into global hard_filters. Explain editable interpretations in assumptions, report unsupported requirements visibly, and author criterion requirements together with the evidence available from preview. Release year never proves an effects-production technique. result_limit is null/absent unless the user explicitly requests a count; the target_count hint is not an eight-item ceiling.
 
 Conflict self-check:
 Report conflicts only for incompatible requirements or unsupported clauses that cannot be represented. Ambiguity, incomplete metadata, unavailable titles and fewer supported results than a requested count are visible limitations, not permission to drop a clause or pad results. Check complete clause mappings and branch references before finalizing.
@@ -1155,6 +1155,7 @@ impl IntelligenceRunManager {
                 proposal.model,
             ));
         }
+        let intent = target_binding::model_intent(&run.request, references)?;
         // Global structured constraints stay global. Natural-language eras,
         // people and exclusions are authored inside their complete Boolean
         // branches rather than flattened before the planner sees them.
@@ -1171,7 +1172,7 @@ impl IntelligenceRunManager {
             message(
                 "user",
                 serde_json::to_string(
-                    &json!({"request":run.request,"immutable_explicit_filters":immutable_filters,"code_recognized_clauses":explicit.recognized_clauses,"references":references.iter().map(evidence_packet).collect::<Vec<_>>(),"authorized_catalog_facets":facets}),
+                    &json!({"request":run.request,"intent":intent,"immutable_explicit_filters":immutable_filters,"code_recognized_clauses":explicit.recognized_clauses,"references":references.iter().map(evidence_packet).collect::<Vec<_>>(),"authorized_catalog_facets":facets}),
                 )?,
             ),
         ];
@@ -1935,11 +1936,7 @@ impl IntelligenceRunManager {
         run: &PreparedDiscoveryRun,
         deadline: Instant,
     ) -> Result<DiscoveryProposal> {
-        let settings = run
-            .request
-            .pipeline
-            .as_ref()
-            .ok_or_else(|| invalid("Pipeline settings missing"))?;
+        let settings = &run.request.pipeline;
         let provider = run
             .reliability
             .as_ref()

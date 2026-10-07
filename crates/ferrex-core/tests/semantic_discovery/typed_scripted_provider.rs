@@ -1,0 +1,166 @@
+//! Scripted answers cross the real reviewed runtime transport. The completion
+//! provider remains a tripwire for ordinary discovery and serves only frozen
+//! Local comparisons. Normalized call records are test inspection projections.
+use super::*;
+use ferrex_core::{
+    application::intelligence_runtime::semantic_discovery::pipeline::DiscoveryPipelineProvider,
+    infra::intelligence::{
+        DiscoveryChatTurnRequest, DiscoveryChatTurnResponse,
+        DiscoveryClassificationRequest, DiscoveryClassificationResponse,
+        DiscoveryCriterionJudgment, DiscoveryGenerationStage,
+        DiscoveryMissingValueStatus, DiscoveryResearchRequest,
+        DiscoveryResearchResponse,
+    },
+};
+
+pub(super) fn plan_from_packet(
+    request: &IntelligenceChatCompletionRequest,
+) -> Value {
+    let data: Value =
+        serde_json::from_str(&request.messages[1].content).unwrap();
+    let original: DiscoveryRequest =
+        serde_json::from_value(data["request"].clone()).unwrap();
+    let mut filters = serde_json::to_value(&original.filters).unwrap();
+    filters["genres_all"] = json!(original.filters.genres_all);
+    json!({
+        "version":2,"explicit_filters":filters,"hard_filters":filters,
+        "semantic_criteria":[{"id":"appeal","question":"Does available evidence support the requested dramatic appeal?",
+            "scope":"the requested story and tone","positive_criteria":["character-focused dramatic appeal"],
+            "negative_criteria":[],"required_fields":["summary"]}],
+        "assumptions":[],"recognized_clauses":[],"conflicts":[],
+        "logic":{"result_limit":original.target_count,"deterministic_filters":[],
+            "expression":{"op":"criterion","id":"appeal"},
+            "clause_mappings":[{"clause":original.prompt,"filter_ids":[],"criterion_ids":["appeal"]}],
+            "classification_disposition":"semantic"}
+    })
+}
+
+#[async_trait]
+impl DiscoveryPipelineProvider for ScriptedProvider {
+    async fn chat(
+        &self,
+        request: DiscoveryChatTurnRequest,
+        options: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
+        self.typed_calls.lock().unwrap().push(request.clone());
+        let messages = request
+            .messages
+            .iter()
+            .map(|message| {
+                let mut content =
+                    message["content"].as_str().unwrap().to_owned();
+                if request.stage == DiscoveryGenerationStage::Selection
+                    && let Ok(mut data) =
+                        serde_json::from_str::<Value>(&content)
+                    && let Some(rows) = data["initial_candidates"].as_array()
+                {
+                    // The shared answer script reads the actual candidates; this
+                    // projection changes their nesting, not membership or identity.
+                    data["candidates"] = json!(
+                        rows.iter()
+                            .map(|row| row["evidence"].clone())
+                            .collect::<Vec<_>>()
+                    );
+                    content = data.to_string();
+                }
+                match message["role"].as_str().unwrap() {
+                    "system" => IntelligenceChatMessage::system(content),
+                    "assistant" => IntelligenceChatMessage::assistant(content),
+                    "user" => IntelligenceChatMessage::user(content),
+                    other => {
+                        panic!("Unexpected scripted transcript role {other}")
+                    }
+                }
+            })
+            .collect();
+        let response = self
+            .respond(
+                IntelligenceChatCompletionRequest {
+                    model: Some(self.model.clone()),
+                    messages,
+                    response_schema: IntelligenceJsonSchema::new(
+                        "scripted_typed_answer",
+                        request.response_schema.unwrap(),
+                    ),
+                    validation_schema: request.validation_schema.map(
+                        |schema| {
+                            IntelligenceJsonSchema::new(
+                                "scripted_local_validation",
+                                schema,
+                            )
+                        },
+                    ),
+                    temperature: None,
+                    generation: Some(IntelligenceGenerationPolicy {
+                        max_output_tokens: 2500,
+                        provider: self.provider.clone(),
+                        free_only: self.provider == NEMOTRON_PROVIDER,
+                        reasoning_enabled: false,
+                    }),
+                },
+                options,
+            )
+            .await?;
+        let content = response.content.to_string();
+        Ok(DiscoveryChatTurnResponse {
+            message: json!({"role":"assistant","content":content}),
+            content: Some(content),
+            tool_calls: vec![],
+            model_snapshot: "scripted-reviewed-20261007".into(),
+            response_model: self.model.clone(),
+            provider: self.provider.clone(),
+            usage: json!({"total_tokens":10}),
+        })
+    }
+    async fn classify(
+        &self,
+        request: DiscoveryClassificationRequest,
+        _: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<DiscoveryClassificationResponse> {
+        self.classifications
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(DiscoveryClassificationResponse {
+            identity: request.identity,
+            query_plan_version: request.query_plan_version,
+            rubric_revision: request.rubric_revision,
+            evidence_hash: request.evidence_hash,
+            model_snapshot: "scripted-classifier-20261007".into(),
+            match_probability: Some(0.8),
+            evidence_sufficient: Some(true),
+            evidence_sufficiency_probability: Some(0.9),
+            match_missing: DiscoveryMissingValueStatus::Present,
+            evidence_missing: DiscoveryMissingValueStatus::Present,
+            criteria: request
+                .criteria
+                .iter()
+                .map(|criterion| DiscoveryCriterionJudgment {
+                    criterion_id: criterion.id.clone(),
+                    match_probability: Some(0.8),
+                    evidence_sufficiency_probability: Some(0.9),
+                    match_missing: DiscoveryMissingValueStatus::Present,
+                    evidence_missing: DiscoveryMissingValueStatus::Present,
+                    raw: json!({"scripted":true}),
+                })
+                .collect(),
+            raw: json!({"scripted":true}),
+            usage: json!({"total_tokens":0}),
+            calibrated: false,
+        })
+    }
+    async fn research(
+        &self,
+        request: DiscoveryResearchRequest,
+        _: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<DiscoveryResearchResponse> {
+        self.researches
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        Ok(DiscoveryResearchResponse {
+            identity: request.identity,
+            evidence_hash: request.evidence_hash,
+            sources: vec![],
+            model_snapshot: "scripted-research-20261007".into(),
+            usage: json!({"total_tokens":0}),
+            cached: false,
+        })
+    }
+}

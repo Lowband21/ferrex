@@ -49,11 +49,17 @@ mod reliability_pipeline;
 #[path = "semantic_discovery/identity_selection.rs"]
 mod identity_selection;
 
+#[path = "semantic_discovery/typed_scripted_provider.rs"]
+mod typed_scripted_provider;
+
+#[path = "semantic_discovery/required_pipeline.rs"]
+mod required_pipeline;
+
 #[derive(Clone)]
 enum Step {
-    Intent,
-    AnimationIntent,
-    BadIntent,
+    Plan,
+    AnimationPlan,
+    BadPlan,
     Pick,
     PickAll,
     BadCitations,
@@ -70,6 +76,8 @@ struct ScriptedProvider {
     provider: String,
     steps: Mutex<VecDeque<Step>>,
     calls: Mutex<Vec<IntelligenceChatCompletionRequest>>,
+    typed_calls:
+        Mutex<Vec<ferrex_core::infra::intelligence::DiscoveryChatTurnRequest>>,
     dispatched: Notify,
     revoke_on_bad_pick: Mutex<Option<(PgPool, Uuid)>>,
     mutate_metadata_on_bad_output: Mutex<Option<(PgPool, MediaID)>>,
@@ -88,34 +96,17 @@ impl ScriptedProvider {
             provider: provider.into(),
             steps: Mutex::new(steps.into()),
             calls: Mutex::new(Vec::new()),
+            typed_calls: Mutex::new(Vec::new()),
+            classifications: std::sync::atomic::AtomicUsize::new(0),
+            researches: std::sync::atomic::AtomicUsize::new(0),
             dispatched: Notify::new(),
             revoke_on_bad_pick: Mutex::new(None),
             mutate_metadata_on_bad_output: Mutex::new(None),
         })
     }
 }
-#[async_trait]
-impl IntelligenceModelProvider for ScriptedProvider {
-    async fn discover_models(
-        &self,
-        _: IntelligenceProviderRequestOptions,
-    ) -> IntelligenceProviderResult<Vec<IntelligenceModelStatus>> {
-        panic!("Discovery must not make unbudgeted model inventory calls")
-    }
-    async fn status(
-        &self,
-        _: IntelligenceProviderRequestOptions,
-    ) -> IntelligenceProviderResult<IntelligenceProviderStatus> {
-        panic!("Discovery must not probe a hosted provider")
-    }
-    async fn complete_action(
-        &self,
-        _: IntelligenceActionCompletionRequest,
-        _: IntelligenceProviderRequestOptions,
-    ) -> IntelligenceProviderResult<IntelligenceActionCompletion> {
-        panic!("Discovery is not a tool loop")
-    }
-    async fn complete_chat(
+impl ScriptedProvider {
+    async fn respond(
         &self,
         request: IntelligenceChatCompletionRequest,
         options: IntelligenceProviderRequestOptions,
@@ -145,15 +136,13 @@ impl IntelligenceModelProvider for ScriptedProvider {
         );
         let revoke_after_selection =
             invalid_selection || matches!(&step, Step::BadCitations);
-        let malformed = matches!(&step, Step::BadIntent) || invalid_selection;
+        let malformed = matches!(&step, Step::BadPlan) || invalid_selection;
         let content = match step {
-            Step::Intent => {
-                json!({"themes":["drama"],"reference_titles":["Known Reference"]})
+            Step::Plan => typed_scripted_provider::plan_from_packet(&request),
+            Step::AnimationPlan => {
+                typed_scripted_provider::plan_from_packet(&request)
             }
-            Step::AnimationIntent => {
-                json!({"themes":["animated comedy date night"],"reference_titles":[]})
-            }
-            Step::BadIntent => json!({"invented_constraint":"drop all pins"}),
+            Step::BadPlan => json!({"invented_constraint":"drop all pins"}),
             Step::Pick => selection_from_packet(&request, 1),
             Step::PickAll => selection_from_packet(&request, usize::MAX),
             Step::BadCitations | Step::BadCitationsWrongIdentity => {
@@ -268,6 +257,40 @@ impl IntelligenceModelProvider for ScriptedProvider {
         })
     }
 }
+
+#[async_trait]
+impl IntelligenceModelProvider for ScriptedProvider {
+    async fn discover_models(
+        &self,
+        _: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<Vec<IntelligenceModelStatus>> {
+        panic!("Discovery must not make unbudgeted model inventory calls")
+    }
+    async fn status(
+        &self,
+        _: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<IntelligenceProviderStatus> {
+        panic!("Discovery must not probe a hosted provider")
+    }
+    async fn complete_action(
+        &self,
+        _: IntelligenceActionCompletionRequest,
+        _: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<IntelligenceActionCompletion> {
+        panic!("Discovery must use its reviewed read-only tool transport")
+    }
+    async fn complete_chat(
+        &self,
+        request: IntelligenceChatCompletionRequest,
+        options: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<IntelligenceChatCompletion> {
+        assert_ne!(
+            self.model, NEMOTRON_MODEL,
+            "Ordinary discovery must use typed pipeline transport"
+        );
+        self.respond(request, options).await
+    }
+}
 fn selection_from_packet(
     request: &IntelligenceChatCompletionRequest,
     count: usize,
@@ -334,19 +357,25 @@ async fn fixture(pool: &PgPool, count: i32) -> Fixture {
         access,
         repository: Arc::new(SemanticDiscoveryRepository::new(pool.clone())),
         request: DiscoveryRequest {
-            pipeline: None,
+            pipeline: DiscoveryPipelineOptions {
+                classifier_enabled: true,
+                ..Default::default()
+            },
             request_id: Uuid::new_v4(),
             prompt:
                 "Dramas like Known Reference, excluding the reference itself"
                     .into(),
             library_ids: vec![LibraryId(library)],
             filters: HardFilters {
+                media_kinds: vec![
+                    ferrex_core::api::types::lab::MediaKind::Movie,
+                ],
                 exclude_media_ids: vec![MediaID::Movie(MovieID(reference))],
                 ..Default::default()
             },
             reference_media_ids: vec![MediaID::Movie(MovieID(reference))],
             pinned_media_ids: vec![MediaID::Movie(MovieID(pin))],
-            target_count: 1,
+            target_count: 2,
             use_watch_history: false,
             language: None,
         },
@@ -357,20 +386,23 @@ fn manager(
     provider: Arc<ScriptedProvider>,
     total: Duration,
 ) -> Arc<IntelligenceRunManager> {
-    Arc::new(IntelligenceRunManager::from_repositories(
-        IntelligenceRunManagerConfig {
-            enabled: true,
-            provider_name: "openrouter".into(),
-            default_model: Some(NEMOTRON_MODEL.into()),
-            model_timeout: total.min(Duration::from_secs(60)),
-            total_timeout: total,
-            per_user_concurrency: 1,
-            ..Default::default()
-        },
-        Arc::new(PostgresIntelligenceRepository::new(pool.clone())),
-        Arc::new(PostgresQueryRepository::new(pool.clone())),
-        provider,
-    ))
+    Arc::new(
+        IntelligenceRunManager::from_repositories(
+            IntelligenceRunManagerConfig {
+                enabled: true,
+                provider_name: "openrouter".into(),
+                default_model: Some(NEMOTRON_MODEL.into()),
+                model_timeout: total.min(Duration::from_secs(60)),
+                total_timeout: total,
+                per_user_concurrency: 1,
+                ..Default::default()
+            },
+            Arc::new(PostgresIntelligenceRepository::new(pool.clone())),
+            Arc::new(PostgresQueryRepository::new(pool.clone())),
+            provider.clone(),
+        )
+        .with_discovery_pipeline_provider(provider),
+    )
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corrects_once(
@@ -378,7 +410,7 @@ async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corr
 ) {
     let f = fixture(&pool, 2005).await;
     let provider =
-        ScriptedProvider::new(vec![Step::Intent, Step::BadPick, Step::Pick]);
+        ScriptedProvider::new(vec![Step::Plan, Step::BadPick, Step::Pick]);
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(180));
     let original = serde_json::to_value(&f.request).unwrap();
     let prepared = runtime
@@ -398,7 +430,10 @@ async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corr
             .prepare_discovery(
                 f.corpus.clone(),
                 DiscoveryRequest {
-                    pipeline: None,
+                    pipeline: DiscoveryPipelineOptions {
+                        classifier_enabled: true,
+                        ..Default::default()
+                    },
                     request_id: Uuid::new_v4(),
                     ..f.request.clone()
                 },
@@ -428,7 +463,10 @@ async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corr
             .prepare_discovery(
                 f.corpus.clone(),
                 DiscoveryRequest {
-                    pipeline: None,
+                    pipeline: DiscoveryPipelineOptions {
+                        classifier_enabled: true,
+                        ..Default::default()
+                    },
                     request_id: Uuid::new_v4(),
                     ..f.request.clone()
                 },
@@ -446,13 +484,13 @@ async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corr
     assert!(proposal.coverage.complete);
     assert_eq!(proposal.coverage.scanned_works, 2005);
     assert_eq!(proposal.coverage.eligible_works, 2004);
-    assert!(proposal.candidates.len() > 48);
-    assert!(proposal.candidates.len() <= DISCOVERY_CANDIDATE_LIMIT);
+    assert!(proposal.evaluation.as_ref().unwrap().evaluated_count > 48);
+    assert_eq!(proposal.evaluation.as_ref().unwrap().evaluated_count, 2004);
+    assert_eq!(proposal.candidates.len(), proposal.choices.len());
     assert_eq!(proposal.choices[0].media_id, f.request.pinned_media_ids[0]);
-    assert!(
-        proposal.choices[0]
-            .interpretation
-            .starts_with("Catalog evidence used.")
+    assert_eq!(
+        proposal.choices[0].interpretation,
+        "Retained reviewed choice"
     );
     assert_eq!(proposal.reference_context.len(), 1);
     assert_eq!(
@@ -528,17 +566,22 @@ async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corr
             .is_err()
     );
     let row:(i64,bool,i32)=sqlx::query_as("SELECT accounted_tokens,usage_known,charged_requests FROM semantic_discovery_runs WHERE id=$1").bind(proposal_id).fetch_one(&pool).await.unwrap();
-    assert_eq!(row, (30, true, 3));
+    let all_calls = provider.calls.lock().unwrap().len()
+        + provider
+            .classifications
+            .load(std::sync::atomic::Ordering::Relaxed)
+        + provider
+            .researches
+            .load(std::sync::atomic::Ordering::Relaxed);
+    assert_eq!(row, (30, false, i32::try_from(all_calls).unwrap()));
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn correction_is_shared_across_phases_and_abandonment_releases_slots(
-    pool: PgPool,
-) {
+async fn bounded_planning_repairs_and_abandonment_release_slots(pool: PgPool) {
     let f = fixture(&pool, 4).await;
     let provider = ScriptedProvider::new(vec![
-        Step::BadIntent,
-        Step::Intent,
-        Step::BadPick,
+        Step::BadPlan,
+        Step::BadPlan,
+        Step::BadPlan,
     ]);
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(180));
     let prepared = runtime
@@ -563,7 +606,10 @@ async fn correction_is_shared_across_phases_and_abandonment_releases_slots(
         .prepare_discovery(
             f.corpus.clone(),
             DiscoveryRequest {
-                pipeline: None,
+                pipeline: DiscoveryPipelineOptions {
+                    classifier_enabled: true,
+                    ..Default::default()
+                },
                 request_id: Uuid::new_v4(),
                 ..f.request.clone()
             },
@@ -588,7 +634,10 @@ async fn correction_is_shared_across_phases_and_abandonment_releases_slots(
         .prepare_discovery(
             f.corpus.clone(),
             DiscoveryRequest {
-                pipeline: None,
+                pipeline: DiscoveryPipelineOptions {
+                    classifier_enabled: true,
+                    ..Default::default()
+                },
                 request_id: Uuid::new_v4(),
                 ..f.request.clone()
             },
@@ -634,14 +683,17 @@ async fn provider_failure_keeps_unknown_charge_and_background_budget_cannot_be_r
         .prepare_discovery(
             f.corpus.clone(),
             DiscoveryRequest {
-                pipeline: None,
+                pipeline: DiscoveryPipelineOptions {
+                    classifier_enabled: true,
+                    ..Default::default()
+                },
                 request_id: Uuid::new_v4(),
                 ..f.request.clone()
             },
             f.repository.clone(),
             f.access.clone(),
             None,
-            true,
+            false,
         )
         .await
         .unwrap();
@@ -659,7 +711,10 @@ async fn provider_failure_keeps_unknown_charge_and_background_budget_cannot_be_r
             .prepare_discovery(
                 f.corpus.clone(),
                 DiscoveryRequest {
-                    pipeline: None,
+                    pipeline: DiscoveryPipelineOptions {
+                        classifier_enabled: true,
+                        ..Default::default()
+                    },
                     request_id: Uuid::new_v4(),
                     ..f.request.clone()
                 },
@@ -670,7 +725,7 @@ async fn provider_failure_keeps_unknown_charge_and_background_budget_cannot_be_r
             )
             .await
             .is_err(),
-        "Unknown usage retains the token reservation"
+        "Background refresh has no separate paid policy"
     );
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -717,7 +772,10 @@ async fn cancellation_and_timeout_terminate_durable_runs(pool: PgPool) {
         .prepare_discovery(
             f.corpus.clone(),
             DiscoveryRequest {
-                pipeline: None,
+                pipeline: DiscoveryPipelineOptions {
+                    classifier_enabled: true,
+                    ..Default::default()
+                },
                 request_id: Uuid::new_v4(),
                 ..f.request.clone()
             },
@@ -740,7 +798,7 @@ async fn cancellation_and_timeout_terminate_durable_runs(pool: PgPool) {
 async fn corpus_windows_have_no_1999_2000_2001_boundary(pool: PgPool) {
     for count in [1999, 2000, 2001] {
         let f = fixture(&pool, count).await;
-        let provider = ScriptedProvider::new(vec![Step::Intent, Step::Pick]);
+        let provider = ScriptedProvider::new(vec![Step::Plan, Step::Pick]);
         let runtime = manager(&pool, provider, Duration::from_secs(180));
         let prepared = runtime
             .prepare_discovery(
@@ -757,9 +815,10 @@ async fn corpus_windows_have_no_1999_2000_2001_boundary(pool: PgPool) {
         assert!(proposal.coverage.complete);
         assert_eq!(proposal.coverage.scanned_works, count as u64);
         assert!(proposal.coverage.candidate_works > 48);
+        assert_eq!(proposal.coverage.candidate_works, count as usize - 1);
         assert_eq!(
-            proposal.coverage.candidate_works,
-            proposal.candidates.len()
+            proposal.evaluation.as_ref().unwrap().evaluated_count,
+            count as usize - 1
         );
     }
 }
@@ -768,7 +827,7 @@ async fn revocation_prevents_correction_from_redisclosing_the_packet(
     pool: PgPool,
 ) {
     let f = fixture(&pool, 4).await;
-    let provider = ScriptedProvider::new(vec![Step::Intent, Step::BadPick]);
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::BadPick]);
     *provider.revoke_on_bad_pick.lock().unwrap() =
         Some((pool.clone(), f.owner));
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(180));
@@ -816,7 +875,10 @@ async fn orphan_reservation_is_adoptable_and_recovered_without_dispatch(
         .unwrap();
     assert_eq!(existing.run_id, prepared.run_id);
     let changed = DiscoveryRequest {
-        pipeline: None,
+        pipeline: DiscoveryPipelineOptions {
+            classifier_enabled: true,
+            ..Default::default()
+        },
         prompt: "Different payload".into(),
         ..f.request.clone()
     };
@@ -909,9 +971,9 @@ async fn contextual_refinement_retains_scope_and_recovers_original_command(
     f.request.target_count = 3;
     f.request.pinned_media_ids.clear();
     let provider = ScriptedProvider::new(vec![
-        Step::Intent,
+        Step::Plan,
         Step::PickAll,
-        Step::Intent,
+        Step::Plan,
         Step::PickAll,
     ]);
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
@@ -1136,8 +1198,7 @@ async fn local_comparison_reuses_exact_packet_and_never_falls_back(
 ) {
     let mut f = fixture(&pool, 6).await;
     f.request.target_count = 3;
-    let super_provider =
-        ScriptedProvider::new(vec![Step::Intent, Step::PickAll]);
+    let super_provider = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
     let super_runtime =
         manager(&pool, super_provider.clone(), Duration::from_secs(120));
     let run = super_runtime
@@ -1197,12 +1258,24 @@ async fn local_comparison_reuses_exact_packet_and_never_falls_back(
         serde_json::to_value(&compared.candidates).unwrap(),
         serde_json::to_value(&parent.candidates).unwrap()
     );
+    let packet: Value = serde_json::from_str(
+        &local_provider.calls.lock().unwrap()[0].messages[1].content,
+    )
+    .unwrap();
+    assert_eq!(packet["target_count"], parent.request.target_count);
     assert_eq!(
-        serde_json::to_value(&local_provider.calls.lock().unwrap()[0].messages)
-            .unwrap(),
-        serde_json::to_value(&super_provider.calls.lock().unwrap()[1].messages)
-            .unwrap()
+        packet["candidates"].as_array().unwrap().len(),
+        parent.candidates.len()
     );
+    for evidence in &parent.candidates {
+        assert!(
+            packet["candidates"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|candidate| candidate["reference"] == evidence.reference)
+        );
+    }
     let recovered = f
         .repository
         .operation(&f.corpus, request.request_id)

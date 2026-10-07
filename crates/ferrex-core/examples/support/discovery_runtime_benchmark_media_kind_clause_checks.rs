@@ -435,12 +435,12 @@ mod controls {
         .with_discovery_pipeline_provider(provider.clone());
         let request = DiscoveryRequest {
             request_id: Uuid::new_v4(),
-            pipeline: Some(DiscoveryPipelineOptions {
+            pipeline: DiscoveryPipelineOptions {
                 planner_profile: profile,
                 selector_profile: profile,
                 classifier_enabled: true,
                 max_evaluated_candidates: 64,
-            }),
+            },
             prompt: case.prompt,
             library_ids: vec![library],
             filters: HardFilters::default(),

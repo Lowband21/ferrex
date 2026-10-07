@@ -8,6 +8,7 @@ async fn setup(pool: &PgPool) -> Fixture {
         .await
         .unwrap();
     f.request.target_count = 8;
+    f.request.pinned_media_ids.clear();
     f.corpus = f.access.resolve_corpus(f.owner).await.unwrap();
     f
 }
@@ -17,8 +18,7 @@ async fn all_eight_citation_failures_are_retained_without_correction_in_discover
     pool: PgPool,
 ) {
     let f = setup(&pool).await;
-    let provider =
-        ScriptedProvider::new(vec![Step::Intent, Step::BadCitations]);
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::BadCitations]);
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
     let run = runtime
         .prepare_discovery(
@@ -33,32 +33,28 @@ async fn all_eight_citation_failures_are_retained_without_correction_in_discover
         .unwrap();
     let proposal = runtime.execute_discovery(run).await.unwrap();
     assert_eq!(proposal.choices.len(), 8);
-    assert_eq!(proposal.selection_contract_version, Some(2));
-    assert!(
-        proposal
-            .choices
-            .iter()
-            .any(|c| c.media_id == f.request.pinned_media_ids[0])
-    );
+    assert_eq!(proposal.selection_contract_version, Some(3));
+    assert!(proposal.choices.iter().all(|choice| {
+        choice
+            .selection_rationale
+            .as_ref()
+            .is_none_or(|reason| reason.text != "MODEL INVENTION")
+    }));
     assert!(!proposal.notices.iter().any(|n| n.contains("omitted")));
-    assert!(
-        proposal.choices[0]
-            .interpretation
-            .starts_with("Catalog details")
-    );
+    assert!(proposal.choices[0].interpretation.starts_with("Catalog"));
     assert_eq!(provider.calls.lock().unwrap().len(), 2);
     let events:Vec<Value>=sqlx::query_scalar("SELECT payload FROM intelligence_run_events WHERE run_id=$1 ORDER BY sequence").bind(proposal.run_id).fetch_all(&pool).await.unwrap();
     assert_eq!(
         events
             .iter()
-            .filter(|e| e.get("citation_adjustment").is_some())
+            .filter(|e| e.get("validation").is_some())
             .count(),
-        8
+        1
     );
     assert_eq!(
         events
             .iter()
-            .filter(|e| e.get("model_dispatch_reservation").is_some())
+            .filter(|e| e.get("endpoint_model_snapshot").is_some())
             .count(),
         2
     );
@@ -108,11 +104,17 @@ async fn all_eight_citation_failures_are_retained_without_correction_in_discover
     let compared = local.execute_discovery(run).await.unwrap();
     assert_eq!(compared.choices.len(), 8);
     assert_eq!(local_provider.calls.lock().unwrap().len(), 1);
-    assert!(
+    assert_eq!(
         compared
             .choices
             .iter()
-            .any(|c| c.media_id == f.request.pinned_media_ids[0])
+            .map(|choice| choice.media_id)
+            .collect::<Vec<_>>(),
+        proposal
+            .choices
+            .iter()
+            .map(|choice| choice.media_id)
+            .collect::<Vec<_>>()
     );
 }
 
@@ -122,8 +124,8 @@ async fn citation_failures_remain_nonfatal_after_the_shared_correction_is_spent(
 ) {
     let f = setup(&pool).await;
     let provider = ScriptedProvider::new(vec![
-        Step::BadIntent,
-        Step::Intent,
+        Step::BadPlan,
+        Step::Plan,
         Step::BadCitations,
     ]);
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
@@ -147,10 +149,11 @@ async fn citation_failures_remain_nonfatal_after_the_shared_correction_is_spent(
 async fn genuine_identity_failure_still_returns_only_valid_subset_and_preserves_keep(
     pool: PgPool,
 ) {
-    let f = setup(&pool).await;
-    let pin = f.request.pinned_media_ids[0];
+    let mut f = setup(&pool).await;
+    let pin=MediaID::Movie(MovieID(sqlx::query_scalar::<_,Uuid>("SELECT id FROM movie_references WHERE library_id=$1 AND title<>'Known Reference' ORDER BY title LIMIT 1").bind(f.request.library_ids[0].0).fetch_one(&pool).await.unwrap()));
+    f.request.pinned_media_ids = vec![pin];
     let provider = ScriptedProvider::new(vec![
-        Step::Intent,
+        Step::Plan,
         Step::BadCitationsWrongIdentity,
         Step::BadPick,
     ]);
@@ -167,9 +170,18 @@ async fn genuine_identity_failure_still_returns_only_valid_subset_and_preserves_
         .await
         .unwrap();
     let proposal = runtime.execute_discovery(run).await.unwrap();
-    assert_eq!(proposal.choices.len(), 7);
+    assert_eq!(proposal.choices.len(), 1);
     assert!(proposal.choices.iter().any(|c| c.media_id == pin));
-    assert!(proposal.notices.iter().any(|n|n.contains("1 suggestions omitted: 1 identity mismatches")));
+    assert!(
+        proposal
+            .evaluation
+            .as_ref()
+            .unwrap()
+            .partial_reason
+            .as_ref()
+            .unwrap()
+            .contains("identity mismatch")
+    );
     assert_eq!(provider.calls.lock().unwrap().len(), 3);
 }
 
@@ -178,8 +190,7 @@ async fn advisory_annotations_cannot_publish_after_access_changes(
     pool: PgPool,
 ) {
     let f = setup(&pool).await;
-    let provider =
-        ScriptedProvider::new(vec![Step::Intent, Step::BadCitations]);
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::BadCitations]);
     *provider.revoke_on_bad_pick.lock().unwrap() =
         Some((pool.clone(), f.owner));
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
@@ -204,5 +215,7 @@ async fn advisory_annotations_cannot_publish_after_access_changes(
     .fetch_one(&pool)
     .await
     .unwrap();
-    assert!(saved.is_none());
+    assert!(saved.is_none_or(|proposal| {
+        proposal["choices"].as_array().unwrap().is_empty()
+    }));
 }

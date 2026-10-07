@@ -269,7 +269,17 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                     request.messages[1]["content"].as_str().unwrap(),
                 )
                 .unwrap();
-                self.planning_inputs.lock().unwrap().push(data.clone());
+                if !request
+                    .messages
+                    .iter()
+                    .any(|message| message["role"] == "tool")
+                    && !request
+                        .messages
+                        .iter()
+                        .any(|message| message["role"] == "assistant")
+                {
+                    self.planning_inputs.lock().unwrap().push(data.clone());
+                }
                 if self.mode == PipelineMode::PendingPlan {
                     return std::future::pending().await;
                 }
@@ -303,15 +313,57 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                 let original: DiscoveryRequest =
                     serde_json::from_value(data["request"].clone()).unwrap();
                 let explicit = original.filters.clone();
-                let mut hard = explicit.clone();
-                if original.prompt.contains("classic") {
-                    hard.min_year = Some(1970);
-                    hard.max_year = Some(1999);
-                    hard.genres_all = vec!["Science Fiction".into()];
+                let era = if original.prompt.contains("classic") {
+                    let decade = original.prompt.contains("80s")
+                        || original.prompt.contains("1980s");
+                    let (start, end) =
+                        if decade { (1980, 1989) } else { (1970, 1999) };
+                    Some(ferrex_core::query::expression::compile_builder(&format!(
+                        "eq('media_kind','movie') and between('release_year',{start},{end}) and eq('genre','Science Fiction')"
+                    )).unwrap())
+                } else {
+                    None
+                };
+                if let Some(expression) = &era
+                    && !request
+                        .messages
+                        .iter()
+                        .filter(|message| message["role"] == "tool")
+                        .filter_map(|message| {
+                            serde_json::from_str::<Value>(
+                                message["content"].as_str()?,
+                            )
+                            .ok()
+                        })
+                        .any(|result| {
+                            result["expression"]
+                                == serde_json::to_value(expression).unwrap()
+                        })
+                {
+                    return Ok(tool_calls_response(vec![DiscoveryToolCall {
+                        id: "preview-working-era".into(),
+                        name: "expression_preview".into(),
+                        arguments: json!({"expression":expression}),
+                    }]));
                 }
-                Ok(complete(
-                    json!({"version":1,"explicit_filters":wire_filters(&explicit),"hard_filters":wire_filters(&hard),"semantic_criteria":[{"id":"practical","question":"Does the supplied exact film evidence support a practical-effects sensibility?"}],"assumptions":[{"id":"era","interpretation":"Working practical-effects interpretation emphasizes Hollywood films of the 1970s through 1990s; editable through Refine"}],"recognized_clauses":[],"conflicts":[]}),
-                ))
+                let expression = if era.is_some() {
+                    json!({"op":"all","expressions":[{"op":"filter","id":"working-era"},{"op":"criterion","id":"practical"}]})
+                } else {
+                    json!({"op":"criterion","id":"practical"})
+                };
+                Ok(complete(json!({
+                    "version":2,"explicit_filters":wire_filters(&explicit),"hard_filters":wire_filters(&explicit),
+                    "semantic_criteria":[{"id":"practical","question":"Does the supplied exact evidence support a practical-effects sensibility?",
+                        "scope":"effects production for the requested work","positive_criteria":["practical-effects sensibility"],
+                        "negative_criteria":[],"required_fields":["summary"]}],
+                    "assumptions":if era.is_some() {json!([{"id":"working-era","interpretation":"Editable movie-era interpretation with an executable branch predicate"}])} else {json!([])},
+                    "recognized_clauses":[],"conflicts":[],
+                    "logic":{"result_limit":original.target_count,
+                        "deterministic_filters":era.iter().map(|expression|json!({"id":"working-era","expression":expression})).collect::<Vec<_>>(),
+                        "expression":expression,
+                        "clause_mappings":[{"clause":original.prompt,"filter_ids":if era.is_some() {vec!["working-era"]} else {vec![]},"criterion_ids":["practical"]}],
+                        "classification_disposition":if era.is_some() {"mixed"} else {"semantic"}}
+                })))
             }
             DiscoveryGenerationStage::Selection => {
                 let turn = self.selection_turns.fetch_add(1, Ordering::Relaxed);
@@ -354,7 +406,7 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                         if turn < if self.mode == PipelineMode::LongToolWalk { 30 } else { 64 } => (0..4).map(|index| DiscoveryToolCall {
                         id: format!("page-batch-{turn}-{index}"),
                         name: "candidate_page".into(),
-                        arguments: json!({"offset":index * 2,"limit":2}),
+                        arguments: json!({"offset":turn * 4 + index,"limit":1}),
                     }).collect::<Vec<_>>(),
                     PipelineMode::ParallelResearch if turn < 2 => (0..4).map(|index| DiscoveryToolCall {
                         id: format!("research-batch-{turn}-{index}"),
@@ -573,7 +625,7 @@ impl DiscoveryPipelineProvider for PipelineProvider {
         }
         if self.mode == PipelineMode::UnavailableClassifier
             || (self.mode == PipelineMode::UnavailableToolClassifier
-                && self.researches.load(Ordering::Relaxed) > 0)
+                && self.selection_turns.load(Ordering::Relaxed) > 0)
         {
             return Err(IntelligenceProviderError::Unavailable {
                 message: "fixture classifier unavailable".into(),
@@ -753,16 +805,19 @@ async fn run_pipeline(
         .unwrap();
     runtime.execute_discovery(run).await.unwrap()
 }
-fn opt_in(f: &mut Fixture, count: usize, classifier: bool) {
-    f.request.pipeline = Some(DiscoveryPipelineOptions {
+fn configure_pipeline(f: &mut Fixture, count: usize, classifier: bool) {
+    f.request.pipeline = DiscoveryPipelineOptions {
         classifier_enabled: classifier,
         ..Default::default()
-    });
+    };
     f.request.prompt = "Films with a practical-effects sensibility".into();
     f.request.target_count = count;
     f.request.reference_media_ids.clear();
     f.request.pinned_media_ids.clear();
-    f.request.filters = Default::default();
+    f.request.filters = HardFilters {
+        media_kinds: vec![ferrex_core::api::types::lab::MediaKind::Movie],
+        ..Default::default()
+    };
 }
 
 async fn compact_fixture_evidence(pool: &PgPool, f: &mut Fixture) {
@@ -775,8 +830,8 @@ async fn compact_fixture_evidence(pool: &PgPool, f: &mut Fixture) {
 async fn runtime_fatal_fix_selector_finishes_after_thirty_batches_and_at_the_chunk_boundary(
     pool: PgPool,
 ) {
-    let mut f = fixture(&pool, 12).await;
-    opt_in(&mut f, 4, false);
+    let mut f = fixture(&pool, 400).await;
+    configure_pipeline(&mut f, 4, true);
     compact_fixture_evidence(&pool, &mut f).await;
     for (mode, batches) in [
         (PipelineMode::LongToolWalk, 30),
@@ -804,8 +859,8 @@ async fn runtime_fatal_fix_selector_finishes_after_thirty_batches_and_at_the_chu
         let completed = provider.completed_tool_batches.lock().unwrap();
         assert_eq!(completed.len(), batches);
         assert!(completed.iter().all(|batch| batch.len() == 4));
-        assert_eq!(provider.researches.load(Ordering::Relaxed), 0);
-        assert_eq!(provider.classifications.load(Ordering::Relaxed), 0);
+        assert_eq!(provider.researches.load(Ordering::Relaxed), 64);
+        assert_eq!(provider.classifications.load(Ordering::Relaxed), 400);
     }
 }
 
@@ -814,7 +869,7 @@ async fn runtime_fatal_fix_parallel_tool_batches_join_before_dispatch_and_share_
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 12).await;
-    opt_in(&mut f, 8, false);
+    configure_pipeline(&mut f, 8, false);
     compact_fixture_evidence(&pool, &mut f).await;
     let provider = PipelineProvider::new(PipelineMode::ParallelResearch);
     let runtime = pipeline_manager(&pool, provider.clone());
@@ -822,8 +877,11 @@ async fn runtime_fatal_fix_parallel_tool_batches_join_before_dispatch_and_share_
         Duration::from_secs(10),
         run_pipeline(&f, &runtime, f.request.clone()),
     ).await.expect("Four independent research tools must run concurrently and rejoin as one batch");
-    assert_eq!(proposal.choices.len(), 8);
-    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 3);
+    assert!(
+        proposal.choices.is_empty(),
+        "Research without criterion classification cannot promote unknown matches"
+    );
+    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 4);
     assert_eq!(provider.research_peak.load(Ordering::Relaxed), 4);
     assert_eq!(provider.researches.load(Ordering::Relaxed), 6);
     let completed = provider.completed_tool_batches.lock().unwrap();
@@ -883,20 +941,32 @@ async fn runtime_fatal_fix_overlapping_research_and_details_return_one_latest_ev
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 8).await;
-    opt_in(&mut f, 1, false);
+    configure_pipeline(&mut f, 1, false);
     compact_fixture_evidence(&pool, &mut f).await;
     let provider = PipelineProvider::new(PipelineMode::OverlappingResearch);
     let runtime = pipeline_manager(&pool, provider.clone());
     let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
-    assert_eq!(proposal.choices.len(), 1);
+    assert!(proposal.choices.is_empty());
     assert_eq!(provider.researches.load(Ordering::Relaxed), 1);
-    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 2);
+    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 9);
     let record = f
         .repository
-        .evaluated_for_ids(proposal.id, &[proposal.choices[0].media_id])
+        .evaluated_window(
+            proposal.id,
+            0,
+            96,
+            DiscoveryConsideredSort::Relevance,
+        )
         .await
         .unwrap()
-        .remove(0);
+        .into_iter()
+        .find(|row| {
+            row.evidence
+                .details
+                .as_ref()
+                .is_some_and(|details| !details.research_sources.is_empty())
+        })
+        .unwrap();
     let researched_from = provider.research_inputs.lock().unwrap()[0].1.clone();
     assert_ne!(record.evidence_hash, researched_from);
     assert_eq!(
@@ -940,7 +1010,7 @@ async fn runtime_fatal_fix_overlapping_research_and_details_return_one_latest_ev
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn runtime_fatal_fix_ordinary_tool_research_and_reclassification_failures_finalize_uncertain_choices(
+async fn tool_evidence_failures_keep_current_unknown_candidates_reviewable(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
@@ -948,18 +1018,32 @@ async fn runtime_fatal_fix_ordinary_tool_research_and_reclassification_failures_
         PipelineMode::UnavailableToolResearch,
         PipelineMode::UnavailableToolClassifier,
     ] {
-        opt_in(&mut f, 1, mode == PipelineMode::UnavailableToolClassifier);
+        configure_pipeline(
+            &mut f,
+            1,
+            mode == PipelineMode::UnavailableToolClassifier,
+        );
         f.request.request_id = Uuid::new_v4();
         let provider = PipelineProvider::new(mode);
         let runtime = pipeline_manager(&pool, provider.clone());
         let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
-        assert_eq!(proposal.choices.len(), 1);
-        assert_eq!(proposal.choices[0].uncertain, Some(true));
-        assert_eq!(provider.researches.load(Ordering::Relaxed), 1);
-        assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 2);
+        let batches = provider.completed_tool_batches.lock().unwrap().clone();
+        let data: Value =
+            serde_json::from_str(batches[0][0]["content"].as_str().unwrap())
+                .unwrap();
+        let researched_id: MediaID = serde_json::from_value(
+            data["candidates"][0]["evidence"]["media_id"].clone(),
+        )
+        .unwrap();
+        assert!(
+            !proposal
+                .choices
+                .iter()
+                .any(|choice| choice.media_id == researched_id)
+        );
         let record = f
             .repository
-            .evaluated_for_ids(proposal.id, &[proposal.choices[0].media_id])
+            .evaluated_for_ids(proposal.id, &[researched_id])
             .await
             .unwrap()
             .remove(0);
@@ -994,7 +1078,7 @@ async fn runtime_fatal_fix_ordinary_tool_research_and_reclassification_failures_
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn research_route_404_stops_further_research_but_retains_reviewable_uncertain_picks(
+async fn research_route_404_stops_dispatch_and_keeps_unknown_candidates_considered(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
@@ -1009,12 +1093,19 @@ async fn research_route_404_stops_further_research_but_retains_reviewable_uncert
         } else {
             1
         };
-        opt_in(&mut f, count, mode == PipelineMode::MissingResearchRoute);
+        configure_pipeline(
+            &mut f,
+            count,
+            mode == PipelineMode::MissingResearchRoute,
+        );
         f.request.request_id = Uuid::new_v4();
         let provider = PipelineProvider::new(mode);
         let runtime = pipeline_manager(&pool, provider.clone());
         let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
-        assert_eq!(proposal.choices.len(), count);
+        assert!(
+            proposal.choices.is_empty(),
+            "A missing research route cannot turn unknown criterion support into primary matches"
+        );
         assert!(
             proposal
                 .choices
@@ -1026,7 +1117,10 @@ async fn research_route_404_stops_further_research_but_retains_reviewable_uncert
             1,
             "A 404 must disable subsequent research dispatches in this run"
         );
-        assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 3);
+        assert_eq!(
+            provider.selection_turns.load(Ordering::Relaxed),
+            if count == 4 { 4 } else { 8 }
+        );
         let evaluation = proposal.evaluation.as_ref().unwrap();
         assert!(!evaluation.complete);
         assert_eq!(
@@ -1052,13 +1146,7 @@ async fn research_route_404_stops_further_research_but_retains_reviewable_uncert
             .await
             .unwrap();
         assert_eq!(page.total, 6);
-        assert!(
-            page.items
-                .iter()
-                .find(|item| item.media_id == proposal.choices[0].media_id)
-                .unwrap()
-                .uncertain
-        );
+        assert!(page.items.iter().all(|item| item.uncertain));
         assert_eq!(provider.calls(), before_review);
     }
 }
@@ -1068,7 +1156,7 @@ async fn runtime_fatal_fix_tool_research_cancellation_revocation_and_paid_stop_d
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
-    opt_in(&mut f, 1, false);
+    configure_pipeline(&mut f, 1, false);
     for (mode, revoke) in [
         (PipelineMode::CancelledToolResearch, false),
         (PipelineMode::BudgetStopToolResearch, false),
@@ -1132,7 +1220,7 @@ async fn runtime_fatal_fix_entire_tool_batch_is_validated_before_any_research_di
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
-    opt_in(&mut f, 2, false);
+    configure_pipeline(&mut f, 2, false);
     compact_fixture_evidence(&pool, &mut f).await;
     let provider = PipelineProvider::new(PipelineMode::InvalidToolBatch);
     let runtime = pipeline_manager(&pool, provider.clone());
@@ -1149,7 +1237,7 @@ async fn observed_super_plan_with_omitted_semantics_stops_before_evaluation_and_
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
-    opt_in(&mut f, 3, true);
+    configure_pipeline(&mut f, 3, true);
     let parent_runtime =
         pipeline_manager(&pool, PipelineProvider::new(PipelineMode::Normal));
     let parent = run_pipeline(&f, &parent_runtime, f.request.clone()).await;
@@ -1215,7 +1303,7 @@ async fn observed_super_plan_with_omitted_semantics_stops_before_evaluation_and_
         let runtime = pipeline_manager(&pool, provider.clone());
         // Classification is enabled: zero downstream dispatches must result
         // from rejection of the incomplete plan, not a disabled stage.
-        request.pipeline.as_mut().unwrap().classifier_enabled = true;
+        request.pipeline.classifier_enabled = true;
         let prepared = runtime
             .prepare_discovery_with_refinement(
                 f.corpus.clone(),
@@ -1230,8 +1318,11 @@ async fn observed_super_plan_with_omitted_semantics_stops_before_evaluation_and_
             .unwrap();
         let proposal_id = prepared.proposal_id;
         let error = runtime.execute_discovery(prepared).await.unwrap_err();
-        assert!(error.to_string().contains("semantic_criteria"));
-        assert_eq!(provider.chats.load(Ordering::Relaxed), 1);
+        assert!(
+            error.to_string().contains("version")
+                || error.to_string().contains("semantic_criteria")
+        );
+        assert_eq!(provider.chats.load(Ordering::Relaxed), 3);
         assert_eq!(provider.classifications.load(Ordering::Relaxed), 0);
         assert_eq!(provider.researches.load(Ordering::Relaxed), 0);
         assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 0);
@@ -1279,7 +1370,7 @@ async fn stored_300_considered_candidates_allow_exact_35_member_atomic_save_and_
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 300).await;
-    opt_in(&mut f, 8, false);
+    configure_pipeline(&mut f, 8, false);
     let provider = PipelineProvider::new(PipelineMode::PageAfter256);
     let runtime = pipeline_manager(&pool, provider.clone());
     let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
@@ -1320,8 +1411,8 @@ async fn stored_300_considered_candidates_allow_exact_35_member_atomic_save_and_
     assert_eq!(provider.calls(), baseline_calls);
     assert!(all.iter().all(|c| !c.classified && c.uncertain));
     assert!(
-        all.iter().any(|c| c.selected && c.rank > 256),
-        "The final model inspected a later stored page"
+        all.iter().any(|c| c.inspected && c.rank > 256),
+        "The final model inspected a later stored page without promoting unknown criterion support"
     );
     let reviewed: Vec<_> =
         all.iter().rev().take(35).map(|c| c.media_id).collect();
@@ -1481,7 +1572,7 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 8).await;
-    opt_in(&mut f, 8, false);
+    configure_pipeline(&mut f, 8, true);
     let library = f.request.library_ids[0].0;
     let ids: Vec<Uuid> = sqlx::query_scalar(
         "SELECT id FROM movie_references WHERE library_id=$1 ORDER BY id",
@@ -1523,17 +1614,36 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
     f.request.request_id = Uuid::new_v4();
     f.request.prompt = "classic sci-fi from before CGI".into();
     let classic = run_pipeline(&f, &runtime, f.request.clone()).await;
-    let input = provider.planning_inputs.lock().unwrap()[1].clone();
+    let input = provider
+        .planning_inputs
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
     let explicit: HardFilters =
         serde_json::from_value(input["immutable_explicit_filters"].clone())
             .unwrap();
-    assert_eq!(explicit.genres_all, vec!["Science Fiction"]);
+    assert!(explicit.genres_all.is_empty());
     assert!(explicit.min_year.is_none() && explicit.max_year.is_none());
     assert!(
-        !input["code_recognized_clauses"]
+        input["code_recognized_clauses"]
             .as_array()
             .unwrap()
             .is_empty()
+    );
+    assert_eq!(classic.query_plan.as_ref().unwrap().version, 2);
+    assert_eq!(
+        classic
+            .query_plan
+            .as_ref()
+            .unwrap()
+            .logic
+            .as_ref()
+            .unwrap()
+            .deterministic_filters
+            .len(),
+        1
     );
     assert_eq!(classic.coverage.eligible_works, 5);
     assert!(
@@ -1563,14 +1673,29 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
         keep_media_ids: vec![MediaID::Movie(MovieID(ids[1]))],
         exclude_media_ids: Vec::new(),
     };
+    let (conflicting_request, conflicting_context) = f
+        .repository
+        .prepare_refinement_request(&f.corpus, conflicting)
+        .await
+        .unwrap();
+    let conflicting_run = runtime
+        .prepare_discovery_with_refinement(
+            f.corpus.clone(),
+            conflicting_request,
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+            Some(conflicting_context),
+        )
+        .await
+        .unwrap();
     assert!(
         matches!(
-            f.repository
-                .prepare_refinement_request(&f.corpus, conflicting)
-                .await,
+            runtime.execute_discovery(conflicting_run).await,
             Err(ferrex_core::error::MediaError::Conflict(_))
         ),
-        "A 1991 Keep must surface a conflict with an explicit 80s request"
+        "The previewed 1980s branch must reject a retained 1991 Keep"
     );
     let refinement = DiscoveryRefinementRequest {
         continue_evaluation: false,
@@ -1605,21 +1730,21 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
         .await
         .unwrap();
     let refined = runtime.execute_discovery(prepared).await.unwrap();
-    let input = provider.planning_inputs.lock().unwrap()[2].clone();
+    let input = provider
+        .planning_inputs
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
     let explicit: HardFilters =
         serde_json::from_value(input["immutable_explicit_filters"].clone())
             .unwrap();
-    assert_eq!(explicit.min_year, Some(1980));
-    assert_eq!(explicit.max_year, Some(1989));
+    assert!(explicit.min_year.is_none());
+    assert!(explicit.max_year.is_none());
     assert!(explicit.exclude_media_ids.contains(&dune));
-    assert_eq!(
-        refined.eligibility.as_ref().unwrap().filters.min_year,
-        Some(1980)
-    );
-    assert_eq!(
-        refined.eligibility.as_ref().unwrap().filters.max_year,
-        Some(1989)
-    );
+    assert_eq!(refined.eligibility.as_ref().unwrap().filters.min_year, None);
+    assert_eq!(refined.eligibility.as_ref().unwrap().filters.max_year, None);
     assert!(refined.choices.iter().any(|c| c.media_id == term));
     assert_eq!(
         refined
@@ -1655,8 +1780,8 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
         .prepare_refinement_request(&f.corpus, next)
         .await
         .unwrap();
-    assert_eq!(effective.filters.min_year, Some(1980));
-    assert_eq!(effective.filters.max_year, Some(1989));
+    assert!(effective.filters.min_year.is_none());
+    assert!(effective.filters.max_year.is_none());
     assert!(effective.filters.exclude_media_ids.contains(&dune));
     let mut direct = f.request.clone();
     direct.request_id = Uuid::new_v4();
@@ -1669,34 +1794,40 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
             .year
             .is_some_and(|y| (1980..=1989).contains(&y)))
     );
-    let input = provider.planning_inputs.lock().unwrap()[3].clone();
+    let input = provider
+        .planning_inputs
+        .lock()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
     let explicit: HardFilters =
         serde_json::from_value(input["immutable_explicit_filters"].clone())
             .unwrap();
-    assert_eq!(explicit.min_year, Some(1980));
-    assert_eq!(explicit.max_year, Some(1989));
+    assert!(explicit.min_year.is_none());
+    assert!(explicit.max_year.is_none());
 
+    // Contradictory typed controls, rather than a guessed prose intersection,
+    // reject before reservation or any provider dispatch.
     let before_conflict = provider.calls();
     let mut conflicting = f.request.clone();
     conflicting.request_id = Uuid::new_v4();
-    conflicting.prompt = "Science fiction released in the 80s and 90s".into();
-    let prepared = runtime
-        .prepare_discovery(
-            f.corpus.clone(),
-            conflicting,
-            f.repository.clone(),
-            f.access.clone(),
-            None,
-            false,
-        )
-        .await
-        .unwrap();
-    assert!(matches!(
-        runtime.execute_discovery(prepared).await,
-        Err(ferrex_core::error::MediaError::Conflict(_))
-    ));
+    conflicting.filters.min_year = Some(1990);
+    conflicting.filters.max_year = Some(1989);
+    assert!(
+        runtime
+            .prepare_discovery(
+                f.corpus.clone(),
+                conflicting,
+                f.repository.clone(),
+                f.access.clone(),
+                None,
+                false
+            )
+            .await
+            .is_err()
+    );
     assert_eq!(provider.calls(), before_conflict);
-    assert_eq!(provider.planning_inputs.lock().unwrap().len(), 4);
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -1704,16 +1835,18 @@ async fn independent_missing_evidence_remains_uncertain_and_uncalibrated_without
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 32).await;
-    opt_in(&mut f, 30, true);
+    configure_pipeline(&mut f, 30, true);
     let provider = PipelineProvider::new(PipelineMode::MissingEvidence);
     let runtime = pipeline_manager(&pool, provider.clone());
     let p = run_pipeline(&f, &runtime, f.request.clone()).await;
     assert_eq!(p.evaluation.as_ref().unwrap().evaluated_count, 32);
     assert_eq!(p.evaluation.as_ref().unwrap().classified_count, 32);
-    assert_eq!(p.choices.len(), 30);
-    assert!(p.choices.iter().all(|c| c.uncertain == Some(true)));
+    assert!(
+        p.choices.is_empty(),
+        "Unknown criterion support cannot satisfy a primary-pick quota"
+    );
     assert!(provider.peak.load(Ordering::Relaxed) <= 4);
-    assert!(provider.researches.load(Ordering::Relaxed) <= 6);
+    assert!(provider.researches.load(Ordering::Relaxed) <= 64);
     let records = f
         .repository
         .evaluated_window(p.id, 0, 96, DiscoveryConsideredSort::Relevance)
@@ -1724,15 +1857,15 @@ async fn independent_missing_evidence_remains_uncertain_and_uncalibrated_without
             !j.calibrated && j.evidence_hash == r.evidence_hash
         })
     }));
-    assert!(records.iter().any(|r| !r.judgment_history.is_empty()));
+    assert!(records.iter().all(|r| r.uncertain));
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn terminal_budget_stop_keeps_partial_snapshot_and_ordinary_classifier_failure_allows_uncertain_selection(
+async fn evidence_failures_preserve_partial_snapshot_without_primary_padding(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 20).await;
-    opt_in(&mut f, 12, true);
+    configure_pipeline(&mut f, 12, true);
     for mode in [
         PipelineMode::BudgetStop,
         PipelineMode::UnavailableClassifier,
@@ -1750,8 +1883,10 @@ async fn terminal_budget_stop_keeps_partial_snapshot_and_ordinary_classifier_fai
             assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 0);
             assert!(p.choices.is_empty());
         } else {
-            assert_eq!(p.choices.len(), 12);
-            assert!(p.choices.iter().all(|c| c.uncertain == Some(true)));
+            assert!(
+                p.choices.is_empty(),
+                "Missing current evidence remains considered, with no primary padding"
+            );
         }
         assert_eq!(
             f.repository
@@ -1769,7 +1904,7 @@ async fn cancelled_pipeline_and_stale_authority_do_not_publish_a_reviewable_prop
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 4).await;
-    opt_in(&mut f, 3, false);
+    configure_pipeline(&mut f, 3, false);
     let provider = PipelineProvider::new(PipelineMode::PendingPlan);
     let runtime = pipeline_manager(&pool, provider.clone());
     let prepared = runtime
@@ -1841,7 +1976,7 @@ async fn exact_identity_mismatch_is_not_replaced_with_a_familiar_movie(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
-    opt_in(&mut f, 4, false);
+    configure_pipeline(&mut f, 4, false);
     let provider = PipelineProvider::new(PipelineMode::WrongIdentity);
     let runtime = pipeline_manager(&pool, provider.clone());
     let p = run_pipeline(&f, &runtime, f.request.clone()).await;
@@ -1887,7 +2022,7 @@ async fn final_selection_fix_repairs_once_on_the_same_packet_and_preserves_catal
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
-    opt_in(&mut f, 4, false);
+    configure_pipeline(&mut f, 4, true);
     compact_fixture_evidence(&pool, &mut f).await;
     for mode in [
         PipelineMode::WrongIdentityThenCorrect,
@@ -1901,8 +2036,7 @@ async fn final_selection_fix_repairs_once_on_the_same_packet_and_preserves_catal
         let runtime = pipeline_manager(&pool, provider.clone());
         let mut request = f.request.clone();
         request.request_id = Uuid::new_v4();
-        request.pipeline.as_mut().unwrap().classifier_enabled =
-            mode == PipelineMode::WrongIdentityThenCorrect;
+        request.pipeline.classifier_enabled = true;
         let proposal = run_pipeline(&f, &runtime, request).await;
         assert_eq!(proposal.choices.len(), 4, "{mode:?}");
         assert!(proposal.evaluation.as_ref().unwrap().complete, "{mode:?}");
@@ -1972,7 +2106,7 @@ async fn final_selection_fix_never_waives_filters_or_reselects_a_retained_keep(
     let mut f = fixture(&pool, 8).await;
     let kept = f.request.pinned_media_ids[0];
     let excluded = f.request.filters.exclude_media_ids[0];
-    opt_in(&mut f, 4, false);
+    configure_pipeline(&mut f, 4, true);
     compact_fixture_evidence(&pool, &mut f).await;
     f.request.pinned_media_ids = vec![kept];
     f.request.filters = HardFilters {
@@ -2044,7 +2178,7 @@ async fn final_selection_fix_rechecks_changed_evidence_before_a_correction(
     let mut f = fixture(&pool, 6).await;
     let changed = f.request.reference_media_ids[0];
     for reference_context in [true, false] {
-        opt_in(&mut f, 4, false);
+        configure_pipeline(&mut f, 4, false);
         f.request.request_id = Uuid::new_v4();
         compact_fixture_evidence(&pool, &mut f).await;
         if reference_context {
@@ -2119,7 +2253,7 @@ async fn final_selection_fix_does_not_retry_timeouts_paid_stop_or_tool_schema_er
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
-    opt_in(&mut f, 4, false);
+    configure_pipeline(&mut f, 4, false);
     for mode in [
         PipelineMode::PendingFinal,
         PipelineMode::WrongIdentityPaidStop,
@@ -2153,7 +2287,7 @@ async fn malformed_advisory_citations_preserve_identity_valid_pipeline_selection
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
-    opt_in(&mut f, 4, false);
+    configure_pipeline(&mut f, 4, true);
     let runtime = pipeline_manager(
         &pool,
         PipelineProvider::new(PipelineMode::BadCitations),
@@ -2170,7 +2304,7 @@ async fn changed_reference_evidence_cannot_be_redisclosed_after_a_planning_tool_
 ) {
     let mut f = fixture(&pool, 6).await;
     let reference = f.request.reference_media_ids[0];
-    opt_in(&mut f, 4, false);
+    configure_pipeline(&mut f, 4, false);
     f.request.reference_media_ids = vec![reference];
     let provider = PipelineProvider::new(PipelineMode::Normal);
     *provider.mutate_reference_after_planning.lock().unwrap() =
@@ -2208,11 +2342,11 @@ async fn changed_reference_evidence_cannot_be_redisclosed_after_a_planning_tool_
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn timed_out_classifier_leaves_accessible_partial_snapshot_and_allows_uncertain_selection(
+async fn timed_out_classifier_preserves_considered_candidates_without_primary_padding(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 20).await;
-    opt_in(&mut f, 12, true);
+    configure_pipeline(&mut f, 12, true);
     let provider = PipelineProvider::new(PipelineMode::PendingClassifier);
     let runtime = pipeline_manager_with_timeout(
         &pool,
@@ -2220,8 +2354,10 @@ async fn timed_out_classifier_leaves_accessible_partial_snapshot_and_allows_unce
         Duration::from_millis(20),
     );
     let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
-    assert_eq!(proposal.choices.len(), 12);
-    assert!(proposal.choices.iter().all(|c| c.uncertain == Some(true)));
+    assert!(
+        proposal.choices.is_empty(),
+        "A timed-out classifier leaves unknown support reviewable without promoting it"
+    );
     assert!(!proposal.evaluation.as_ref().unwrap().complete);
     assert!(
         proposal
@@ -2245,29 +2381,21 @@ async fn timed_out_classifier_leaves_accessible_partial_snapshot_and_allows_unce
 }
 
 #[test]
-fn deployed_v2_wire_shape_keeps_its_frozen_digest_and_omits_new_fields() {
-    // Representative v2 wire data from the deployed 5af23aa9 contract. The
-    // baseline digest uses its literal JSON, independently of current DTOs.
+fn archived_wire_preserves_digest_and_rejects_missing_pipeline() {
     let wire: Value = serde_json::from_str(include_str!(
         "fixtures/legacy_v2_wire_contract.json"
     ))
     .unwrap();
-    let proposal: DiscoveryProposal =
-        serde_json::from_value(wire[0].clone()).unwrap();
-    let rule: DiscoveryRule = serde_json::from_value(wire[1].clone()).unwrap();
-    assert_eq!(serde_json::to_value((&proposal, &rule)).unwrap(), wire);
+    // Preserve the archived artifact's digest as raw history. It cannot be
+    // decoded as a current request/rule and is never given default settings.
     assert_eq!(
-        ferrex_core::application::discovery_refinement::proposal_revision(
-            &proposal, &rule
-        )
-        .unwrap(),
+        ferrex_core::application::lab_selection::canonical_hash(&wire).unwrap(),
         "v1:4df14e3c10500560df00f9a1fe92c682ff4d99d2055ebc4ddbbf5cc6c10b5821"
     );
-    assert!(proposal.query_plan.is_none() && proposal.evaluation.is_none());
-    assert!(proposal.request.pipeline.is_none());
-    assert!(proposal.candidates[0].details.is_none());
-    assert!(proposal.choices[0].uncertain.is_none());
-    assert!(rule.pipeline.is_none() && rule.original_filters.is_none());
+    assert!(
+        serde_json::from_value::<DiscoveryProposal>(wire[0].clone()).is_err()
+    );
+    assert!(serde_json::from_value::<DiscoveryRule>(wire[1].clone()).is_err());
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -2279,7 +2407,7 @@ async fn frozen_candidate_flags_and_lookups_preserve_media_kind_when_uuids_colli
         database::repositories::semantic_discovery::EvaluatedCandidate,
     };
     let mut f = fixture(&pool, 2).await;
-    opt_in(&mut f, 1, false);
+    configure_pipeline(&mut f, 1, false);
     let runtime =
         pipeline_manager(&pool, PipelineProvider::new(PipelineMode::Normal));
     let prepared = runtime
@@ -2422,7 +2550,7 @@ async fn rationale_survives_chunked_selection_refine_readback_and_exact_save(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 40).await;
-    opt_in(&mut f, 30, true);
+    configure_pipeline(&mut f, 30, true);
     compact_fixture_evidence(&pool, &mut f).await;
     f.request.prompt = "Reflective character-focused dramas with a practical-effects sensibility".into();
     f.request.filters.min_year = Some(2024);
@@ -2527,15 +2655,20 @@ async fn rationale_survives_chunked_selection_refine_readback_and_exact_save(
         1
     );
     assert!(!child.choices.iter().any(|c| c.media_id == excluded));
-    assert!(
+    assert_eq!(
         child
             .choices
             .iter()
             .find(|c| c.media_id == kept)
             .unwrap()
-            .selection_rationale
-            .is_none(),
-        "A retained review decision has no new selector reason; never borrow its stale parent rationale"
+            .selection_rationale,
+        parent
+            .choices
+            .iter()
+            .find(|choice| choice.media_id == kept)
+            .unwrap()
+            .selection_rationale,
+        "A server-retained choice preserves its authored parent reason"
     );
     assert!(
         child
@@ -2648,7 +2781,7 @@ async fn rationale_annotation_failures_preserve_exact_membership_and_keep_withou
 ) {
     let mut f = fixture(&pool, 10).await;
     let kept = f.request.pinned_media_ids[0];
-    opt_in(&mut f, 9, false);
+    configure_pipeline(&mut f, 9, true);
     f.request.pinned_media_ids = vec![kept];
     compact_fixture_evidence(&pool, &mut f).await;
     let baseline_provider = PipelineProvider::new(PipelineMode::Normal);
@@ -2696,7 +2829,7 @@ async fn rationale_annotation_failures_preserve_exact_membership_and_keep_withou
         "Bounds count characters, not UTF-8 bytes"
     );
     assert_eq!(reasons[0].version, 1);
-    assert!(proposal.choices.iter().all(|c| c.uncertain == Some(true)));
+    assert!(proposal.choices.iter().all(|c| c.uncertain == Some(false)));
     let reports = final_validation_reports(&runtime, &proposal, f.owner).await;
     assert_eq!(
         reports.len(),
