@@ -62,7 +62,13 @@ fn final_reply(
 ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
     IntelligenceJsonSchema::new(
         "scripted_selector_contract",
-        request.response_schema.clone().unwrap(),
+        request.response_schema.clone().unwrap_or_else(|| {
+            // Scripted answer validation is local; tool-active planning has no
+            // final provider response format on the untouched request.
+            assert_eq!(request.stage, DiscoveryGenerationStage::Planning);
+            assert!(!request.tools.is_empty());
+            ferrex_core::query::discovery_logic::query_plan_json_schema()
+        }),
     )
     .validate(&value)?;
     let content = serde_json::to_string(&value).unwrap();

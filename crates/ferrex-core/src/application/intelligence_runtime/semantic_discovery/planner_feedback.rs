@@ -1,0 +1,229 @@
+//! Private bounded model feedback; audit/public failures use only typed codes/counts.
+use super::*;
+use crate::query::discovery_logic::DiscoveryLogicValidationError;
+
+pub(super) struct Rejection {
+    pub reason: DiscoveryFailureReason,
+    pub counts: DiscoveryFailureDetails,
+    pub feedback: Value,
+    pub needs_tools: bool,
+}
+impl Rejection {
+    pub fn new(
+        reason: DiscoveryFailureReason,
+        diagnostic: impl ToString,
+    ) -> Self {
+        Self {
+            reason,
+            counts: Default::default(),
+            feedback: json!({"category":"query_plan_validation","reason":reason,"error":redacted_excerpt(&diagnostic.to_string(),256)}),
+            needs_tools: false,
+        }
+    }
+    fn logic(error: DiscoveryLogicValidationError) -> Self {
+        let mut rejected = Self::new(error.reason, error.source);
+        rejected.counts = error.diagnostics.safe_counts();
+        rejected.feedback["predicates"] = error.diagnostics.model_feedback();
+        rejected
+    }
+    pub fn failure(&self, repairs: usize, dispatches: usize) -> MediaError {
+        let mut details = self.counts.clone();
+        details.validation_repairs = Some(repairs as u8);
+        details.model_dispatches = Some(dispatches as u16);
+        MediaError::DiscoveryFailed(
+            DiscoveryFailure::new(
+                DiscoveryFailureKind::ProviderOutput,
+                DiscoveryFailureStage::Planning,
+                true,
+                details,
+            )
+            .with_reason(self.reason),
+        )
+    }
+    pub fn audit(
+        &self,
+        repairs: usize,
+        dispatches: usize,
+        repair_available: bool,
+    ) -> Value {
+        let mut counts = self.counts.clone();
+        counts.validation_repairs = Some(repairs as u8);
+        counts.model_dispatches = Some(dispatches as u16);
+        json!({"stage":"planning","reason":self.reason,"details":counts,"repair_available":repair_available})
+    }
+}
+
+/// No repository/provider/authority errors enter this function. Explicit plan
+/// conflicts are model draft errors and share bounded repairs. True request
+/// validation errors remain outside this adapter; no authority/storage I/O occurs.
+pub(super) fn validate_draft(
+    content: Option<&str>,
+    request: &DiscoveryRequest,
+    accepted: &[QueryExpression],
+    resolved: &std::collections::BTreeSet<(String, i64)>,
+) -> Result<std::result::Result<DiscoveryQueryPlan, Rejection>> {
+    validate_discovery_request(request)?;
+    let value: Value = match content.and_then(|s| serde_json::from_str(s).ok())
+    {
+        Some(value) => value,
+        None => {
+            return Ok(Err(Rejection::new(
+                DiscoveryFailureReason::PlanSchema,
+                "Planner omitted a complete JSON query plan",
+            )));
+        }
+    };
+    if let Err(error) =
+        IntelligenceJsonSchema::new("ferrex_query_plan", plan_schema())
+            .validate(&value)
+    {
+        return Ok(Err(Rejection::new(
+            DiscoveryFailureReason::PlanSchema,
+            error,
+        )));
+    }
+    let draft: DiscoveryQueryPlan = match serde_json::from_value(value) {
+        Ok(plan) => plan,
+        Err(error) => {
+            return Ok(Err(Rejection::new(
+                DiscoveryFailureReason::PlanSchema,
+                error,
+            )));
+        }
+    };
+    // Independently report evidence bindings alongside structural diagnostics.
+    // Only bounded, individually valid expressions enter this private report.
+    let extras = if let Some(logic) = &draft.logic {
+        if logic.deterministic_filters.len() <= 128
+            && logic
+                .deterministic_filters
+                .iter()
+                .all(|f| f.id.len() <= 64 && f.expression.validate().is_ok())
+        {
+            let mut entities = std::collections::BTreeSet::new();
+            for filter in &logic.deterministic_filters {
+                expression_entity_ids(&filter.expression, &mut entities);
+            }
+            let unresolved: Vec<_> =
+                entities.difference(resolved).cloned().collect();
+            Some((unbound_filter_report(logic, accepted)?, unresolved))
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+    let authored_conflicts = !draft.conflicts.is_empty();
+    let validated =
+        crate::application::discovery_constraints::validate_plan_detailed(
+            draft, request,
+        );
+    let mut rejection = None;
+    let plan = match validated {
+        Ok(plan) => Some(plan),
+        Err(error) => {
+            if !matches!(&error.source, MediaError::InvalidMedia(_))
+                && !(authored_conflicts
+                    && error.reason == DiscoveryFailureReason::PlanStructure
+                    && matches!(&error.source, MediaError::Conflict(_)))
+            {
+                return Err(error.source);
+            }
+            let mut rejected = Rejection::new(error.reason, error.source);
+            rejected.counts = error.diagnostics.safe_counts();
+            rejected.feedback["predicates"] =
+                error.diagnostics.model_feedback();
+            rejection = Some(rejected);
+            None
+        }
+    };
+    if rejection.is_none()
+        && let Some(logic) = plan.as_ref().and_then(|p| p.logic.as_ref())
+    {
+        if let Err(error) =
+            logic.validate_expression_bindings_detailed(accepted)
+        {
+            rejection = Some(Rejection::logic(error));
+        } else {
+            let kinds: Vec<_> = request
+                .filters
+                .media_kinds
+                .iter()
+                .map(|k| match k {
+                    LabMediaKind::Movie => IntelligenceMediaKind::Movie,
+                    LabMediaKind::Series => IntelligenceMediaKind::Series,
+                })
+                .collect();
+            if let Err(error) =
+                logic.validate_credit_scope_branches_detailed(&kinds)
+            {
+                rejection = Some(Rejection::logic(error));
+            } else if let Err(error) = logic
+                .validate_explicit_media_kind_clauses_detailed(
+                    &request.prompt,
+                    &kinds,
+                )
+            {
+                rejection = Some(Rejection::logic(error));
+            }
+        }
+    }
+    if let Some((bindings, unresolved)) = extras {
+        if !unresolved.is_empty() && rejection.is_none() {
+            rejection = Some(Rejection::new(
+                DiscoveryFailureReason::UnresolvedEntity,
+                "Resolve every used identity through the approved entity_lookup; memory is not authorized lookup evidence",
+            ));
+        }
+        if let Some(rejected) = rejection.as_mut() {
+            if !bindings.is_null() {
+                rejected.counts.unbound_filters =
+                    bindings["unbound_filter_count"]
+                        .as_u64()
+                        .map(|n| n.min(u16::MAX as u64) as u16);
+                rejected.feedback["expression_bindings"] = bindings;
+                rejected.needs_tools = true;
+            }
+            if !unresolved.is_empty() {
+                rejected.counts.unresolved_entities =
+                    Some(unresolved.len().min(u16::MAX as usize) as u16);
+                rejected.feedback["unresolved_entities"] = json!({"count":unresolved.len(),"entities":unresolved.iter().take(4).map(|(kind,id)|json!({"kind":kind,"id":id})).collect::<Vec<_>>(),"omitted_count":unresolved.len().saturating_sub(4)});
+                rejected.needs_tools = true;
+            }
+        }
+    }
+    Ok(match rejection {
+        Some(rejected) => Err(rejected),
+        None => Ok(plan.expect("validated plan")),
+    })
+}
+
+pub(super) fn tool_rejection(error: impl ToString) -> Value {
+    json!({"validated":false,"category":"approved_tool_arguments","reason":DiscoveryFailureReason::ToolExpression,"error":redacted_excerpt(&error.to_string(),256)})
+}
+
+/// Fixed outcome keys and server-observed numeric/Boolean values only. No
+/// argument, lookup name/identity, AST, catalog text or provider payload escapes.
+pub(super) fn tool_outcome(
+    name: &str,
+    result: &Value,
+    validated: bool,
+) -> Value {
+    if !validated {
+        return json!({"accepted":false});
+    }
+    match name {
+        "entity_lookup" => {
+            json!({"returned_identities":result["entities"].as_array().map_or(0,Vec::len),"complete":result["complete"].as_bool(),"truncated":result["truncated"].as_bool()})
+        }
+        "expression_preview" => {
+            json!({"matched":result["matched"].as_u64(),"unknown":result["unknown"].as_u64(),"inspected":result["scanned"].as_u64(),"complete":result["complete"].as_bool()})
+        }
+        "compile_query" => json!({"compiled":true}),
+        "catalog_facets" | "filter_preview" => {
+            json!({"authorized_works":result["authorized_works"].as_u64(),"complete":result["complete"].as_bool()})
+        }
+        "supported_fields" => json!({"accepted":true}),
+        _ => unreachable!("allowlisted tool outcome"),
+    }
+}

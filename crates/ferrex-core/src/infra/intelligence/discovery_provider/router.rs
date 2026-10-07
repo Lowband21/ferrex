@@ -2731,6 +2731,22 @@ mod tests {
         *transport.endpoint_manifest.lock().await = Some(luna_manifest());
         let mut input = research_request();
         input.criteria.clear();
+        // Native completion space across internal research turns can intersect
+        // a higher paid tier. Preserve normal-route funding policy rather than
+        // silently reducing output capacity to stay under that tier.
+        assert!(matches!(
+            provider.research(input.clone(), Default::default()).await,
+            Err(IntelligenceProviderError::ProviderRejectedOptions { .. })
+        ));
+        assert!(transport.posts.lock().await.is_empty());
+        assert!(transport.funds_gets.lock().await.is_empty());
+        assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
+        // A separately scripted flat-price endpoint proves extractive research
+        // and caching independent of the price-tier rejection above.
+        let mut flat_price = luna_manifest();
+        flat_price["data"]["endpoints"][0]["pricing"]["overrides"] = json!([]);
+        *transport.endpoint_manifest.lock().await = Some(flat_price);
+        provider.inner.quotes.lock().await.clear();
         let result = provider
             .research(input.clone(), Default::default())
             .await
@@ -2820,7 +2836,6 @@ mod tests {
             ("arguments", json!({})),
             ("arguments", json!("[]")),
             ("arguments", json!("not JSON")),
-            ("arguments", json!("{\"extra\":true}")),
             ("unknown_function_field", json!(true)),
         ] {
             let mut call = valid.clone();

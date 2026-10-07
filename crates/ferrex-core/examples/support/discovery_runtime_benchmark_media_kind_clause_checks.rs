@@ -62,7 +62,13 @@ mod controls {
                 );
             }
             let mut transcript = self.base.transcript.lock().unwrap();
-            let schema = request.response_schema.clone().unwrap();
+            let schema = request.response_schema.clone().unwrap_or_else(|| {
+                // Scripted answer validation is local; tool-active planning has no
+                // final provider response format on the untouched request.
+                assert_eq!(request.stage, DiscoveryGenerationStage::Planning);
+                assert!(!request.tools.is_empty());
+                ferrex_core::query::discovery_logic::query_plan_json_schema()
+            });
             if let Some(initial) = &transcript.initial_packet {
                 if initial != &packet
                     || transcript.initial_schema.as_ref() != Some(&schema)

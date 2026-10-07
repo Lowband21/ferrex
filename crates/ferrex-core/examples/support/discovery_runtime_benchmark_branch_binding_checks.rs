@@ -71,7 +71,13 @@ fn final_reply(
 ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
     IntelligenceJsonSchema::new(
         "scripted_branch_binding",
-        request.response_schema.clone().unwrap(),
+        request.response_schema.clone().unwrap_or_else(|| {
+            // Scripted answer validation is local; tool-active planning has no
+            // final provider response format on the untouched request.
+            assert_eq!(request.stage, DiscoveryGenerationStage::Planning);
+            assert!(!request.tools.is_empty());
+            ferrex_core::query::discovery_logic::query_plan_json_schema()
+        }),
     )
     .validate(&value)?;
     let content = serde_json::to_string(&value).unwrap();
@@ -147,7 +153,13 @@ impl DiscoveryPipelineProvider for BranchRepairProvider {
         if ordinal >= 6 || request.tools.len() != 6 {
             return failure("Branch repair exceeded bounded planner workflow");
         }
-        let schema = request.response_schema.clone().unwrap();
+        let schema = request.response_schema.clone().unwrap_or_else(|| {
+            // Scripted answer validation is local; tool-active planning has no
+            // final provider response format on the untouched request.
+            assert_eq!(request.stage, DiscoveryGenerationStage::Planning);
+            assert!(!request.tools.is_empty());
+            ferrex_core::query::discovery_logic::query_plan_json_schema()
+        });
         let mut transcript = self.transcript.lock().unwrap();
         if let Some(initial) = &transcript.initial_packet {
             if initial != &packet

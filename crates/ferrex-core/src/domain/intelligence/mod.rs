@@ -83,6 +83,10 @@ pub enum IntelligenceProviderError {
         max_output_tokens: u32,
         usage: IntelligenceTokenUsage,
     },
+    /// An attributed response requested an unsupported native tool or batch.
+    /// No call is accepted or executed; only numeric usage crosses the boundary.
+    #[error("intelligence provider violated the discovery tool contract")]
+    ToolContractViolation { usage: IntelligenceTokenUsage },
     /// Provider returned JSON that did not satisfy the requested schema.
     #[error(
         "intelligence provider output violated schema at {path}: {message}"
@@ -139,6 +143,7 @@ impl IntelligenceProviderError {
                 IntelligenceErrorCode::InvalidRequest
             }
             Self::IncompleteOutput { .. }
+            | Self::ToolContractViolation { .. }
             | Self::MalformedOutput { .. }
             | Self::SchemaViolation { .. }
             | Self::RetryExhausted { .. }
@@ -176,6 +181,9 @@ impl IntelligenceProviderError {
                 "reason":reason,"max_output_tokens":max_output_tokens,
                 "prompt_tokens":usage.prompt_tokens,"completion_tokens":usage.completion_tokens,
                 "total_tokens":usage.total_tokens}),
+            Self::ToolContractViolation { usage } => {
+                json!({"prompt_tokens":usage.prompt_tokens,"completion_tokens":usage.completion_tokens,"total_tokens":usage.total_tokens})
+            }
             Self::SchemaViolation { path, .. } => json!({ "path": path }),
             Self::RetryExhausted { attempts, .. } => {
                 json!({ "attempts": attempts })

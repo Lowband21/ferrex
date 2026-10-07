@@ -61,6 +61,18 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
         );
         self.typed_calls.lock().unwrap().push(request.clone());
         let tools = request.tools.clone();
+        if request.stage == DiscoveryGenerationStage::Planning {
+            assert_eq!(request.response_schema.is_none(), !tools.is_empty());
+        }
+        // This inspection projection validates scripted final drafts locally;
+        // typed_calls above preserves the actual provider request with no final
+        // response format during native-tool inspection.
+        let local_schema =
+            request.response_schema.clone().unwrap_or_else(|| {
+                assert_eq!(request.stage, DiscoveryGenerationStage::Planning);
+                assert!(!tools.is_empty());
+                ferrex_core::query::discovery_logic::query_plan_json_schema()
+            });
         let messages = request
             .messages
             .iter()
@@ -108,7 +120,7 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
                     messages,
                     response_schema: IntelligenceJsonSchema::new(
                         "scripted_typed_answer",
-                        request.response_schema.unwrap(),
+                        local_schema,
                     ),
                     validation_schema: request.validation_schema.map(
                         |schema| {

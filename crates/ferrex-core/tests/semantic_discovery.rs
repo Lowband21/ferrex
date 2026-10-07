@@ -49,6 +49,9 @@ mod reliability_pipeline;
 #[path = "semantic_discovery/output_recovery.rs"]
 mod output_recovery;
 
+#[path = "semantic_discovery/planner_protocol.rs"]
+mod planner_protocol;
+
 #[path = "semantic_discovery/identity_selection.rs"]
 mod identity_selection;
 

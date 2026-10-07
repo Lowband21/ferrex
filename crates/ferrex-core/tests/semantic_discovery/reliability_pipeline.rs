@@ -363,7 +363,19 @@ impl DiscoveryPipelineProvider for PipelineProvider {
         assert!(options.cancellation_token.is_some());
         assert!(options.timeout.unwrap() <= Duration::from_secs(90));
         self.dispatched.notify_one();
-        assert_strict_wire_schema(request.response_schema.as_ref().unwrap());
+        let local_schema =
+            request.response_schema.clone().unwrap_or_else(|| {
+                assert_eq!(request.stage, DiscoveryGenerationStage::Planning);
+                assert!(!request.tools.is_empty());
+                ferrex_core::query::discovery_logic::query_plan_json_schema()
+            });
+        if request.stage == DiscoveryGenerationStage::Planning {
+            assert_eq!(
+                request.response_schema.is_none(),
+                !request.tools.is_empty()
+            );
+        }
+        assert_strict_wire_schema(&local_schema);
         assert!(
             serde_json::to_vec(&request.messages).unwrap().len() <= 96 * 1024
         );
@@ -408,7 +420,7 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                     .unwrap();
                     let rejection = ferrex_core::domain::intelligence::IntelligenceJsonSchema::new(
                         "ferrex_query_plan",
-                        request.response_schema.clone().unwrap(),
+                        local_schema,
                     )
                     .validate(&content)
                     .unwrap_err();
@@ -1583,9 +1595,10 @@ async fn observed_super_plan_with_omitted_semantics_stops_before_evaluation_and_
                 .iter()
                 .all(|rejection| rejection == &rejections[0])
         );
-        // The precise local semantic validation above and identical wire-schema
-        // rejections remain diagnostic evidence. Public failures use the safe
-        // typed category instead of publishing a provider/schema error string.
+        // The precise local semantic validation above and three identical
+        // schema rejections remain diagnostic evidence. Local draft repairs
+        // expose a safe Planning/PlanSchema code and counters, without a raw
+        // provider/schema error or a fabricated output-recovery attempt.
         let ferrex_core::error::MediaError::DiscoveryFailed(failure) = &error
         else {
             panic!("Expected typed planner output failure: {error}");
@@ -1593,7 +1606,13 @@ async fn observed_super_plan_with_omitted_semantics_stops_before_evaluation_and_
         assert_eq!(failure.kind, DiscoveryFailureKind::ProviderOutput);
         assert_eq!(failure.stage, DiscoveryFailureStage::Planning);
         assert!(failure.retryable);
-        assert_eq!(failure.details.attempts, Some(1));
+        assert_eq!(failure.reason, Some(DiscoveryFailureReason::PlanSchema));
+        assert_eq!(failure.details.validation_repairs, Some(2));
+        assert_eq!(failure.details.model_dispatches, Some(3));
+        assert_eq!(
+            failure.details.attempts, None,
+            "No output-limit recovery was dispatched"
+        );
         assert_eq!(
             failure.to_string(),
             DiscoveryFailure::new(
@@ -1602,6 +1621,7 @@ async fn observed_super_plan_with_omitted_semantics_stops_before_evaluation_and_
                 true,
                 failure.details.clone()
             )
+            .with_reason(DiscoveryFailureReason::PlanSchema)
             .to_string()
         );
         assert_eq!(provider.chats.load(Ordering::Relaxed), 3);

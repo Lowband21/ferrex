@@ -36,7 +36,7 @@ impl RecoveryProvider {
             stage,
             failures,
             reason,
-            first_limit: 4096,
+            first_limit: 235929,
             missing_usage: false,
             requests: Mutex::new(Vec::new()),
             matching_calls: AtomicUsize::new(0),
@@ -69,9 +69,7 @@ impl DiscoveryPipelineProvider for RecoveryProvider {
                 }
                 return Err(IntelligenceProviderError::IncompleteOutput {
                     reason: self.reason,
-                    max_output_tokens: request
-                        .max_output_tokens
-                        .unwrap_or(self.first_limit),
+                    max_output_tokens: self.first_limit,
                     usage: if self.missing_usage {
                         IntelligenceTokenUsage::default()
                     } else {
@@ -176,8 +174,8 @@ fn assert_recovery_transcript(
     let matching: Vec<_> =
         requests.iter().filter(|r| r.stage == stage).collect();
     assert_eq!(matching.len(), 2);
-    assert_eq!(matching[0].max_output_tokens, None);
-    assert_eq!(matching[1].max_output_tokens, Some(8192));
+    assert!(!matching[0].output_recovery);
+    assert!(matching[1].output_recovery);
     assert_eq!(matching[0].response_schema, matching[1].response_schema);
     assert_eq!(matching[0].validation_schema, matching[1].validation_schema);
     // Only a server instruction is appended; no discarded assistant/tool turn enters replay.
@@ -272,7 +270,10 @@ async fn second_planner_limit_is_typed_failure_after_exactly_two_accounted_attem
     };
     assert_eq!(failure.kind, DiscoveryFailureKind::OutputLimit);
     assert_eq!(failure.stage, DiscoveryFailureStage::Planning);
-    assert_eq!(failure.details.max_output_tokens, Some(8192));
+    assert_eq!(
+        failure.details.max_output_tokens,
+        Some(provider.first_limit)
+    );
     assert_eq!(failure.details.attempts, Some(2));
     assert_recovery_transcript(
         &provider.requests.lock().unwrap(),
@@ -340,29 +341,32 @@ async fn output_recovery_cannot_redisclose_a_revoked_authority(pool: PgPool) {
     assert!(provider.scripted.calls.lock().unwrap().is_empty());
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn output_recovery_respects_existing_ceiling_and_paid_stop(pool: PgPool) {
-    for boundary in ["ceiling", "paid_stop"] {
-        let f = recovery_fixture(&pool).await;
-        let mut provider = RecoveryProvider::new(
-            DiscoveryGenerationStage::Planning,
-            1,
-            IntelligenceOutputFinishReason::OutputLimit,
-        );
-        let inner = Arc::get_mut(&mut provider).unwrap();
-        inner.first_limit = if boundary == "ceiling" { 8192 } else { 4096 };
-        inner.stop_after_failure = boundary == "paid_stop";
-        let runtime =
-            recovery_manager(&pool, provider.clone(), Duration::from_secs(120));
-        let (id, result) = run_recovery(&f, &runtime).await;
-        let MediaError::DiscoveryFailed(failure) = result.unwrap_err() else {
-            panic!("Expected bounded output failure")
-        };
-        assert_eq!(failure.kind, DiscoveryFailureKind::OutputLimit);
-        assert_eq!(failure.details.attempts, Some(1));
-        assert_eq!(provider.requests.lock().unwrap().len(), 1);
-        assert_eq!(usage(&pool, id).await, (8210, false, 1));
-    }
+async fn output_recovery_respects_paid_stop_without_an_arbitrary_ceiling(
+    pool: PgPool,
+) {
+    let f = recovery_fixture(&pool).await;
+    let mut provider = RecoveryProvider::new(
+        DiscoveryGenerationStage::Planning,
+        1,
+        IntelligenceOutputFinishReason::OutputLimit,
+    );
+    Arc::get_mut(&mut provider).unwrap().stop_after_failure = true;
+    let runtime =
+        recovery_manager(&pool, provider.clone(), Duration::from_secs(120));
+    let (id, result) = run_recovery(&f, &runtime).await;
+    let MediaError::DiscoveryFailed(failure) = result.unwrap_err() else {
+        panic!("Expected bounded output failure")
+    };
+    assert_eq!(failure.kind, DiscoveryFailureKind::OutputLimit);
+    assert_eq!(
+        failure.details.max_output_tokens,
+        Some(provider.first_limit)
+    );
+    assert_eq!(failure.details.attempts, Some(1));
+    assert_eq!(provider.requests.lock().unwrap().len(), 1);
+    assert_eq!(usage(&pool, id).await, (8210, false, 1));
 }
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn selector_limit_uses_its_single_correction_and_preserves_supported_exact_results(
     pool: PgPool,
