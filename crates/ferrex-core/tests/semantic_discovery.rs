@@ -37,6 +37,9 @@ use uuid::Uuid;
 #[path = "semantic_discovery/query_expression.rs"]
 mod query_expression;
 
+#[path = "semantic_discovery/guest_projection.rs"]
+mod guest_projection;
+
 #[path = "semantic_discovery/reviewed_packets.rs"]
 mod reviewed_packets;
 

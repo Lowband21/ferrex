@@ -36,6 +36,9 @@ const SELECTOR_MODEL_DISPATCHES_TOTAL: usize = 256;
 // within the existing default 4096-token generation bound.
 const SELECTOR_OUTPUT_CHUNK: usize = 12;
 const SELECTOR_UNCHANGED_TURNS: usize = 3;
+const PLANNER_MODEL_DISPATCHES: usize = 24;
+const PLANNER_FINAL_DISPATCHES: usize = 3;
+const PLANNER_UNCHANGED_TURNS: usize = 3;
 const EVIDENCE_UNAVAILABLE: &str =
     "Discovery evidence temporarily unavailable: ";
 
@@ -1169,7 +1172,18 @@ impl IntelligenceRunManager {
         let mut resolved_entities = std::collections::BTreeSet::new();
         let mut accepted_expressions = Vec::new();
         let mut plan_repairs = 0;
-        for _ in 0..24 {
+        let mut information = std::collections::BTreeSet::new();
+        let mut unchanged_turns = 0;
+        let mut finalizing = false;
+        for dispatch in 0..PLANNER_MODEL_DISPATCHES {
+            if !finalizing
+                && (unchanged_turns >= PLANNER_UNCHANGED_TURNS
+                    || dispatch
+                        >= PLANNER_MODEL_DISPATCHES - PLANNER_FINAL_DISPATCHES)
+            {
+                finalizing = true;
+                messages.push(message("user", "Finalize the complete version 2 plan now using the compiler and preview results already supplied. Repeated previews supply no new information. Copy every whole deterministic filter from those results, preserve all requested Boolean clauses, and choose classification_disposition consistent with the filters and semantic criteria. Leave unsupported or unresolved requirements visible; do not invent facts, narrow an unqualified scope, or replace a semantic quality with a metadata proxy. Tools are disabled for this final answer and its bounded validation repairs."));
+            }
             normalize_messages(&mut messages)?;
             let response = self
                 .pipeline_chat(
@@ -1179,7 +1193,11 @@ impl IntelligenceRunManager {
                         stage: DiscoveryGenerationStage::Planning,
                         profile: profile(settings.planner_profile),
                         messages: messages.clone(),
-                        tools: tools.clone(),
+                        tools: if finalizing {
+                            Vec::new()
+                        } else {
+                            tools.clone()
+                        },
                         response_schema: Some(plan_schema()),
                         validation_schema: None,
                     },
@@ -1295,7 +1313,10 @@ impl IntelligenceRunManager {
                 .try_collect::<Vec<_>>()
                 .await?;
             // Every result in a parallel batch reaches the model together.
+            let mut novel = false;
             for (call, result) in calls.into_iter().zip(results) {
+                novel |=
+                    information.insert(canonical_hash(&(&call.name, &result))?);
                 if call.name == "expression_preview"
                     || (call.name == "compile_query"
                         && result["validated"] == true)
@@ -1317,6 +1338,7 @@ impl IntelligenceRunManager {
                 }
                 messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&result)?}));
             }
+            unchanged_turns = if novel { 0 } else { unchanged_turns + 1 };
         }
         Err(invalid(
             "Planner reached its bounded tool rounds without finalizing an interpretation",
