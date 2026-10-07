@@ -4,7 +4,8 @@
 //! are absolute FACTS.json FROZEN_LABELS.json NEW_RECEIPTS.jsonl luna|super
 //! --validate-only|--seed-only|--stage-check|--planner-repair-check|
 //! --selector-argument-check|--continue-research-check|--planner-progress-check|
-//! --credit-scope-check|--branch-binding-check|--continue-selection-check|--dispatch.
+//! --credit-scope-check|--branch-binding-check|--continue-selection-check|
+//! --media-kind-clause-check|--dispatch.
 //! Dispatch additionally requires FERREX_DISCOVERY_BENCHMARK_DISPATCH=1 and an
 //! empty local DATABASE_URL named ferrex_discovery_benchmark_*. This program
 //! never creates/drops databases, reads live catalog data, or resets a ledger.
@@ -152,6 +153,11 @@ mod benchmark {
     mod branch_binding_checks {
         include!(
             "support/discovery_runtime_benchmark_branch_binding_checks.rs"
+        );
+    }
+    mod media_kind_clause_checks {
+        include!(
+            "support/discovery_runtime_benchmark_media_kind_clause_checks.rs"
         );
     }
 
@@ -1306,10 +1312,11 @@ mod benchmark {
                     | "--credit-scope-check"
                     | "--branch-binding-check"
                     | "--continue-selection-check"
+                    | "--media-kind-clause-check"
                     | "--dispatch"
             )
         {
-            return Err("usage: FACTS LABELS NEW_RECEIPTS luna|super --validate-only|--seed-only|--stage-check|--planner-repair-check|--selector-argument-check|--continue-research-check|--planner-progress-check|--credit-scope-check|--branch-binding-check|--continue-selection-check|--dispatch".into());
+            return Err("usage: FACTS LABELS NEW_RECEIPTS luna|super --validate-only|--seed-only|--stage-check|--planner-repair-check|--selector-argument-check|--continue-research-check|--planner-progress-check|--credit-scope-check|--branch-binding-check|--continue-selection-check|--media-kind-clause-check|--dispatch".into());
         }
         let facts_bytes = read_bounded(Path::new(&args[0]))?;
         let gold_bytes = read_bounded(Path::new(&args[1]))?;
@@ -1369,6 +1376,18 @@ mod benchmark {
         }
         ferrex_core::MIGRATOR.run(&pool).await?;
         let receipts = Receipts::create(output)?;
+        if args[4] == "--media-kind-clause-check" {
+            media_kind_clause_checks::run(
+                &pool,
+                &facts,
+                &receipts,
+                profile,
+                &digest(&facts_bytes),
+            )
+            .await?;
+            pool.close().await;
+            return Ok(());
+        }
         if args[4] == "--continue-selection-check" {
             continue_selection_checks::run(
                 &pool,
