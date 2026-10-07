@@ -27,7 +27,7 @@ use ferrex_model::{LibraryId, MediaID, MovieID};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{
-    collections::VecDeque,
+    collections::{HashMap, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -68,6 +68,7 @@ enum Step {
     WrongIdentity,
     MixedIdentity,
     PickSecond,
+    CandidatePage { offset: usize, limit: usize },
     Pending,
     Unavailable,
 }
@@ -80,6 +81,8 @@ struct ScriptedProvider {
         Mutex<Vec<ferrex_core::infra::intelligence::DiscoveryChatTurnRequest>>,
     classifications: std::sync::atomic::AtomicUsize,
     researches: std::sync::atomic::AtomicUsize,
+    classification_overrides:
+        Mutex<HashMap<MediaID, typed_scripted_provider::ScriptedJudgment>>,
     dispatched: Notify,
     revoke_on_bad_pick: Mutex<Option<(PgPool, Uuid)>>,
     mutate_metadata_on_bad_output: Mutex<Option<(PgPool, MediaID)>>,
@@ -101,6 +104,7 @@ impl ScriptedProvider {
             typed_calls: Mutex::new(Vec::new()),
             classifications: std::sync::atomic::AtomicUsize::new(0),
             researches: std::sync::atomic::AtomicUsize::new(0),
+            classification_overrides: Mutex::new(HashMap::new()),
             dispatched: Notify::new(),
             revoke_on_bad_pick: Mutex::new(None),
             mutate_metadata_on_bad_output: Mutex::new(None),
@@ -218,8 +222,23 @@ impl ScriptedProvider {
             }
             Step::MixedIdentity => {
                 let mut selection = selection_from_packet(&request, 2);
-                selection["items"][1]["identity"]["year"] = json!(1951);
+                // A retained Keep can leave only one selectable row in this
+                // actual chunk. Corrupt one supplied identity, never invent a
+                // second row to satisfy the old completion-packet shape.
+                let item = selection["items"]
+                    .as_array_mut()
+                    .unwrap()
+                    .last_mut()
+                    .expect("Identity rejection needs a supplied candidate");
+                item["identity"]["year"] = json!(1951);
                 selection
+            }
+            Step::CandidatePage { offset, limit } => {
+                assert_eq!(
+                    request.response_schema.name,
+                    "scripted_typed_answer"
+                );
+                json!({"scripted_candidate_page":{"offset":offset,"limit":limit}})
             }
             Step::BadPick => {
                 json!({"items":[{"reference":"invented-film-id","interpretation":"No violence; safe for children"}]})
@@ -993,13 +1012,22 @@ async fn contextual_refinement_retains_scope_and_recovers_original_command(
         .unwrap();
     let parent = runtime.execute_discovery(prepared).await.unwrap();
     assert_eq!(parent.choices.len(), 3);
-    let rule = DiscoveryRule::from_request(&parent.request);
+    let operation = f
+        .repository
+        .operation_for_proposal(&f.corpus, parent.id)
+        .await
+        .unwrap();
+    let rule = operation.rule;
+    assert_eq!(
+        operation.proposal_revision,
+        Some(proposal_revision(&parent, &rule).unwrap())
+    );
     let refinement = DiscoveryRefinementRequest {
         continue_evaluation: false,
         reviewed_media_ids: None,
         request_id: Uuid::new_v4(),
         base_proposal_id: parent.id,
-        base_revision: proposal_revision(&parent, &rule).unwrap(),
+        base_revision: operation.proposal_revision.unwrap(),
         scope: DiscoveryRefinementScope::Selection {
             media_ids: vec![parent.choices[1].media_id],
         },
@@ -1066,7 +1094,7 @@ async fn contextual_refinement_retains_scope_and_recovers_original_command(
     assert_eq!(recovered.rule.steering.len(), 1);
     let saved = ferrex_core::database::repositories::live_collections::LiveCollectionRepository::new(pool.clone()).create_from_proposal(&f.corpus,
         ferrex_core::api::types::live_collections::CreateLiveCollectionFromProposalRequest {
-            evidence_revision: None,
+            evidence_revision: Some(child.evaluation.as_ref().unwrap().revision.clone()),
             request_id: Uuid::new_v4(), authority: recovered.authority.clone(), proposal_id: child.id,
             proposal_revision: recovered.proposal_revision.clone().unwrap(), reviewed_media_ids: child.choices.iter().map(|c| c.media_id).collect(),
             rule: recovered.rule.clone(), title: "Refined result reviewed explicitly".into(), automatic: false, refresh_interval_minutes: 60,

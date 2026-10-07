@@ -2,7 +2,7 @@ use super::*;
 
 async fn setup(pool: &PgPool) -> Fixture {
     let mut f = fixture(pool, 12).await;
-    sqlx::query("UPDATE movie_metadata SET runtime=0 WHERE library_id=$1")
+    sqlx::query("UPDATE movie_metadata SET runtime=0,overview=repeat('Catalog drama. ',64) WHERE library_id=$1")
         .bind(f.request.library_ids[0].0)
         .execute(pool)
         .await
@@ -180,9 +180,15 @@ async fn genuine_identity_failure_still_returns_only_valid_subset_and_preserves_
             .partial_reason
             .as_ref()
             .unwrap()
-            .contains("identity mismatch")
+            .contains("Final selection stopped")
     );
     assert_eq!(provider.calls.lock().unwrap().len(), 3);
+    let audit: Value = sqlx::query_scalar("SELECT payload FROM intelligence_run_events WHERE run_id=$1 AND payload ? 'validation' ORDER BY sequence LIMIT 1")
+        .bind(proposal.run_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        audit["validation"]["rejection_counts"]["identity_mismatch"],
+        1
+    );
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

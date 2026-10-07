@@ -221,9 +221,68 @@ async fn identity_correction_cannot_redisclose_after_revocation(pool: PgPool) {
 async fn explicit_frozen_local_comparison_preserves_identity_and_keep(
     pool: PgPool,
 ) {
-    let (f, _, result) =
-        execute_fixture(&pool, vec![Step::Plan, Step::PickAll], true).await;
-    let parent = result.unwrap();
+    let mut f = fixture(&pool, 5).await;
+    f.request.target_count = 3;
+    // The retained pin consumes the first raw seed slot. Script both genuine
+    // one-row selection chunks rather than assume a completion-era full pool.
+    let ordinary =
+        ScriptedProvider::new(vec![Step::Plan, Step::PickAll, Step::PickAll]);
+    ordinary.classification_overrides.lock().unwrap().insert(
+        f.request.pinned_media_ids[0],
+        typed_scripted_provider::ScriptedJudgment {
+            aggregate_match: 0.9,
+            aggregate_sufficient: true,
+            criterion_match: 0.9,
+            criterion_sufficiency: 0.9,
+        },
+    );
+    let ordinary_runtime =
+        manager(&pool, ordinary.clone(), Duration::from_secs(120));
+    let prepared = ordinary_runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let parent = ordinary_runtime.execute_discovery(prepared).await.unwrap();
+    assert_eq!(parent.choices.len(), 3);
+    assert_eq!(ordinary.calls.lock().unwrap().len(), 3);
+    let calls = ordinary.typed_calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(
+        calls[0].stage,
+        ferrex_core::infra::intelligence::DiscoveryGenerationStage::Planning
+    );
+    let mut selectable_refs = Vec::new();
+    for (call, count) in calls[1..].iter().zip([2, 1]) {
+        assert_eq!(call.stage, ferrex_core::infra::intelligence::DiscoveryGenerationStage::Selection);
+        let packet: Value =
+            serde_json::from_str(call.messages[1]["content"].as_str().unwrap())
+                .unwrap();
+        assert_eq!(packet["target_count_this_round"], count);
+        let rows = packet["initial_candidates"].as_array().unwrap();
+        assert_eq!(rows.len(), 1);
+        let evidence = &rows[0]["evidence"];
+        assert_ne!(
+            evidence["media_id"],
+            serde_json::to_value(f.request.pinned_media_ids[0]).unwrap()
+        );
+        selectable_refs.push(evidence["reference"].clone());
+    }
+    assert_ne!(selectable_refs[0], selectable_refs[1]);
+    assert!(
+        parent
+            .choices
+            .iter()
+            .filter(|choice| choice.media_id != f.request.pinned_media_ids[0])
+            .all(|choice| selectable_refs
+                .contains(&json!(choice.evidence_reference)))
+    );
     let operation = f
         .repository
         .operation(&f.corpus, f.request.request_id)
@@ -264,7 +323,10 @@ async fn explicit_frozen_local_comparison_preserves_identity_and_keep(
     let compared = local.execute_discovery(run).await.unwrap();
     assert_eq!(compared.choices.len(), 1);
     assert_eq!(compared.choices[0].media_id, f.request.pinned_media_ids[0]);
-    assert_eq!(compared.selection_contract_version, Some(3));
+    assert_eq!(
+        compared.selection_contract_version,
+        Some(DISCOVERY_SELECTION_CONTRACT_VERSION)
+    );
     assert_eq!(
         serde_json::to_value(compared.eligibility).unwrap(),
         serde_json::to_value(parent.eligibility).unwrap()
@@ -472,7 +534,19 @@ async fn catalog_display_disagreement_is_diagnosed_without_a_model_retry(
         .to_string();
     assert!(error.contains("disagree on title"));
     assert!(!error.contains("prepare again"));
-    assert_eq!(provider.calls.lock().unwrap().len(), 2);
+    assert_eq!(provider.calls.lock().unwrap().len(), 1);
+    assert_eq!(
+        provider
+            .classifications
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert_eq!(
+        provider
+            .researches
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
     let audit: Value = sqlx::query_scalar("SELECT payload FROM intelligence_run_events WHERE run_id=$1 AND payload ? 'catalog_identity_disagreement'").bind(run_id).fetch_one(&pool).await.unwrap();
     let diagnostic = &audit["catalog_identity_disagreement"];
     assert_eq!(
@@ -487,7 +561,7 @@ async fn catalog_display_disagreement_is_diagnosed_without_a_model_retry(
         diagnostic["expected_identity"]["media_id"],
         diagnostic["display_identity"]["media_id"]
     );
-    assert_dispatch_accounting(&pool, run_id, 2, 2, 3).await;
+    assert_dispatch_accounting(&pool, run_id, 1, 1, 3).await;
     assert!(
         f.repository
             .operation(&f.corpus, f.request.request_id)
@@ -578,7 +652,9 @@ async fn selector_reason_is_separate_from_catalog_facts_and_survives_stored_revi
         authority: operation.authority,
         proposal_id: proposal.id,
         proposal_revision: operation.proposal_revision.unwrap(),
-        evidence_revision: None,
+        evidence_revision: Some(
+            proposal.evaluation.as_ref().unwrap().revision.clone(),
+        ),
         reviewed_media_ids: reviewed.clone(),
         rule: operation.rule,
         title: "Separate model reasons".into(),

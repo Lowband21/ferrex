@@ -9,9 +9,17 @@ use ferrex_core::{
         DiscoveryClassificationRequest, DiscoveryClassificationResponse,
         DiscoveryCriterionJudgment, DiscoveryGenerationStage,
         DiscoveryMissingValueStatus, DiscoveryResearchRequest,
-        DiscoveryResearchResponse,
+        DiscoveryResearchResponse, DiscoveryToolCall,
     },
 };
+
+#[derive(Clone, Copy)]
+pub(super) struct ScriptedJudgment {
+    pub aggregate_match: f64,
+    pub aggregate_sufficient: bool,
+    pub criterion_match: f64,
+    pub criterion_sufficiency: f64,
+}
 
 pub(super) fn plan_from_packet(
     request: &IntelligenceChatCompletionRequest,
@@ -52,6 +60,7 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
             serde_json::to_vec(&request.messages).unwrap().len() <= 96 * 1024
         );
         self.typed_calls.lock().unwrap().push(request.clone());
+        let tools = request.tools.clone();
         let messages = request
             .messages
             .iter()
@@ -61,14 +70,19 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
                 if request.stage == DiscoveryGenerationStage::Selection
                     && let Ok(mut data) =
                         serde_json::from_str::<Value>(&content)
-                    && let Some(rows) = data["initial_candidates"].as_array()
+                    && let Some(rows) = data["initial_candidates"]
+                        .as_array()
+                        .or_else(|| data["candidates"].as_array())
                 {
                     // The shared answer script reads the actual candidates.
                     // Move the projection rather than duplicating full evidence;
                     // typed_calls above retains the untouched wire transcript.
                     data["candidates"] = json!(
                         rows.iter()
-                            .map(|row| row["evidence"].clone())
+                            .map(|row| row
+                                .get("evidence")
+                                .unwrap_or(row)
+                                .clone())
                             .collect::<Vec<_>>()
                     );
                     data.as_object_mut().unwrap().remove("initial_candidates");
@@ -78,6 +92,9 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
                     "system" => IntelligenceChatMessage::system(content),
                     "assistant" => IntelligenceChatMessage::assistant(content),
                     "user" => IntelligenceChatMessage::user(content),
+                    // Inspection projection only: the untouched typed transcript
+                    // above retains the server tool role and exact call binding.
+                    "tool" => IntelligenceChatMessage::user(content),
                     other => {
                         panic!("Unexpected scripted transcript role {other}")
                     }
@@ -112,6 +129,34 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
                 options,
             )
             .await?;
+        if let Some(arguments) = response.content.get("scripted_candidate_page")
+        {
+            let tool = tools
+                .iter()
+                .find(|tool| tool.name == "candidate_page")
+                .expect(
+                    "The actual selector must expose its read-only page tool",
+                );
+            validate_json_schema(arguments, &tool.parameters).unwrap();
+            let call = DiscoveryToolCall {
+                id: "scripted-page-1".into(),
+                name: tool.name.clone(),
+                arguments: arguments.clone(),
+            };
+            return Ok(DiscoveryChatTurnResponse {
+                message: json!({"role":"assistant","content":"","tool_calls":[{
+                    "id":call.id,"type":"function","function":{
+                        "name":call.name,"arguments":call.arguments.to_string()
+                    }
+                }]}),
+                content: None,
+                tool_calls: vec![call],
+                model_snapshot: "scripted-reviewed-20261007".into(),
+                response_model: self.model.clone(),
+                provider: self.provider.clone(),
+                usage: json!({"total_tokens":10}),
+            });
+        }
         let content = response.content.to_string();
         Ok(DiscoveryChatTurnResponse {
             message: json!({"role":"assistant","content":content}),
@@ -130,14 +175,28 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
     ) -> IntelligenceProviderResult<DiscoveryClassificationResponse> {
         self.classifications
             .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let identity: MediaID =
+            serde_json::from_str(&request.identity).unwrap();
+        let judgment = self
+            .classification_overrides
+            .lock()
+            .unwrap()
+            .get(&identity)
+            .copied()
+            .unwrap_or(ScriptedJudgment {
+                aggregate_match: 0.8,
+                aggregate_sufficient: true,
+                criterion_match: 0.8,
+                criterion_sufficiency: 0.9,
+            });
         Ok(DiscoveryClassificationResponse {
             identity: request.identity,
             query_plan_version: request.query_plan_version,
             rubric_revision: request.rubric_revision,
             evidence_hash: request.evidence_hash,
             model_snapshot: "scripted-classifier-20261007".into(),
-            match_probability: Some(0.8),
-            evidence_sufficient: Some(true),
+            match_probability: Some(judgment.aggregate_match),
+            evidence_sufficient: Some(judgment.aggregate_sufficient),
             evidence_sufficiency_probability: Some(0.9),
             match_missing: DiscoveryMissingValueStatus::Present,
             evidence_missing: DiscoveryMissingValueStatus::Present,
@@ -146,8 +205,10 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
                 .iter()
                 .map(|criterion| DiscoveryCriterionJudgment {
                     criterion_id: criterion.id.clone(),
-                    match_probability: Some(0.8),
-                    evidence_sufficiency_probability: Some(0.9),
+                    match_probability: Some(judgment.criterion_match),
+                    evidence_sufficiency_probability: Some(
+                        judgment.criterion_sufficiency,
+                    ),
                     match_missing: DiscoveryMissingValueStatus::Present,
                     evidence_missing: DiscoveryMissingValueStatus::Present,
                     raw: json!({"scripted":true}),

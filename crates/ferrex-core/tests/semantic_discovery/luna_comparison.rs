@@ -204,6 +204,15 @@ async fn parent(
     let mut f = fixture(pool, 6).await;
     f.request.target_count = 3;
     let ordinary = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
+    ordinary.classification_overrides.lock().unwrap().insert(
+        f.request.pinned_media_ids[0],
+        typed_scripted_provider::ScriptedJudgment {
+            aggregate_match: 0.7,
+            aggregate_sufficient: true,
+            criterion_match: 0.7,
+            criterion_sufficiency: 0.9,
+        },
+    );
     let runtime = manager(pool, ordinary.clone(), Duration::from_secs(120));
     let prepared = runtime
         .prepare_discovery(
@@ -258,10 +267,25 @@ async fn luna_comparison_binds_exact_packet_corrects_once_and_replays_without_di
             .pinned_media_ids
             .contains(&choice.media_id))
     );
-    assert_eq!(
-        serde_json::to_value(&compared.candidates).unwrap(),
-        serde_json::to_value(&parent.candidates).unwrap()
-    );
+    let source_rows = f
+        .repository
+        .evaluated_window(parent.id, 0, 48, DiscoveryConsideredSort::Relevance)
+        .await
+        .unwrap();
+    assert_eq!(source_rows.len(), 5);
+    assert_eq!(compared.candidates.len(), 5);
+    for evidence in &compared.candidates {
+        let row = source_rows
+            .iter()
+            .find(|row| {
+                row.evidence.metadata.media_id == evidence.metadata.media_id
+            })
+            .unwrap();
+        assert_eq!(
+            serde_json::to_value(evidence).unwrap(),
+            serde_json::to_value(&row.evidence).unwrap()
+        );
+    }
     assert_eq!(
         serde_json::to_value(&compared.eligibility).unwrap(),
         serde_json::to_value(&parent.eligibility).unwrap()
@@ -299,7 +323,7 @@ async fn luna_comparison_binds_exact_packet_corrects_once_and_replays_without_di
     assert_eq!(result.provider_requests, 2);
     assert!(result.usage_known);
     assert_eq!(result.accounted_tokens, 20);
-    let revision = ferrex_core::application::lab_selection::canonical_hash(&json!({"source_snapshot":null,"query_plan":null,"included_packet":packet})).unwrap();
+    let revision = ferrex_core::application::lab_selection::canonical_hash(&json!({"source_snapshot":parent.evaluation,"query_plan":parent.query_plan,"included_packet":packet})).unwrap();
     assert_eq!(result.evidence_revision, revision);
     assert_eq!(
         f.repository
@@ -387,18 +411,22 @@ async fn luna_comparison_changed_unselected_evidence_rejects_before_paid_dispatc
         )
         .await
         .unwrap();
-    let unselected = parent
-        .candidates
+    let source_rows = f
+        .repository
+        .evaluated_window(parent.id, 0, 48, DiscoveryConsideredSort::Relevance)
+        .await
+        .unwrap();
+    let unselected = source_rows
         .iter()
-        .find(|candidate| {
+        .find(|row| {
             !parent
                 .choices
                 .iter()
-                .any(|choice| choice.media_id == candidate.metadata.media_id)
+                .any(|choice| choice.media_id == row.evidence.metadata.media_id)
         })
         .unwrap();
     sqlx::query("UPDATE movie_metadata SET overview='Changed after comparison preparation' WHERE movie_id=$1")
-        .bind(unselected.metadata.media_id.as_uuid()).execute(&pool).await.unwrap();
+        .bind(unselected.evidence.metadata.media_id.as_uuid()).execute(&pool).await.unwrap();
     assert!(matches!(
         runtime.execute_discovery(prepared).await,
         Err(ferrex_core::error::MediaError::Conflict(_))
@@ -421,10 +449,51 @@ async fn pipeline_parent(
     DiscoveryProposal,
     DiscoveryComparisonRequest,
 ) {
-    use ferrex_core::database::repositories::semantic_discovery::EvaluatedCandidate;
     let mut f = fixture(pool, 300).await;
     f.request.target_count = 3;
-    let ordinary = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
+    let eligible_ids: Vec<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM movie_references WHERE library_id=$1 AND id<>$2 ORDER BY id",
+    ).bind(f.request.library_ids[0].0)
+        .bind(f.request.reference_media_ids[0].as_uuid())
+        .fetch_all(pool).await.unwrap();
+    assert_eq!(eligible_ids.len(), 299);
+    let mut primary_ids = f.request.pinned_media_ids.clone();
+    primary_ids.extend(
+        eligible_ids
+            .iter()
+            .map(|id| MediaID::Movie(MovieID(*id)))
+            .filter(|id| !f.request.pinned_media_ids.contains(id))
+            .take(2),
+    );
+    assert_eq!(primary_ids.len(), 3);
+    let ordinary = ScriptedProvider::new(vec![
+        Step::Plan,
+        // Read the low-ranked supported identities from the actual server page.
+        // Their exact references and full evidence arrive in the next turn.
+        Step::CandidatePage {
+            offset: 296,
+            limit: 3,
+        },
+        Step::PickAll,
+    ]);
+    {
+        let mut judgments = ordinary.classification_overrides.lock().unwrap();
+        for id in eligible_ids {
+            let id = MediaID::Movie(MovieID(id));
+            let primary = primary_ids.contains(&id);
+            judgments.insert(
+                id,
+                typed_scripted_provider::ScriptedJudgment {
+                    aggregate_match: if primary { 0.01 } else { 0.8 },
+                    aggregate_sufficient: false,
+                    // Low aggregate advisory values do not override qualified
+                    // per-criterion truth. Other rows genuinely remain Unknown.
+                    criterion_match: 0.8,
+                    criterion_sufficiency: if primary { 0.9 } else { 0.1 },
+                },
+            );
+        }
+    }
     let runtime = manager(pool, ordinary.clone(), Duration::from_secs(120));
     let prepared = runtime
         .prepare_discovery(
@@ -437,118 +506,84 @@ async fn pipeline_parent(
         )
         .await
         .unwrap();
-    let mut source = runtime.execute_discovery(prepared).await.unwrap();
-    // Preserve the actual reviewed parent request and executable plan. Only
-    // advisory classifier values below are made adversarial for this comparison.
-    let plan = source.query_plan.clone().unwrap();
-    let plan_revision = f
+    let source = runtime.execute_discovery(prepared).await.unwrap();
+    assert_eq!(source.evaluation.as_ref().unwrap().evaluated_count, 299);
+    assert_eq!(source.evaluation.as_ref().unwrap().classified_count, 299);
+    assert_eq!(source.choices.len(), 3);
+    assert!(
+        source
+            .choices
+            .iter()
+            .all(|choice| primary_ids.contains(&choice.media_id))
+    );
+    let selected_rows = f
         .repository
-        .begin_evaluation(source.id, &plan)
+        .evaluated_for_ids(source.id, &primary_ids)
         .await
         .unwrap();
-    let mut after = None;
-    let mut all: Vec<EvaluatedCandidate> = Vec::new();
-    loop {
-        let window = f
-            .repository
-            .corpus_window(&f.corpus, &f.request.library_ids, after, false)
-            .await
-            .unwrap();
-        let done = window.len() < 256;
-        after = window.last().map(|row| row.key.clone());
-        for mut item in window {
-            if !ferrex_core::application::discovery_constraints::matches_hard_filters(&plan.hard_filters,&item.evidence.metadata) { continue; }
-            item.evidence.reference = format!(
-                "E{}.movie.{}",
-                source.run_id,
-                item.evidence.metadata.media_id.as_uuid()
-            );
-            let evidence_hash =
-                ferrex_core::application::lab_selection::canonical_hash(
-                    &item.evidence,
-                )
-                .unwrap();
-            let primary = source.choices.iter().any(|choice| {
-                choice.media_id == item.evidence.metadata.media_id
-            });
-            let judgment = DiscoveryClassifierJudgment {
-                version: 1,
-                media_id: item.evidence.metadata.media_id,
-                model_snapshot: "fixture-jev".into(),
-                rubric_revision: "fixture-character".into(),
-                query_plan_version: plan.version,
-                evidence_hash: evidence_hash.clone(),
-                match_probability: Some(if primary { 0.01 } else { 0.8 }),
-                evidence_sufficient: Some(!all.len().is_multiple_of(3)),
-                raw: json!({"criterion":"character","fixture":true}),
-                usage: json!({"fixture":true}),
-                calibrated: false,
-            };
-            let row = EvaluatedCandidate {
-                evidence: item.evidence,
-                evidence_hash,
-                judgment: Some(judgment),
-                judgment_history: vec![],
-                lexical_rank: all.len() as i64,
-                inspected: primary,
-                selected: false,
-                uncertain: all.len().is_multiple_of(3),
-                rank: 0,
-            };
-            f.repository.store_evaluated(source.id, &row).await.unwrap();
-            all.push(row);
-        }
-        if done {
-            break;
-        }
+    assert_eq!(selected_rows.len(), 3);
+    for row in &selected_rows {
+        let judgment = row.judgment.as_ref().unwrap();
+        assert_eq!(judgment.match_probability, Some(0.01));
+        assert_eq!(judgment.evidence_sufficient, Some(false));
+        assert_eq!(judgment.raw["criteria"][0]["match_probability"], 0.8);
+        assert_eq!(
+            judgment.raw["criteria"][0]["evidence_sufficiency_probability"],
+            0.9
+        );
+        assert!(
+            !row.uncertain,
+            "Qualified full criterion truth survives aggregate disagreement"
+        );
     }
-    for choice in &mut source.choices {
-        let row = all
-            .iter()
-            .find(|row| row.evidence.metadata.media_id == choice.media_id)
-            .unwrap();
-        choice.evidence_reference = row.evidence.reference.clone();
-        choice.uncertain = Some(row.uncertain);
-    }
-    source.candidates = source
-        .choices
+    let calls = ordinary.typed_calls.lock().unwrap().clone();
+    assert_eq!(calls.len(), 3);
+    assert_eq!(calls[0].stage, DiscoveryGenerationStage::Planning);
+    assert_eq!(calls[1].stage, DiscoveryGenerationStage::Selection);
+    assert_eq!(calls[2].stage, DiscoveryGenerationStage::Selection);
+    let page_turn = calls[2]
+        .messages
         .iter()
-        .map(|choice| {
-            all.iter()
-                .find(|row| row.evidence.metadata.media_id == choice.media_id)
-                .unwrap()
-                .evidence
-                .clone()
+        .find(|message| {
+            message["role"] == "assistant"
+                && message.get("tool_calls").is_some()
         })
-        .collect();
-    source.coverage.candidate_works = all.len();
-    source.coverage.complete = true;
-    source.query_plan = Some(plan);
-    source.selection_contract_version = Some(3);
-    source.evaluation = Some(
-        f.repository
-            .finalize_evaluation(
-                source.id,
-                plan_revision,
-                true,
-                None,
-                &source.choices,
-            )
-            .await
-            .unwrap(),
+        .unwrap();
+    assert_eq!(page_turn["tool_calls"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        page_turn["tool_calls"][0]["function"]["name"],
+        "candidate_page"
     );
-    // The actual reviewed seed run is already terminal. This test explicitly
-    // persists adversarial advisory values without changing its typed pipeline,
-    // executable plan, authority, or selected membership.
-    sqlx::query(
-        "UPDATE semantic_discovery_runs SET request=$2,proposal=$3 WHERE id=$1",
+    let page_args: Value = serde_json::from_str(
+        page_turn["tool_calls"][0]["function"]["arguments"]
+            .as_str()
+            .unwrap(),
     )
-    .bind(source.id)
-    .bind(serde_json::to_value(&source.request).unwrap())
-    .bind(serde_json::to_value(&source).unwrap())
-    .execute(pool)
-    .await
     .unwrap();
+    assert_eq!(page_args, json!({"offset":296,"limit":3}));
+    let tools: Vec<_> = calls[2]
+        .messages
+        .iter()
+        .filter(|message| message["role"] == "tool")
+        .collect();
+    assert_eq!(tools.len(), 1);
+    assert_eq!(tools[0]["tool_call_id"], "scripted-page-1");
+    let returned: Value =
+        serde_json::from_str(tools[0]["content"].as_str().unwrap()).unwrap();
+    assert_eq!(returned["retained_candidates_omitted"], 1);
+    assert_eq!(returned["candidates"].as_array().unwrap().len(), 2);
+    assert_eq!(returned["packet_complete"], true);
+    let picked = selection_from_packet(&ordinary.calls.lock().unwrap()[2], 2);
+    assert!(picked["items"].as_array().unwrap().iter().all(|item| {
+        returned["candidates"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|row| {
+                row["evidence"]["reference"] == item["reference"]
+                    && row["evidence"]["identity"] == item["identity"]
+            })
+    }));
     let operation = f
         .repository
         .operation(&f.corpus, f.request.request_id)
@@ -782,22 +817,32 @@ async fn luna_comparison_uses_alternatives_and_preserves_full_child_snapshot_and
         1,
         "stored review and Save never infer"
     );
-    assert_eq!(ordinary.calls.lock().unwrap().len(), 2);
+    assert_eq!(ordinary.calls.lock().unwrap().len(), 3);
+    let source_after = f
+        .repository
+        .evaluated_window(parent.id, 0, 48, DiscoveryConsideredSort::Relevance)
+        .await
+        .unwrap();
     assert_eq!(
-        f.repository
-            .evaluated_window(
-                parent.id,
-                0,
-                48,
-                DiscoveryConsideredSort::Relevance
-            )
-            .await
-            .unwrap()
-            .iter()
-            .filter(|row| row.inspected)
-            .count(),
-        0,
-        "source flags stay immutable"
+        serde_json::to_value(&source_after).unwrap(),
+        serde_json::to_value(&source_rows).unwrap(),
+        "source evidence and flags stay immutable"
+    );
+    let stored_parent = f
+        .repository
+        .read(&f.corpus, parent.id)
+        .await
+        .unwrap()
+        .proposal
+        .unwrap();
+    assert_eq!(
+        serde_json::to_vec(&stored_parent).unwrap(),
+        serde_json::to_vec(&parent).unwrap(),
+        "comparison and Save preserve exact parent proposal bytes"
+    );
+    assert_eq!(
+        stored_parent.evaluation.as_ref().unwrap().revision,
+        parent.evaluation.as_ref().unwrap().revision
     );
 }
 
@@ -806,19 +851,23 @@ async fn luna_comparison_metadata_change_blocks_correction_before_second_dispatc
     pool: PgPool,
 ) {
     let (f, ordinary, parent, request) = parent(&pool).await;
-    let unselected = parent
-        .candidates
+    let source_rows = f
+        .repository
+        .evaluated_window(parent.id, 0, 48, DiscoveryConsideredSort::Relevance)
+        .await
+        .unwrap();
+    let unselected = source_rows
         .iter()
-        .find(|candidate| {
+        .find(|row| {
             !parent
                 .choices
                 .iter()
-                .any(|choice| choice.media_id == candidate.metadata.media_id)
+                .any(|choice| choice.media_id == row.evidence.metadata.media_id)
         })
         .unwrap();
     let luna = LunaProvider::new(vec![LunaStep::BadIdentity, LunaStep::Valid]);
     *luna.mutate_first.lock().unwrap() =
-        Some((pool.clone(), unselected.metadata.media_id));
+        Some((pool.clone(), unselected.evidence.metadata.media_id));
     let runtime = luna_manager(&pool, ordinary.clone(), luna.clone());
     let prepared = runtime
         .prepare_discovery_comparison(

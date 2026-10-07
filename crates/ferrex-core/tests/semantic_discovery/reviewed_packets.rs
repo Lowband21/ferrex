@@ -108,7 +108,7 @@ fn assert_bound_target(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refresh(
+async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_explicit_saved_rule_discovery(
     pool: PgPool,
 ) {
     for quality in [false, true] {
@@ -243,7 +243,9 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
             .create_from_proposal(
                 &f.corpus,
                 CreateLiveCollectionFromProposalRequest {
-                    evidence_revision: None,
+                    evidence_revision: Some(
+                        child.evaluation.as_ref().unwrap().revision.clone(),
+                    ),
                     request_id: Uuid::new_v4(),
                     authority: reviewed.authority,
                     proposal_id: child.id,
@@ -273,8 +275,9 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
             reviewed.rule.to_request(Uuid::new_v4()).unwrap().prompt
         );
         assert!(policy.discovery.pinned_media_ids.is_empty());
-        // Fresh refresh resolves the durable identity from current catalog data,
-        // not a stale title/alias stored when the rule was accepted.
+        // A collection budget is required before any refresh dispatch. A fresh,
+        // explicitly requested interactive discovery from its concrete rule
+        // resolves current reference evidence without modifying the collection.
         let renamed = "Current steering reference";
         sqlx::query("UPDATE movie_metadata SET title=$2 WHERE movie_id=$1")
             .bind(target_id.as_uuid())
@@ -283,7 +286,8 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
             .await
             .unwrap();
         let refresh_id = Uuid::new_v4();
-        let refresh = live
+        let before_refresh_calls = provider.calls.lock().unwrap().len();
+        let refresh_error = live
             .refresh_request(
                 &f.corpus,
                 saved.collection_id,
@@ -293,10 +297,20 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
                 },
             )
             .await
-            .unwrap();
+            .unwrap_err();
+        assert!(
+            refresh_error
+                .to_string()
+                .contains("separate enabled budget policy")
+        );
+        assert_eq!(provider.calls.lock().unwrap().len(), before_refresh_calls);
+        let refresh = reviewed.rule.to_request(refresh_id).unwrap();
+        assert_eq!(refresh.prompt, policy.discovery.prompt);
+        assert!(refresh.pinned_media_ids.is_empty());
+        let current_corpus = f.access.resolve_corpus(f.owner).await.unwrap();
         let run = runtime
             .prepare_discovery(
-                f.corpus.clone(),
+                current_corpus.clone(),
                 refresh,
                 f.repository.clone(),
                 f.access.clone(),
@@ -309,26 +323,10 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
         for call in &provider.calls.lock().unwrap()[4..5] {
             assert_bound_target(call, renamed, quality, &refreshed, target_id);
         }
-        let receipt = live
-            .commit_refresh(
-                &f.corpus,
-                saved.collection_id,
-                refresh_id,
-                saved.version,
-                &refreshed,
-                None,
-            )
-            .await
-            .unwrap();
         let current = live.state(f.owner, saved.collection_id).await.unwrap();
-        assert_eq!(
-            current.members,
-            refreshed
-                .choices
-                .iter()
-                .map(|c| c.media_id)
-                .collect::<Vec<_>>()
-        );
+        assert_eq!(current.version, saved.version);
+        assert_eq!(current.members, saved.members);
+        assert_eq!(current.pinned, saved.pinned);
         assert!(!current.members.contains(&target_id));
         // Losing the bound reference fails before inference and keeps prior membership.
         sqlx::query(
@@ -338,20 +336,10 @@ async fn targets_bind_to_packet_evidence_in_refinement_comparison_and_live_refre
         .execute(&pool)
         .await
         .unwrap();
-        let refresh = live
-            .refresh_request(
-                &f.corpus,
-                saved.collection_id,
-                RefreshLiveCollectionRequest {
-                    request_id: Uuid::new_v4(),
-                    expected: receipt.version,
-                },
-            )
-            .await
-            .unwrap();
+        let refresh = reviewed.rule.to_request(Uuid::new_v4()).unwrap();
         let run = runtime
             .prepare_discovery(
-                f.corpus.clone(),
+                current_corpus.clone(),
                 refresh,
                 f.repository.clone(),
                 f.access.clone(),

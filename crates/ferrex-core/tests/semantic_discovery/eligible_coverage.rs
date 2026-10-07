@@ -65,6 +65,17 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
     let original = serde_json::to_value(&f.request).unwrap();
     let provider =
         ScriptedProvider::new(vec![Step::AnimationPlan, Step::PickAll]);
+    // This single-selection-batch control retains a qualified Keep below the
+    // first selectable seed, rather than depending on randomly assigned UUIDs.
+    provider.classification_overrides.lock().unwrap().insert(
+        f.request.pinned_media_ids[0],
+        typed_scripted_provider::ScriptedJudgment {
+            aggregate_match: 0.7,
+            aggregate_sufficient: true,
+            criterion_match: 0.7,
+            criterion_sufficiency: 0.9,
+        },
+    );
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
     let prepared = runtime
         .prepare_discovery(
@@ -130,9 +141,23 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
         },
     )
     .unwrap();
+    // Refine reuses the original explicit controls; execution still enforces
+    // the server's available-only bound in the accepted hard filters.
+    let accepted_filters = eligibility.filters.clone();
+    assert!(
+        proposal
+            .query_plan
+            .as_ref()
+            .unwrap()
+            .hard_filters
+            .available_only
+    );
     assert_eq!(
         serde_json::to_value(&refined.filters).unwrap(),
-        serde_json::to_value(&eligibility.filters).unwrap()
+        serde_json::to_value(
+            &proposal.query_plan.as_ref().unwrap().explicit_filters
+        )
+        .unwrap()
     );
     let local_provider = ScriptedProvider::with_profile(
         vec![Step::PickAll],
@@ -177,7 +202,7 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
     .unwrap();
     assert_eq!(
         packet["hard_filters"],
-        serde_json::to_value(&eligibility.filters).unwrap()
+        serde_json::to_value(&accepted_filters).unwrap()
     );
     assert_eq!(
         packet["candidates"].as_array().unwrap().len(),
@@ -188,7 +213,9 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
         .create_from_proposal(
             &f.corpus,
             CreateLiveCollectionFromProposalRequest {
-                evidence_revision: None,
+                evidence_revision: Some(
+                    proposal.evaluation.as_ref().unwrap().revision.clone(),
+                ),
                 request_id: Uuid::new_v4(),
                 authority: operation.authority,
                 proposal_id: proposal.id,
@@ -208,7 +235,7 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
         )
         .await
         .unwrap();
-    let refresh = live
+    let refresh_error = live
         .refresh_request(
             &f.corpus,
             saved.collection_id,
@@ -218,11 +245,23 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
             },
         )
         .await
-        .unwrap();
+        .unwrap_err();
+    assert!(
+        refresh_error
+            .to_string()
+            .contains("separate enabled budget policy")
+    );
+    assert_eq!(provider.calls.lock().unwrap().len(), 2);
+    assert_eq!(local_provider.calls.lock().unwrap().len(), 1);
+    let state = live.state(f.owner, saved.collection_id).await.unwrap();
+    let ferrex_core::api::types::live_collections::LiveCollectionPolicyState::Configured { policy } = state.policy
+    else { panic!("The accepted concrete policy must remain readable"); };
     assert_eq!(
-        serde_json::to_value(&refresh.filters).unwrap(),
+        serde_json::to_value(&policy.discovery.filters).unwrap(),
         serde_json::to_value(&eligibility.filters).unwrap()
     );
+    assert_eq!(state.version, saved.version);
+    assert_eq!(state.pinned, saved.pinned);
     // A conflicting pin cannot be relaxed into the otherwise eligible subset.
     f.request.request_id = Uuid::new_v4();
     f.request.pinned_media_ids = vec![MediaID::Movie(MovieID(ids[120]))];
@@ -262,20 +301,30 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
     // Contradictory explicit limits are rejected before reservation or inference.
     f.request.request_id = Uuid::new_v4();
     f.request.filters.min_year = Some(2010);
+    let counts_before: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM intelligence_runs WHERE user_id=$1), (SELECT count(*) FROM semantic_discovery_runs WHERE owner_id=$1)",
+    ).bind(f.owner).fetch_one(&pool).await.unwrap();
+    let error = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request,
+            f.repository,
+            f.access,
+            None,
+            false,
+        )
+        .await
+        .unwrap_err();
     assert!(
-        runtime
-            .prepare_discovery(
-                f.corpus.clone(),
-                f.request,
-                f.repository,
-                f.access,
-                None,
-                false
-            )
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("conflict")
+        matches!(error, ferrex_core::error::MediaError::InvalidMedia(ref message)
+        if message == "Discovery request exceeds its bounds")
+    );
+    let counts_after: (i64, i64) = sqlx::query_as(
+        "SELECT (SELECT count(*) FROM intelligence_runs WHERE user_id=$1), (SELECT count(*) FROM semantic_discovery_runs WHERE owner_id=$1)",
+    ).bind(f.owner).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        counts_after, counts_before,
+        "Contradictory typed bounds reserve no proposal or audit run"
     );
     assert_eq!(blocked.calls.lock().unwrap().len(), 1);
 }
