@@ -385,7 +385,7 @@ impl Store {
                 upgrade,
             }));
         }
-        if version == VERSION {
+        if version == u64::from(VERSION) {
             return Err("The saved exploration violates its required pipeline contract.".into());
         }
         Ok(Some(StoredJournal::Historical(source)))

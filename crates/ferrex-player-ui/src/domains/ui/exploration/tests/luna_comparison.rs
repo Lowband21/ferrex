@@ -64,7 +64,12 @@ async fn luna_action_binds_profile_parent_revision_and_survives_preview_restore(
         DiscoveryConsideredSort::Relevance,
         parent_page,
     );
-    act(&mut state, Message::Resume).await;
+    // Reload the parent after start() autoloaded its empty baseline page.
+    act(
+        &mut state,
+        Message::ConsideredSort(DiscoveryConsideredSort::Relevance),
+    )
+    .await;
     state.domains.ui.state.exploration.profiles = vec![luna_profile()];
     let task = update_task(&mut state, Message::CompareLuna);
     let Command::Compare(request) = state
@@ -229,6 +234,7 @@ async fn luna_action_binds_profile_parent_revision_and_survives_preview_restore(
             .map(|(proposal, _, _, _)| *proposal)
             .collect::<Vec<_>>(),
         [
+            first.record.proposal_id,
             first.record.proposal_id,
             compared.record.proposal_id,
             compared.record.proposal_id,

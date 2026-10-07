@@ -142,6 +142,7 @@ async fn completed_refine_preview_loads_its_own_alternatives_before_apply() {
     let (mut state, api) = fixture(&dir.path().join("preview.json")).await;
     let mut parent = start(&mut state, &api).await;
     evaluated(&mut parent);
+    api.set_reviewed_operation(parent.clone());
     state.domains.ui.state.exploration.current = Some(parent.clone());
     api.set_discovery_considered_page(
         parent.record.proposal_id,
@@ -149,7 +150,13 @@ async fn completed_refine_preview_loads_its_own_alternatives_before_apply() {
         DiscoveryConsideredSort::Relevance,
         considered_page(&parent, 0, 2, None),
     );
-    act(&mut state, Message::Resume).await;
+    // start() already loaded its empty baseline page. Reload through the real
+    // sort action after installing this fixture's evaluated alternatives.
+    act(
+        &mut state,
+        Message::ConsideredSort(DiscoveryConsideredSort::Relevance),
+    )
+    .await;
     assert!(view::considered(&state, 1.0).is_some());
     let parent_group = state
         .domains
@@ -253,7 +260,7 @@ async fn completed_refine_preview_loads_its_own_alternatives_before_apply() {
         .unwrap(),
         serde_json::to_vec(&child).unwrap()
     );
-    assert_eq!(api.discovery_considered_requests().len(), 2);
+    assert_eq!(api.discovery_considered_requests().len(), 3);
     assert_eq!(
         state
             .domains
@@ -282,7 +289,7 @@ async fn completed_refine_preview_loads_its_own_alternatives_before_apply() {
             .is_empty()
     );
     act(&mut state, Message::Apply).await;
-    assert_eq!(api.discovery_considered_requests().len(), 3);
+    assert_eq!(api.discovery_considered_requests().len(), 4);
     assert_eq!(
         state
             .domains
@@ -318,6 +325,7 @@ async fn automatic_empty_page_scan_stops_repeating_cursors_without_losing_picks(
     let (mut state, api) = fixture(&dir.path().join("loop.json")).await;
     let mut op = start(&mut state, &api).await;
     evaluated(&mut op);
+    api.set_reviewed_operation(op.clone());
     state.domains.ui.state.exploration.current = Some(op.clone());
     let mut page = considered_page(&op, 0, 2, Some("repeat".into()));
     page.items.iter_mut().for_each(|item| item.selected = true);
@@ -333,8 +341,12 @@ async fn automatic_empty_page_scan_stops_repeating_cursors_without_losing_picks(
         DiscoveryConsideredSort::Relevance,
         page,
     );
-    act(&mut state, Message::Resume).await;
-    assert_eq!(api.discovery_considered_requests().len(), 2);
+    act(
+        &mut state,
+        Message::ConsideredSort(DiscoveryConsideredSort::Relevance),
+    )
+    .await;
+    assert_eq!(api.discovery_considered_requests().len(), 3);
     let e = &state.domains.ui.state.exploration;
     assert!(e.error.is_some());
     assert!(e.considered_results.is_empty());
@@ -350,6 +362,7 @@ async fn preview_cancel_and_apply_fence_late_reads_and_restore_parent_scan() {
         fixture(&dir.path().join("preview-races.json")).await;
     let mut parent = start(&mut state, &api).await;
     evaluated(&mut parent);
+    api.set_reviewed_operation(parent.clone());
     state.domains.ui.state.exploration.current = Some(parent.clone());
     let mut first = considered_page(&parent, 0, 2, Some("parent-next".into()));
     first.items.iter_mut().for_each(|row| row.selected = true);
@@ -366,7 +379,10 @@ async fn preview_cancel_and_apply_fence_late_reads_and_restore_parent_scan() {
         DiscoveryConsideredSort::Relevance,
         parent_page.clone(),
     );
-    let delayed_parent = update_task(&mut state, Message::Resume);
+    let delayed_parent = update_task(
+        &mut state,
+        Message::ConsideredSort(DiscoveryConsideredSort::Relevance),
+    );
     let parent_token = state
         .domains
         .ui
@@ -568,7 +584,11 @@ async fn continue_retains_keeps_manual_additions_and_exclusions_in_a_durable_pre
         DiscoveryConsideredSort::Relevance,
         page,
     );
-    act(&mut state, Message::Resume).await;
+    act(
+        &mut state,
+        Message::ConsideredSort(DiscoveryConsideredSort::Relevance),
+    )
+    .await;
     assert!(
         view::considered(&state, 1.0).is_some(),
         "deterministic candidates do not require classification"
@@ -710,18 +730,26 @@ async fn interrupted_authorized_partial_proposals_remain_reviewable_after_restar
             panic!()
         };
         let mut partial = operation(&state, request, &ids()[..2]);
+        let proposal = partial.record.proposal.as_mut().unwrap();
+        let plan = proposal.query_plan.as_mut().unwrap();
+        plan.version = 2;
+        plan.logic = Some(ferrex_core::query::discovery_logic::DiscoveryPlanLogic {
+            result_limit: None,
+            deterministic_filters: vec![],
+            expression: ferrex_core::query::discovery_logic::DiscoveryPlanExpression::Criterion {
+                id: plan.semantic_criteria[0].id.clone(),
+            },
+            clause_mappings: vec![ferrex_core::query::discovery_logic::DiscoveryClauseMapping {
+                clause: proposal.request.prompt.clone(),
+                filter_ids: vec![],
+                criterion_ids: vec![plan.semantic_criteria[0].id.clone()],
+            }],
+            classification_disposition: ferrex_core::query::discovery_logic::DiscoveryClassificationDisposition::Semantic,
+        });
+        plan.recognized_clauses = vec!["mysteries".into()];
+        // Bind the snapshot only after the complete versioned plan is final.
         evaluated(&mut partial);
         let proposal = partial.record.proposal.as_mut().unwrap();
-        proposal.query_plan = Some(DiscoveryQueryPlan {
-            version: 2,
-            logic: None,
-            explicit_filters: Default::default(),
-            hard_filters: Default::default(),
-            semantic_criteria: vec![],
-            assumptions: vec![],
-            recognized_clauses: vec!["mysteries".into()],
-            conflicts: vec![],
-        });
         let snapshot = proposal.evaluation.as_mut().unwrap();
         snapshot.complete = false;
         snapshot.partial_reason = Some("Evaluation was interrupted; Continue to evaluate remaining evidence.".into());

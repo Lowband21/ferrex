@@ -846,6 +846,7 @@ async fn mismatched_considered_revision_and_late_pages_cannot_supply_save_member
             complete: true,
             partial_reason: None,
         });
+    api.set_reviewed_operation(op.clone());
     state.domains.ui.state.exploration.current = Some(op.clone());
     let mut page = considered_page(&op, 0, 40, None);
     page.evidence_revision = "superseded".into();
@@ -856,7 +857,13 @@ async fn mismatched_considered_revision_and_late_pages_cannot_supply_save_member
         DiscoveryConsideredSort::Relevance,
         page.clone(),
     );
-    act(&mut state, Message::BrowseConsidered(None)).await;
+    // Clear the accepted baseline page through the real reload action before
+    // proving a mismatched response cannot supply a fresh page or Save member.
+    act(
+        &mut state,
+        Message::ConsideredSort(DiscoveryConsideredSort::Relevance),
+    )
+    .await;
     assert!(state.domains.ui.state.exploration.considered.is_none());
     act(&mut state, Message::AddConsidered(id)).await;
     assert!(
