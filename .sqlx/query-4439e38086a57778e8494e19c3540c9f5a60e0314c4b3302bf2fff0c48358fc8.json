@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH stale AS (UPDATE semantic_discovery_runs d SET status='failed',finished_at=now(),error=$1 FROM intelligence_runs r WHERE d.run_id=r.id AND d.status IN ('queued','running') AND r.status NOT IN ('queued','running') RETURNING d.run_id) UPDATE intelligence_runs r SET metadata=jsonb_set(r.metadata,'{discovery_failure}',$2::jsonb,true) WHERE r.id IN (SELECT run_id FROM stale)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4439e38086a57778e8494e19c3540c9f5a60e0314c4b3302bf2fff0c48358fc8"
+}

@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT r.metadata->'discovery_failure' AS failure FROM intelligence_runs r JOIN semantic_discovery_runs d ON d.run_id=r.id WHERE d.id=$1 AND d.owner_id=$2 AND r.user_id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "failure",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "52b9d1a1a5eed07192fcc3902b4ddb423502bde1a3ac863f30ce3aa739b31fb8"
+}

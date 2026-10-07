@@ -90,6 +90,9 @@ impl From<MediaError> for AppError {
             MediaError::DiscoveryRetired(msg) => {
                 Self::new(StatusCode::GONE, msg)
             }
+            MediaError::DiscoveryFailed(failure) => {
+                Self::new(StatusCode::BAD_GATEWAY, failure.to_string())
+            }
             MediaError::ConcurrencyLimit(msg) => Self::rate_limited(msg),
             MediaError::Cancelled(msg) => {
                 Self::new(StatusCode::REQUEST_TIMEOUT, msg)
@@ -128,7 +131,8 @@ impl From<IntelligenceProviderError> for AppError {
             IntelligenceProviderError::InvalidRequest { .. } => {
                 Self::bad_request(message)
             }
-            IntelligenceProviderError::MalformedOutput { .. }
+            IntelligenceProviderError::IncompleteOutput { .. }
+            | IntelligenceProviderError::MalformedOutput { .. }
             | IntelligenceProviderError::SchemaViolation { .. }
             | IntelligenceProviderError::RetryExhausted { .. }
             | IntelligenceProviderError::ProviderRejectedOptions { .. }

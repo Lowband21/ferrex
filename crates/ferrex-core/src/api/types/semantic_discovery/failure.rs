@@ -79,7 +79,7 @@ impl DiscoveryFailureKind {
                 "Discovery access changed. Start a new request with current access."
             }
             Self::Interrupted => {
-                "Discovery was interrupted. Saved progress remains available."
+                "Discovery was interrupted before it completed."
             }
             Self::Internal => {
                 "Discovery stopped because of an internal failure."

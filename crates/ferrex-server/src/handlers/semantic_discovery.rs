@@ -20,6 +20,7 @@ use ferrex_core::{
     },
     database::repositories::semantic_discovery::SemanticDiscoveryRepository,
     domain::content_access::AuthorizedCorpus,
+    error::MediaError,
 };
 use std::sync::Arc;
 use uuid::Uuid;
@@ -29,6 +30,29 @@ fn repository(state: &AppState) -> Arc<SemanticDiscoveryRepository> {
         state.postgres().pool().clone(),
     ))
 }
+/// Log only server-owned categories and identifiers, never provider output or
+/// user prompts. Identifiers let an operator correlate a failed run's audit.
+fn log_discovery_failure(run_id: Uuid, proposal_id: Uuid, error: &MediaError) {
+    if let MediaError::DiscoveryFailed(failure) = error {
+        tracing::warn!(
+            %run_id,
+            %proposal_id,
+            failure_kind = ?failure.kind,
+            stage = ?failure.stage,
+            attempts = failure.details.attempts,
+            max_output_tokens = failure.details.max_output_tokens,
+            "Discovery stopped"
+        );
+    } else {
+        tracing::warn!(
+            %run_id,
+            %proposal_id,
+            error_kind = ?std::mem::discriminant(error),
+            "Discovery ended without a proposal"
+        );
+    }
+}
+
 pub async fn start(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
@@ -72,10 +96,11 @@ pub async fn start(
         proposal_id: prepared.proposal_id,
         run_id: prepared.run_id,
     };
+    let run_id = prepared.run_id;
+    let proposal_id = prepared.proposal_id;
     tokio::spawn(async move {
         if let Err(error) = runtime.execute_discovery(prepared).await {
-            // Provider text and prompts are kept out of server logs.
-            tracing::warn!(error_kind = ?std::mem::discriminant(&error), "Discovery ended without a proposal");
+            log_discovery_failure(run_id, proposal_id, &error);
         }
     });
     Ok(Json(ApiResponse::success(response)))
@@ -141,9 +166,11 @@ pub async fn refine(
         proposal_id: prepared.proposal_id,
         run_id: prepared.run_id,
     };
+    let run_id = prepared.run_id;
+    let proposal_id = prepared.proposal_id;
     tokio::spawn(async move {
         if let Err(error) = runtime.execute_discovery(prepared).await {
-            tracing::warn!(error_kind = ?std::mem::discriminant(&error), "Refinement ended without a proposal");
+            log_discovery_failure(run_id, proposal_id, &error);
         }
     });
     Ok(Json(ApiResponse::success(response)))
@@ -226,9 +253,11 @@ pub async fn compare(
         proposal_id: prepared.proposal_id,
         run_id: prepared.run_id,
     };
+    let run_id = prepared.run_id;
+    let proposal_id = prepared.proposal_id;
     tokio::spawn(async move {
         if let Err(error) = runtime.execute_discovery(prepared).await {
-            tracing::warn!(error_kind = ?std::mem::discriminant(&error), "Comparison ended without a proposal");
+            log_discovery_failure(run_id, proposal_id, &error);
         }
     });
     Ok(Json(ApiResponse::success(response)))
