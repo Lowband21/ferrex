@@ -193,7 +193,7 @@ async fn ownership_and_authority_precede_stored_contract_retirement(
     let request = policy().discovery;
     let mut raw = serde_json::to_value(&request).unwrap();
     without_pipeline(&mut raw, false);
-    sqlx::query("INSERT INTO intelligence_runs(id,run_kind,status,user_id) VALUES($1,'recommend','failed',$2)").bind(run).bind(f.owner).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO intelligence_runs(id,run_kind,status,user_id,finished_at) VALUES($1,'recommend','failed',$2,now())").bind(run).bind(f.owner).execute(&pool).await.unwrap();
     sqlx::query("INSERT INTO semantic_discovery_runs(id,run_id,owner_id,request_id,policy_revision,corpus_revision,request,status,reserved_tokens,server_id) VALUES($1,$2,$3,$4,$5,$6,$7,'failed',205000,$8)")
         .bind(id).bind(run).bind(f.owner).bind(request.request_id).bind(corpus.policy_revision()).bind(corpus.corpus_revision()).bind(raw).bind(corpus.server_id()).execute(&pool).await.unwrap();
     let other_corpus = PostgresContentAccessRepository::new(pool.clone())

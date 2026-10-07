@@ -22,17 +22,22 @@ pub(super) fn plan_from_packet(
         serde_json::from_value(data["request"].clone()).unwrap();
     let mut filters = serde_json::to_value(&original.filters).unwrap();
     filters["genres_all"] = json!(original.filters.genres_all);
-    json!({
+    let plan = json!({
         "version":2,"explicit_filters":filters,"hard_filters":filters,
         "semantic_criteria":[{"id":"appeal","question":"Does available evidence support the requested dramatic appeal?",
             "scope":"the requested story and tone","positive_criteria":["character-focused dramatic appeal"],
-            "negative_criteria":[],"required_fields":["summary"]}],
+            "negative_criteria":[],"required_fields":["description"]}],
         "assumptions":[],"recognized_clauses":[],"conflicts":[],
         "logic":{"result_limit":original.target_count,"deterministic_filters":[],
             "expression":{"op":"criterion","id":"appeal"},
             "clause_mappings":[{"clause":original.prompt,"filter_ids":[],"criterion_ids":["appeal"]}],
             "classification_disposition":"semantic"}
-    })
+    });
+    request
+        .response_schema
+        .validate(&plan)
+        .expect("Scripted plan must satisfy the supplied planning schema");
+    plan
 }
 
 #[async_trait]
@@ -43,6 +48,9 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
         assert_eq!(options.max_retries, Some(1));
+        assert!(
+            serde_json::to_vec(&request.messages).unwrap().len() <= 96 * 1024
+        );
         self.typed_calls.lock().unwrap().push(request.clone());
         let messages = request
             .messages
@@ -55,13 +63,15 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
                         serde_json::from_str::<Value>(&content)
                     && let Some(rows) = data["initial_candidates"].as_array()
                 {
-                    // The shared answer script reads the actual candidates; this
-                    // projection changes their nesting, not membership or identity.
+                    // The shared answer script reads the actual candidates.
+                    // Move the projection rather than duplicating full evidence;
+                    // typed_calls above retains the untouched wire transcript.
                     data["candidates"] = json!(
                         rows.iter()
                             .map(|row| row["evidence"].clone())
                             .collect::<Vec<_>>()
                     );
+                    data.as_object_mut().unwrap().remove("initial_candidates");
                     content = data.to_string();
                 }
                 match message["role"].as_str().unwrap() {

@@ -195,36 +195,152 @@ fn wire_filters(filters: &HardFilters) -> Value {
     filters
 }
 fn assert_strict_wire_schema(schema: &Value) {
-    if let Some(branches) = schema["anyOf"].as_array() {
-        for branch in branches {
-            assert_strict_wire_schema(branch);
+    fn walk(
+        schema: &Value,
+        root: &Value,
+        definitions: &mut std::collections::HashSet<String>,
+    ) {
+        let object = schema.as_object().expect("Schema nodes must be objects");
+        for keyword in object.keys() {
+            assert!(
+                matches!(
+                    keyword.as_str(),
+                    "$defs"
+                        | "$ref"
+                        | "type"
+                        | "anyOf"
+                        | "properties"
+                        | "required"
+                        | "additionalProperties"
+                        | "items"
+                        | "enum"
+                        | "const"
+                        | "format"
+                        | "description"
+                        | "minimum"
+                        | "maximum"
+                        | "minItems"
+                        | "maxItems"
+                        | "minLength"
+                        | "maxLength"
+                ),
+                "Unsupported strict schema keyword: {keyword}"
+            );
         }
-        return;
-    }
-    let has_type = |kind: &str| {
-        schema["type"] == kind
-            || schema["type"]
-                .as_array()
-                .is_some_and(|types| types.iter().any(|v| v == kind))
-    };
-    if has_type("object") {
-        assert_eq!(schema["additionalProperties"], false);
-        let properties = schema["properties"].as_object().unwrap();
-        let required = schema["required"].as_array().unwrap();
-        assert_eq!(required.len(), properties.len());
-        for (name, child) in properties {
-            assert!(required.iter().any(|v| v == name));
-            assert_strict_wire_schema(child);
+        let mut constrained = false;
+        if let Some(reference) = object.get("$ref") {
+            let reference =
+                reference.as_str().expect("Schema refs are strings");
+            assert!(
+                reference.starts_with("#/$defs/")
+                    && reference.len() > "#/$defs/".len(),
+                "Only local definition references are supported"
+            );
+            let target = root
+                .pointer(&reference[1..])
+                .expect("Schema reference must resolve in the same root");
+            // Insert before descending: recursive expression definitions are
+            // inspected completely once, while their back-edges terminate.
+            if definitions.insert(reference.to_owned()) {
+                walk(target, root, definitions);
+            } else {
+                assert!(
+                    target.get("type").is_some()
+                        || target.get("anyOf").is_some(),
+                    "Recursive references must reach a typed or combinator definition"
+                );
+            }
+            constrained = true;
         }
-    } else if has_type("array") {
-        assert!(
-            !schema["items"].is_null(),
-            "Strict arrays need a typed item schema"
-        );
-        assert_strict_wire_schema(&schema["items"]);
-    } else {
-        assert!(schema["type"].is_string() || schema["type"].is_array());
+        if let Some(branches) = object.get("anyOf") {
+            let branches = branches.as_array().expect("anyOf must be an array");
+            assert!(!branches.is_empty(), "anyOf needs at least one branch");
+            for branch in branches {
+                walk(branch, root, definitions);
+            }
+            constrained = true;
+        }
+        if let Some(value) = object.get("type") {
+            let types = match value {
+                Value::String(kind) => vec![kind.as_str()],
+                Value::Array(types) => types
+                    .iter()
+                    .map(|kind| {
+                        kind.as_str().expect("Schema types are strings")
+                    })
+                    .collect(),
+                _ => panic!("Schema type must be a string or type array"),
+            };
+            assert!(!types.is_empty(), "Schema type arrays cannot be empty");
+            let mut distinct = std::collections::HashSet::new();
+            for kind in &types {
+                assert!(
+                    matches!(
+                        *kind,
+                        "object"
+                            | "array"
+                            | "string"
+                            | "integer"
+                            | "number"
+                            | "boolean"
+                            | "null"
+                    ) && distinct.insert(*kind),
+                    "Unknown or duplicate schema type: {kind}"
+                );
+            }
+            if types.contains(&"object") {
+                assert_eq!(schema["additionalProperties"], false);
+                let properties = schema["properties"]
+                    .as_object()
+                    .expect("Strict objects need properties");
+                let required = schema["required"]
+                    .as_array()
+                    .expect("Strict objects need required fields");
+                let required: std::collections::HashSet<_> = required
+                    .iter()
+                    .map(|name| {
+                        name.as_str().expect("Required names are strings")
+                    })
+                    .collect();
+                assert_eq!(
+                    required.len(),
+                    schema["required"].as_array().unwrap().len()
+                );
+                assert_eq!(required.len(), properties.len());
+                for (name, child) in properties {
+                    assert!(required.contains(name.as_str()));
+                    walk(child, root, definitions);
+                }
+            }
+            if types.contains(&"array") {
+                let items =
+                    object.get("items").expect("Strict arrays need items");
+                walk(items, root, definitions);
+            }
+            constrained = true;
+        }
+        assert!(constrained, "Schema nodes need a type, anyOf or local ref");
+        if let Some(defs) = object.get("$defs") {
+            assert!(
+                std::ptr::eq(schema, root),
+                "Fixture schemas keep definitions at their root"
+            );
+            for (name, definition) in
+                defs.as_object().expect("Definitions must be an object")
+            {
+                assert!(
+                    !name.is_empty()
+                        && !name.contains('/')
+                        && !name.contains('~'),
+                    "Fixture schema definitions use simple local names"
+                );
+                if definitions.insert(format!("#/$defs/{name}")) {
+                    walk(definition, root, definitions);
+                }
+            }
+        }
     }
+    walk(schema, schema, &mut std::collections::HashSet::new());
 }
 #[async_trait]
 impl DiscoveryPipelineProvider for PipelineProvider {
@@ -355,7 +471,7 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                     "version":2,"explicit_filters":wire_filters(&explicit),"hard_filters":wire_filters(&explicit),
                     "semantic_criteria":[{"id":"practical","question":"Does the supplied exact evidence support a practical-effects sensibility?",
                         "scope":"effects production for the requested work","positive_criteria":["practical-effects sensibility"],
-                        "negative_criteria":[],"required_fields":["summary"]}],
+                        "negative_criteria":[],"required_fields":["description"]}],
                     "assumptions":if era.is_some() {json!([{"id":"working-era","interpretation":"Editable movie-era interpretation with an executable branch predicate"}])} else {json!([])},
                     "recognized_clauses":[],"conflicts":[],
                     "logic":{"result_limit":original.target_count,

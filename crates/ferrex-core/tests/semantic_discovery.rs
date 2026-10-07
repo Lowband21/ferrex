@@ -120,9 +120,6 @@ impl ScriptedProvider {
         assert_eq!(policy.free_only, self.provider == NEMOTRON_PROVIDER);
         assert!(!policy.reasoning_enabled);
         assert!(options.cancellation_token.is_some());
-        assert!(
-            serde_json::to_vec(&request.messages).unwrap().len() <= 64 * 1024
-        );
         self.calls.lock().unwrap().push(request.clone());
         let step = self
             .steps
@@ -286,6 +283,9 @@ impl IntelligenceModelProvider for ScriptedProvider {
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<IntelligenceChatCompletion> {
         assert_eq!(options.max_retries, Some(0));
+        assert!(
+            serde_json::to_vec(&request.messages).unwrap().len() <= 64 * 1024
+        );
         assert_ne!(
             self.model, NEMOTRON_MODEL,
             "Ordinary discovery must use typed pipeline transport"
@@ -300,11 +300,12 @@ fn selection_from_packet(
     let packet: Value = request
         .messages
         .iter()
+        .rev()
         .filter_map(|message| {
             serde_json::from_str::<Value>(&message.content).ok()
         })
         .find(|value| value.get("candidates").is_some())
-        .unwrap();
+        .expect("Selection must receive an actual supplied candidate packet");
     let count = count.min(
         request.response_schema.schema["properties"]["items"]["maxItems"]
             .as_u64()
