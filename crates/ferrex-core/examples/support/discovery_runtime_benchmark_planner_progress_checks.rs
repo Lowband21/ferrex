@@ -134,9 +134,16 @@ impl DiscoveryPipelineProvider for ScriptedPlanner {
                 Some((packet.clone(), schema.clone()));
         }
         let finalizing = ordinal >= self.mode.first_final();
-        if request.tools.is_empty() != finalizing {
+        if request.tools.len() != 9
+            || request.response_schema.is_some()
+            || ["read_plan", "edit_plan", "submit_plan"]
+                .iter()
+                .any(|name| {
+                    !request.tools.iter().any(|tool| tool.name == *name)
+                })
+        {
             return invalid(
-                "Planner progress did not preserve fresh-information reset or tools-off final reservation",
+                "Planner progress lost the editable draft tools or imposed a whole-plan native final format",
             );
         }
         if finalizing
@@ -144,13 +151,13 @@ impl DiscoveryPipelineProvider for ScriptedPlanner {
                 message["role"] == "user"
                     && message["content"].as_str().is_some_and(|text| {
                         text.starts_with(
-                            "Finalize the complete version 2 plan now",
+                            "Repeated reads supplied no new information.",
                         )
                     })
             })
         {
             return invalid(
-                "Planner completion omitted its trusted tools-off cue",
+                "Planner completion omitted its bounded draft-submit cue",
             );
         }
         if ordinal > 0 && ordinal <= self.mode.first_final() {
@@ -188,7 +195,7 @@ impl DiscoveryPipelineProvider for ScriptedPlanner {
         }
         if ordinal > self.mode.first_final() {
             let attempt = ordinal - self.mode.first_final();
-            let report=request.messages.last().filter(|message|message["role"]=="user").and_then(|message|message["content"].as_str()).filter(|text|text.starts_with("Repair the query plan using the validation report below."))
+            let report=request.messages.last().filter(|message|message["role"]=="user").and_then(|message|message["content"].as_str()).filter(|text|text.starts_with("This submission was rejected."))
                 .and_then(|text|text.find('{').map(|start|&text[start..])).and_then(|text|serde_json::Deserializer::from_str(text).into_iter::<Value>().next()).and_then(std::result::Result::ok)
                 .filter(|report|report["category"]=="query_plan_validation" && report["attempt"].as_u64()==Some(attempt as u64) && report["error"].as_str().is_some_and(|error|!error.is_empty() && error.len()<=256))
                 .ok_or_else(||IntelligenceProviderError::InvalidRequest {message:"Reserved planner repair omitted bounded final-answer feedback".into()})?;
@@ -346,8 +353,7 @@ pub(super) async fn run(
                 } else {
                     0
                 }
-            || tools[..mode.first_final()].iter().any(|count| *count != 6)
-            || tools[mode.first_final()..].iter().any(|count| *count != 0)
+            || tools.iter().any(|count| *count != 9)
         {
             return Err("Planner completion violated novelty, reserved dispatch or deterministic bypass bounds".into());
         }
@@ -406,7 +412,7 @@ pub(super) async fn run(
                     .into(),
             );
         }
-        receipts.write(json!({"type":"scripted_planner_progress_check","scenario":mode.label(),"scripted":true,"paid_dispatch":false,"quality_measured":false,"facts_sha256":facts_hash,"planning_calls":mode.dispatches(),"first_tools_off_dispatch":mode.first_final()+1,"tool_counts":tools,"complete_information_results":hashes.len(),"unique_information_results":unique,"validation_feedback":reports,"classification_calls":0,"research_calls":0,"selection_calls":0,"matched_count":chosen.len(),"proposal":proposal,"save_receipt":saved}))?;
+        receipts.write(json!({"type":"scripted_planner_progress_check","scenario":mode.label(),"scripted":true,"paid_dispatch":false,"quality_measured":false,"facts_sha256":facts_hash,"planning_calls":mode.dispatches(),"planning_protocol":"editable_server_owned_draft","first_completion_dispatch":mode.first_final()+1,"tools_retained_during_repairs":true,"tool_counts":tools,"complete_information_results":hashes.len(),"unique_information_results":unique,"validation_feedback":reports,"classification_calls":0,"research_calls":0,"selection_calls":0,"matched_count":chosen.len(),"proposal":proposal,"save_receipt":saved}))?;
     }
     Ok(())
 }

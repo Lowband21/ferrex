@@ -42,6 +42,15 @@ impl Draft {
     pub fn error(&self, code: &'static str) -> Value {
         json!({"accepted":false,"validated":false,"revision":self.revision,"error_code":code})
     }
+    pub fn read_window_error(&self) -> Value {
+        let mut result = self.error("read_window_bound");
+        result["max_read_bytes"] = json!(MAX_READ_BYTES);
+        result["max_retained_bytes"] = json!(MAX_DRAFT_BYTES);
+        result["instruction"] = json!(
+            "Request fewer or narrower JSON-pointer paths, or inspect the schema alone with paths=[]; the complete draft remains unchanged on the server."
+        );
+        result
+    }
     pub fn matches_revision(&self, args: &Value) -> bool {
         args["revision"].as_u64() == Some(self.revision)
     }
@@ -71,16 +80,7 @@ impl Draft {
             // Never truncate a JSON section or replay the accumulated document
             // into a conversation that cannot hold it. Narrow reads retain the
             // same authoritative revision and document.
-            let mut bounded = self.error("read_window_bound");
-            bounded["max_read_bytes"] = json!(MAX_READ_BYTES);
-            bounded["max_retained_bytes"] = json!(MAX_DRAFT_BYTES);
-            bounded["instruction"] = json!(
-                "Request narrower JSON-pointer paths; the complete draft remains unchanged on the server."
-            );
-            if args["include_schema"].as_bool() == Some(true) {
-                bounded["schema"] = plan_schema();
-            }
-            return bounded;
+            return self.read_window_error();
         }
         result
     }
