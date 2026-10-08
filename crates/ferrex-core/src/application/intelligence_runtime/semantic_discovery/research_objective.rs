@@ -168,12 +168,12 @@ pub(super) fn build(
 }
 
 #[cfg(test)]
-mod tests {
+pub(super) mod tests {
     use super::*;
     use crate::query::expression::{CreditScope, QueryCredit, QueryValue};
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
-    fn large_series() -> (DiscoveryQueryPlan, CorpusWindowItem) {
+    pub(crate) fn large_series() -> (DiscoveryQueryPlan, CorpusWindowItem) {
         let (mut plan, mut candidate) =
             super::super::tests::routing_fixture(true, 0.8, 0.9);
         candidate.evidence.metadata.media_id =

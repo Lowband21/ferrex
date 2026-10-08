@@ -18,7 +18,8 @@ use crate::domain::intelligence::{
 pub use jev::{
     DiscoveryClassificationRequest, DiscoveryClassificationResponse,
     DiscoveryCriterion, DiscoveryCriterionJudgment,
-    DiscoveryMissingValueStatus,
+    DiscoveryMissingValueStatus, PreparedDiscoveryClassification,
+    prepare_classification,
 };
 pub use router::{
     DiscoveryChatTurnRequest, DiscoveryChatTurnResponse, DiscoveryReadOnlyTool,

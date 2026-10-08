@@ -533,3 +533,197 @@ async fn invalid_local_research_construction_never_claims_or_dispatches_32_candi
         "mandatory missing external evidence remains Unknown"
     );
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn provider_context_partial_preserves_supported_rows_and_never_retries_rejected_identity(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 2).await;
+    f.request.pinned_media_ids.clear();
+    f.request.reference_media_ids.clear();
+    f.request.filters.exclude_media_ids.clear();
+    f.request.target_count = 2;
+    f.request.prompt = "Character-focused dramas".into();
+    sqlx::query("UPDATE movie_metadata SET overview=repeat('Complete dramatic catalog context. ',4000)").execute(&pool).await.unwrap();
+    let rows = f
+        .repository
+        .corpus_window(&f.corpus, &f.request.library_ids, None, false)
+        .await
+        .unwrap();
+    let rejected = rows[0].evidence.metadata.media_id;
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
+    provider
+        .classification_context_rejections
+        .lock()
+        .unwrap()
+        .insert(rejected);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
+    let run = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let proposal = runtime.execute_discovery(run).await.unwrap();
+    assert_eq!(proposal.choices.len(), 1);
+    assert_ne!(proposal.choices[0].media_id, rejected);
+    assert_eq!(provider.classification_state_bytes.lock().unwrap().len(), 2);
+    assert!(
+        provider
+            .classification_state_bytes
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|size| *size > 20 * 1024),
+        "runtime sends complete packets formerly skipped locally"
+    );
+    let evaluation = proposal.evaluation.as_ref().unwrap();
+    assert!(!evaluation.complete);
+    let reason = evaluation.partial_reason.as_deref().unwrap();
+    assert!(
+        reason.contains("Classifier Jev")
+            && reason.contains("context_limit")
+            && reason.contains("413")
+    );
+    assert!(!reason.contains("AUTH_SECRET"));
+    let rejected_row = f
+        .repository
+        .evaluated_for_ids(proposal.id, &[rejected])
+        .await
+        .unwrap();
+    assert!(rejected_row[0].uncertain && rejected_row[0].judgment.is_none());
+    let progress = f.repository.read_progress(proposal.id).await.unwrap();
+    assert_eq!(
+        progress
+            .queue
+            .iter()
+            .find(|entry| entry.id == rejected)
+            .unwrap()
+            .outcome
+            .as_deref(),
+        Some("provider_context_rejected")
+    );
+    let next = ScriptedProvider::new(vec![Step::PickNone, Step::PickNone]);
+    let continued = continue_from(&f, &proposal, next.clone(), &pool).await;
+    assert!(
+        continued
+            .choices
+            .iter()
+            .any(|choice| choice.media_id == proposal.choices[0].media_id)
+    );
+    assert!(next.classification_identities.lock().unwrap().is_empty());
+    assert_eq!(
+        provider
+            .classification_identities
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|id| **id == rejected)
+            .count(),
+        1
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn historical_v1_supported_choice_survives_projection_upgrade_without_new_claim(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 3).await;
+    f.request.pinned_media_ids.clear();
+    f.request.reference_media_ids.clear();
+    f.request.filters.exclude_media_ids.clear();
+    f.request.target_count = 2;
+    f.request.prompt = "Character-focused dramas".into();
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
+    let runtime = manager(&pool, provider, Duration::from_secs(120));
+    let run = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let mut parent = runtime.execute_discovery(run).await.unwrap();
+    // Construct a frozen pre-upgrade fixture: same evidence/criteria and durable
+    // consumed claims, historical v1 judgments and matching evaluation digest.
+    let ids = f
+        .repository
+        .read_progress(parent.id)
+        .await
+        .unwrap()
+        .queue
+        .into_iter()
+        .map(|e| e.id)
+        .collect::<Vec<_>>();
+    sqlx::query("UPDATE semantic_discovery_evaluations SET finalized=false WHERE proposal_id=$1").bind(parent.id).execute(&pool).await.unwrap();
+    for mut row in f
+        .repository
+        .evaluated_for_ids(parent.id, &ids)
+        .await
+        .unwrap()
+    {
+        row.judgment.as_mut().unwrap().rubric_revision =
+            "ferrex_semantic_noul_v1".into();
+        f.repository.store_evaluated(parent.id, &row).await.unwrap();
+    }
+    parent.evaluation = Some(
+        f.repository
+            .finalize_evaluation(
+                parent.id,
+                parent
+                    .evaluation
+                    .as_ref()
+                    .unwrap()
+                    .query_plan_revision
+                    .clone(),
+                true,
+                None,
+                &parent.choices,
+            )
+            .await
+            .unwrap(),
+    );
+    sqlx::query("UPDATE semantic_discovery_runs SET proposal=$2 WHERE id=$1")
+        .bind(parent.id)
+        .bind(serde_json::to_value(&parent).unwrap())
+        .execute(&pool)
+        .await
+        .unwrap();
+    let original = serde_json::to_value(&parent).unwrap();
+    let next = ScriptedProvider::new(vec![Step::PickNone]);
+    let continued = continue_from(&f, &parent, next.clone(), &pool).await;
+    assert_eq!(
+        continued
+            .choices
+            .iter()
+            .map(|c| c.media_id)
+            .collect::<Vec<_>>(),
+        parent
+            .choices
+            .iter()
+            .map(|c| c.media_id)
+            .collect::<Vec<_>>()
+    );
+    assert!(next.classification_identities.lock().unwrap().is_empty());
+    let reread = f
+        .repository
+        .read(&f.corpus, parent.id)
+        .await
+        .unwrap()
+        .proposal
+        .unwrap();
+    assert_eq!(
+        serde_json::to_value(reread).unwrap(),
+        original,
+        "historical payload stays immutable"
+    );
+}

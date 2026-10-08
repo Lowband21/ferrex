@@ -56,9 +56,12 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
         assert_eq!(options.max_retries, Some(1));
-        assert!(
-            serde_json::to_vec(&request.messages).unwrap().len() <= 96 * 1024
-        );
+        if request.stage == DiscoveryGenerationStage::Planning {
+            assert!(
+                serde_json::to_vec(&request.messages).unwrap().len()
+                    <= 96 * 1024
+            );
+        }
         self.typed_calls.lock().unwrap().push(request.clone());
         let tools = request.tools.clone();
         if request.stage == DiscoveryGenerationStage::Planning {
@@ -197,6 +200,22 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
         }
         let identity: MediaID =
             serde_json::from_str(&request.identity).unwrap();
+        self.classification_state_bytes
+            .lock()
+            .unwrap()
+            .push(serde_json::to_vec(&request.state).unwrap().len());
+        self.classification_identities
+            .lock()
+            .unwrap()
+            .push(identity);
+        if self
+            .classification_context_rejections
+            .lock()
+            .unwrap()
+            .contains(&identity)
+        {
+            return Err(IntelligenceProviderError::ProviderStatus {status:413,message:"Upstream provider rejected discovery context (HTTP 413); code=context_limit".into()});
+        }
         let judgment = self
             .classification_overrides
             .lock()

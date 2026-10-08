@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::{
-    DiscoveryReliabilityProvider, JEV_SNAPSHOT, invalid, json_bytes, malformed,
-};
+use super::{DiscoveryReliabilityProvider, JEV_SNAPSHOT, invalid, malformed};
 use crate::domain::intelligence::{
     IntelligenceProviderRequestOptions, IntelligenceProviderResult,
 };
@@ -80,36 +78,38 @@ pub struct DiscoveryClassificationResponse {
     pub calibrated: bool,
 }
 
+/// Immutable output of the shared structural preparation, before any claim.
+#[derive(Debug, Clone)]
+pub struct PreparedDiscoveryClassification {
+    request: DiscoveryClassificationRequest,
+    body: Value,
+}
+impl PreparedDiscoveryClassification {
+    pub fn request(&self) -> &DiscoveryClassificationRequest {
+        &self.request
+    }
+    pub fn into_request(self) -> DiscoveryClassificationRequest {
+        self.request
+    }
+    pub fn body(&self) -> &Value {
+        &self.body
+    }
+}
 impl DiscoveryReliabilityProvider {
     pub async fn classify(
         &self,
         request: DiscoveryClassificationRequest,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryClassificationResponse> {
-        validate_identity_input(
-            &request.identity,
-            &request.evidence_hash,
-            &request.criteria,
-            &request.state,
-        )?;
-        if request.query_plan_version == 0
-            || request.rubric_revision.is_empty()
-            || request.rubric_revision.len() > 128
-        {
-            return Err(invalid(
-                "classification must bind a versioned query plan and rubric",
-            ));
-        }
-        if request.query_plan_version >= 2
-            && request.criteria.iter().any(|criterion| {
-                criterion.scope.trim().is_empty()
-                    || criterion.positive_criteria.is_empty()
-            })
-        {
-            return Err(invalid(
-                "versioned semantic criteria require an explicit scope and positive rubric",
-            ));
-        }
+        self.classify_prepared(prepare_classification(request)?, options)
+            .await
+    }
+    pub async fn classify_prepared(
+        &self,
+        prepared: PreparedDiscoveryClassification,
+        options: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<DiscoveryClassificationResponse> {
+        let PreparedDiscoveryClassification { request, body } = prepared;
         if request.criteria.is_empty() {
             // A deterministic branch needs no semantic decision. This is an
             // explicit unknown, not an invented match or sufficiency judgment.
@@ -130,10 +130,6 @@ impl DiscoveryReliabilityProvider {
                 calibrated: false,
             });
         }
-        let body = decisions_body(&request)?;
-        // Jev has a 32K-token context. UTF-8 byte count is a conservative token
-        // bound, rather than assuming four characters always form one token.
-        json_bytes(&body, 28 * 1024)?;
         let paid = self
             .inner
             .execute(
@@ -156,6 +152,38 @@ impl DiscoveryReliabilityProvider {
         }
         parse_decisions(request, paid.value)
     }
+}
+
+/// Shared structural preparation; context admission belongs to the remote API.
+pub fn prepare_classification(
+    request: DiscoveryClassificationRequest,
+) -> IntelligenceProviderResult<PreparedDiscoveryClassification> {
+    validate_identity_input(
+        &request.identity,
+        &request.evidence_hash,
+        &request.criteria,
+        &request.state,
+    )?;
+    if request.query_plan_version == 0
+        || request.rubric_revision.is_empty()
+        || request.rubric_revision.len() > 128
+    {
+        return Err(invalid(
+            "classification must bind a versioned query plan and rubric",
+        ));
+    }
+    if request.query_plan_version >= 2
+        && request.criteria.iter().any(|criterion| {
+            criterion.scope.trim().is_empty()
+                || criterion.positive_criteria.is_empty()
+        })
+    {
+        return Err(invalid(
+            "versioned semantic criteria require an explicit scope and positive rubric",
+        ));
+    }
+    let body = decisions_body(&request)?;
+    Ok(PreparedDiscoveryClassification { request, body })
 }
 
 pub(super) fn validate_identity_input(
@@ -205,7 +233,6 @@ pub(super) fn validate_identity_input(
             ));
         }
     }
-    json_bytes(state, 20 * 1024)?;
     Ok(())
 }
 

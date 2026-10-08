@@ -35,6 +35,8 @@ use crate::{
 use futures::{FutureExt, StreamExt, TryStreamExt, stream};
 use std::collections::BTreeMap;
 
+#[path = "evidence_projection.rs"]
+mod evidence_projection;
 #[path = "planner_draft.rs"]
 mod planner_draft;
 #[path = "planner_feedback.rs"]
@@ -417,6 +419,13 @@ pub trait DiscoveryPipelineProvider: Send + Sync {
         request: DiscoveryClassificationRequest,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryClassificationResponse>;
+    async fn classify_prepared(
+        &self,
+        prepared: crate::infra::PreparedDiscoveryClassification,
+        options: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<DiscoveryClassificationResponse> {
+        self.classify(prepared.into_request(), options).await
+    }
     async fn research(
         &self,
         request: DiscoveryResearchRequest,
@@ -446,6 +455,14 @@ impl DiscoveryPipelineProvider for DiscoveryReliabilityProvider {
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryClassificationResponse> {
         DiscoveryReliabilityProvider::classify(self, request, options).await
+    }
+    async fn classify_prepared(
+        &self,
+        prepared: crate::infra::PreparedDiscoveryClassification,
+        options: IntelligenceProviderRequestOptions,
+    ) -> IntelligenceProviderResult<DiscoveryClassificationResponse> {
+        DiscoveryReliabilityProvider::classify_prepared(self, prepared, options)
+            .await
     }
     async fn research(
         &self,
@@ -727,7 +744,25 @@ fn current_classification(
         judgment.media_id == candidate.evidence.metadata.media_id
             && judgment.evidence_hash == candidate.evidence_hash
             && judgment.query_plan_version == projected.version
-            && judgment.rubric_revision == "ferrex_semantic_noul_v1"
+            && judgment.rubric_revision == "ferrex_semantic_noul_v2"
+            && judgment.raw["criteria_hash"].as_str()
+                == Some(criteria_hash.as_str())
+    }))
+}
+fn historical_classification_matches(
+    plan: &DiscoveryQueryPlan,
+    candidate: &EvaluatedCandidate,
+) -> Result<bool> {
+    let projected = unresolved_plan(plan, candidate);
+    let criteria_hash = canonical_hash(&projected.semantic_criteria)?;
+    Ok(candidate.judgment.as_ref().is_some_and(|judgment| {
+        judgment.media_id == candidate.evidence.metadata.media_id
+            && judgment.evidence_hash == candidate.evidence_hash
+            && judgment.query_plan_version == projected.version
+            && matches!(
+                judgment.rubric_revision.as_str(),
+                "ferrex_semantic_noul_v1" | "ferrex_semantic_noul_v2"
+            )
             && judgment.raw["criteria_hash"].as_str()
                 == Some(criteria_hash.as_str())
     }))
@@ -1097,6 +1132,9 @@ fn evidence_packet_for_plan(
         });
         packet["evidence_projection"] = json!({"required_fields":fields,"missing_required_fields":missing,"all_available_required_credit_records_included":true,"research_excerpt_scope":"bounded source snippets, not complete source documents"});
     }
+    evidence_projection::compact_sources(&mut packet);
+    packet["evidence_projection"]["version"] =
+        json!(evidence_projection::VERSION);
     packet
 }
 fn candidate_packet(
@@ -1106,29 +1144,23 @@ fn candidate_packet(
     let annotation = c
         .judgment
         .as_ref()
-        .filter(|_| current_classification(plan, c).unwrap_or(false))
+        .filter(|_| historical_classification_matches(plan, c).unwrap_or(false))
         .map(|j| selection::advisory_classifier_packet(j, Some(plan)));
     let packet = selection::model_evidence(&c.evidence);
-    let handles: Vec<_> = c.evidence.details.iter().flat_map(|d| &d.research_sources)
-        .filter_map(|s| s.binding.as_ref().map(|b| json!({"handle":b.source_hash,"criteria":b.criteria,"scope":b.scope,"url":s.url}))).collect();
-    json!({"evidence":packet,"evidence_hash":c.evidence_hash,"classifier":annotation,"uncertain":c.uncertain,"inspected":c.inspected,
+    let handles: Vec<_> = c
+        .evidence
+        .details
+        .iter()
+        .flat_map(|d| &d.research_sources)
+        .filter_map(|s| {
+            s.binding
+                .as_ref()
+                .map(|b| json!({"handle":b.source_hash,"criteria":b.criteria}))
+        })
+        .collect();
+    json!({"read_contract_version":evidence_projection::VERSION,"evidence":packet,"evidence_hash":c.evidence_hash,"classifier":annotation,"uncertain":c.uncertain,"inspected":c.inspected,
         "named_gaps":obvious_research_gaps(plan,c),"evidence_handles":handles,
         "catalog_detail_scope":"Compact overview; omitted credits do not establish absence. Use candidate_details for all required scoped credits."})
-}
-fn candidate_tool_packet(
-    c: &EvaluatedCandidate,
-    plan: &DiscoveryQueryPlan,
-    tool: &str,
-) -> Value {
-    let mut packet = candidate_packet(c, plan);
-    if tool == "candidate_details" {
-        packet["scoped_catalog_evidence"] =
-            evidence_packet_for_plan(&c.evidence, &unresolved_plan(plan, c));
-    } else if tool == "candidate_evidence" {
-        packet["stored_sources"] =
-            json!(c.evidence.details.as_ref().map(|d| &d.research_sources));
-    }
-    packet
 }
 fn candidate_information_hash(
     candidate: &EvaluatedCandidate,
@@ -1138,58 +1170,6 @@ fn candidate_information_hash(
     // Inspection bookkeeping is not new evidence for the model.
     packet.as_object_mut().unwrap().remove("inspected");
     canonical_hash(&packet)
-}
-fn pack_candidates(
-    mut candidates: Vec<EvaluatedCandidate>,
-    byte_limit: usize,
-    plan: &DiscoveryQueryPlan,
-) -> Result<Vec<EvaluatedCandidate>> {
-    while serde_json::to_vec(
-        &candidates
-            .iter()
-            .map(|c| candidate_packet(c, plan))
-            .collect::<Vec<_>>(),
-    )?
-    .len()
-        > byte_limit
-        && candidates.len() > 1
-    {
-        candidates.pop();
-    }
-    if serde_json::to_vec(
-        &candidates
-            .iter()
-            .map(|c| candidate_packet(c, plan))
-            .collect::<Vec<_>>(),
-    )?
-    .len()
-        > byte_limit
-    {
-        // The full row remains persisted and visible under Also considered.
-        // No selectable partial credit list is substituted for this packet.
-        return Ok(Vec::new());
-    }
-    Ok(candidates)
-}
-fn pack_tool_candidates(
-    mut candidates: Vec<EvaluatedCandidate>,
-    limit: usize,
-    plan: &DiscoveryQueryPlan,
-    tool: &str,
-) -> Result<Vec<EvaluatedCandidate>> {
-    while !candidates.is_empty()
-        && serde_json::to_vec(
-            &candidates
-                .iter()
-                .map(|c| candidate_tool_packet(c, plan, tool))
-                .collect::<Vec<_>>(),
-        )?
-        .len()
-            > limit
-    {
-        candidates.pop();
-    }
-    Ok(candidates)
 }
 fn packed_page_advance(
     fetched: &[MediaID],
@@ -2554,6 +2534,24 @@ impl IntelligenceRunManager {
         if current_classification(plan, &candidate)? {
             return Ok(candidate);
         }
+        let state = evidence_packet_for_plan(&candidate.evidence, plan);
+        let identity =
+            serde_json::to_string(&candidate.evidence.metadata.media_id)?;
+        let controls = evidence_options(run, deadline)?;
+        let classification_request = DiscoveryClassificationRequest {
+            identity: identity.clone(),
+            query_plan_version: plan.version,
+            rubric_revision: "ferrex_semantic_noul_v2".into(),
+            evidence_hash: candidate.evidence_hash.clone(),
+            criteria: criteria(plan),
+            state,
+        };
+        let prepared = crate::infra::prepare_classification(
+            classification_request.clone(),
+        )
+        .map_err(evidence_provider_error)?;
+        let prepared_body_hash = canonical_hash(prepared.body())?;
+        let prepared_body_bytes = serde_json::to_vec(prepared.body())?.len();
         if !run
             .repository
             .claim_progress_stage(
@@ -2569,35 +2567,12 @@ impl IntelligenceRunManager {
         run.repository
             .start_provider_request(run.proposal_id)
             .await?;
-        let state = evidence_packet_for_plan(&candidate.evidence, plan);
-        if serde_json::to_vec(&state)?.len() > 20 * 1024 {
-            candidate.uncertain = true;
-            if let Some(details) = candidate.evidence.details.as_mut() {
-                details.missing_information.push("complete_required_evidence_exceeds_classifier_packet_bound:no_required_credits_truncated".into());
-            }
-            candidate.evidence_hash = canonical_hash(&candidate.evidence)?;
-            run.repository
-                .store_evaluated(run.proposal_id, &candidate)
-                .await?;
-            return Ok(candidate);
-        }
-        let identity =
-            serde_json::to_string(&candidate.evidence.metadata.media_id)?;
-        let controls = evidence_options(run, deadline)?;
-        let classification_request = DiscoveryClassificationRequest {
-            identity: identity.clone(),
-            query_plan_version: plan.version,
-            rubric_revision: "ferrex_semantic_noul_v1".into(),
-            evidence_hash: candidate.evidence_hash.clone(),
-            criteria: criteria(plan),
-            state,
-        };
         let diagnostic_call = Uuid::now_v7();
         let diagnostic_started = Instant::now();
-        run.diagnostics.record("classifier_request", || json!({"call_id":diagnostic_call,"request":classification_request}));
+        run.diagnostics.record("classifier_request", || json!({"call_id":diagnostic_call,"request":classification_request,"projection_revision":evidence_projection::VERSION,"prepared_body_hash":prepared_body_hash,"prepared_body_bytes":prepared_body_bytes,"conservative_input_token_estimate":prepared_body_bytes.saturating_add(1024),"input_estimate_is_actual_usage":false}));
         let response = time::timeout(
             controls.timeout.unwrap(),
-            provider.classify(classification_request, controls),
+            provider.classify_prepared(prepared, controls),
         )
         .await
         .map_err(|_| {
@@ -2607,9 +2582,24 @@ impl IntelligenceRunManager {
             ))
         })?
         .map_err(|error| {
-            run.diagnostics.record("classifier_error", || json!({"call_id":diagnostic_call,"error":diagnostics::provider_error(&error),"latency_ms":diagnostic_started.elapsed().as_millis()}));
-            evidence_provider_error(error)
-        })?;
+            run.diagnostics.record("classifier_error", || json!({"call_id":diagnostic_call,"stage":"classification","provider":"typesafe","identity":identity,"error":diagnostics::provider_error(&error),"latency_ms":diagnostic_started.elapsed().as_millis()}));
+            let contextual=error.to_string().contains("code=context_limit");
+            let rejection=matches!(&error, IntelligenceProviderError::ProviderStatus {status:400 | 404 | 413 | 422, ..});
+            let error=evidence_provider_error(error);
+            if contextual || rejection { invalid(format!("Classifier Jev (TypeSafe) {} for {}: {}",if contextual {"rejected context"} else {"request rejected"},redacted_excerpt(&candidate.evidence.metadata.title,120),error)) } else { error }
+        });
+        let response = match response {
+            Ok(response) => response,
+            Err(error) => {
+                if error.to_string().contains("code=context_limit") {
+                    candidate.uncertain = true;
+                    run.repository
+                        .store_evaluated(run.proposal_id, &candidate)
+                        .await?;
+                }
+                return Err(error);
+            }
+        };
         run.diagnostics.record("classifier_response", || json!({"call_id":diagnostic_call,"latency_ms":diagnostic_started.elapsed().as_millis(),
             "identity":response.identity,"evidence_hash":response.evidence_hash,"query_plan_version":response.query_plan_version,
             "rubric_revision":response.rubric_revision,"criteria":diagnostics::criterion_judgments(&response.criteria),"match_probability":response.match_probability,
@@ -2617,7 +2607,7 @@ impl IntelligenceRunManager {
         if response.identity != identity
             || response.evidence_hash != candidate.evidence_hash
             || response.query_plan_version != plan.version
-            || response.rubric_revision != "ferrex_semantic_noul_v1"
+            || response.rubric_revision != "ferrex_semantic_noul_v2"
         {
             return Err(invalid(
                 "Classifier identity or evidence binding mismatch",
@@ -3562,8 +3552,8 @@ impl IntelligenceRunManager {
                     }
                     item.evidence.details.as_mut().unwrap().research_sources =
                         sources;
-                    reusable_judgment =
-                        unchanged && current_classification(&plan, previous)?;
+                    reusable_judgment = unchanged
+                        && historical_classification_matches(&plan, previous)?;
                 }
                 let mut candidate = EvaluatedCandidate {
                     evidence_hash: canonical_hash(&item.evidence)?,
@@ -3754,6 +3744,13 @@ impl IntelligenceRunManager {
                                 Some(TruthValue::False) => "supported_negative",
                                 _ => "unknown",
                             },
+                            Err(error)
+                                if error
+                                    .to_string()
+                                    .contains("code=context_limit") =>
+                            {
+                                "provider_context_rejected"
+                            }
                             Err(_) => "error_or_timeout_unknown",
                         };
                         run.repository
@@ -3963,7 +3960,8 @@ impl IntelligenceRunManager {
                         return Err(error);
                     }
                     partial_reason = Some(format!(
-                        "Final selection stopped: {}",
+                        "Final selection stopped ({:?}): {}",
+                        settings.selector_profile,
                         redacted_excerpt(&error.to_string(), 256)
                     ));
                     notices.push("The final model did not complete; retained decisions and stored evaluated candidates remain reviewable".into());
@@ -4101,6 +4099,25 @@ impl IntelligenceRunManager {
                     "Evaluated candidate disappeared during tool batch",
                 ));
             }
+            let args = &calls[index].arguments;
+            if calls[index].name != "candidate_page" {
+                let offset = args["offset"].as_u64().unwrap_or(0);
+                if offset > 0
+                    && (latest.len() != 1
+                        || args["evidence_hash"].as_str().is_none())
+                {
+                    return Err(invalid(
+                        "Paged evidence requires one exact reference and evidence_hash",
+                    ));
+                }
+                if let Some(hash) = args["evidence_hash"].as_str() {
+                    if latest.len() != 1 || latest[0].evidence_hash != hash {
+                        return Err(invalid(
+                            "Stored evidence cursor revision changed",
+                        ));
+                    }
+                }
+            }
             let candidates = ids
                 .iter()
                 .filter_map(|id| {
@@ -4141,13 +4158,13 @@ impl IntelligenceRunManager {
             ),
             stage_tool(
                 "candidate_details",
-                "Inspect full identity-bound catalog evidence for exact candidate references",
-                json!({"type":"object","additionalProperties":false,"required":["references"],"properties":{"references":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":160}}}}),
+                "Read stored scoped catalog evidence in pages of up to 64 complete credit records per scope. Follow next_offset with one reference and its evidence_hash; catalog completeness is distinct from page completeness.",
+                json!({"type":"object","additionalProperties":false,"required":["references"],"properties":{"references":{"type":"array","maxItems":8,"items":{"type":"string","maxLength":160}},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":64},"evidence_hash":{"type":"string"}}}),
             ),
             stage_tool(
                 "candidate_evidence",
-                "Read stored source excerpts and exact applicability bindings for one evaluated candidate; no research dispatch",
-                json!({"type":"object","additionalProperties":false,"required":["reference"],"properties":{"reference":{"type":"string","maxLength":160}}}),
+                "Read 1–4 complete stored excerpts and exact applicability bindings for one candidate. Follow next_offset with the same reference and evidence_hash. Only returned excerpts authorize rationale citations; no research dispatch.",
+                json!({"type":"object","additionalProperties":false,"required":["reference"],"properties":{"reference":{"type":"string","maxLength":160},"offset":{"type":"integer","minimum":0},"limit":{"type":"integer","minimum":1,"maximum":4},"evidence_hash":{"type":"string"}}}),
             ),
         ];
         let mut actual_model = None;
@@ -4157,7 +4174,6 @@ impl IntelligenceRunManager {
         let mut correction_used = false;
         let mut argument_repairs = 0usize;
         let mut initial_offset = 0usize;
-        let mut oversized_evidence_packet = false;
         // Research and reclassification cannot spend the last model-call
         // window; the next dispatch can still produce final structured output.
         let finalization_reserve =
@@ -4198,24 +4214,7 @@ impl IntelligenceRunManager {
                         .any(|s| s.media_id == c.evidence.metadata.media_id)
                 })
                 .collect();
-            let selectable_seed_ids: Vec<_> =
-                seed.iter().map(|c| c.evidence.metadata.media_id).collect();
-            let seed = pack_candidates(seed, 36 * 1024, plan)?;
-            let advanced = packed_page_advance(
-                &raw_seed_ids,
-                &selectable_seed_ids,
-                seed.len(),
-            );
-            initial_offset += advanced;
-            if seed.is_empty() {
-                if !selectable_seed_ids.is_empty() {
-                    // A singleton cannot fit the seed budget. Leave that full
-                    // row reviewable and inspect subsequent rows independently.
-                    initial_offset += 1;
-                    oversized_evidence_packet = true;
-                }
-                continue;
-            }
+            initial_offset += raw_seed_ids.len();
             self.revalidate_pipeline_evidence(
                 run,
                 request,
@@ -4267,9 +4266,6 @@ impl IntelligenceRunManager {
                         "{}\nThe tool, unchanged-evidence, model-dispatch or processing-time boundary is reached. Finalize now using the already supplied evidence and returning only supported matches; leave unresolved candidates under Also considered. No further tools are available.",
                         messages[0]["content"].as_str().unwrap()
                     ));
-                }
-                if !repairing_final {
-                    normalize_messages(&mut messages)?;
                 }
                 if model_dispatches >= SELECTOR_MODEL_DISPATCHES_TOTAL {
                     return Err(invalid(
@@ -4367,13 +4363,7 @@ impl IntelligenceRunManager {
                             provider.paid_work_stopped(),
                             deadline.saturating_duration_since(Instant::now()),
                             run.provider_timeout,
-                        )
-                        .or_else(|| {
-                            (corrected.len() > 90
-                                || serde_json::to_vec(&corrected)
-                                    .map_or(true, |b| b.len() > 96 * 1024))
-                            .then_some("output recovery input bound reached")
-                        });
+                        );
                         self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
                             Some("Selector output recovery boundary checked".into()),json!({"stage":"selection","recovery_available":boundary.is_none(),
                                 "boundary":boundary,"model_dispatch_ordinal":model_dispatches,"discarded_output_limit":max_output_tokens,"native_budget_requoted":true}),None).await?;
@@ -4488,23 +4478,7 @@ impl IntelligenceRunManager {
                             provider.paid_work_stopped(),
                             deadline.saturating_duration_since(Instant::now()),
                             run.provider_timeout,
-                        )
-                        .or_else(|| {
-                            if serde_json::to_vec(&correction).map_or(
-                                true,
-                                |bytes| {
-                                    bytes.len()
-                                        > selection::CORRECTION_MESSAGE_BYTES
-                                },
-                            ) || serde_json::to_vec(&corrected_messages)
-                                .map_or(true, |bytes| bytes.len() > 96 * 1024)
-                                || corrected_messages.len() > 90
-                            {
-                                Some("correction input bound reached")
-                            } else {
-                                None
-                            }
-                        });
+                        );
                         self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
                             Some("Final discovery correction boundary checked".into()),
                             json!({"selection_contract_version":3,"correction_available":boundary.is_none(),"boundary":boundary}),None).await?;
@@ -4606,13 +4580,6 @@ impl IntelligenceRunManager {
                         "Selector exceeded its bounded read-only tool calls",
                     ));
                 }
-                let fixed_bytes = serde_json::to_vec(&messages[..2])?.len()
-                    + serde_json::to_vec(&response.message)?.len()
-                    + 1024;
-                let batch_call_count = response.tool_calls.len();
-                let tool_packet_budget = (92 * 1024usize)
-                    .saturating_sub(fixed_bytes)
-                    / response.tool_calls.len().max(1);
                 let results = self
                     .selector_tool_batch(
                         run,
@@ -4651,56 +4618,19 @@ impl IntelligenceRunManager {
                 };
                 messages.push(response.message);
                 let mut new_information = false;
-                for (call, (mut candidates, fetched_ids, status)) in
+                for (call, (candidates, fetched_ids, status)) in
                     response.tool_calls.into_iter().zip(results)
                 {
                     let fetched_count = fetched_ids.len();
                     let selectable_count = candidates.len();
-                    let first_reference = candidates
-                        .first()
-                        .map(|c| c.evidence.reference.clone());
-                    let selectable_ids: Vec<_> = candidates
-                        .iter()
-                        .map(|c| c.evidence.metadata.media_id)
-                        .collect();
-                    candidates = pack_tool_candidates(
-                        candidates,
-                        tool_packet_budget,
-                        plan,
-                        &call.name,
-                    )?;
-                    let packet_complete = candidates.len() == selectable_count;
-                    // Retained choices are intentionally omitted from payloads.
-                    // They still advance the page and cannot imply truncation.
-                    let mut advanced = packed_page_advance(
-                        &fetched_ids,
-                        &selectable_ids,
-                        candidates.len(),
-                    );
-                    let blocked_singleton = candidates.is_empty()
-                        && selectable_count == 1
-                        && batch_call_count == 1;
-                    if blocked_singleton {
-                        // Fewer references cannot fix a singleton packet. Expose
-                        // its identity, preserve the full row, and inspect later
-                        // identities without repeating an impossible cursor.
-                        advanced += 1;
-                        oversized_evidence_packet = true;
-                    }
-                    let packet_bound_notice = (!packet_complete).then_some(if blocked_singleton {
-                        "This complete singleton evidence exceeds the tool packet bound and remains under Also considered. The next offset skips only this disclosed blocked identity; no required credits were truncated."
-                    } else {
-                        "Complete candidate evidence exceeds this batch's tool packet bound; use a single tool call with fewer references in the next batch. No required credits were truncated."
-                    });
+                    let advanced = fetched_count;
                     let page_limit = call.arguments["limit"]
                         .as_u64()
                         .unwrap_or(24)
                         .clamp(1, 32)
                         as usize;
                     let page_exhausted = (call.name == "candidate_page")
-                        .then_some(
-                            packet_complete && fetched_count < page_limit,
-                        );
+                        .then_some(fetched_count < page_limit);
                     self.revalidate_pipeline_evidence(
                         run,
                         request,
@@ -4711,16 +4641,11 @@ impl IntelligenceRunManager {
                     )
                     .await?;
                     for c in &candidates {
-                        if matches!(
-                            call.name.as_str(),
-                            "candidate_evidence" | "candidate_details"
-                        ) {
-                            for source in c
-                                .evidence
-                                .details
-                                .iter()
-                                .flat_map(|d| &d.research_sources)
-                            {
+                        if call.name == "candidate_evidence" {
+                            for source in evidence_projection::source_page(
+                                c,
+                                &call.arguments,
+                            ) {
                                 if let Some(binding) = &source.binding {
                                     read_source_handles.insert((
                                         c.evidence.metadata.media_id,
@@ -4741,8 +4666,8 @@ impl IntelligenceRunManager {
                     }
                     // Exhaustion, truncation and evidence status are information
                     // too; changing an offset alone is not fresh support.
-                    new_information |= supplied_information.insert(canonical_hash(&json!({"page_exhausted":page_exhausted,"retained_candidates_omitted":fetched_count-selectable_count,"evidence_status":status,"packet_complete":packet_complete,"blocked_reference":blocked_singleton.then_some(&first_reference),"packet_bound_notice":packet_bound_notice}))?);
-                    let tool_result = json!({"candidates":candidates.iter().map(|c|candidate_tool_packet(c,plan,&call.name)).collect::<Vec<_>>(),"next_offset":call.arguments["offset"].as_u64().map(|o|o+advanced as u64),"page_exhausted":page_exhausted,"retained_candidates_omitted":fetched_count-selectable_count,"evidence_status":status,"packet_complete":packet_complete,"blocked_reference":blocked_singleton.then_some(first_reference),"packet_bound_notice":packet_bound_notice});
+                    new_information |= supplied_information.insert(canonical_hash(&json!({"page_exhausted":page_exhausted,"retained_candidates_omitted":fetched_count-selectable_count,"evidence_status":status,"packet_complete":true,"returned_pages":candidates.iter().map(|c|evidence_projection::tool_packet(c,plan,&call.name,&call.arguments)).collect::<Vec<_>>()}))?);
+                    let tool_result = json!({"candidates":candidates.iter().map(|c|evidence_projection::tool_packet(c,plan,&call.name,&call.arguments)).collect::<Vec<_>>(),"next_offset":(call.name=="candidate_page").then(||call.arguments["offset"].as_u64().unwrap_or(0)+advanced as u64),"page_exhausted":page_exhausted,"retained_candidates_omitted":fetched_count-selectable_count,"evidence_status":status,"packet_complete":true});
                     run.diagnostics.record("tool_result", || json!({"stage":"selection","tool_call_id":call.id,"tool":call.name,"result":tool_result,"read_source_handles":read_source_handles}));
                     messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&tool_result)?}));
                 }
@@ -4762,11 +4687,6 @@ impl IntelligenceRunManager {
         {
             return Err(invalid(
                 "Final selection coverage is partial because the explicit tool-turn, tool-call, model-dispatch or deadline processing bound was reached",
-            ));
-        }
-        if oversized_evidence_packet {
-            return Err(invalid(
-                "Final selection coverage is partial because a complete candidate packet exceeds the selector evidence bound; its full stored evidence remains under Also considered",
             ));
         }
         Ok(actual_model)
@@ -4804,7 +4724,7 @@ mod tests {
             version: 1,
             media_id: id,
             model_snapshot: "jev-test".into(),
-            rubric_revision: "ferrex_semantic_noul_v1".into(),
+            rubric_revision: "ferrex_semantic_noul_v2".into(),
             query_plan_version: 3,
             evidence_hash: candidate.evidence_hash.clone(),
             match_probability: Some(matched),
@@ -4929,7 +4849,15 @@ mod tests {
                 .get("stored_sources")
                 .is_none()
         );
-        assert!(candidate_tool_packet(&candidate,&plan,"candidate_evidence")["stored_sources"].is_array());
+        assert!(
+            evidence_projection::tool_packet(
+                &candidate,
+                &plan,
+                "candidate_evidence",
+                &json!({})
+            )["stored_sources"]
+                .is_array()
+        );
     }
 
     #[test]

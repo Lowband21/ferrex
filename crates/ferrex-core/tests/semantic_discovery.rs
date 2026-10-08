@@ -27,7 +27,7 @@ use ferrex_model::{LibraryId, MediaID, MovieID};
 use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{
-    collections::{HashMap, VecDeque},
+    collections::{HashMap, HashSet, VecDeque},
     sync::{Arc, Mutex},
     time::Duration,
 };
@@ -97,6 +97,9 @@ struct ScriptedProvider {
     researches: std::sync::atomic::AtomicUsize,
     rolling_probe: std::sync::atomic::AtomicBool,
     rolling_gate: Notify,
+    classification_context_rejections: Mutex<HashSet<MediaID>>,
+    classification_identities: Mutex<Vec<MediaID>>,
+    classification_state_bytes: Mutex<Vec<usize>>,
     classification_overrides:
         Mutex<HashMap<MediaID, typed_scripted_provider::ScriptedJudgment>>,
     dispatched: Notify,
@@ -121,6 +124,9 @@ impl ScriptedProvider {
             classifications: std::sync::atomic::AtomicUsize::new(0),
             researches: std::sync::atomic::AtomicUsize::new(0),
             classification_overrides: Mutex::new(HashMap::new()),
+            classification_context_rejections: Mutex::new(HashSet::new()),
+            classification_identities: Mutex::new(vec![]),
+            classification_state_bytes: Mutex::new(vec![]),
             rolling_probe: std::sync::atomic::AtomicBool::new(false),
             rolling_gate: Notify::new(),
             dispatched: Notify::new(),

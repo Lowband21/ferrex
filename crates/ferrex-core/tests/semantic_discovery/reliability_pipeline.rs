@@ -503,7 +503,7 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                     "version":3,"explicit_filters":wire_filters(&explicit),"hard_filters":wire_filters(&explicit),
                     "semantic_criteria":[{"id":"practical","question":"Does the supplied exact evidence support a practical-effects sensibility?",
                         "scope":"effects production for the requested work","positive_criteria":["practical-effects sensibility"],
-                        "negative_criteria":[],"research_recipe":{"version":1,"question":"Does exact work evidence establish the requested criterion?","required_evidence":["Evidence of the requested quality in this work"],"scope":"this exact work","requires_external_evidence":self.mode != PipelineMode::Normal,"shared_targets":self.shared_targets.lock().unwrap().clone(),"obvious_gap_fields":[]},"required_fields":["description"]}],
+                        "negative_criteria":[],"research_recipe":{"version":1,"question":"Does exact work evidence establish the requested criterion?","required_evidence":["Evidence of the requested quality in this work"],"scope":"this exact work","requires_external_evidence":!matches!(self.mode, PipelineMode::Normal | PipelineMode::WrongIdentityThenCorrect | PipelineMode::DuplicateThenCorrect | PipelineMode::UnknownReferenceThenCorrect | PipelineMode::InvalidJsonThenCorrect | PipelineMode::TaggedJsonThenCorrect | PipelineMode::TaggedSchemaThenCorrect | PipelineMode::RepeatRetainedKeep),"shared_targets":self.shared_targets.lock().unwrap().clone(),"obvious_gap_fields":[]},"required_fields":["description"]}],
                     "assumptions":if era.is_some() {json!([{"id":"working-era","interpretation":"Editable movie-era interpretation with an executable branch predicate"}])} else {json!([])},
                     "recognized_clauses":[],"conflicts":[],
                     "logic":{"result_limit":original.target_count,
@@ -550,7 +550,8 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                         .to_owned()
                 };
                 let calls = match self.mode {
-                    PipelineMode::EvidenceRead if request.messages.len() == 2 => initial.chunks(8).enumerate().map(|(i, rows)| DiscoveryToolCall { id:format!("stored-evidence-{i}"), name:"candidate_details".into(), arguments:json!({"references":rows.iter().map(|c|c["evidence"]["reference"].clone()).collect::<Vec<_>>()}) }).collect::<Vec<_>>(),
+                    PipelineMode::EvidenceRead if request.messages.len() == 2 => initial.iter().enumerate().map(|(i, row)| DiscoveryToolCall { id:format!("stored-evidence-{i}"), name:"candidate_evidence".into(), arguments:json!({"reference":row["evidence"]["reference"]}) }).collect::<Vec<_>>(),
+                    PipelineMode::EvidenceUnread if request.messages.len() == 2 => initial.chunks(8).enumerate().map(|(i, rows)| DiscoveryToolCall { id:format!("catalog-only-{i}"), name:"candidate_details".into(), arguments:json!({"references":rows.iter().map(|c|c["evidence"]["reference"].clone()).collect::<Vec<_>>()}) }).collect::<Vec<_>>(),
                     PipelineMode::LongToolWalk | PipelineMode::ToolBatchBoundary
                         if turn < if self.mode == PipelineMode::LongToolWalk { 30 } else { 64 } => (0..4).map(|index| DiscoveryToolCall {
                         id: format!("page-batch-{turn}-{index}"),
@@ -751,12 +752,12 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                 let mutation =
                     self.mutate_before_correction.lock().unwrap().take();
                 if let Some((pool, id)) = mutation {
-                    let id = id.unwrap_or_else(|| {
-                        serde_json::from_value(
-                            initial[0]["evidence"]["media_id"].clone(),
-                        )
-                        .unwrap()
-                    });
+                    let id = match id {
+                        Some(id) => id,
+                        None => MediaID::Movie(MovieID(sqlx::query_scalar::<_, Uuid>("SELECT id FROM movie_references WHERE title=$1")
+                            .bind(initial[0]["evidence"]["identity"]["title"].as_str().unwrap())
+                            .fetch_one(&pool).await.unwrap())),
+                    };
                     sqlx::query("UPDATE movie_metadata SET overview='Catalog changed before a correction' WHERE movie_id=$1").bind(id.as_uuid()).execute(&pool).await.unwrap();
                 }
                 if self.mode == PipelineMode::InvalidJsonThenCorrect
@@ -1003,7 +1004,7 @@ async fn assert_safe_interrupted_partial(
     assert_eq!(record.error.as_deref(), Some(expected.to_string().as_str()));
     assert_eq!(record.error.as_deref(), Some(failure.to_string().as_str()));
     let proposal = record.proposal.unwrap();
-    assert_eq!(proposal.selection_contract_version, Some(3));
+    assert_eq!(proposal.selection_contract_version, Some(4));
     assert!(proposal.choices.is_empty());
     assert!(proposal.candidates.is_empty());
     assert!(proposal.can_continue_evaluation());
@@ -2600,34 +2601,6 @@ async fn final_selection_fix_never_waives_filters_or_reselects_a_retained_keep(
             serde_json::to_value(&eligible_filters).unwrap()
         );
         assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 2);
-        let inputs = provider.selection_inputs.lock().unwrap();
-        let packet: Value = serde_json::from_str(
-            inputs[0].messages[1]["content"].as_str().unwrap(),
-        )
-        .unwrap();
-        let initial = packet["initial_candidates"].as_array().unwrap();
-        assert_eq!(initial.len(), 3);
-        assert!(
-            initial
-                .iter()
-                .all(|candidate| candidate["evidence"]["media_id"]
-                    != json!(kept)
-                    && candidate["evidence"]["media_id"] != json!(excluded))
-        );
-        assert_eq!(packet["already_selected_media_ids"], json!([kept]));
-        let mut corrected_members = vec![kept];
-        corrected_members.extend(initial.iter().map(|candidate| {
-            serde_json::from_value::<MediaID>(
-                candidate["evidence"]["media_id"].clone(),
-            )
-            .unwrap()
-        }));
-        assert!(inputs[1].tools.is_empty());
-        assert_eq!(
-            &inputs[1].messages[..inputs[0].messages.len()],
-            &inputs[0].messages
-        );
-        drop(inputs);
         let rows = f
             .repository
             .evaluated_window(
@@ -2638,15 +2611,43 @@ async fn final_selection_fix_never_waives_filters_or_reselects_a_retained_keep(
             )
             .await
             .unwrap();
-        assert!(
-            rows.iter().all(|row| row
-                .judgment
-                .as_ref()
+        let packet_id = |candidate: &Value| {
+            rows.iter()
+                .find(|row| {
+                    candidate["evidence"]["reference"] == row.evidence.reference
+                })
                 .unwrap()
-                .match_probability
-                == Some(0.7)
-                && row.lexical_rank == rows[0].lexical_rank)
+                .evidence
+                .metadata
+                .media_id
+        };
+        let inputs = provider.selection_inputs.lock().unwrap();
+        let packet: Value = serde_json::from_str(
+            inputs[0].messages[1]["content"].as_str().unwrap(),
+        )
+        .unwrap();
+        let initial = packet["initial_candidates"].as_array().unwrap();
+        assert!(
+            initial.len() >= 3,
+            "compact seed exposes the eligible corpus without byte-driven dropping"
         );
+        assert!(initial.iter().all(|candidate| packet_id(candidate) != kept
+            && packet_id(candidate) != excluded));
+        assert_eq!(packet["already_selected_media_ids"], json!([kept]));
+        let mut corrected_members = vec![kept];
+        corrected_members.extend(
+            initial.iter().take(3).map(|candidate| packet_id(candidate)),
+        );
+        assert!(inputs[1].tools.is_empty());
+        assert_eq!(
+            &inputs[1].messages[..inputs[0].messages.len()],
+            &inputs[0].messages
+        );
+        drop(inputs);
+        assert!(rows.iter().all(|row| row.evidence.metadata.media_id == kept
+            || (row.judgment.as_ref().is_some_and(|judgment| {
+                judgment.match_probability == Some(0.7)
+            }) && row.lexical_rank == rows[0].lexical_rank)));
         assert_eq!(rows.last().unwrap().evidence.metadata.media_id, kept);
         if mode == PipelineMode::RepeatRetainedKeep {
             assert_eq!(
@@ -2745,8 +2746,8 @@ async fn final_selection_fix_rechecks_changed_evidence_before_a_correction(
                     .as_array()
                     .unwrap()
                     .iter()
-                    .all(|candidate| candidate["evidence"]["media_id"]
-                        != json!(changed))
+                    .all(|candidate| candidate["evidence"]["identity"]
+                        != packet["reference_context"][0]["identity"])
             );
         } else {
             assert!(packet["reference_context"].as_array().unwrap().is_empty());

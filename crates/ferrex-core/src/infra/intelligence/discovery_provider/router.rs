@@ -476,7 +476,7 @@ impl RouterClient {
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<PaidResponse> {
         if self.config.luna_only
-            && matches!(operation, "generation" | "research")
+            && matches!(operation, "generation" | "selection" | "research")
             && (lookup_model != LUNA_MODEL
                 || provider != "openai"
                 || body.get("model").and_then(Value::as_str)
@@ -528,14 +528,28 @@ impl RouterClient {
         // Capability-based generation admission also covers later turns that
         // replay complete native output; the old 128 KiB packet cap cannot
         // indirectly truncate a model's available context.
-        let (output_tokens, input_bound) = if operation == "classify" {
-            let bytes = json_bytes(
-                body,
-                usize::try_from(quote.context_length).map_err(|_| {
-                    invalid("provider context cannot be represented")
-                })?,
-            )?;
-            (output_tokens, bytes.len() as u64 + 1024)
+        let remote_context = matches!(operation, "classify" | "selection");
+        let (output_tokens, input_bound) = if remote_context {
+            let output = if operation == "selection" {
+                let native = u32::try_from(
+                    quote.max_completion.min(quote.context_length),
+                )
+                .ok()
+                .filter(|n| *n > 0)
+                .ok_or_else(|| {
+                    malformed("provider native output capability is invalid")
+                })?;
+                body["max_tokens"] = json!(native);
+                native
+            } else {
+                output_tokens
+            };
+            let bytes = serde_json::to_vec(body)
+                .map_err(|_| invalid("request encoding failed"))?;
+            let estimate = (bytes.len() as u64)
+                .checked_add(1024)
+                .ok_or_else(|| invalid("request cost accounting overflow"))?;
+            (output, estimate)
         } else {
             generation_budget(body, &quote, research)?
         };
@@ -543,9 +557,13 @@ impl RouterClient {
         // protocol overhead. Source and previous output context accumulates in
         // internal server-tool turns, so reserve every turn at its largest size.
         let prices = quote.prices_for_input_bound(input_bound);
-        if input_bound + u64::from(output_tokens) > quote.context_length
-            || u64::from(output_tokens) > quote.max_completion
-            || quote.max_prompt.is_some_and(|limit| input_bound > limit)
+        if u64::from(output_tokens) > quote.max_completion
+            || (!remote_context
+                && (input_bound + u64::from(output_tokens)
+                    > quote.context_length
+                    || quote
+                        .max_prompt
+                        .is_some_and(|limit| input_bound > limit)))
         {
             return Err(invalid(
                 "bounded request exceeds pinned provider context or output capability",
@@ -587,12 +605,14 @@ impl RouterClient {
                 {"type":"max_cost","max_cost_in_dollars":reserve as f64 / 1_000_000.0}
             ]);
         }
-        json_bytes(
-            body,
-            usize::try_from(quote.context_length).map_err(|_| {
-                invalid("provider context cannot be represented")
-            })?,
-        )?;
+        if !remote_context {
+            json_bytes(
+                body,
+                usize::try_from(quote.context_length).map_err(|_| {
+                    invalid("provider context cannot be represented")
+                })?,
+            )?;
+        }
         let retries = options
             .max_retries
             .unwrap_or(self.config.max_retries)
@@ -663,6 +683,13 @@ impl RouterClient {
                         return Err(IntelligenceProviderError::ProviderStatus {
                             status: response.status, message: "provider credentials or credits stopped the shared experiment".into(),
                         });
+                    }
+                    if provider_context_limit(response.status, raw.as_ref()) {
+                        return Err(status_error(
+                            response.status,
+                            RouterFailurePhase::InferenceDispatch,
+                            raw.as_ref(),
+                        ));
                     }
                     if (200..300).contains(&response.status) && !in_flight {
                         let value = raw.ok_or_else(|| {
@@ -1001,7 +1028,10 @@ impl DiscoveryReliabilityProvider {
         if request.profile == DiscoveryModelProfile::Astra {
             return Err(astra_disabled());
         }
-        if request.messages.is_empty() || request.messages.len() > 96 {
+        if request.messages.is_empty()
+            || (request.stage != DiscoveryGenerationStage::Selection
+                && request.messages.len() > 96)
+        {
             return Err(invalid("unbounded discovery conversation or tools"));
         }
         let settings = self.inner.settings(request.stage, request.profile)?;
@@ -1051,7 +1081,11 @@ impl DiscoveryReliabilityProvider {
         let paid = self
             .inner
             .execute(
-                "generation",
+                if request.stage == DiscoveryGenerationStage::Selection {
+                    "selection"
+                } else {
+                    "generation"
+                },
                 &settings.model,
                 &settings.provider,
                 body,
@@ -2059,6 +2093,32 @@ enum RouterFailurePhase {
     InferenceDispatch,
 }
 
+fn nested_context_type(value: Option<&Value>) -> Option<&'static str> {
+    let raw = value?.pointer("/error/metadata/raw")?;
+    let parsed;
+    let raw = if let Some(text) = raw.as_str() {
+        if text.len() > 16 * 1024 {
+            return None;
+        }
+        parsed = serde_json::from_str::<Value>(text).ok()?;
+        &parsed
+    } else {
+        if serde_json::to_vec(raw).ok()?.len() > 16 * 1024 {
+            return None;
+        }
+        raw
+    };
+    ["/error/type", "/error/code", "/type", "/code"]
+        .into_iter()
+        .find_map(|path| match raw.pointer(path).and_then(Value::as_str) {
+            Some("context_length_exceeded") => Some("context_length_exceeded"),
+            Some("max_tokens_exceeded") => Some("max_tokens_exceeded"),
+            Some("token_limit_exceeded") => Some("token_limit_exceeded"),
+            Some("string_too_long") => Some("string_too_long"),
+            Some("payload_too_large") => Some("payload_too_large"),
+            _ => None,
+        })
+}
 fn status_diagnostic(
     status: u16,
     phase: RouterFailurePhase,
@@ -2067,10 +2127,11 @@ fn status_diagnostic(
     // OpenRouter documents this canonical error-type field. Exact allowlisting
     // is deliberate: unknown type strings, provider metadata and message text
     // can contain a credential or private candidate/request data.
-    let error_type = match value
-        .and_then(|v| v.pointer("/error/metadata/error_type"))
-        .and_then(Value::as_str)
-    {
+    let error_type = match nested_context_type(value).or_else(|| {
+        value
+            .and_then(|v| v.pointer("/error/metadata/error_type"))
+            .and_then(Value::as_str)
+    }) {
         Some(
             kind @ ("context_length_exceeded"
             | "max_tokens_exceeded"
@@ -2114,6 +2175,15 @@ fn status_diagnostic(
         .filter(|text| text.len() <= 4096)
         .map(|text| text.trim().to_ascii_lowercase());
     let message_category = match message.as_deref() {
+        Some(text)
+            if text.contains("maximum context length")
+                || text.contains("context length exceeded")
+                || text.contains("context_length_exceeded")
+                || text.contains("too many input tokens") =>
+        {
+            "context_limit"
+        }
+
         Some(text) if text.starts_with("no endpoints found") => {
             if [
                 "data policy",
@@ -2163,6 +2233,20 @@ fn status_diagnostic(
     })
 }
 
+fn provider_context_limit(status: u16, value: Option<&Value>) -> bool {
+    let diagnostic =
+        status_diagnostic(status, RouterFailurePhase::InferenceDispatch, value);
+    matches!(
+        diagnostic["error_type"].as_str(),
+        Some(
+            "context_length_exceeded"
+                | "max_tokens_exceeded"
+                | "token_limit_exceeded"
+                | "string_too_long"
+                | "payload_too_large"
+        )
+    ) || diagnostic["message_category"] == "context_limit"
+}
 fn status_error(
     status: u16,
     phase: RouterFailurePhase,
@@ -2175,6 +2259,14 @@ fn status_error(
         tracing::warn!(diagnostic = %diagnostic, "bounded router status failure");
     }
     let effective = effective_status(status, value);
+    if provider_context_limit(status, value) {
+        return IntelligenceProviderError::ProviderStatus {
+            status: effective,
+            message: format!(
+                "Upstream provider rejected discovery context (HTTP {effective}); code=context_limit; diagnostic={diagnostic}"
+            ),
+        };
+    }
     if effective == 429 {
         IntelligenceProviderError::RateLimited {
             message: format!(
@@ -2191,7 +2283,7 @@ fn status_error(
         IntelligenceProviderError::ProviderStatus {
             status: effective,
             message: format!(
-                "router rejected bounded discovery request; diagnostic={diagnostic}"
+                "Upstream provider rejected discovery request (HTTP {effective}); diagnostic={diagnostic}"
             ),
         }
     }
@@ -2964,7 +3056,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn native_generation_budget_uses_selected_endpoint_and_remaining_context()
+    async fn native_selection_output_uses_endpoint_capability_without_input_context_clipping()
      {
         let directory = tempfile::tempdir().unwrap();
         let mut manifest = luna_manifest();
@@ -3011,7 +3103,11 @@ mod tests {
             "Native context replaces the old packet ceiling"
         );
         assert!(output > 8192);
-        assert_eq!(input + output, 262144);
+        assert_eq!(output, 235929);
+        assert!(
+            input + output > 262144,
+            "provider decides actual context; byte estimate must not reduce native output"
+        );
         assert!(
             bodies
                 .iter()
@@ -5177,5 +5273,143 @@ mod tests {
             429,
             Some(&json!({"error":{"code":429,"message":"Rate limit"}}))
         ));
+    }
+    struct ContextLoopback {
+        fixture: Arc<FakeTransport>,
+        endpoint: String,
+    }
+    #[async_trait]
+    impl RouterTransport for ContextLoopback {
+        async fn get(
+            &self,
+            path: &str,
+            key: Option<&str>,
+        ) -> IntelligenceProviderResult<HttpResponse> {
+            self.fixture.get(path, key).await
+        }
+        async fn post(
+            &self,
+            path: &str,
+            key: &str,
+            body: Value,
+        ) -> IntelligenceProviderResult<HttpResponse> {
+            self.fixture.posts.lock().await.push(path.into());
+            self.fixture.bodies.lock().await.push(body.clone());
+            let response = reqwest::Client::new()
+                .post(&self.endpoint)
+                .bearer_auth(key)
+                .json(&body)
+                .send()
+                .await
+                .map_err(http_error)?;
+            read_response(response, path == "v1/chat/completions").await
+        }
+    }
+    #[tokio::test]
+    async fn provider_context_rejections_cross_real_http_without_local_admission_or_retry()
+     {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        for selection in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let (base, fixture) = provider(&directory, vec![]);
+            let mut config = base.inner.config.clone();
+            if selection {
+                config.selection = DiscoveryStageSettings {
+                    model: LUNA_MODEL.into(),
+                    provider: "openai".into(),
+                };
+                let mut manifest = luna_manifest();
+                manifest["data"]["endpoints"][0]["max_prompt_tokens"] =
+                    json!(100);
+                *fixture.endpoint_manifest.lock().await = Some(manifest);
+            }
+            let listener =
+                tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let endpoint =
+                format!("http://{}/context", listener.local_addr().unwrap());
+            let server = tokio::spawn(async move {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut bytes = vec![];
+                let body = loop {
+                    let mut chunk = [0u8; 8192];
+                    let n = socket.read(&mut chunk).await.unwrap();
+                    assert!(n > 0);
+                    bytes.extend_from_slice(&chunk[..n]);
+                    if let Some(split) =
+                        bytes.windows(4).position(|w| w == b"\r\n\r\n")
+                    {
+                        let headers = String::from_utf8_lossy(&bytes[..split]);
+                        let len: usize = headers
+                            .lines()
+                            .find_map(|l| {
+                                l.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .map(|s| s.trim().parse().unwrap())
+                            })
+                            .unwrap();
+                        if bytes.len() >= split + 4 + len {
+                            break serde_json::from_slice::<Value>(
+                                &bytes[split + 4..split + 4 + len],
+                            )
+                            .unwrap();
+                        }
+                    }
+                };
+                assert!(serde_json::to_vec(&body).unwrap().len() > 128 * 1024);
+                if selection {
+                    assert_eq!(body["max_tokens"], 128000);
+                    assert_eq!(body["messages"].as_array().unwrap().len(), 97);
+                }
+                let nested = json!({"error":{"type":"context_length_exceeded","code":"context_length_exceeded","message":"PRIVATE_PROMPT_SECRET"}});
+                let response=json!({"error":{"code":413,"message":"Provider returned error","metadata":{"provider_name":"PRIVATE_KEY_SECRET","error_type":"invalid_request","raw":if selection {json!(nested.to_string())} else {nested}}}}).to_string();
+                socket.write_all(format!("HTTP/1.1 413 Payload Too Large\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",response.len(),response).as_bytes()).await.unwrap();
+                body
+            });
+            let mut inner = RouterClient::new(config).unwrap();
+            inner.transport = Arc::new(ContextLoopback {
+                fixture: fixture.clone(),
+                endpoint,
+            });
+            let provider = DiscoveryReliabilityProvider {
+                inner: Arc::new(inner),
+            };
+            let mut input = request();
+            input.state["full_credits"] =
+                json!("complete record ".repeat(12000));
+            let prepared = super::super::prepare_classification(input).unwrap();
+            let expected = prepared.body().clone();
+            let error = if selection {
+                let mut request =
+                    luna_request(DiscoveryGenerationStage::Selection);
+                request.messages = vec![
+                    json!({"role":"user","content":"full evidence ".repeat(100000)}),
+                ];
+                request.messages.extend((0..96).map(|_| json!({"role":"user","content":"Complete prior evidence turn."})));
+                provider
+                    .complete_chat_turn(request, Default::default())
+                    .await
+                    .unwrap_err()
+            } else {
+                provider
+                    .classify_prepared(prepared, Default::default())
+                    .await
+                    .unwrap_err()
+            };
+            let mut sent = tokio::time::timeout(Duration::from_secs(5), server)
+                .await
+                .expect("oversized request must reach loopback")
+                .unwrap();
+            sent.as_object_mut().unwrap().remove("provider");
+            if !selection {
+                assert_eq!(sent, expected);
+            }
+            assert!(error.to_string().contains("code=context_limit"));
+            assert!(!error.to_string().contains("PRIVATE_"));
+            assert_eq!(fixture.posts.lock().await.len(), 1);
+            let budget = provider.budget_snapshot().unwrap();
+            assert_eq!(budget.reservations, 1);
+            assert!(budget.outstanding_microusd > 1000);
+            assert!(budget.stopped_reason.is_none());
+        }
     }
 }
