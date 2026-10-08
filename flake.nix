@@ -655,6 +655,17 @@
               ++ vulkanPlayerMediaBuildInputs;
           });
 
+          # Explicit diagnostic outputs: ordinary packages do not compile the
+          # private command driver or runtime evidence capture.
+          ferrexPlayerDiagnosticsBin = craneLibPlayer.buildPackage (vulkanPlayerCommonArgs // {
+            cargoArtifacts = vulkanPlayerCargoArtifacts;
+            pname = "ferrex-player-discovery-diagnostics";
+            cargoExtraArgs = "--locked -p ferrex-player --features mpv-vulkan-composited,discovery-diagnostics";
+            doCheck = false;
+            nativeBuildInputs = vulkanPlayerCommonArgs.nativeBuildInputs ++ [ pkgsPlayer.makeWrapper ];
+            buildInputs = vulkanPlayerCommonArgs.buildInputs ++ vulkanPlayerMediaBuildInputs;
+          });
+
           ferrexPlayerVulkanTests = craneLibPlayer.cargoTest (vulkanPlayerCommonArgs // {
             cargoArtifacts = vulkanPlayerCargoArtifacts;
             pname = "ferrex-player-vulkan-composited-tests";
@@ -710,6 +721,13 @@
             cargoArtifacts = serverCargoArtifacts;
             pname = "ferrex-server";
             cargoExtraArgs = "-p ferrex-server";
+            doCheck = false;
+          });
+
+          ferrexServerDiagnosticsBin = craneLib.buildPackage (commonArgs // {
+            cargoArtifacts = serverCargoArtifacts;
+            pname = "ferrex-server-discovery-diagnostics";
+            cargoExtraArgs = "--locked -p ferrex-server --features discovery-diagnostics";
             doCheck = false;
           });
 
@@ -773,6 +791,21 @@
                 --prefix LD_LIBRARY_PATH : "${vulkanPlayerRuntime.gpuLibraryPath}"
             '';
 
+          ferrex-player-discovery-diagnostics =
+            pkgsPlayer.runCommand "ferrex-player-discovery-diagnostics-${workspaceVersion}" {
+              nativeBuildInputs = [ pkgsPlayer.makeWrapper ];
+            } ''
+              mkdir -p "$out/bin"
+              makeWrapper \
+                "${ferrexPlayerDiagnosticsBin}/bin/ferrex-player" \
+                "$out/bin/ferrex-player" \
+                --run ${nixpkgs.lib.escapeShellArg vulkanPlayerRuntime.gpuEnvironment} \
+                --set GST_PLUGIN_SYSTEM_PATH_1_0 "${vulkanPlayerRuntime.gstPluginPath}" \
+                --set GST_PLUGIN_PATH_1_0 "${vulkanPlayerRuntime.gstPluginPath}" \
+                --prefix LD_LIBRARY_PATH : "${vulkanPlayerRuntime.gpuLibraryPath}"
+            '';
+
+          ferrex-server-discovery-diagnostics = ferrexServerDiagnosticsBin;
           ferrex-server = ferrexServerBin;
           ferrexctl = ferrexCtlBin;
         }
