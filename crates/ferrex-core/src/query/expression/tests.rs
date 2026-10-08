@@ -338,6 +338,7 @@ fn deterministic_or_branch_bypasses_irrelevant_semantic_questions() {
         classification_disposition: DiscoveryClassificationDisposition::Mixed,
     };
     let criteria = vec![DiscoverySemanticCriterion {
+        research_recipe: None,
         id: "serious_role".into(),
         question: "Is this person's role serious?".into(),
         ..Default::default()

@@ -42,7 +42,7 @@ async fn invalid_corrected_selection_keeps_only_server_retained_identity(
     )
     .await;
     let proposal = result.unwrap();
-    assert_eq!(proposal.selection_contract_version, Some(3));
+    assert_eq!(proposal.selection_contract_version, Some(4));
     assert_eq!(proposal.choices.len(), 1);
     assert_eq!(proposal.choices[0].media_id, f.request.pinned_media_ids[0]);
     assert!(
@@ -74,7 +74,7 @@ async fn invalid_corrected_selection_keeps_only_server_retained_identity(
             .proposal
             .unwrap()
             .selection_contract_version,
-        Some(3)
+        Some(4)
     );
 }
 
@@ -143,7 +143,7 @@ async fn all_identity_mismatches_return_empty_but_cannot_drop_a_required_pin(
     .await;
     let proposal = result.unwrap();
     assert!(proposal.choices.is_empty());
-    assert_eq!(proposal.selection_contract_version, Some(3));
+    assert_eq!(proposal.selection_contract_version, Some(4));
     assert!(
         proposal
             .evaluation
@@ -223,8 +223,8 @@ async fn explicit_frozen_local_comparison_preserves_identity_and_keep(
 ) {
     let mut f = fixture(&pool, 5).await;
     f.request.target_count = 3;
-    // The retained pin consumes the first raw seed slot. Script both genuine
-    // one-row selection chunks rather than assume a completion-era full pool.
+    // Retained pins bypass new classification; the two supported new matches
+    // fit in one compact selection packet without changing required membership.
     let ordinary =
         ScriptedProvider::new(vec![Step::Plan, Step::PickAll, Step::PickAll]);
     ordinary.classification_overrides.lock().unwrap().insert(
@@ -251,28 +251,30 @@ async fn explicit_frozen_local_comparison_preserves_identity_and_keep(
         .unwrap();
     let parent = ordinary_runtime.execute_discovery(prepared).await.unwrap();
     assert_eq!(parent.choices.len(), 3);
-    assert_eq!(ordinary.calls.lock().unwrap().len(), 3);
+    assert_eq!(ordinary.calls.lock().unwrap().len(), 2);
     let calls = ordinary.typed_calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.len(), 2);
     assert_eq!(
         calls[0].stage,
         ferrex_core::infra::intelligence::DiscoveryGenerationStage::Planning
     );
     let mut selectable_refs = Vec::new();
-    for (call, count) in calls[1..].iter().zip([2, 1]) {
+    for (call, count) in calls[1..].iter().zip([2]) {
         assert_eq!(call.stage, ferrex_core::infra::intelligence::DiscoveryGenerationStage::Selection);
         let packet: Value =
             serde_json::from_str(call.messages[1]["content"].as_str().unwrap())
                 .unwrap();
         assert_eq!(packet["target_count_this_round"], count);
         let rows = packet["initial_candidates"].as_array().unwrap();
-        assert_eq!(rows.len(), 1);
-        let evidence = &rows[0]["evidence"];
-        assert_ne!(
-            evidence["media_id"],
-            serde_json::to_value(f.request.pinned_media_ids[0]).unwrap()
-        );
-        selectable_refs.push(evidence["reference"].clone());
+        assert_eq!(rows.len(), 2);
+        for row in rows {
+            let evidence = &row["evidence"];
+            assert_ne!(
+                evidence["media_id"],
+                serde_json::to_value(f.request.pinned_media_ids[0]).unwrap()
+            );
+            selectable_refs.push(evidence["reference"].clone());
+        }
     }
     assert_ne!(selectable_refs[0], selectable_refs[1]);
     assert!(
@@ -470,10 +472,7 @@ async fn assert_dispatch_accounting(
     .unwrap();
     let classified:i64=sqlx::query_scalar("SELECT COUNT(*) FROM semantic_discovery_evaluated_candidates WHERE proposal_id=(SELECT id FROM semantic_discovery_runs WHERE run_id=$1) AND judgment IS NOT NULL").bind(run_id).fetch_one(pool).await.unwrap();
     let classified = usize::try_from(classified).unwrap();
-    assert_eq!(
-        usize::try_from(charged).unwrap(),
-        reserved + classified + classified.min(64)
-    );
+    assert_eq!(usize::try_from(charged).unwrap(), reserved + classified);
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

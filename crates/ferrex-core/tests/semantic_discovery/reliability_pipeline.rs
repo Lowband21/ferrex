@@ -17,6 +17,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum PipelineMode {
     Normal,
+    EvidenceRead,
+    EvidenceUnread,
+    SharedEvidence,
     MissingEvidence,
     BudgetStop,
     UnavailableClassifier,
@@ -53,6 +56,7 @@ enum PipelineMode {
 }
 struct PipelineProvider {
     mode: PipelineMode,
+    shared_targets: Mutex<Vec<MediaID>>,
     chats: AtomicUsize,
     classifications: AtomicUsize,
     researches: AtomicUsize,
@@ -78,6 +82,7 @@ impl PipelineProvider {
     fn new(mode: PipelineMode) -> Arc<Self> {
         Arc::new(Self {
             mode,
+            shared_targets: Mutex::new(Vec::new()),
             chats: AtomicUsize::new(0),
             classifications: AtomicUsize::new(0),
             researches: AtomicUsize::new(0),
@@ -495,10 +500,10 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                     json!({"op":"criterion","id":"practical"})
                 };
                 Ok(complete(json!({
-                    "version":2,"explicit_filters":wire_filters(&explicit),"hard_filters":wire_filters(&explicit),
+                    "version":3,"explicit_filters":wire_filters(&explicit),"hard_filters":wire_filters(&explicit),
                     "semantic_criteria":[{"id":"practical","question":"Does the supplied exact evidence support a practical-effects sensibility?",
                         "scope":"effects production for the requested work","positive_criteria":["practical-effects sensibility"],
-                        "negative_criteria":[],"required_fields":["description"]}],
+                        "negative_criteria":[],"research_recipe":{"version":1,"question":"Does exact work evidence establish the requested criterion?","required_evidence":["Evidence of the requested quality in this work"],"scope":"this exact work","requires_external_evidence":self.mode != PipelineMode::Normal,"shared_targets":self.shared_targets.lock().unwrap().clone(),"obvious_gap_fields":[]},"required_fields":["description"]}],
                     "assumptions":if era.is_some() {json!([{"id":"working-era","interpretation":"Editable movie-era interpretation with an executable branch predicate"}])} else {json!([])},
                     "recognized_clauses":[],"conflicts":[],
                     "logic":{"result_limit":original.target_count,
@@ -545,6 +550,7 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                         .to_owned()
                 };
                 let calls = match self.mode {
+                    PipelineMode::EvidenceRead if request.messages.len() == 2 => initial.chunks(8).enumerate().map(|(i, rows)| DiscoveryToolCall { id:format!("stored-evidence-{i}"), name:"candidate_details".into(), arguments:json!({"references":rows.iter().map(|c|c["evidence"]["reference"].clone()).collect::<Vec<_>>()}) }).collect::<Vec<_>>(),
                     PipelineMode::LongToolWalk | PipelineMode::ToolBatchBoundary
                         if turn < if self.mode == PipelineMode::LongToolWalk { 30 } else { 64 } => (0..4).map(|index| DiscoveryToolCall {
                         id: format!("page-batch-{turn}-{index}"),
@@ -553,33 +559,33 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                     }).collect::<Vec<_>>(),
                     PipelineMode::ParallelResearch if turn < 2 => (0..4).map(|index| DiscoveryToolCall {
                         id: format!("research-batch-{turn}-{index}"),
-                        name: "candidate_research".into(),
+                        name: "candidate_evidence".into(),
                         arguments: json!({"reference":reference(turn * 4 + index)}),
                     }).collect(),
                     PipelineMode::OverlappingResearch if turn == 0 => vec![
-                        DiscoveryToolCall { id: "same-research-a".into(), name: "candidate_research".into(), arguments:json!({"reference":reference(0)}) },
+                        DiscoveryToolCall { id: "same-research-a".into(), name: "candidate_evidence".into(), arguments:json!({"reference":reference(0)}) },
                         DiscoveryToolCall { id: "same-details".into(), name: "candidate_details".into(), arguments:json!({"references":[reference(0)]}) },
-                        DiscoveryToolCall { id: "same-research-b".into(), name: "candidate_research".into(), arguments:json!({"reference":reference(0)}) },
+                        DiscoveryToolCall { id: "same-research-b".into(), name: "candidate_evidence".into(), arguments:json!({"reference":reference(0)}) },
                         DiscoveryToolCall { id: "same-page".into(), name: "candidate_page".into(), arguments:json!({"offset":0,"limit":1}) },
                     ],
                     PipelineMode::InvalidToolBatch => vec![
-                        DiscoveryToolCall { id:"valid-research-first".into(),name:"candidate_research".into(),arguments:json!({"reference":reference(0)}) },
+                        DiscoveryToolCall { id:"valid-research-first".into(),name:"candidate_evidence".into(),arguments:json!({"reference":reference(0)}) },
                         DiscoveryToolCall { id:"outside-snapshot-details".into(),name:"candidate_details".into(),arguments:json!({"references":["outside-server-snapshot"]}) },
-                        DiscoveryToolCall { id:"valid-research-second".into(),name:"candidate_research".into(),arguments:json!({"reference":reference(1)}) },
+                        DiscoveryToolCall { id:"valid-research-second".into(),name:"candidate_evidence".into(),arguments:json!({"reference":reference(1)}) },
                         DiscoveryToolCall { id:"valid-page".into(),name:"candidate_page".into(),arguments:json!({"offset":0,"limit":1}) },
                     ],
                     PipelineMode::MissingParallelResearchRoute if turn < 2 => (0..4).map(|index| DiscoveryToolCall {
-                        id:format!("queued-route-{turn}-{index}"), name:"candidate_research".into(), arguments:json!({"reference":reference(index)}),
+                        id:format!("queued-route-{turn}-{index}"), name:"candidate_evidence".into(), arguments:json!({"reference":reference(index)}),
                     }).collect(),
                     PipelineMode::MissingResearchRoute
                     | PipelineMode::MissingToolResearchRoute if turn < 2 => vec![DiscoveryToolCall {
-                        id:format!("missing-route-{turn}"), name:"candidate_research".into(), arguments:json!({"reference":reference(0)}),
+                        id:format!("missing-route-{turn}"), name:"candidate_evidence".into(), arguments:json!({"reference":reference(0)}),
                     }],
                     PipelineMode::UnavailableToolResearch
                     | PipelineMode::UnavailableToolClassifier
                     | PipelineMode::CancelledToolResearch
                     | PipelineMode::BudgetStopToolResearch if turn == 0 => vec![DiscoveryToolCall {
-                        id:"fallible-research".into(), name:"candidate_research".into(), arguments:json!({"reference":reference(0)}),
+                        id:"fallible-research".into(), name:"candidate_evidence".into(), arguments:json!({"reference":reference(0)}),
                     }],
                     _ => Vec::new(),
                 };
@@ -622,7 +628,8 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                 let combined;
                 let candidates = if matches!(
                     self.mode,
-                    PipelineMode::LongToolWalk
+                    PipelineMode::EvidenceRead
+                        | PipelineMode::LongToolWalk
                         | PipelineMode::ToolBatchBoundary
                         | PipelineMode::ParallelResearch
                         | PipelineMode::OverlappingResearch
@@ -644,6 +651,23 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                 };
                 let count=request.response_schema.as_ref().unwrap()["properties"]["items"]["maxItems"].as_u64().unwrap() as usize;
                 let mut items:Vec<_>=candidates.iter().take(count).map(|c|json!({"reference":c["evidence"]["reference"],"identity":c["evidence"]["identity"],"evidence_fields":["year","genres"],"rationale":fixture_rationale(&c["evidence"]["identity"]["title"])})).collect();
+                if matches!(
+                    self.mode,
+                    PipelineMode::EvidenceRead | PipelineMode::EvidenceUnread
+                ) {
+                    for (item, candidate) in
+                        items.iter_mut().zip(candidates.iter())
+                    {
+                        item["evidence_handles"] = json!(
+                            candidate["evidence_handles"]
+                                .as_array()
+                                .unwrap()
+                                .iter()
+                                .map(|h| h["handle"].clone())
+                                .collect::<Vec<_>>()
+                        );
+                    }
+                }
                 if (matches!(
                     self.mode,
                     PipelineMode::WrongIdentity
@@ -868,7 +892,10 @@ impl DiscoveryPipelineProvider for PipelineProvider {
         }
         let researched = matches!(
             self.mode,
-            PipelineMode::ParallelResearch
+            PipelineMode::EvidenceRead
+                | PipelineMode::EvidenceUnread
+                | PipelineMode::SharedEvidence
+                | PipelineMode::ParallelResearch
                 | PipelineMode::OverlappingResearch
                 | PipelineMode::UnavailableToolClassifier
         );
@@ -2045,7 +2072,7 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
             .unwrap()
             .is_empty()
     );
-    assert_eq!(classic.query_plan.as_ref().unwrap().version, 2);
+    assert_eq!(classic.query_plan.as_ref().unwrap().version, 3);
     assert_eq!(
         classic
             .query_plan
@@ -2909,6 +2936,7 @@ async fn frozen_candidate_flags_and_lookups_preserve_media_kind_when_uuids_colli
         explicit_filters: Default::default(),
         hard_filters: Default::default(),
         semantic_criteria: vec![DiscoverySemanticCriterion {
+            research_recipe: None,
             id: "fit".into(),
             question: "Does this exact work fit?".into(),
             ..Default::default()
@@ -3043,7 +3071,10 @@ async fn rationale_survives_chunked_selection_refine_readback_and_exact_save(
     let parent = run_pipeline(&f, &runtime, f.request.clone()).await;
     assert_eq!(parent.choices.len(), 30);
     assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 3);
-    assert!(parent.evaluation.as_ref().unwrap().complete);
+    assert!(
+        !parent.evaluation.as_ref().unwrap().complete,
+        "eight untouched candidates remain pending after32 admissions"
+    );
     assert_eq!(
         parent
             .choices
@@ -3340,4 +3371,73 @@ async fn rationale_annotation_failures_preserve_exact_membership_and_keep_withou
         serde_json::to_value(recovered.record.proposal.unwrap()).unwrap(),
         serde_json::to_value(&proposal).unwrap()
     );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn stored_source_handles_require_actual_excerpt_reads_without_paid_selection(
+    pool: PgPool,
+) {
+    for (mode, supported) in [
+        (PipelineMode::EvidenceUnread, false),
+        (PipelineMode::EvidenceRead, true),
+    ] {
+        let mut f = fixture(&pool, 4).await;
+        configure_pipeline(&mut f, 4, true);
+        compact_fixture_evidence(&pool, &mut f).await;
+        let provider = PipelineProvider::new(mode);
+        let runtime = pipeline_manager(&pool, provider.clone());
+        let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
+        assert_eq!(proposal.choices.len(), 4);
+        assert_eq!(provider.researches.load(Ordering::SeqCst), 4);
+        assert_eq!(provider.classifications.load(Ordering::SeqCst), 4);
+        for choice in proposal.choices {
+            assert_eq!(choice.selection_rationale.is_some(), supported);
+            if let Some(reason) = choice.selection_rationale {
+                assert!(!reason.evidence_handles.is_empty());
+            }
+        }
+    }
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn shared_source_dispatch_is_deduplicated_with_exact_per_work_bindings(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 4).await;
+    configure_pipeline(&mut f, 4, true);
+    compact_fixture_evidence(&pool, &mut f).await;
+    let ids: Vec<_> = f
+        .repository
+        .corpus_window(&f.corpus, &f.request.library_ids, None, false)
+        .await
+        .unwrap()
+        .iter()
+        .map(|e| e.evidence.metadata.media_id)
+        .collect();
+    let provider = PipelineProvider::new(PipelineMode::SharedEvidence);
+    *provider.shared_targets.lock().unwrap() = ids.clone();
+    let runtime = pipeline_manager(&pool, provider.clone());
+    let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
+    assert_eq!(provider.researches.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        provider.classifications.load(Ordering::SeqCst),
+        4,
+        "notices={:?} progress={:?}",
+        proposal.notices,
+        f.repository.read_progress(proposal.id).await.unwrap()
+    );
+    assert_eq!(proposal.choices.len(), 4);
+    let rows = f
+        .repository
+        .evaluated_for_ids(proposal.id, &ids)
+        .await
+        .unwrap();
+    for row in rows {
+        let sources = &row.evidence.details.as_ref().unwrap().research_sources;
+        assert_eq!(sources.len(), 1);
+        let binding = sources[0].binding.as_ref().unwrap();
+        assert_eq!(binding.identity, row.evidence.metadata.media_id);
+        assert_eq!(binding.applicable_targets.len(), 4);
+        assert!(ids.iter().all(|id| binding.applicable_targets.contains(id)));
+        assert_eq!(binding.criteria, vec!["practical"]);
+    }
 }

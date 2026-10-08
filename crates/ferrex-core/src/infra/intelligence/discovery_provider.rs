@@ -2,6 +2,7 @@
 //! all stages share the same durable experiment ledger and server credential.
 
 mod jev;
+pub mod parallel;
 mod router;
 
 use std::{env, fmt, path::PathBuf, sync::Arc, time::Duration};

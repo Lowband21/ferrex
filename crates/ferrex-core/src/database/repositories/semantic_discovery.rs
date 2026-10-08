@@ -15,6 +15,8 @@ use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 mod evaluation;
+mod progress;
+pub use progress::DiscoveryProgress;
 mod failure;
 mod stored_pipeline;
 pub use evaluation::EvaluatedCandidate;

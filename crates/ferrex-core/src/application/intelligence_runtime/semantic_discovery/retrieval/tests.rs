@@ -33,7 +33,7 @@ fn item(index: u128, year: Option<i32>, series: bool) -> CorpusWindowItem {
     }
 }
 fn request() -> DiscoveryRequest {
-    serde_json::from_value(json!({"request_id":Uuid::from_u128(1),"prompt":"animated comedies before 2010 for date night","language":null})).unwrap()
+    serde_json::from_value(json!({"pipeline":DiscoveryPipelineOptions::default(),"request_id":Uuid::from_u128(1),"prompt":"animated comedies before 2010 for date night","language":null})).unwrap()
 }
 fn envelope(
     messages: Vec<IntelligenceChatMessage>,

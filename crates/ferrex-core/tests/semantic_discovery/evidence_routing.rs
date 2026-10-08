@@ -1,0 +1,475 @@
+//! Versioned progressive execution and shared evidence recovery, no hosted calls.
+use super::*;
+use ferrex_core::database::repositories::semantic_discovery::DiscoveryProgress;
+
+async fn continue_from(
+    f: &Fixture,
+    parent: &DiscoveryProposal,
+    provider: Arc<ScriptedProvider>,
+    pool: &PgPool,
+) -> DiscoveryProposal {
+    let operation = f
+        .repository
+        .operation_for_proposal(&f.corpus, parent.id)
+        .await
+        .unwrap();
+    let (effective, context) = f
+        .repository
+        .prepare_refinement_request(
+            &f.corpus,
+            DiscoveryRefinementRequest {
+                request_id: Uuid::new_v4(),
+                continue_evaluation: true,
+                base_proposal_id: parent.id,
+                base_revision: operation.proposal_revision.unwrap(),
+                scope: DiscoveryRefinementScope::Remaining,
+                steering: DiscoverySteering {
+                    target: DiscoveryRefinementTarget::Results,
+                    instruction: String::new(),
+                },
+                keep_media_ids: vec![],
+                exclude_media_ids: vec![],
+                reviewed_media_ids: None,
+            },
+        )
+        .await
+        .unwrap();
+    let runtime = manager(pool, provider, Duration::from_secs(120));
+    let run = runtime
+        .prepare_discovery_with_refinement(
+            f.corpus.clone(),
+            effective,
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+            Some(context),
+        )
+        .await
+        .unwrap();
+    runtime.execute_discovery(run).await.unwrap()
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn progressive_32_continue_and_fork_reuse_root_evidence_without_new_allowance(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 100).await;
+    f.request.pinned_media_ids.clear();
+    f.request.filters.exclude_media_ids.clear();
+    f.request.reference_media_ids.clear();
+    f.request.prompt = "Character-focused dramas".into();
+    f.request.target_count = 8;
+    f.request.pipeline.max_evaluated_candidates = 64;
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
+    let run = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let first = runtime.execute_discovery(run).await.unwrap();
+    assert_eq!(first.query_plan.as_ref().unwrap().version, 3);
+    assert_eq!(first.selection_contract_version, Some(4));
+    assert_eq!(first.evaluation.as_ref().unwrap().version, 2);
+    assert_eq!(first.coverage.scanned_works, 100);
+    assert!(
+        f.repository
+            .read_progress(first.id)
+            .await
+            .unwrap()
+            .retrieval_complete
+    );
+    assert_eq!(first.evaluation.as_ref().unwrap().classified_count, 32);
+    assert_eq!(first.evaluation.as_ref().unwrap().evaluated_count, 32);
+    assert!(!first.evaluation.as_ref().unwrap().complete);
+    assert_eq!(
+        provider
+            .researches
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    let frozen = serde_json::to_vec(&first).unwrap();
+    let next_provider = ScriptedProvider::new(vec![Step::PickAll]);
+    let second = continue_from(&f, &first, next_provider.clone(), &pool).await;
+    assert_eq!(
+        second.coverage.scanned_works, 100,
+        "Continue must not rescan a complete frozen corpus"
+    );
+    assert_eq!(second.evaluation.as_ref().unwrap().classified_count, 64);
+    assert_eq!(
+        next_provider
+            .classifications
+            .load(std::sync::atomic::Ordering::Relaxed),
+        32
+    );
+    // A second Continue from the same reviewed parent sees sibling completed
+    // evidence, but cannot reset this plan's explicit 64-candidate allowance.
+    let fork_provider = ScriptedProvider::new(vec![Step::PickAll]);
+    let fork = continue_from(&f, &first, fork_provider.clone(), &pool).await;
+    assert_eq!(fork.evaluation.as_ref().unwrap().classified_count, 64);
+    assert_eq!(
+        fork_provider
+            .classifications
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0
+    );
+    assert_eq!(
+        serde_json::to_vec(
+            &f.repository
+                .operation_for_proposal(&f.corpus, first.id)
+                .await
+                .unwrap()
+                .record
+                .proposal
+                .unwrap()
+        )
+        .unwrap(),
+        frozen
+    );
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn durable_claims_preserve_unknown_and_empty_shared_results(
+    pool: PgPool,
+) {
+    let f = fixture(&pool, 5).await;
+    let provider = ScriptedProvider::new(vec![]);
+    let runtime = manager(&pool, provider, Duration::from_secs(120));
+    let run = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let id = f.request.pinned_media_ids[0];
+    let frozen =
+        DiscoveryProgress::freeze(vec![(id, "catalog".into(), 10)], "plan")
+            .unwrap();
+    f.repository
+        .initialize_progress(run.proposal_id, None, "plan", &frozen)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.repository
+            .admit_progress(run.proposal_id, None, 32, &[], &[id])
+            .await
+            .unwrap(),
+        vec![id]
+    );
+    assert!(
+        f.repository
+            .claim_progress_stage(run.proposal_id, id, "initial", true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !f.repository
+            .claim_progress_stage(run.proposal_id, id, "initial", true)
+            .await
+            .unwrap()
+    );
+    assert!(
+        f.repository
+            .claim_progress_stage(run.proposal_id, id, "initial", false)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !f.repository
+            .claim_progress_stage(run.proposal_id, id, "initial", false)
+            .await
+            .unwrap()
+    );
+    assert!(
+        f.repository
+            .claim_progress_stage(run.proposal_id, id, "new-source", false)
+            .await
+            .unwrap()
+    );
+    assert!(
+        !f.repository
+            .claim_progress_stage(run.proposal_id, id, "third-source", false)
+            .await
+            .unwrap()
+    );
+    assert!(
+        f.repository
+            .shared_sources(run.proposal_id, "shared", true)
+            .await
+            .unwrap()
+            .0
+    );
+    assert!(
+        !f.repository
+            .shared_sources(run.proposal_id, "shared", true)
+            .await
+            .unwrap()
+            .0
+    );
+    f.repository
+        .finish_shared_sources(run.proposal_id, "shared", Some(&[]))
+        .await
+        .unwrap();
+    let result = f
+        .repository
+        .shared_sources(run.proposal_id, "shared", true)
+        .await
+        .unwrap();
+    assert!(!result.0);
+    assert!(result.2);
+    assert_eq!(result.1.unwrap().len(), 0);
+    assert!(
+        f.repository
+            .shared_sources(run.proposal_id, "abandoned", true)
+            .await
+            .unwrap()
+            .0
+    );
+    sqlx::query(
+        "UPDATE semantic_discovery_runs SET status='cancelled' WHERE id=$1",
+    )
+    .bind(run.proposal_id)
+    .execute(&pool)
+    .await
+    .unwrap();
+    let result = f
+        .repository
+        .shared_sources(run.proposal_id, "abandoned", false)
+        .await
+        .unwrap();
+    assert!(result.2);
+    assert!(result.1.is_none()); // no wait for a dead owner, no redispatch
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn retrieval_cursor_recovery_appends_later_windows_without_reordering(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 300).await;
+    f.request.pinned_media_ids.clear();
+    f.request.filters.exclude_media_ids.clear();
+    f.request.reference_media_ids.clear();
+    f.request.prompt = "Character-focused dramas".into();
+    f.request.target_count = 8;
+    f.request.pipeline.max_evaluated_candidates = 96;
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
+    let runtime = manager(&pool, provider, Duration::from_secs(120));
+    let run = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let first = runtime.execute_discovery(run).await.unwrap();
+    let full = f.repository.read_progress(first.id).await.unwrap();
+    let window = f
+        .repository
+        .corpus_window(&f.corpus, &f.request.library_ids, None, false)
+        .await
+        .unwrap();
+    assert_eq!(window.len(), 256);
+    let ids: Vec<_> = window
+        .iter()
+        .map(|i| i.evidence.metadata.media_id)
+        .collect();
+    // Recreate a durable interruption immediately after the first committed
+    // retrieval window. No test-only production knobs or wall-clock races.
+    let mut interrupted = full.clone();
+    interrupted.queue.retain(|e| ids.contains(&e.id));
+    interrupted.retrieved_ids = ids;
+    interrupted.retrieval_after = window.last().map(|i| i.key.clone());
+    interrupted.retrieval_complete = false;
+    interrupted.scanned_works = 256;
+    interrupted.eligible_works = 256;
+    let prefix: Vec<_> = interrupted.queue.iter().map(|e| e.id).collect();
+    sqlx::query("UPDATE ferrex.semantic_discovery_progress SET state=$2 WHERE proposal_id=$1")
+        .bind(first.id).bind(serde_json::to_value(&interrupted).unwrap()).execute(&pool).await.unwrap();
+    let second = continue_from(
+        &f,
+        &first,
+        ScriptedProvider::new(vec![Step::PickAll]),
+        &pool,
+    )
+    .await;
+    let recovered = f.repository.read_progress(second.id).await.unwrap();
+    assert!(recovered.retrieval_complete);
+    assert_eq!(recovered.scanned_works, 300);
+    assert_eq!(recovered.queue.len(), 300);
+    assert_eq!(
+        recovered
+            .queue
+            .iter()
+            .take(prefix.len())
+            .map(|e| e.id)
+            .collect::<Vec<_>>(),
+        prefix
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn rolling_workers_replenish_before_first_candidate_finishes(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 8).await;
+    f.request.pinned_media_ids.clear();
+    f.request.filters.exclude_media_ids.clear();
+    f.request.reference_media_ids.clear();
+    f.request.prompt = "Character-focused dramas".into();
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
+    provider
+        .rolling_probe
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
+    let run = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let proposal = runtime.execute_discovery(run).await.unwrap();
+    assert_eq!(proposal.evaluation.unwrap().classified_count, 8);
+    assert_eq!(
+        provider
+            .classifications
+            .load(std::sync::atomic::Ordering::SeqCst),
+        8
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn negative_needs_no_search_and_empty_unknown_is_not_retried_on_continue(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 8).await;
+    f.request.pinned_media_ids.clear();
+    f.request.filters.exclude_media_ids.clear();
+    f.request.reference_media_ids.clear();
+    f.request.prompt = "Character-focused dramas".into();
+    f.request.pipeline.max_evaluated_candidates = 8;
+    f.request.target_count = 8;
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::PickNone]);
+    let ids = f
+        .repository
+        .corpus_window(&f.corpus, &f.request.library_ids, None, false)
+        .await
+        .unwrap();
+    for (index, item) in ids.iter().enumerate() {
+        provider.classification_overrides.lock().unwrap().insert(
+            item.evidence.metadata.media_id,
+            typed_scripted_provider::ScriptedJudgment {
+                aggregate_match: 0.1,
+                aggregate_sufficient: index < 4,
+                criterion_match: 0.1,
+                criterion_sufficiency: if index < 4 { 0.9 } else { 0.1 },
+            },
+        );
+    }
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
+    let run = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let proposal = runtime.execute_discovery(run).await.unwrap();
+    assert!(proposal.choices.is_empty());
+    assert_eq!(
+        provider
+            .classifications
+            .load(std::sync::atomic::Ordering::SeqCst),
+        8,
+        "empty search must not trigger reassessment"
+    );
+    assert_eq!(
+        provider
+            .researches
+            .load(std::sync::atomic::Ordering::SeqCst),
+        4,
+        "supported negatives need no positive-seeking search"
+    );
+    let next = ScriptedProvider::new(vec![Step::PickNone]);
+    let continued = continue_from(&f, &proposal, next.clone(), &pool).await;
+    assert!(continued.choices.is_empty());
+    assert_eq!(
+        next.classifications
+            .load(std::sync::atomic::Ordering::SeqCst),
+        0
+    );
+    assert_eq!(
+        next.researches.load(std::sync::atomic::Ordering::SeqCst),
+        0,
+        "Continue cannot reset terminal empty/Unknown allowance"
+    );
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn concurrent_provider_receipts_have_unique_contiguous_durable_sequences(
+    pool: PgPool,
+) {
+    use ferrex_core::api::types::intelligence::IntelligenceRunEventKind;
+    use ferrex_core::database::repository_ports::intelligence::{
+        IntelligenceRepository, IntelligenceRunEventCreate,
+    };
+    let f = fixture(&pool, 2).await;
+    let runtime = manager(
+        &pool,
+        ScriptedProvider::new(vec![]),
+        Duration::from_secs(120),
+    );
+    let run = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let repository = PostgresIntelligenceRepository::new(pool.clone());
+    let futures = (0..32).map(|index| {
+        repository.append_run_event(IntelligenceRunEventCreate {
+            event_id: None,
+            run_id: run.run_id,
+            sequence: None,
+            event_kind: IntelligenceRunEventKind::StatusChanged,
+            status: None,
+            tool_call_id: None,
+            artifact_id: None,
+            message: Some("Concurrent fixture provider receipt".into()),
+            payload: json!({"fixture_receipt":index}),
+            error: None,
+        })
+    });
+    let mut sequences: Vec<_> = futures::future::join_all(futures).await.into_iter().map(|r|r.expect("concurrent receipt must not lose a stage to a sequence collision").sequence).collect();
+    sequences.sort();
+    assert!(sequences.windows(2).all(|pair| pair[1] == pair[0] + 1));
+    let stored:i64 = sqlx::query_scalar("SELECT COUNT(*) FROM intelligence_run_events WHERE run_id=$1 AND payload ? 'fixture_receipt'").bind(run.run_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(stored, 32);
+}

@@ -857,6 +857,7 @@ pub(super) async fn run(
             let fresh = provider.source(&target_identity, phase);
             let mut changed = sources(target).to_vec();
             changed.push(DiscoveryResearchSource {
+                binding: None,
                 url: fresh.url,
                 excerpt: fresh.excerpt,
                 retrieved_at: fresh.retrieved_at,

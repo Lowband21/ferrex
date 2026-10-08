@@ -34,6 +34,9 @@ use std::{
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+#[path = "semantic_discovery/evidence_routing.rs"]
+mod evidence_routing;
+
 #[path = "semantic_discovery/query_expression.rs"]
 mod query_expression;
 
@@ -71,6 +74,7 @@ enum Step {
     BadPlan,
     Pick,
     PickAll,
+    PickNone,
     BadCitations,
     BadCitationsWrongIdentity,
     BadPick,
@@ -90,6 +94,8 @@ struct ScriptedProvider {
         Mutex<Vec<ferrex_core::infra::intelligence::DiscoveryChatTurnRequest>>,
     classifications: std::sync::atomic::AtomicUsize,
     researches: std::sync::atomic::AtomicUsize,
+    rolling_probe: std::sync::atomic::AtomicBool,
+    rolling_gate: Notify,
     classification_overrides:
         Mutex<HashMap<MediaID, typed_scripted_provider::ScriptedJudgment>>,
     dispatched: Notify,
@@ -114,6 +120,8 @@ impl ScriptedProvider {
             classifications: std::sync::atomic::AtomicUsize::new(0),
             researches: std::sync::atomic::AtomicUsize::new(0),
             classification_overrides: Mutex::new(HashMap::new()),
+            rolling_probe: std::sync::atomic::AtomicBool::new(false),
+            rolling_gate: Notify::new(),
             dispatched: Notify::new(),
             revoke_on_bad_pick: Mutex::new(None),
             mutate_metadata_on_bad_output: Mutex::new(None),
@@ -156,6 +164,7 @@ impl ScriptedProvider {
             Step::BadPlan => json!({"invented_constraint":"drop all pins"}),
             Step::Pick => selection_from_packet(&request, 1),
             Step::PickAll => selection_from_packet(&request, usize::MAX),
+            Step::PickNone => json!({"items":[]}),
             Step::BadCitations | Step::BadCitationsWrongIdentity => {
                 let wrong_identity =
                     matches!(step, Step::BadCitationsWrongIdentity);

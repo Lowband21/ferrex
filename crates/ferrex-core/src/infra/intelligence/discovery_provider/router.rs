@@ -1010,6 +1010,7 @@ impl DiscoveryReliabilityProvider {
         }
         let allowed: &[&str] = match request.stage {
             DiscoveryGenerationStage::Planning => &[
+                "planning_clarification",
                 "supported_fields",
                 "entity_lookup",
                 "compile_query",
@@ -1021,7 +1022,7 @@ impl DiscoveryReliabilityProvider {
                 "submit_plan",
             ],
             DiscoveryGenerationStage::Selection => {
-                &["candidate_page", "candidate_details", "candidate_research"]
+                &["candidate_page", "candidate_details", "candidate_evidence"]
             }
         };
         if request.tools.len() > allowed.len() {

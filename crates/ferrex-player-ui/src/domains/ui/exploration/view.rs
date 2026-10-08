@@ -251,7 +251,7 @@ pub fn interpretation(
     let plan = proposal
         .query_plan
         .as_ref()
-        .filter(|p| matches!(p.version, 1 | 2))?;
+        .filter(|p| matches!(p.version, 1 | 2 | 3))?;
     let mut content = column![
         row![
             text("Working interpretation")

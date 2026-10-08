@@ -3736,6 +3736,16 @@ impl IntelligenceRepository for PostgresIntelligenceRepository {
             .map(serde_json::to_value)
             .transpose()?;
 
+        // Rolling provider pipelines append concurrently. Lock the existing
+        // parent row in a separate statement so the following READ COMMITTED
+        // snapshot observes the previous appender's committed sequence.
+        let mut tx = pool.begin().await?;
+        sqlx::query!(
+            "SELECT id FROM intelligence_runs WHERE id=$1 FOR UPDATE",
+            create.run_id
+        )
+        .fetch_one(&mut *tx)
+        .await?;
         let row = sqlx::query!(
             r#"
             WITH next_sequence AS (
@@ -3768,9 +3778,10 @@ impl IntelligenceRepository for PostgresIntelligenceRepository {
             error_code.as_deref(),
             error_payload.as_ref()
         )
-        .fetch_one(pool)
+        .fetch_one(&mut *tx)
         .await
         .map_err(|e| internal_err(format!("append run event failed: {e}")))?;
+        tx.commit().await?;
 
         Ok(IntelligenceRunEvent {
             event_id: row.id,

@@ -24,7 +24,7 @@ impl Draft {
     pub fn new(filters: &Value, recognized_clauses: &Value) -> Self {
         Self {
             revision: 0,
-            value: json!({"version":2,"explicit_filters":filters,"hard_filters":filters,
+            value: json!({"version":3,"explicit_filters":filters,"hard_filters":filters,
             "semantic_criteria":[],"assumptions":[],"recognized_clauses":recognized_clauses,"conflicts":[],
             "logic":{"result_limit":null,"deterministic_filters":[],"expression":null,"clause_mappings":[],"classification_disposition":"deterministic"}}),
         }

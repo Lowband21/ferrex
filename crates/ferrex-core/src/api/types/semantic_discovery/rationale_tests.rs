@@ -41,6 +41,7 @@ fn rationale_text_and_version_are_immutable_proposal_content() {
     let original_revision = proposal_revision(&proposal, &rule).unwrap();
     let request_digest = canonical_hash(&proposal.request).unwrap();
     let rationale = DiscoverySelectionRationale {
+        evidence_handles: Vec::new(),
         version: DISCOVERY_SELECTION_RATIONALE_VERSION,
         text: "Its tense pursuit fits your request for an urgent 1980s story; production technique remains uncertain.".into(),
     };

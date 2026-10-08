@@ -15,7 +15,7 @@ fn evaluated(operation: &mut DiscoveryOperation) {
         .unwrap();
     operation.record.proposal.as_mut().unwrap().evaluation =
         Some(DiscoveryEvaluationSnapshot {
-            version: 1,
+            version: 2,
             revision: "evaluation-fixture-v1".into(),
             query_plan_revision: plan_revision,
             evaluated_count: 45,
@@ -732,7 +732,7 @@ async fn interrupted_authorized_partial_proposals_remain_reviewable_after_restar
         let mut partial = operation(&state, request, &ids()[..2]);
         let proposal = partial.record.proposal.as_mut().unwrap();
         let plan = proposal.query_plan.as_mut().unwrap();
-        plan.version = 2;
+        plan.version = 3;
         plan.logic = Some(ferrex_core::query::discovery_logic::DiscoveryPlanLogic {
             result_limit: None,
             deterministic_filters: vec![],

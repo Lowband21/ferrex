@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE semantic_discovery_shared_sources SET status=$3,sources=$4 WHERE root_id=$1 AND binding_hash=$2 AND status='reserved'",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f797df9f8c01e668dbb8af4fe5f2ded39221dcdcf36a79bc77531f0bec83a60c"
+}

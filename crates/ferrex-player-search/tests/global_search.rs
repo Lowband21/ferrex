@@ -114,6 +114,7 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
         choices: vec![
             DiscoveryChoice {
                 selection_rationale: Some(DiscoverySelectionRationale {
+        evidence_handles: Vec::new(),
                     version: DISCOVERY_SELECTION_RATIONALE_VERSION,
                     text: "Its quieter search for a signal fits this reflective science-fiction evening.".into(),
                 }),
@@ -222,6 +223,22 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
         assert_eq!(projected[1].discovery_facts, rows[1].discovery_facts);
         assert_eq!(projected.len(), rows.len());
     }
+    proposal.selection_contract_version = Some(4);
+    proposal.query_plan.as_mut().unwrap().version = 3;
+    proposal.evaluation.as_mut().unwrap().version = 2;
+    let retained_v4 = serde_json::to_vec(&proposal).unwrap();
+    state.discovery = Some(proposal.clone());
+    assert!(state.supports_discovery_explanations());
+    assert!(
+        SearchService::discovery_results(&proposal)[0]
+            .discovery_selection_rationale
+            .is_some()
+    );
+    assert_eq!(serde_json::to_vec(&proposal).unwrap(), retained_v4);
+    proposal.evaluation.as_mut().unwrap().version = 1;
+    state.discovery = Some(proposal.clone());
+    assert!(!state.supports_discovery_explanations());
+    proposal.selection_contract_version = Some(3);
     proposal.query_plan.as_mut().unwrap().version = 2;
     // Restored row data cannot supply an old reason for the same identity in a
     // changed child snapshot, or bypass an unsupported rationale version.
@@ -249,7 +266,11 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
         ),
     ] {
         proposal.choices[0].selection_rationale =
-            Some(DiscoverySelectionRationale { version, text });
+            Some(DiscoverySelectionRationale {
+                evidence_handles: Vec::new(),
+                version,
+                text,
+            });
         let retained = serde_json::to_vec(&proposal).unwrap();
         state.discovery = Some(proposal.clone());
         assert!(state.selection_rationale(&child_row).is_none());

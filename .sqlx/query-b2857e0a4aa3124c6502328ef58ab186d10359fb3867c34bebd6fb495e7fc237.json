@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO semantic_discovery_progress(proposal_id,root_id,plan_revision,state) VALUES($1,$2,$3,$4) ON CONFLICT(proposal_id) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b2857e0a4aa3124c6502328ef58ab186d10359fb3867c34bebd6fb495e7fc237"
+}

@@ -42,7 +42,7 @@ pub fn validate_plan_detailed(
             ),
         ));
     }
-    if !matches!(plan.version, 1 | 2)
+    if !matches!(plan.version, 1 | 2 | 3)
         || plan.semantic_criteria.len() > 8
         || plan.assumptions.len() > 12
         || plan.semantic_criteria.iter().any(|c| {
@@ -71,6 +71,33 @@ pub fn validate_plan_detailed(
             invalid("Unsupported query plan or overlong semantic criteria"),
         ));
     }
+    if plan.version == 3
+        && plan.semantic_criteria.iter().any(|c| {
+            c.research_recipe.as_ref().is_none_or(|r| {
+                r.version != 1
+                    || r.question.trim().is_empty()
+                    || r.question.len() > 1024
+                    || r.scope.trim().is_empty()
+                    || r.scope.len() > 1024
+                    || r.required_evidence.is_empty()
+                    || r.required_evidence.len() > 8
+                    || r.required_evidence
+                        .iter()
+                        .any(|s| s.trim().is_empty() || s.len() > 512)
+                    || r.obvious_gap_fields.len() > 32
+                    || r.shared_targets.len() > 32
+                    || r.shared_targets.iter().collect::<HashSet<_>>().len()
+                        != r.shared_targets.len()
+            })
+        })
+    {
+        return Err(reject(
+            DiscoveryFailureReason::PlanStructure,
+            invalid(
+                "Version 3 requires explicit versioned criterion research recipes",
+            ),
+        ));
+    }
     let mut ids = HashSet::new();
     if plan
         .semantic_criteria
@@ -91,7 +118,7 @@ pub fn validate_plan_detailed(
             )),
         ));
     }
-    if plan.version == 2 {
+    if plan.version >= 2 {
         if plan.semantic_criteria.iter().any(|criterion| {
             criterion.scope.trim().is_empty()
                 || criterion.positive_criteria.is_empty()

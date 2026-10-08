@@ -120,7 +120,7 @@ impl DraftProvider {
     fn initial(&self, req: &DiscoveryChatTurnRequest) -> Value {
         let result = report(req, "initial");
         assert_eq!(result["revision"], 0);
-        assert_eq!(result["draft"]["version"], 2);
+        assert_eq!(result["draft"]["version"], 3);
         assert!(result["schema"].is_object());
         assert_eq!(
             result["schema"],

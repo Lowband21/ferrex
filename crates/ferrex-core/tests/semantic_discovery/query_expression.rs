@@ -370,6 +370,7 @@ async fn reviewed_v2_save_preserves_35_members_and_fences_rich_metadata(
         explicit_filters: Default::default(),
         hard_filters: Default::default(),
         semantic_criteria: vec![DiscoverySemanticCriterion {
+            research_recipe: None,
             id: "serious".into(),
             question: "Is the performance serious?".into(),
             scope: "This exact movie performance".into(),

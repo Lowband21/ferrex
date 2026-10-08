@@ -51,6 +51,8 @@ struct ModelChoice {
     // Missing or malformed text cannot remove a valid choice or a required Keep.
     #[serde(default)]
     rationale: Value,
+    #[serde(default)]
+    evidence_handles: Vec<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -101,6 +103,12 @@ pub(super) fn selection_wire_schema(local: &Value) -> Value {
     let item = &mut wire["properties"]["items"]["items"];
     item["required"] =
         json!(["reference", "identity", "evidence_fields", "rationale"]);
+    if item["properties"].get("evidence_handles").is_some() {
+        item["required"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("evidence_handles"));
+    }
     item["properties"]["evidence_fields"] = json!({
         "type":["array","null"],"maxItems":4,
         "items":{"type":"string"},
@@ -125,6 +133,7 @@ fn validated_rationale(
         return None;
     }
     Some(DiscoverySelectionRationale {
+        evidence_handles: Vec::new(),
         version: DISCOVERY_SELECTION_RATIONALE_VERSION,
         text: text.to_string(),
     })
@@ -564,7 +573,32 @@ fn validate_selection(
                 }
                 used.insert(item.reference.clone());
                 choices.push(DiscoveryChoice {
-                    selection_rationale: validated_rationale(&item.rationale),
+                    selection_rationale: validated_rationale(&item.rationale)
+                        .and_then(|mut rationale| {
+                            let sources: Vec<_> = evidence
+                                .details
+                                .iter()
+                                .flat_map(|d| &d.research_sources)
+                                .filter_map(|s| s.binding.as_ref())
+                                .collect();
+                            if !sources.is_empty()
+                                && (item.evidence_handles.is_empty()
+                                    || item.evidence_handles.iter().any(|h| {
+                                        !sources.iter().any(|b| {
+                                            b.source_hash == *h
+                                                && b.identity
+                                                    == evidence
+                                                        .metadata
+                                                        .media_id
+                                        })
+                                    }))
+                            {
+                                return None;
+                            }
+                            rationale.evidence_handles =
+                                item.evidence_handles.clone();
+                            Some(rationale)
+                        }),
                     uncertain: None,
                     card: None,
                     media_id: evidence.metadata.media_id,

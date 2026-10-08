@@ -36,15 +36,14 @@ fn reviewable_operation(operation: &DiscoveryOperation) -> bool {
     }
     match operation.record.status {
         ProposalStatus::Succeeded => true,
-        ProposalStatus::Failed | ProposalStatus::Cancelled => {
-            proposal
-                .query_plan
-                .as_ref()
-                .is_some_and(|plan| matches!(plan.version, 1 | 2))
-                && proposal.evaluation.as_ref().is_some_and(|snapshot| {
-                    snapshot.version == 1 && !snapshot.complete
-                })
-        }
+        ProposalStatus::Failed | ProposalStatus::Cancelled => proposal
+            .query_plan
+            .as_ref()
+            .zip(proposal.evaluation.as_ref())
+            .is_some_and(|(plan, snapshot)| {
+                matches!((plan.version, snapshot.version), (1 | 2, 1) | (3, 2))
+                    && !snapshot.complete
+            }),
         _ => false,
     }
 }
@@ -60,13 +59,12 @@ impl ConsideredBinding {
         let snapshot =
             operation.record.proposal.as_ref()?.evaluation.as_ref()?;
         let proposal_revision = operation.proposal_revision.clone()?;
-        (reviewable_operation(operation) && snapshot.version == 1).then(|| {
-            Self {
+        (reviewable_operation(operation) && matches!(snapshot.version, 1 | 2))
+            .then(|| Self {
                 proposal_id: operation.record.proposal_id,
                 proposal_revision,
                 evidence_revision: snapshot.revision.clone(),
-            }
-        })
+            })
     }
     fn matches_page(&self, page: &DiscoveryConsideredPage) -> bool {
         page.version == 1
@@ -291,7 +289,7 @@ impl ExplorationState {
     }
     fn primary_profile(&self) -> Option<DiscoveryPipelineProfile> {
         let caps = self.pipeline_capabilities.as_ref()?;
-        if caps.version != 1 || !caps.enabled {
+        if !matches!(caps.version, 1 | 2) || !caps.enabled {
             return None;
         }
         if let Some(profile) = self
@@ -1288,7 +1286,7 @@ fn pipeline_supported(
     options: &DiscoveryPipelineOptions,
     caps: &DiscoveryPipelineCapabilities,
 ) -> bool {
-    caps.version == 1
+    matches!(caps.version, 1 | 2)
         && caps.enabled
         && caps.profiles.contains(&options.planner_profile)
         && caps.profiles.contains(&options.selector_profile)

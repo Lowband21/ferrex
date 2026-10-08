@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT s.status,s.sources,r.status AS owner_status FROM semantic_discovery_shared_sources s JOIN semantic_discovery_runs r ON r.id=s.owner_id WHERE s.root_id=$1 AND s.binding_hash=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "status",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "sources",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "owner_status",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false
+    ]
+  },
+  "hash": "f08ca92563dc44117aa904343c9bb9d4589b8afbed21d9d73c9369ee0e162825"
+}

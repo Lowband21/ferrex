@@ -2,7 +2,7 @@ use super::*;
 
 pub(super) fn capabilities() -> DiscoveryPipelineCapabilities {
     DiscoveryPipelineCapabilities {
-        version: 1,
+        version: 2,
         enabled: true,
         profiles: vec![
             DiscoveryPipelineProfile::Super,
@@ -50,7 +50,7 @@ async fn luna_only_generation_and_continue_keep_the_supported_parent_without_sam
     let proposal = parent.record.proposal.as_mut().unwrap();
     proposal.model = LUNA_COMPARISON_MODEL.into();
     proposal.evaluation = Some(DiscoveryEvaluationSnapshot {
-        version: 1,
+        version: 2,
         revision: "luna-partial".into(),
         query_plan_revision:
             ferrex_core::application::lab_selection::canonical_hash(
@@ -305,11 +305,21 @@ async fn eligible_partial_continue_keeps_empty_instruction_and_exact_parent_bind
     proposal.request.pipeline = DiscoveryPipelineOptions::default();
     parent.rule.pipeline = proposal.request.pipeline.clone();
     let plan = DiscoveryQueryPlan {
-        version: 1,
+        version: 3,
         logic: None,
         explicit_filters: proposal.request.filters.clone(),
         hard_filters: proposal.request.filters.clone(),
         semantic_criteria: vec![DiscoverySemanticCriterion {
+            research_recipe: Some(DiscoveryResearchRecipe {
+                version: 1,
+                question: "Does exact-work evidence support the criterion?"
+                    .into(),
+                required_evidence: vec!["Relevant work evidence".into()],
+                scope: "this exact work".into(),
+                shared_targets: vec![],
+                requires_external_evidence: false,
+                obvious_gap_fields: vec![],
+            }),
             id: "substance".into(),
             question: "Is the acting substantially dramatic?".into(),
             scope: "Requested actor's role".into(),
@@ -321,7 +331,7 @@ async fn eligible_partial_continue_keeps_empty_instruction_and_exact_parent_bind
         conflicts: vec![],
     };
     proposal.evaluation = Some(DiscoveryEvaluationSnapshot {
-        version: 1,
+        version: 2,
         revision: "current-partial".into(),
         query_plan_revision:
             ferrex_core::application::lab_selection::canonical_hash(&plan)

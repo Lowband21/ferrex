@@ -25,6 +25,7 @@ fn request() -> DiscoveryRequest {
 }
 fn criterion() -> DiscoverySemanticCriterion {
     DiscoverySemanticCriterion {
+        research_recipe: None,
         id: "dramatic-quality".into(),
         question: "Does the work support the requested thoughtful drama?"
             .into(),

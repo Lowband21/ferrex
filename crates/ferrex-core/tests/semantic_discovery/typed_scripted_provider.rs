@@ -31,10 +31,10 @@ pub(super) fn plan_from_packet(
     let mut filters = serde_json::to_value(&original.filters).unwrap();
     filters["genres_all"] = json!(original.filters.genres_all);
     let plan = json!({
-        "version":2,"explicit_filters":filters,"hard_filters":filters,
+        "version":3,"explicit_filters":filters,"hard_filters":filters,
         "semantic_criteria":[{"id":"appeal","question":"Does available evidence support the requested dramatic appeal?",
             "scope":"the requested story and tone","positive_criteria":["character-focused dramatic appeal"],
-            "negative_criteria":[],"required_fields":["description"]}],
+            "negative_criteria":[],"research_recipe":{"version":1,"question":"Does exact work evidence establish the requested criterion?","required_evidence":["Evidence of the requested quality in this work"],"scope":"this exact work","requires_external_evidence":false,"shared_targets":[],"obvious_gap_fields":[]},"required_fields":["description"]}],
         "assumptions":[],"recognized_clauses":[],"conflicts":[],
         "logic":{"result_limit":original.target_count,"deterministic_filters":[],
             "expression":{"op":"criterion","id":"appeal"},
@@ -185,8 +185,16 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
         request: DiscoveryClassificationRequest,
         _: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryClassificationResponse> {
-        self.classifications
-            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let ordinal = self
+            .classifications
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        if self.rolling_probe.load(std::sync::atomic::Ordering::SeqCst) {
+            if ordinal == 0 {
+                tokio::time::timeout(Duration::from_secs(3), self.rolling_gate.notified()).await.expect("a fifth candidate must start while the first remains in flight; chunks-of-four deadlock here");
+            } else if ordinal == 4 {
+                self.rolling_gate.notify_one();
+            }
+        }
         let identity: MediaID =
             serde_json::from_str(&request.identity).unwrap();
         let judgment = self

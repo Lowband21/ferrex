@@ -105,11 +105,21 @@ fn operation(
         steering: vec![],
     };
     let plan = DiscoveryQueryPlan {
-        version: 1,
+        version: 3,
         logic: None,
         explicit_filters: request.filters.clone(),
         hard_filters: filters.clone(),
         semantic_criteria: vec![DiscoverySemanticCriterion {
+            research_recipe: Some(DiscoveryResearchRecipe {
+                version: 1,
+                question: "Does exact-work evidence support the criterion?"
+                    .into(),
+                required_evidence: vec!["Relevant work evidence".into()],
+                scope: "this exact work".into(),
+                shared_targets: vec![],
+                requires_external_evidence: false,
+                obvious_gap_fields: vec![],
+            }),
             id: "substance".into(),
             question:
                 "Does the work have substantial reflective dramatic content?"
@@ -125,7 +135,7 @@ fn operation(
         conflicts: vec![],
     };
     let evaluation = DiscoveryEvaluationSnapshot {
-        version: 1,
+        version: 2,
         revision: "complete-ui-fixture".into(),
         query_plan_revision:
             ferrex_core::application::lab_selection::canonical_hash(&plan)
@@ -170,7 +180,7 @@ fn operation(
             .collect(),
         notices: vec![],
         model: NEMOTRON_MODEL.into(),
-        selection_contract_version: Some(2),
+        selection_contract_version: Some(4),
         eligibility: Some(DiscoveryEligibility {
             version: 1,
             filters,
@@ -574,7 +584,7 @@ async fn considered_paging_bulk_additions_exact_save_and_restore_use_no_inferenc
     let (mut state, api) = fixture(&path).await;
     let mut op = start(&mut state, &api).await;
     let snapshot = DiscoveryEvaluationSnapshot {
-        version: 1,
+        version: 2,
         revision: "evaluation-fixture-v1".into(),
         query_plan_revision:
             ferrex_core::application::lab_selection::canonical_hash(
@@ -828,7 +838,7 @@ async fn mismatched_considered_revision_and_late_pages_cannot_supply_save_member
     let mut op = start(&mut state, &api).await;
     op.record.proposal.as_mut().unwrap().evaluation =
         Some(DiscoveryEvaluationSnapshot {
-            version: 1,
+            version: 2,
             revision: "evaluation-fixture-v1".into(),
             query_plan_revision:
                 ferrex_core::application::lab_selection::canonical_hash(

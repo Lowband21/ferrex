@@ -98,6 +98,8 @@ pub struct DiscoveryChoice {
 /// consumers render only versions they support.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoverySelectionRationale {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence_handles: Vec<String>,
     pub version: u32,
     pub text: String,
 }
@@ -139,8 +141,8 @@ impl DiscoveryProposal {
         else {
             return false;
         };
-        matches!(plan.version, 1 | 2)
-            && evaluation.version == 1
+        plan.version == 3
+            && evaluation.version == 2
             && !evaluation.revision.is_empty()
             && crate::application::lab_selection::canonical_hash(plan)
                 .is_ok_and(|revision| {
@@ -394,6 +396,9 @@ impl Default for DiscoveryPipelineOptions {
 #[serde(deny_unknown_fields)]
 #[derive(Default)]
 pub struct DiscoverySemanticCriterion {
+    /// Absent only on historical plans. Version 3 requires a valid recipe.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research_recipe: Option<DiscoveryResearchRecipe>,
     pub id: String,
     /// One independently answerable semantic question, never year arithmetic.
     pub question: String,
@@ -406,6 +411,21 @@ pub struct DiscoverySemanticCriterion {
     pub negative_criteria: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_fields: Vec<crate::query::expression::QueryField>,
+}
+/// Planner-authored retrieval requirements; runtime supplies exact candidate identity.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryResearchRecipe {
+    pub version: u32,
+    pub question: String,
+    pub required_evidence: Vec<String>,
+    pub scope: String,
+    /// Search is useful before judging when these named facts are unavailable.
+    /// Empty means the current candidate only. Shared retrieval requires exact
+    /// authorized targets; an actor name never grants cross-work applicability.
+    pub shared_targets: Vec<MediaID>,
+    pub requires_external_evidence: bool,
+    pub obvious_gap_fields: Vec<crate::query::expression::QueryField>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -429,9 +449,23 @@ pub struct DiscoveryQueryPlan {
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveryResearchSource {
+    /// Historical excerpts have no binding and cannot enter the v3 cache.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub binding: Option<DiscoveryEvidenceBinding>,
     pub url: String,
     pub excerpt: String,
     pub retrieved_at: String,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryEvidenceBinding {
+    pub version: u32,
+    pub identity: MediaID,
+    pub criteria: Vec<String>,
+    pub recipe_revision: String,
+    pub scope: Vec<String>,
+    pub source_hash: String,
+    pub applicable_targets: Vec<MediaID>,
 }
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct DiscoveryEvidenceDetails {

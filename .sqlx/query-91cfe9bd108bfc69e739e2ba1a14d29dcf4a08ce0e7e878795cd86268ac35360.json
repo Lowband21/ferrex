@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id FROM semantic_discovery_runs WHERE id=ANY($1) AND status IN ('succeeded','failed','cancelled')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "91cfe9bd108bfc69e739e2ba1a14d29dcf4a08ce0e7e878795cd86268ac35360"
+}

@@ -649,7 +649,7 @@ impl IntelligenceRunManager {
         Ok(DiscoveryProposal {
             query_plan: evaluation.as_ref().and(parent.query_plan.clone()),
             selection_contract_version: Some(if evaluation.is_some() {
-                3
+                parent.selection_contract_version.unwrap_or(3)
             } else {
                 DISCOVERY_SELECTION_CONTRACT_VERSION
             }),

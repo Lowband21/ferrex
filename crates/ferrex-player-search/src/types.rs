@@ -518,6 +518,10 @@ pub(crate) fn supports_discovery_contract(
 ) -> bool {
     match proposal.selection_contract_version {
         Some(2) => true,
+        Some(4) => {
+            proposal.query_plan.as_ref().is_some_and(|p| p.version == 3)
+                && proposal.evaluation.as_ref().is_some_and(|e| e.version == 2)
+        }
         Some(3) => {
             proposal
                 .query_plan

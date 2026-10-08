@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO semantic_discovery_progress(proposal_id,root_id,plan_revision,state) SELECT $1,root_id,plan_revision,state FROM semantic_discovery_progress WHERE proposal_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "25793669f3857515462e7e5af0f44cdf839eda298d1dbbd7f4aa58984a9e56f0"
+}

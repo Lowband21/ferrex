@@ -74,8 +74,8 @@ impl ProtocolProvider {
         let mut filters = serde_json::to_value(&original.filters).unwrap();
         filters["genres_all"] = json!(original.filters.genres_all);
         let expression = actor_expression();
-        json!({"version":2,"explicit_filters":filters,"hard_filters":filters,"semantic_criteria":[{
-            "id":"appeal","question":"Does available evidence support a substantial serious acting performance?","scope":"the requested acting performance, including roles in comedies","positive_criteria":["substantial serious acting performance"],"negative_criteria":[],"required_fields":["description"]}],
+        json!({"version":3,"explicit_filters":filters,"hard_filters":filters,"semantic_criteria":[{
+            "id":"appeal","question":"Does available evidence support a substantial serious acting performance?","scope":"the requested acting performance, including roles in comedies","positive_criteria":["substantial serious acting performance"],"negative_criteria":[],"research_recipe":{"version":1,"question":"Does exact work evidence establish the requested criterion?","required_evidence":["Evidence of the requested quality in this work"],"scope":"this exact work","requires_external_evidence":false,"shared_targets":[],"obvious_gap_fields":[]},"required_fields":["description"]}],
             "assumptions":[],"recognized_clauses":[],"conflicts":[],"logic":{
             "result_limit":original.target_count,
             "deterministic_filters":if semantic_only {json!([])}else{json!([{"id":"private-predicate-marker","expression":expression}])},

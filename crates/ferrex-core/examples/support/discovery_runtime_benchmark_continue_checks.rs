@@ -463,6 +463,7 @@ pub(super) async fn run(
             let mut cached = source_context(&previous).to_vec();
             let fresh = provider.sources(&target_identity, 8..9).remove(0);
             cached.push(DiscoveryResearchSource {
+                binding: None,
                 url: fresh.url,
                 excerpt: fresh.excerpt,
                 retrieved_at: fresh.retrieved_at,
@@ -479,6 +480,7 @@ pub(super) async fn run(
                     .sources(&target_identity, index..index + 1)
                     .remove(0);
                 cached.push(DiscoveryResearchSource {
+                    binding: None,
                     url: source.url,
                     excerpt: source.excerpt,
                     retrieved_at: date,
