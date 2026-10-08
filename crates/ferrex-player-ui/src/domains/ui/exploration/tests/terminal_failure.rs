@@ -94,6 +94,144 @@ fn same_payload_except_id(
 }
 
 #[tokio::test]
+async fn stopped_super_explicitly_uses_a_fresh_luna_request_without_changing_history_or_decisions()
+ {
+    for fresh_capability_changed in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("super-to-luna.json");
+        let (mut state, api) = fixture(&path).await;
+        let parent = start(&mut state, &api).await;
+        let journal =
+            state.domains.ui.state.exploration.journal.as_mut().unwrap();
+        journal.keeps = vec![ids()[0]];
+        journal.excluded = vec![ids()[1]];
+        journal.additions = vec![ids()[3]];
+        journal.draft = Some(RefinementDraft {
+            target: DiscoveryRefinementTarget::Results,
+            scope: DiscoveryRefinementScope::Remaining,
+            instruction: "Preserve these reviewed decisions".into(),
+        });
+        journal.save = Some(SaveDraft {
+            title: "Reviewed collection".into(),
+            reviewed: vec![ids()[0], ids()[2], ids()[3]],
+            pinned: vec![ids()[0]],
+            automatic: false,
+            interval_minutes: 120,
+        });
+        journal.pipeline.classifier_enabled = false;
+        journal.pipeline.max_evaluated_candidates = 73;
+        let original = failed_discover(
+            &mut state,
+            &api,
+            Some(DiscoveryFailureKind::ProviderOutput),
+        )
+        .await;
+        assert_eq!(
+            original.pipeline.selector_profile,
+            DiscoveryPipelineProfile::Super
+        );
+        let original_operation = state
+            .domains
+            .ui
+            .state
+            .exploration
+            .failed_operation
+            .clone()
+            .unwrap();
+        model_recovery::luna_only(&mut state, &api).await;
+        let e = &state.domains.ui.state.exploration;
+        assert!(
+            !e.failed_retry_available(),
+            "The old Super command cannot be replayed on a Luna-only server"
+        );
+        assert!(e.failed_primary_retry_available());
+        let decisions = e.failed_binding().unwrap();
+        let historical_command =
+            serde_json::to_value(&e.failed_attempt().unwrap().command).unwrap();
+        let disk_before = std::fs::read(&path).unwrap();
+        if fresh_capability_changed {
+            let mut changed = model_recovery::capabilities();
+            changed.profiles = vec![DiscoveryPipelineProfile::Super];
+            api.set_discovery_pipeline_capabilities(changed);
+        }
+        let calls_before = api.discovery_requests().len();
+        act(&mut state, Message::RetryFailedWithPrimary).await;
+        if fresh_capability_changed {
+            assert_eq!(
+                api.discovery_requests().len(),
+                calls_before,
+                "Fresh capabilities fence the new model before POST"
+            );
+            assert_eq!(std::fs::read(&path).unwrap(), disk_before);
+            assert_eq!(
+                serde_json::to_value(
+                    &state
+                        .domains
+                        .ui
+                        .state
+                        .exploration
+                        .failed_attempt()
+                        .unwrap()
+                        .command
+                )
+                .unwrap(),
+                historical_command
+            );
+            continue;
+        }
+        let calls = api.discovery_requests();
+        assert_eq!(calls.len(), calls_before + 1);
+        let fresh = calls.last().unwrap();
+        assert_ne!(fresh.request_id, original.request_id);
+        assert_eq!(
+            fresh.pipeline.planner_profile,
+            DiscoveryPipelineProfile::Luna
+        );
+        assert_eq!(
+            fresh.pipeline.selector_profile,
+            DiscoveryPipelineProfile::Luna
+        );
+        let mut comparable = fresh.clone();
+        comparable.request_id = original.request_id;
+        comparable.pipeline.planner_profile = original.pipeline.planner_profile;
+        comparable.pipeline.selector_profile =
+            original.pipeline.selector_profile;
+        assert_eq!(
+            serde_json::to_value(comparable).unwrap(),
+            serde_json::to_value(&original).unwrap(),
+            "Only the explicit new identity and model profiles change"
+        );
+        let e = &state.domains.ui.state.exploration;
+        assert_eq!(e.failed_binding().unwrap(), decisions);
+        assert_eq!(
+            serde_json::to_value(e.current.as_ref().unwrap()).unwrap(),
+            serde_json::to_value(&parent).unwrap()
+        );
+        assert_eq!(state.domains.search.state.query, original.prompt);
+        assert_eq!(
+            serde_json::to_value(
+                state
+                    .api_service
+                    .read_discovery_operation(original.request_id)
+                    .await
+                    .unwrap()
+            )
+            .unwrap(),
+            serde_json::to_value(original_operation).unwrap()
+        );
+        let pending = e.pending().unwrap().command.clone();
+        assert_eq!(pending.id(), fresh.request_id);
+        let disk: Journal =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        assert_eq!(
+            serde_json::to_value(disk.pending.unwrap().command).unwrap(),
+            serde_json::to_value(pending).unwrap(),
+            "The new Luna request is durable before submission"
+        );
+    }
+}
+
+#[tokio::test]
 async fn terminal_failure_survives_restart_and_explicit_retry_uses_fresh_identity_while_ambiguous_replay_does_not()
  {
     for kind in [

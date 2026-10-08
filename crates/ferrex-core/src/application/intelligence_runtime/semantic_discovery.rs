@@ -234,6 +234,19 @@ impl IntelligenceRunManager {
         } else {
             None
         };
+        if comparison.is_none()
+            && reliability
+                .as_ref()
+                .is_some_and(|provider| provider.luna_only())
+            && (request.pipeline.planner_profile
+                != DiscoveryPipelineProfile::Luna
+                || request.pipeline.selector_profile
+                    != DiscoveryPipelineProfile::Luna)
+        {
+            return Err(invalid(
+                "Only the Luna discovery profile is enabled; start a new Luna discovery",
+            ));
+        }
         let eligibility = comparison
             .as_ref()
             .and_then(|context| context.base_proposal.eligibility.clone());
@@ -257,7 +270,20 @@ impl IntelligenceRunManager {
             model: comparison
                 .as_ref()
                 .map(|context| context.model.clone())
-                .or_else(|| self.config.default_model.clone()),
+                .or_else(|| {
+                    Some(
+                        match request.pipeline.planner_profile {
+                            DiscoveryPipelineProfile::Luna => {
+                                crate::infra::intelligence::LUNA_MODEL
+                            }
+                            DiscoveryPipelineProfile::Super => NEMOTRON_MODEL,
+                            DiscoveryPipelineProfile::Astra => {
+                                crate::infra::intelligence::ASTRA_MODEL
+                            }
+                        }
+                        .into(),
+                    )
+                }),
             caps: Default::default(),
             metadata: json!({"semantic_discovery":{"request_id":request.request_id,"selection_contract_version":DISCOVERY_SELECTION_CONTRACT_VERSION,"phases":phases,"profile":match comparison.as_ref().map(|context| context.request.profile){Some(DiscoveryComparisonProfile::Local)=>"local",Some(DiscoveryComparisonProfile::Luna)=>"luna",None=>match request.pipeline.planner_profile{DiscoveryPipelineProfile::Luna=>"luna",DiscoveryPipelineProfile::Astra=>"unsupported_astra",DiscoveryPipelineProfile::Super=>"super"}},"policy_revision":corpus.policy_revision(),"corpus_revision":corpus.corpus_revision(),"use_watch_history":request.use_watch_history,"background":background}}),
         };

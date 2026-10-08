@@ -73,6 +73,8 @@ pub struct DiscoveryReliabilityProviderConfig {
     pub credits_api_key: Option<String>,
     pub budget_ledger: PathBuf,
     pub research_cache: PathBuf,
+    /// Admit only the explicitly selected Luna profile; never relabel Super.
+    pub luna_only: bool,
     pub planning: DiscoveryStageSettings,
     pub selection: DiscoveryStageSettings,
     pub research: DiscoveryStageSettings,
@@ -86,6 +88,7 @@ impl fmt::Debug for DiscoveryReliabilityProviderConfig {
         f.debug_struct("DiscoveryReliabilityProviderConfig")
             .field("api_key_configured", &!self.api_key.trim().is_empty())
             .field("budget_ledger", &self.budget_ledger)
+            .field("luna_only", &self.luna_only)
             .field("planning", &self.planning)
             .field("selection", &self.selection)
             .field("research", &self.research)
@@ -144,17 +147,23 @@ impl DiscoveryReliabilityProvider {
             .parent()
             .ok_or_else(|| invalid("invalid budget ledger path"))?
             .join("research-cache");
+        let luna_only =
+            env_bool("FERREX_DISCOVERY_RELIABILITY_LUNA_ONLY", false)?;
         let stage =
             |name: &str| -> IntelligenceProviderResult<DiscoveryStageSettings> {
                 let settings = DiscoveryStageSettings {
                     model: env::var(format!(
                         "FERREX_DISCOVERY_RELIABILITY_{name}_MODEL"
                     ))
-                    .unwrap_or_else(|_| SUPER_MODEL.into()),
+                    .unwrap_or_else(|_| {
+                        if luna_only { LUNA_MODEL } else { SUPER_MODEL }.into()
+                    }),
                     provider: env::var(format!(
                         "FERREX_DISCOVERY_RELIABILITY_{name}_PROVIDER"
                     ))
-                    .unwrap_or_else(|_| "nvidia".into()),
+                    .unwrap_or_else(|_| {
+                        if luna_only { "openai" } else { "nvidia" }.into()
+                    }),
                 };
                 validate_stage_settings(&settings)?;
                 Ok(settings)
@@ -173,6 +182,7 @@ impl DiscoveryReliabilityProvider {
                 .transpose()?,
             budget_ledger,
             research_cache,
+            luna_only,
             planning: stage("PLANNING")?,
             selection: stage("SELECTION")?,
             research: stage("RESEARCH")?,
@@ -189,10 +199,30 @@ impl DiscoveryReliabilityProvider {
         .map(Some)
     }
 
+    pub fn luna_only(&self) -> bool {
+        self.inner.config.luna_only
+    }
+
+    pub fn configured_luna_only() -> IntelligenceProviderResult<bool> {
+        env_bool("FERREX_DISCOVERY_RELIABILITY_LUNA_ONLY", false)
+    }
+
     pub fn budget_snapshot(
         &self,
     ) -> IntelligenceProviderResult<DiscoveryBudgetSnapshot> {
         self.inner.budget.snapshot()
+    }
+}
+
+fn env_bool(key: &str, default: bool) -> IntelligenceProviderResult<bool> {
+    match env::var(key) {
+        Ok(value) => match value.as_str() {
+            "true" | "1" => Ok(true),
+            "false" | "0" => Ok(false),
+            _ => Err(invalid("invalid discovery routing policy")),
+        },
+        Err(env::VarError::NotPresent) => Ok(default),
+        Err(_) => Err(invalid("invalid discovery provider environment")),
     }
 }
 

@@ -397,6 +397,10 @@ Author the server-owned plan draft incrementally. First call read_plan with incl
 /// the typed Decisions/chat adapters with one shared durable paid ledger.
 #[async_trait]
 pub trait DiscoveryPipelineProvider: Send + Sync {
+    /// The server policy also governs availability and pre-reservation admission.
+    fn luna_only(&self) -> bool {
+        false
+    }
     fn paid_work_stopped(&self) -> bool {
         false
     }
@@ -418,6 +422,9 @@ pub trait DiscoveryPipelineProvider: Send + Sync {
 }
 #[async_trait]
 impl DiscoveryPipelineProvider for DiscoveryReliabilityProvider {
+    fn luna_only(&self) -> bool {
+        DiscoveryReliabilityProvider::luna_only(self)
+    }
     fn paid_work_stopped(&self) -> bool {
         self.budget_snapshot()
             .map(|s| s.stopped_reason.is_some())

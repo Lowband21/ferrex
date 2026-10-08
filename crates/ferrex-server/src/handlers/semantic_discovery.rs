@@ -198,14 +198,7 @@ pub async fn profiles(
 ) -> AppResult<Json<ApiResponse<Vec<DiscoveryProviderProfile>>>> {
     let mut profiles = Vec::new();
     if let Some(runtime) = state.discovery_runtime() {
-        profiles.push(DiscoveryProviderProfile {
-            id: "super".into(),
-            model: NEMOTRON_MODEL.into(),
-            is_default: true,
-        });
-        if let Some(profile) = runtime.luna_discovery_profile() {
-            profiles.push(profile);
-        }
+        profiles.extend(runtime.discovery_provider_profiles());
     }
     if let Some(profile) = state
         .local_discovery_runtime()
@@ -336,20 +329,15 @@ pub async fn considered(
 pub async fn pipeline_capabilities(
     State(state): State<AppState>,
 ) -> AppResult<Json<ApiResponse<DiscoveryPipelineCapabilities>>> {
-    let enabled = state.discovery_runtime().is_some()
-        && std::env::var("FERREX_DISCOVERY_RELIABILITY_ENABLED")
-            .is_ok_and(|value| matches!(value.as_str(), "1" | "true"));
+    let profiles = state
+        .discovery_runtime()
+        .map(|runtime| runtime.discovery_pipeline_profiles())
+        .unwrap_or_default();
+    let enabled = !profiles.is_empty();
     Ok(Json(ApiResponse::success(DiscoveryPipelineCapabilities {
         version: 1,
         enabled,
-        profiles: if enabled {
-            vec![
-                DiscoveryPipelineProfile::Super,
-                DiscoveryPipelineProfile::Luna,
-            ]
-        } else {
-            Vec::new()
-        },
+        profiles,
         classifier_available: enabled,
         max_evaluated_candidates: 100_000,
         max_requested_count: 10_000,

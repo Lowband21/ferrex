@@ -58,6 +58,9 @@ mod identity_selection;
 #[path = "semantic_discovery/typed_scripted_provider.rs"]
 mod typed_scripted_provider;
 
+#[path = "semantic_discovery/luna_only.rs"]
+mod luna_only;
+
 #[path = "semantic_discovery/required_pipeline.rs"]
 mod required_pipeline;
 

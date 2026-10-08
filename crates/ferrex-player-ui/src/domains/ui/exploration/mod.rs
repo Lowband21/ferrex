@@ -220,13 +220,48 @@ impl ExplorationState {
         match command {
             Command::Compare(request) => self.comparison_ready(request.profile),
             Command::Discover(request) => {
-                self.pipeline_available(&request.pipeline)
+                self.pipeline_capabilities.as_ref().is_some_and(|caps| {
+                    pipeline_supported(&request.pipeline, caps)
+                        && request.target_count <= caps.max_requested_count
+                })
             }
             Command::Refine(_) => self.current.as_ref().is_some_and(|parent| {
                 self.pipeline_available(&parent.rule.pipeline)
             }),
             Command::Create(_) => false,
         }
+    }
+    fn failed_primary_profile(&self) -> Option<DiscoveryPipelineProfile> {
+        let profile = self.primary_profile()?;
+        let Command::Discover(request) = &self.failed_attempt()?.command else {
+            return None;
+        };
+        if request.pipeline.planner_profile == profile
+            && request.pipeline.selector_profile == profile
+        {
+            return None;
+        }
+        let candidate = command_with_profile(
+            &self.failed_attempt()?.command,
+            Some(profile),
+        )?;
+        self.failed_command_available(&candidate).then_some(profile)
+    }
+    fn failed_primary_retry_available(&self) -> bool {
+        let (Some(failed), Some(operation)) =
+            (self.failed_attempt(), self.failed_operation.as_ref())
+        else {
+            return false;
+        };
+        self.failed_actions_ready()
+            && self.failed_primary_profile().is_some()
+            && self.failed_binding().as_ref().ok()
+                == Some(&failed.decision_revision)
+            && operation
+                .record
+                .failure
+                .as_ref()
+                .is_none_or(|failure| failure.retryable)
     }
     fn pipeline_available(&self, options: &DiscoveryPipelineOptions) -> bool {
         self.pipeline_capabilities
@@ -246,18 +281,54 @@ impl ExplorationState {
     pub fn can_continue(&self) -> bool {
         self.can_edit()
             && self.current.as_ref().is_some_and(|operation| {
-                operation
-                    .record
-                    .proposal
-                    .as_ref()
-                    .is_some_and(DiscoveryProposal::can_continue_evaluation)
+                self.pipeline_available(&operation.rule.pipeline)
+                    && operation
+                        .record
+                        .proposal
+                        .as_ref()
+                        .is_some_and(DiscoveryProposal::can_continue_evaluation)
             })
     }
-    fn super_available(&self) -> bool {
-        self.pipeline_capabilities.as_ref().is_some_and(|caps| {
-            caps.version == 1
-                && caps.enabled
-                && caps.profiles.contains(&DiscoveryPipelineProfile::Super)
+    fn primary_profile(&self) -> Option<DiscoveryPipelineProfile> {
+        let caps = self.pipeline_capabilities.as_ref()?;
+        if caps.version != 1 || !caps.enabled {
+            return None;
+        }
+        if let Some(profile) = self
+            .profiles
+            .iter()
+            .filter(|profile| profile.is_default)
+            .find_map(|profile| {
+                let selected = match profile.id.as_str() {
+                    "luna" if profile.model == LUNA_COMPARISON_MODEL => {
+                        DiscoveryPipelineProfile::Luna
+                    }
+                    "super" if profile.model == NEMOTRON_MODEL => {
+                        DiscoveryPipelineProfile::Super
+                    }
+                    _ => return None,
+                };
+                caps.profiles.contains(&selected).then_some(selected)
+            })
+        {
+            return Some(profile);
+        }
+        [
+            DiscoveryPipelineProfile::Luna,
+            DiscoveryPipelineProfile::Super,
+        ]
+        .into_iter()
+        .find(|profile| caps.profiles.contains(profile))
+    }
+    fn luna_comparison_relevant(&self) -> bool {
+        self.current.as_ref().is_some_and(|operation| {
+            operation.record.proposal.as_ref().is_some_and(|proposal| {
+                proposal.model != LUNA_COMPARISON_MODEL
+                    && !(operation.rule.pipeline.planner_profile
+                        == DiscoveryPipelineProfile::Luna
+                        && operation.rule.pipeline.selector_profile
+                            == DiscoveryPipelineProfile::Luna)
+            })
         })
     }
     fn comparison_available(
@@ -276,6 +347,11 @@ impl ExplorationState {
     }
     fn comparison_ready(&self, profile: DiscoveryComparisonProfile) -> bool {
         if !self.can_edit() || !self.comparison_available(profile) {
+            return false;
+        }
+        if profile == DiscoveryComparisonProfile::Luna
+            && !self.luna_comparison_relevant()
+        {
             return false;
         }
         let journal = self.journal.as_ref().unwrap();
@@ -698,10 +774,12 @@ pub enum Message {
         id: Uuid,
         retry: bool,
         edited: bool,
+        profile_override: Option<DiscoveryPipelineProfile>,
         result: Result<Box<DiscoveryOperation>, String>,
     },
     CheckFailed,
     RetryFailed,
+    RetryFailedWithPrimary,
     EditFailed,
     FailedPrompt(String),
     SubmitEditedFailed,
@@ -719,7 +797,7 @@ pub enum Message {
         id: Uuid,
     },
     Start,
-    DiscoverSuper,
+    DiscoverPrimary,
     Classifier(bool),
     RequestedCount(String),
     BrowseConsidered(Option<String>),
@@ -1084,7 +1162,7 @@ async fn model_availability(
         errors.push("Could not load comparison models.");
     }
     if capabilities.is_err() {
-        errors.push("Could not check Super discovery availability.");
+        errors.push("Could not check discovery model availability.");
     }
     (
         profiles.unwrap_or_default(),
@@ -1113,7 +1191,7 @@ fn invalid_continuation(
                 .is_none_or(|proposal| !proposal.can_continue_evaluation()))
     .then(|| RejectionWitness {
         status: None,
-        reason: "These results have no saved evaluation to continue. Choose Discover · Super for a fresh run.".into(),
+        reason: "These results have no saved evaluation to continue. Choose Discover for a fresh run.".into(),
     })
 }
 
@@ -1218,6 +1296,29 @@ fn pipeline_supported(
         && options.max_evaluated_candidates <= caps.max_evaluated_candidates
 }
 
+fn command_with_profile(
+    command: &Command,
+    profile: Option<DiscoveryPipelineProfile>,
+) -> Option<Command> {
+    let mut command = command.clone();
+    if let Some(profile) = profile {
+        let Command::Discover(request) = &mut command else {
+            return None;
+        };
+        request.pipeline.planner_profile = profile;
+        request.pipeline.selector_profile = profile;
+    }
+    Some(command)
+}
+
+fn discovery_label(profile: Option<DiscoveryPipelineProfile>) -> &'static str {
+    match profile {
+        Some(DiscoveryPipelineProfile::Luna) => "Discover · gpt-6-luna",
+        Some(DiscoveryPipelineProfile::Super) => "Discover · Super",
+        _ => "Discover",
+    }
+}
+
 async fn verify_failed_model(
     api: &std::sync::Arc<dyn crate::infra::services::api::ApiService>,
     command: &Command,
@@ -1296,6 +1397,7 @@ fn check_failed(
     state: &mut State,
     retry: bool,
     edited: bool,
+    profile_override: Option<DiscoveryPipelineProfile>,
 ) -> Task<DomainMessage> {
     let Some((scope, grant)) = authority(state) else {
         return Task::none();
@@ -1313,11 +1415,29 @@ fn check_failed(
         e.error = Some("Your results or decisions changed. Review the current request before trying again.".into());
         return Task::none();
     }
-    if retry && !e.failed_command_available(&failed.command) {
+    let Some(candidate) =
+        command_with_profile(&failed.command, profile_override)
+    else {
+        return Task::none();
+    };
+    if retry && !e.failed_command_available(&candidate) {
         e.error = Some("The requested model is unavailable. Refresh models before trying again.".into());
         return Task::none();
     }
-    if retry && !edited && !e.failed_retry_available() {
+    if retry
+        && !edited
+        && !(if profile_override.is_some() {
+            e.failed_primary_retry_available()
+        } else {
+            e.failed_retry_available()
+        })
+    {
+        return Task::none();
+    }
+    if retry
+        && profile_override.is_some()
+        && profile_override != e.failed_primary_profile()
+    {
         return Task::none();
     }
     if retry
@@ -1347,8 +1467,7 @@ fn check_failed(
                         &grant,
                     )
                     .await?;
-                    verify_failed_model(&api, &failed.command, &operation)
-                        .await?;
+                    verify_failed_model(&api, &candidate, &operation).await?;
                     network::verify(&api, &grant).await?;
                 }
                 Ok(Box::new(operation))
@@ -1359,6 +1478,7 @@ fn check_failed(
                 id,
                 retry,
                 edited,
+                profile_override,
                 result,
             }
         },
@@ -1762,21 +1882,21 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             e.capabilities_error = error;
             Task::none()
         }
-        Message::DiscoverSuper => {
+        Message::DiscoverPrimary => {
             let e = &mut state.domains.ui.state.exploration;
             if e.loading
                 || e.blocked
                 || e.pending().is_some()
                 || e.preview.is_some()
-                || !e.super_available()
             {
                 return Task::none();
             }
+            let Some(profile) = e.primary_profile() else {
+                return Task::none();
+            };
             if let Some(journal) = e.journal.as_mut() {
-                journal.pipeline.planner_profile =
-                    DiscoveryPipelineProfile::Super;
-                journal.pipeline.selector_profile =
-                    DiscoveryPipelineProfile::Super;
+                journal.pipeline.planner_profile = profile;
+                journal.pipeline.selector_profile = profile;
             }
             persist(state)
         }
@@ -2351,14 +2471,30 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             }
             Task::none()
         }
-        Message::CheckFailed => check_failed(state, false, false),
-        Message::RetryFailed => check_failed(state, true, false),
-        Message::SubmitEditedFailed => check_failed(state, true, true),
+        Message::CheckFailed => check_failed(state, false, false, None),
+        Message::RetryFailed => check_failed(state, true, false, None),
+        Message::RetryFailedWithPrimary => {
+            let profile =
+                state.domains.ui.state.exploration.failed_primary_profile();
+            if profile.is_none() {
+                return Task::none();
+            }
+            check_failed(state, true, false, profile)
+        }
+        Message::SubmitEditedFailed => {
+            let e = &state.domains.ui.state.exploration;
+            let profile = e
+                .failed_attempt()
+                .filter(|failed| !e.failed_command_available(&failed.command))
+                .and_then(|_| e.failed_primary_profile());
+            check_failed(state, true, true, profile)
+        }
         Message::FailedChecked {
             epoch,
             id,
             retry,
             edited,
+            profile_override,
             result,
         } => {
             let e = &mut state.domains.ui.state.exploration;
@@ -2381,15 +2517,27 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 return Task::none();
             }
             let failed = e.failed_attempt().unwrap().clone();
+            let Some(candidate) =
+                command_with_profile(&failed.command, profile_override)
+            else {
+                return Task::none();
+            };
             if e.failed_binding().as_ref().ok()
                 != Some(&failed.decision_revision)
-                || !e.failed_command_available(&failed.command)
-                || (!edited && !e.failed_retry_available())
+                || !e.failed_command_available(&candidate)
+                || (profile_override.is_some()
+                    && profile_override != e.failed_primary_profile())
+                || (!edited
+                    && !(if profile_override.is_some() {
+                        e.failed_primary_retry_available()
+                    } else {
+                        e.failed_retry_available()
+                    }))
             {
                 e.error = Some("Your results, decisions or available models changed. Review the request before trying again.".into());
                 return Task::none();
             }
-            let mut command = failed.command;
+            let mut command = candidate;
             let fresh_id = Uuid::now_v7();
             match &mut command {
                 Command::Discover(request) => {
@@ -2510,15 +2658,14 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             if e.blocked || e.quarantined.is_some() {
                 return Task::none();
             }
-            if !e.super_available() {
+            let Some(profile) = e.primary_profile() else {
                 state.domains.ui.state.exploration.error = Some(
-                    "Super discovery is unavailable. Refresh models to retry."
-                        .into(),
+                    "Discovery is unavailable. Refresh models to retry.".into(),
                 );
                 return Task::none();
-            }
+            };
             // Historical commands/proposals retain their original profile. New
-            // native generation uses Super; Luna is a separate frozen comparison.
+            // generation uses the preferred profile advertised by this server.
             if let Some(options) = state
                 .domains
                 .ui
@@ -2528,8 +2675,8 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 .as_mut()
                 .map(|journal| &mut journal.pipeline)
             {
-                options.planner_profile = DiscoveryPipelineProfile::Super;
-                options.selector_profile = DiscoveryPipelineProfile::Super;
+                options.planner_profile = profile;
+                options.selector_profile = profile;
             }
             let search = &state.domains.search.state;
             if search.query.trim().is_empty() {
@@ -2747,9 +2894,15 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             if !e.can_edit() {
                 return Task::none();
             }
+            if !e.current.as_ref().is_some_and(|operation| {
+                e.pipeline_available(&operation.rule.pipeline)
+            }) {
+                state.domains.ui.state.exploration.error = Some("The model used for these results is unavailable. Choose Discover for a fresh run.".into());
+                return Task::none();
+            }
             if continuing && !e.can_continue() {
                 state.domains.ui.state.exploration.error = Some(
-                    "These results have no saved evaluation to continue. Choose Discover · Super for a fresh run.".into());
+                    "These results have no saved evaluation to continue. Choose Discover for a fresh run.".into());
                 return Task::none();
             }
             let journal = e.journal.as_ref().unwrap();

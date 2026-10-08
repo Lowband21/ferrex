@@ -1,4 +1,4 @@
-use super::{Message, journal::Command, message};
+use super::{Message, discovery_label, journal::Command, message};
 use crate::{
     common::messages::DomainMessage,
     domains::ui::{messages::UiMessage, shell_ui::UiShellMessage},
@@ -6,7 +6,8 @@ use crate::{
 };
 use ferrex_core::api::types::semantic_discovery::{
     DiscoveryComparisonProfile, DiscoveryFailureStage,
-    DiscoveryRefinementScope, DiscoveryRefinementTarget,
+    DiscoveryPipelineProfile, DiscoveryRefinementScope,
+    DiscoveryRefinementTarget,
 };
 use ferrex_model::MediaID;
 use iced::{
@@ -168,24 +169,29 @@ pub fn controls(
         && !e.blocked
         && e.pending().is_none()
         && e.preview.is_none();
-    let experimental = enabled && e.super_available();
-    let super_mode = matches!(journal.pipeline.selector_profile, ferrex_core::api::types::semantic_discovery::DiscoveryPipelineProfile::Super);
-    let mut controls = row![
-        action(
-            "Discover · Super",
-            Message::DiscoverSuper,
-            experimental,
-            super_mode,
-            scale
-        ),
-        action(
+    let primary = e.primary_profile();
+    let available = enabled && primary.is_some();
+    let primary_mode = Some(journal.pipeline.selector_profile) == primary;
+    let mut controls = row![action(
+        discovery_label(primary),
+        Message::DiscoverPrimary,
+        available,
+        primary_mode,
+        scale
+    ),];
+    if e.luna_comparison_relevant()
+        && e.comparison_available(DiscoveryComparisonProfile::Luna)
+    {
+        controls = controls.push(action(
             "Compare · gpt-6-luna",
             Message::CompareLuna,
             e.comparison_ready(DiscoveryComparisonProfile::Luna),
             false,
-            scale
-        ),
-        action(
+            scale,
+        ));
+    }
+    controls = controls
+        .push(action(
             if e.capabilities_loading {
                 "Checking models…"
             } else {
@@ -195,21 +201,21 @@ pub fn controls(
             !e.capabilities_loading && !e.loading && !e.blocked,
             false,
             scale,
-        ),
-        text("Titles").size(13.0 * scale).color(MUTED),
-        text_input("12", &journal.requested_count)
-            .id("discovery-requested-count")
-            .style(input_style)
-            .size(14.0 * scale)
-            .padding(6.0 * scale)
-            .width(72.0 * scale)
-            .on_input_maybe(
-                enabled
-                    .then_some(|value| message(Message::RequestedCount(value)))
-            ),
-    ]
-    .spacing(8.0 * scale)
-    .align_y(Alignment::Center);
+        ))
+        .push(text("Titles").size(13.0 * scale).color(MUTED))
+        .push(
+            text_input("12", &journal.requested_count)
+                .id("discovery-requested-count")
+                .style(input_style)
+                .size(14.0 * scale)
+                .padding(6.0 * scale)
+                .width(72.0 * scale)
+                .on_input_maybe(enabled.then_some(|value| {
+                    message(Message::RequestedCount(value))
+                })),
+        )
+        .spacing(8.0 * scale)
+        .align_y(Alignment::Center);
     {
         let options = &journal.pipeline;
         controls = controls.push(
@@ -224,12 +230,15 @@ pub fn controls(
     let mut content = column![controls.wrap()].spacing(6.0 * scale);
     if let Some(error) = &e.capabilities_error {
         content = content.push(text(error).size(13.0 * scale).color(COPPER));
-    } else if !e.super_available() {
-        content = content.push(text("Super discovery is unavailable on this server. Refresh models to check again.")
+    } else if primary.is_none() {
+        content = content.push(text("Discovery is unavailable on this server. Refresh models to check again.")
             .size(13.0 * scale).color(MUTED));
     }
-    content = content.push(text("Discovery choice applies to the next run. Luna compares the current results.")
-        .size(13.0 * scale).color(MUTED));
+    content = content.push(
+        text("Discovery uses the model shown above for the next run.")
+            .size(13.0 * scale)
+            .color(MUTED),
+    );
     Some(container(content).id("discovery-pipeline-controls").into())
 }
 
@@ -697,6 +706,7 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
             );
         }
         let retry_available = e.failed_retry_available();
+        let primary_retry = e.failed_primary_retry_available();
         let mut actions = row![].spacing(8.0 * scale);
         if retry_available {
             actions = actions.push(
@@ -710,13 +720,33 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
                 .id("exploration-retry-failed"),
             );
         }
+        if primary_retry {
+            actions = actions.push(
+                container(action(
+                    match e.failed_primary_profile() {
+                        Some(DiscoveryPipelineProfile::Luna) => {
+                            "Try with gpt-6-luna"
+                        }
+                        Some(DiscoveryPipelineProfile::Super) => {
+                            "Try with Super"
+                        }
+                        _ => "Try again",
+                    },
+                    Message::RetryFailedWithPrimary,
+                    true,
+                    !retry_available,
+                    scale,
+                ))
+                .id("exploration-retry-failed-primary"),
+            );
+        }
         if matches!(failed.command, Command::Discover(_) | Command::Refine(_)) {
             actions = actions.push(
                 container(action(
                     "Edit request",
                     Message::EditFailed,
                     e.failed_actions_ready(),
-                    !retry_available,
+                    !retry_available && !primary_retry,
                     scale,
                 ))
                 .id("exploration-edit-failed"),
@@ -763,11 +793,23 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
             content = content.push(
                 row![
                     action(
-                        "Discover",
+                        discovery_label(
+                            if e.failed_command_available(&failed.command) {
+                                match &failed.command {
+                                    Command::Discover(request) => {
+                                        Some(request.pipeline.selector_profile)
+                                    }
+                                    _ => None,
+                                }
+                            } else {
+                                e.failed_primary_profile()
+                            }
+                        ),
                         Message::SubmitEditedFailed,
                         changed
                             && e.failed_actions_ready()
-                            && e.failed_command_available(&failed.command),
+                            && (e.failed_command_available(&failed.command)
+                                || e.failed_primary_profile().is_some()),
                         true,
                         scale
                     ),
@@ -1027,7 +1069,7 @@ pub fn shelf(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
     }
     content = content.push(actions.wrap());
     if e.can_edit() && !e.can_continue() {
-        content = content.push(text("Continue is available after Super discovery. Choose Discover · Super for a fresh run.")
+        content = content.push(text("Continue is available for supported discovery results with a saved evaluation. Choose Discover for a fresh run.")
             .size(13.0 * scale).color(MUTED));
     }
     let current = e

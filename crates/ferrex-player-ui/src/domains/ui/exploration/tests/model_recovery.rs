@@ -14,6 +14,84 @@ pub(super) fn capabilities() -> DiscoveryPipelineCapabilities {
     }
 }
 
+pub(super) async fn luna_only(state: &mut State, api: &TestApiService) {
+    let mut caps = capabilities();
+    caps.profiles = vec![DiscoveryPipelineProfile::Luna];
+    api.set_discovery_pipeline_capabilities(caps);
+    api.set_discovery_profiles(vec![DiscoveryProviderProfile {
+        id: "luna".into(),
+        model: LUNA_COMPARISON_MODEL.into(),
+        is_default: true,
+    }]);
+    act(state, Message::RefreshModels).await;
+}
+
+#[tokio::test]
+async fn luna_only_generation_and_continue_keep_the_supported_parent_without_same_model_comparison()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut state, api) = fixture(&dir.path().join("luna-primary.json")).await;
+    luna_only(&mut state, &api).await;
+    let mut parent = start(&mut state, &api).await;
+    assert_eq!(api.discovery_requests().len(), 1);
+    let submitted = &api.discovery_requests()[0];
+    assert_eq!(
+        submitted.pipeline.planner_profile,
+        DiscoveryPipelineProfile::Luna
+    );
+    assert_eq!(
+        submitted.pipeline.selector_profile,
+        DiscoveryPipelineProfile::Luna
+    );
+    assert_eq!(
+        parent.rule.pipeline.planner_profile,
+        DiscoveryPipelineProfile::Luna
+    );
+    let proposal = parent.record.proposal.as_mut().unwrap();
+    proposal.model = LUNA_COMPARISON_MODEL.into();
+    proposal.evaluation = Some(DiscoveryEvaluationSnapshot {
+        version: 1,
+        revision: "luna-partial".into(),
+        query_plan_revision:
+            ferrex_core::application::lab_selection::canonical_hash(
+                proposal.query_plan.as_ref().unwrap(),
+            )
+            .unwrap(),
+        evaluated_count: 24,
+        classified_count: 12,
+        inspected_count: 3,
+        complete: false,
+        partial_reason: Some("Processing bound reached".into()),
+    });
+    state.domains.ui.state.exploration.current = Some(parent.clone());
+    api.set_reviewed_operation(parent.clone());
+    assert!(state.domains.ui.state.exploration.can_continue());
+    act(&mut state, Message::CompareLuna).await;
+    assert!(api.discovery_comparison_requests().is_empty());
+    assert!(state.domains.ui.state.exploration.pending().is_none());
+    act(&mut state, Message::Keep(ids()[0])).await;
+    act(&mut state, Message::Exclude(ids()[1])).await;
+    act(&mut state, Message::Continue).await;
+    let calls = api.refinement_requests();
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].continue_evaluation);
+    assert!(calls[0].steering.instruction.is_empty());
+    assert_eq!(calls[0].base_proposal_id, parent.record.proposal_id);
+    assert_eq!(
+        Some(&calls[0].base_revision),
+        parent.proposal_revision.as_ref()
+    );
+    assert_eq!(calls[0].keep_media_ids, vec![ids()[0]]);
+    assert_eq!(calls[0].exclude_media_ids, vec![ids()[1]]);
+    assert_eq!(
+        serde_json::to_value(
+            state.domains.ui.state.exploration.current.as_ref().unwrap()
+        )
+        .unwrap(),
+        serde_json::to_value(&parent).unwrap()
+    );
+}
+
 pub(super) fn continue_command(parent: &DiscoveryOperation) -> Command {
     Command::Refine(DiscoveryRefinementRequest {
         request_id: Uuid::new_v4(),
@@ -291,7 +369,7 @@ async fn eligible_partial_continue_keeps_empty_instruction_and_exact_parent_bind
 }
 
 #[tokio::test]
-async fn capability_refresh_keeps_mandatory_super_and_never_submits_while_unavailable()
+async fn capability_refresh_respects_the_advertised_default_and_never_submits_while_unavailable()
  {
     let dir = tempfile::tempdir().unwrap();
     let (mut state, api) = fixture(&dir.path().join("models.json")).await;
@@ -321,7 +399,7 @@ async fn capability_refresh_keeps_mandatory_super_and_never_submits_while_unavai
             .capabilities_error
             .is_none()
     );
-    act(&mut state, Message::DiscoverSuper).await;
+    act(&mut state, Message::DiscoverPrimary).await;
     act(&mut state, Message::Start).await;
     let submitted = api.discovery_requests();
     assert_eq!(submitted.len(), 1);

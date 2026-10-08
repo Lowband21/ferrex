@@ -814,12 +814,22 @@ fn build_discovery_run_manager(
     config: &Config,
     unit_of_work: Arc<AppUnitOfWork>,
 ) -> anyhow::Result<IntelligenceRunManager> {
-    use ferrex_core::api::types::semantic_discovery::NEMOTRON_MODEL;
+    use ferrex_core::{
+        api::types::semantic_discovery::NEMOTRON_MODEL,
+        infra::intelligence::{DiscoveryReliabilityProvider, LUNA_MODEL},
+    };
+    let model = if DiscoveryReliabilityProvider::configured_luna_only()
+        .context("invalid Discovery routing policy")?
+    {
+        LUNA_MODEL
+    } else {
+        NEMOTRON_MODEL
+    };
     let key = config.intelligence.discovery.api_key.clone().filter(|key| !key.trim().is_empty()).context("FERREX_DISCOVERY_ENABLED requires FERREX_DISCOVERY_API_KEY or FERREX_DISCOVERY_API_KEY_FILE")?;
     let provider_config = OpenAiCompatibleProviderConfig {
         base_url: "https://openrouter.ai/api/v1".into(),
         api_key: Some(key),
-        default_model: Some(NEMOTRON_MODEL.into()),
+        default_model: Some(model.into()),
         provider_name: "openrouter".into(),
         request_timeout: Duration::from_secs(60),
         max_retries: 0,
@@ -833,7 +843,7 @@ fn build_discovery_run_manager(
     let manager_config = IntelligenceRunManagerConfig {
         enabled: true,
         provider_name: "openrouter".into(),
-        default_model: Some(NEMOTRON_MODEL.into()),
+        default_model: Some(model.into()),
         model_timeout: Duration::from_secs(60),
         total_timeout: Duration::from_secs(180),
         tool_timeout: Duration::from_secs(5),

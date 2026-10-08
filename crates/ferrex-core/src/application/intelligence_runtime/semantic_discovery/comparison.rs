@@ -7,7 +7,7 @@ use crate::{
     },
     infra::intelligence::{
         DiscoveryChatTurnRequest, DiscoveryGenerationStage,
-        DiscoveryModelProfile, LUNA_MODEL,
+        DiscoveryModelProfile, DiscoveryReliabilityProvider, LUNA_MODEL,
     },
 };
 
@@ -136,27 +136,86 @@ impl IntelligenceRunManager {
         cache.clone().ok_or_else(|| invalid("The reliability pipeline is disabled or has no shared experiment budget"))
     }
 
-    /// Luna is an explicit plain-text comparison, never a planning/tool profile.
-    /// The normal manager shares the same cached provider and durable ledger.
-    pub fn luna_discovery_profile(&self) -> Option<DiscoveryProviderProfile> {
-        let enabled = self.reliability_provider.lock().ok()?.is_some()
+    fn discovery_luna_only(&self) -> bool {
+        self.reliability_provider
+            .lock()
+            .ok()
+            .and_then(|provider| {
+                provider.as_ref().map(|provider| provider.luna_only())
+            })
+            .unwrap_or_else(|| {
+                DiscoveryReliabilityProvider::configured_luna_only()
+                    .unwrap_or(true)
+            })
+    }
+
+    /// Advertise the same routing policy used before reserving new discovery work.
+    pub fn discovery_pipeline_profiles(&self) -> Vec<DiscoveryPipelineProfile> {
+        let enabled = self
+            .reliability_provider
+            .lock()
+            .ok()
+            .is_some_and(|provider| provider.is_some())
             || std::env::var("FERREX_DISCOVERY_RELIABILITY_ENABLED")
                 .is_ok_and(|value| matches!(value.as_str(), "1" | "true"));
-        (enabled
-            && self.config.enabled
-            && self.config.provider_name == "openrouter"
-            && self.config.default_model.as_deref() == Some(NEMOTRON_MODEL))
-        .then(|| DiscoveryProviderProfile {
-            id: "luna".into(),
-            model: LUNA_MODEL.into(),
-            is_default: false,
-        })
+        if !enabled
+            || !self.config.enabled
+            || self.config.provider_name != "openrouter"
+            || !matches!(
+                self.config.default_model.as_deref(),
+                Some(NEMOTRON_MODEL | LUNA_MODEL)
+            )
+        {
+            return Vec::new();
+        }
+        if self.discovery_luna_only() {
+            vec![DiscoveryPipelineProfile::Luna]
+        } else {
+            vec![
+                DiscoveryPipelineProfile::Super,
+                DiscoveryPipelineProfile::Luna,
+            ]
+        }
+    }
+
+    pub fn discovery_provider_profiles(&self) -> Vec<DiscoveryProviderProfile> {
+        let only_luna = self.discovery_luna_only();
+        self.discovery_pipeline_profiles()
+            .into_iter()
+            .map(|profile| match profile {
+                DiscoveryPipelineProfile::Luna => DiscoveryProviderProfile {
+                    id: "luna".into(),
+                    model: LUNA_MODEL.into(),
+                    is_default: only_luna
+                        || self.config.default_model.as_deref()
+                            == Some(LUNA_MODEL),
+                },
+                DiscoveryPipelineProfile::Super => DiscoveryProviderProfile {
+                    id: "super".into(),
+                    model: NEMOTRON_MODEL.into(),
+                    is_default: !only_luna
+                        && self.config.default_model.as_deref()
+                            != Some(LUNA_MODEL),
+                },
+                DiscoveryPipelineProfile::Astra => {
+                    unreachable!("Astra is never an available profile")
+                }
+            })
+            .collect()
+    }
+
+    /// Luna supports reviewed planning/selection and explicit frozen comparisons.
+    pub fn luna_discovery_profile(&self) -> Option<DiscoveryProviderProfile> {
+        self.discovery_provider_profiles()
+            .into_iter()
+            .find(|profile| profile.id == "luna")
     }
 
     /// This profile exists only on the dedicated loopback-only manager created
     /// by server bootstrap. Normal Discovery never selects it implicitly.
     pub fn local_discovery_profile(&self) -> Option<DiscoveryProviderProfile> {
         (self.config.enabled
+            && !self.discovery_luna_only()
             && self.config.provider_name == "local-discovery-comparison")
             .then(|| self.config.default_model.clone())
             .flatten()

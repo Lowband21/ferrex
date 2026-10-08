@@ -49,7 +49,7 @@ async fn luna_action_binds_profile_parent_revision_and_survives_preview_restore(
             max_evaluated_candidates: 100_000,
             max_requested_count: 10_000,
         });
-    act(&mut state, Message::DiscoverSuper).await;
+    act(&mut state, Message::DiscoverPrimary).await;
     let mut first = start(&mut state, &api).await;
     evaluated(&mut first, "parent-evaluation");
     state.domains.ui.state.exploration.current = Some(first.clone());

@@ -359,6 +359,14 @@ impl RouterClient {
         for settings in [&config.planning, &config.selection, &config.research]
         {
             validate_stage_settings(settings)?;
+            if config.luna_only
+                && (settings.model != LUNA_MODEL
+                    || settings.provider != "openai")
+            {
+                return Err(invalid(
+                    "Luna-only discovery requires Luna on every generation stage",
+                ));
+            }
         }
         let client = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
@@ -404,6 +412,9 @@ impl RouterClient {
         stage: DiscoveryGenerationStage,
         profile: DiscoveryModelProfile,
     ) -> IntelligenceProviderResult<DiscoveryStageSettings> {
+        if self.config.luna_only && profile != DiscoveryModelProfile::Luna {
+            return Err(invalid("Only the Luna discovery profile is enabled"));
+        }
         let configured = match stage {
             DiscoveryGenerationStage::Planning => &self.config.planning,
             DiscoveryGenerationStage::Selection => &self.config.selection,
@@ -428,6 +439,17 @@ impl RouterClient {
         research: bool,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<PaidResponse> {
+        if self.config.luna_only
+            && matches!(operation, "generation" | "research")
+            && (lookup_model != LUNA_MODEL
+                || provider != "openai"
+                || body.get("model").and_then(Value::as_str)
+                    != Some(LUNA_MODEL))
+        {
+            return Err(invalid(
+                "Luna-only discovery rejected a non-Luna generation route",
+            ));
+        }
         if astra_model(lookup_model)
             || body
                 .get("model")
@@ -2258,6 +2280,7 @@ mod tests {
             credits_api_key: None,
             budget_ledger: directory.path().join("budget.json"),
             research_cache: directory.path().join("research"),
+            luna_only: false,
             planning: Default::default(),
             selection: Default::default(),
             research: Default::default(),
@@ -2296,6 +2319,130 @@ mod tests {
             "context_length":1050000, "max_completion_tokens":128000,
             "supported_parameters":["reasoning","tools","max_tokens","response_format","structured_outputs"]
         }]}})
+    }
+
+    #[test]
+    fn luna_only_configuration_rejects_mixed_routes_before_state_creation() {
+        for stage in ["planning", "selection", "research"] {
+            let directory = tempfile::tempdir().unwrap();
+            let luna = DiscoveryStageSettings {
+                model: LUNA_MODEL.into(),
+                provider: "openai".into(),
+            };
+            let mut config = DiscoveryReliabilityProviderConfig {
+                api_key: "fake-server-only-key".into(),
+                credits_api_key: None,
+                budget_ledger: directory.path().join("uncreated-ledger.json"),
+                research_cache: directory.path().join("uncreated-cache"),
+                luna_only: true,
+                planning: luna.clone(),
+                selection: luna.clone(),
+                research: luna,
+                request_timeout: Duration::from_secs(2),
+                max_retries: 1,
+                workers: 2,
+            };
+            match stage {
+                "planning" => config.planning = Default::default(),
+                "selection" => config.selection = Default::default(),
+                _ => config.research = Default::default(),
+            }
+            assert!(matches!(
+                DiscoveryReliabilityProvider::new(config),
+                Err(IntelligenceProviderError::InvalidRequest { .. })
+            ));
+            assert!(!directory.path().join("uncreated-ledger.json").exists());
+            assert!(!directory.path().join("uncreated-cache").exists());
+        }
+    }
+
+    #[tokio::test]
+    async fn luna_only_routes_all_generation_stages_without_super_fallback() {
+        let directory = tempfile::tempdir().unwrap();
+        let mut research = research_response();
+        research["model"] = json!(LUNA_MODEL);
+        research["openrouter_metadata"]["strategy"] = json!("direct");
+        research["openrouter_metadata"]["endpoints"]["available"][0]["model"] =
+            json!(LUNA_MODEL);
+        research["openrouter_metadata"]["endpoints"]["available"][0]["provider"] =
+            json!("OpenAI");
+        let (base, transport) = provider(
+            &directory,
+            vec![
+                Reply::Json(200, luna_response(true)),
+                Reply::Json(200, luna_response(true)),
+                Reply::Json(200, research),
+            ],
+        );
+        let mut config = base.inner.config.clone();
+        config.luna_only = true;
+        for settings in [
+            &mut config.planning,
+            &mut config.selection,
+            &mut config.research,
+        ] {
+            settings.model = LUNA_MODEL.into();
+            settings.provider = "openai".into();
+        }
+        let mut inner = RouterClient::new(config).unwrap();
+        inner.transport = transport.clone();
+        let provider = DiscoveryReliabilityProvider {
+            inner: Arc::new(inner),
+        };
+        assert!(provider.luna_only());
+        let mut manifest = luna_manifest();
+        manifest["data"]["endpoints"][0]["pricing"]["overrides"] = json!([]);
+        *transport.endpoint_manifest.lock().await = Some(manifest);
+        for stage in [
+            DiscoveryGenerationStage::Planning,
+            DiscoveryGenerationStage::Selection,
+        ] {
+            let mut blocked = luna_request(stage);
+            blocked.profile = DiscoveryModelProfile::Super;
+            assert!(matches!(
+                provider
+                    .complete_chat_turn(blocked, Default::default())
+                    .await,
+                Err(IntelligenceProviderError::InvalidRequest { .. })
+            ));
+        }
+        assert!(transport.gets.lock().await.is_empty());
+        assert!(transport.posts.lock().await.is_empty());
+        assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
+        for stage in [
+            DiscoveryGenerationStage::Planning,
+            DiscoveryGenerationStage::Selection,
+        ] {
+            provider
+                .complete_chat_turn(luna_request(stage), Default::default())
+                .await
+                .unwrap();
+        }
+        let input = research_request();
+        let result = provider
+            .research(input.clone(), Default::default())
+            .await
+            .unwrap();
+        assert_eq!(result.identity, input.identity);
+        assert_eq!(result.evidence_hash, input.evidence_hash);
+        assert_eq!(result.sources.len(), 1);
+        assert!(
+            provider
+                .research(input, Default::default())
+                .await
+                .unwrap()
+                .cached
+        );
+        let bodies = transport.bodies.lock().await;
+        assert_eq!(bodies.len(), 3);
+        for body in bodies.iter() {
+            assert_eq!(body["model"], LUNA_MODEL);
+            assert_eq!(body["provider"]["only"], json!(["openai"]));
+            assert_eq!(body["provider"]["allow_fallbacks"], false);
+            assert_eq!(body["max_tokens"], 128000);
+        }
+        assert_eq!(provider.budget_snapshot().unwrap().reservations, 3);
+        assert_eq!(provider.budget_snapshot().unwrap().settled_microusd, 16000);
     }
 
     fn luna_request(
