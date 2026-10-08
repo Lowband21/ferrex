@@ -645,11 +645,13 @@ fn terminal_failure_fixture() -> State {
         Some(serde_json::from_value(journal).unwrap());
     state.domains.ui.state.exploration.failed_operation = Some(operation);
     state.domains.ui.state.exploration.failure_details_open = true;
+    // Keep the failed Super request intact while the server now offers only
+    // Luna. The production view must offer an explicit fresh retry.
     state.domains.ui.state.exploration.pipeline_capabilities =
         Some(DiscoveryPipelineCapabilities {
             version: 1,
             enabled: true,
-            profiles: vec![DiscoveryPipelineProfile::Super],
+            profiles: vec![DiscoveryPipelineProfile::Luna],
             classifier_available: true,
             max_evaluated_candidates: 100_000,
             max_requested_count: 10_000,
@@ -684,7 +686,10 @@ fn native_discovery_terminal_failure_recovery() {
         ("terminal-failure-desktop", Size::new(1620., 1080.)),
     ] {
         for (id, expected) in [
-            ("exploration-retry-failed", Explore::RetryFailed),
+            (
+                "exploration-retry-failed-primary",
+                Explore::RetryFailedWithPrimary,
+            ),
             ("exploration-edit-failed", Explore::EditFailed),
             ("exploration-failure-details", Explore::FailureDetails),
         ] {
@@ -799,6 +804,10 @@ fn native_discovery_terminal_failure_recovery() {
     );
     assert!(
         ui.find(iced_test::selector::id("exploration-retry-failed"))
+            .is_err()
+    );
+    assert!(
+        ui.find(iced_test::selector::id("exploration-retry-failed-primary"))
             .is_err()
     );
     ui.click(iced_test::selector::id("exploration-edit-failed"))
