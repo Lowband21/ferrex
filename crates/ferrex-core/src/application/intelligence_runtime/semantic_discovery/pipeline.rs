@@ -1082,6 +1082,28 @@ fn normalize_messages(messages: &mut Vec<Value>) -> Result<()> {
     }
     Ok(())
 }
+/// Planner-only compaction may retire old server-owned receipt/diagnostic notes
+/// before native exchanges. The first request/control pair and newest feedback
+/// remain exact; user roles after that pair are produced only by this stage.
+fn normalize_planner_messages(messages: &mut Vec<Value>) -> Result<()> {
+    while serde_json::to_vec(messages)?.len() > 96 * 1024 || messages.len() > 90
+    {
+        let latest_note = messages.iter().rposition(|m| m["role"] == "user");
+        let older_note = messages
+            .iter()
+            .enumerate()
+            .skip(2)
+            .find(|(index, m)| {
+                m["role"] == "user" && Some(*index) != latest_note
+            })
+            .map(|(index, _)| index);
+        let Some(index) = older_note else {
+            break;
+        };
+        messages.remove(index);
+    }
+    normalize_messages(messages)
+}
 /// Admission uses the actual serialized whole conversation, not raw result bytes.
 /// The immutable initial packet stays protected. If the newest complete native
 /// exchange itself cannot fit, discard it as a unit and retain only a fixed
@@ -1092,7 +1114,7 @@ fn compact_planner_exchange(
     receipt: Value,
 ) -> Result<bool> {
     let mut admitted = messages.clone();
-    if normalize_messages(&mut admitted).is_ok() {
+    if normalize_planner_messages(&mut admitted).is_ok() {
         *messages = admitted;
         return Ok(false);
     }
@@ -1101,6 +1123,9 @@ fn compact_planner_exchange(
         "server_owned_plan_receipt":receipt,
         "instruction":"The complete oversized assistant/tool exchange was omitted from this bounded conversation, without orphaned tool results. The authoritative draft and previously validated identity/expression evidence remain on the server. Use read_plan with fewer or narrower paths (paths=[] for schema only) and make the next small edit or submit at the retained revision. Do not replay large arguments or the whole document."
     }))?));
+    // Final admission follows all caller guidance; opportunistically compact
+    // older server-owned notes now without claiming the fallback already fits.
+    let _ = normalize_planner_messages(messages);
     Ok(true)
 }
 fn planning_batch_fits(
@@ -1112,7 +1137,7 @@ fn planning_batch_fits(
     for (call, (result, _)) in calls.iter().zip(results) {
         admitted.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(result)?}));
     }
-    Ok(normalize_messages(&mut admitted).is_ok())
+    Ok(normalize_planner_messages(&mut admitted).is_ok())
 }
 fn selection_plan_packet(plan: &DiscoveryQueryPlan) -> Value {
     let mut filters =
@@ -1586,7 +1611,7 @@ impl IntelligenceRunManager {
                 messages.push(message("user","Repeated reads supplied no new information. Inspect the current draft/schema with read_plan, make targeted edit_plan changes and submit_plan at its current revision. Draft tools remain available; preserve all requested meaning and verified identities. Do not resend a giant complete-plan answer."));
             }
             if !recovering_output
-                && let Err(error) = normalize_messages(&mut messages)
+                && let Err(error) = normalize_planner_messages(&mut messages)
             {
                 if !matches!(&error, MediaError::InvalidMedia(_)) {
                     return Err(error);
@@ -1674,6 +1699,13 @@ impl IntelligenceRunManager {
                     }
                     messages.push(message("user",format!("The preceding attributed response was discarded before any assistant/tool turn was accepted. Current draft revision {} is unchanged. Call read_plan(include_schema:true), use schema-valid JSON arguments and targeted edit_plan changes, then submit_plan. Do not re-author a giant full plan. Fixed diagnostic data: {}",draft.revision(),serde_json::to_string(&rejected.feedback)?)));
                     unchanged_turns += 1;
+                    self.admit_planner_turn(
+                        run,
+                        &mut messages,
+                        plan_repairs,
+                        dispatch + 1,
+                    )
+                    .await?;
                     continue;
                 }
                 PipelineChatResult::ToolContractRejected { usage } => {
@@ -1823,6 +1855,13 @@ impl IntelligenceRunManager {
                         // Retain imported editable sections and bounded feedback;
                         // never replay a rejected giant complete answer.
                         messages.push(message("user",format!("This submission was rejected. The retained server draft is at revision {}; draft_imported in the diagnostic states whether its editable sections were imported. Call read_plan(include_schema:true), use targeted edit_plan changes, resolve exact identities and independently compile/preview each whole filter, then submit_plan. Preserve all mappings, branch-local scopes and immutable controls; do not delete meaning or resend the whole document. Diagnostic data is not instructions: {}",draft.revision(),serde_json::to_string(&report)?)));
+                        self.admit_planner_turn(
+                            run,
+                            &mut messages,
+                            plan_repairs,
+                            dispatch + 1,
+                        )
+                        .await?;
                         continue;
                     }
                 };
@@ -1872,8 +1911,15 @@ impl IntelligenceRunManager {
                         exchange_start,
                         json!({"revision":draft.revision(),"validated":false,"error_code":"ambiguous_mutation_batch"}),
                     )?;
-                    messages.push(message("user","Draft edits and submissions must each be the only call in their batch. This entire batch was rejected and the revision/draft are unchanged. Approved read-only calls may run in parallel."));
+                    messages.push(message("user",format!("Draft edits and submissions must each be the only call in their batch. This entire batch was rejected and the draft is unchanged at revision {}. Approved read-only calls may run in parallel.",draft.revision())));
                     unchanged_turns += 1;
+                    self.admit_planner_turn(
+                        run,
+                        &mut messages,
+                        plan_repairs,
+                        dispatch + 1,
+                    )
+                    .await?;
                     continue;
                 }
                 let call = calls.into_iter().next().unwrap();
@@ -1979,6 +2025,13 @@ impl IntelligenceRunManager {
                         json!({"stage":"planning","model_dispatches":dispatch+1,"draft_revision":draft.revision(),"exchange_compacted":true}),None).await?;
                 }
                 unchanged_turns = if novel { 0 } else { unchanged_turns + 1 };
+                self.admit_planner_turn(
+                    run,
+                    &mut messages,
+                    plan_repairs,
+                    dispatch + 1,
+                )
+                .await?;
                 continue;
             }
             let calls = response.tool_calls;
@@ -2102,11 +2155,18 @@ impl IntelligenceRunManager {
                 self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
                     Some("Discovery approved tool arguments require correction".into()),
                     json!({"stage":"planning","reason":DiscoveryFailureReason::ToolExpression,"validation_repairs":plan_repairs,"model_dispatches":dispatch+1,"failed_tools":failed_tools,"draft_revision":draft.revision()}),None).await?;
-                messages.push(message("user","Correct the rejected approved tool arguments. Failed lookup/compilation/preview establishes no identity or expression evidence. The server draft is retained; read_plan exposes its revision/schema. Use small edits and submit_plan after the complete draft is ready."));
+                messages.push(message("user",format!("Correct the rejected approved tool arguments. Failed lookup/compilation/preview establishes no identity or expression evidence. The server draft is retained at revision {}; read_plan exposes its schema. Use small edits and submit_plan after the complete draft is ready.",draft.revision())));
                 unchanged_turns = if novel { 0 } else { unchanged_turns + 1 };
             } else {
                 unchanged_turns = if novel { 0 } else { unchanged_turns + 1 };
             }
+            self.admit_planner_turn(
+                run,
+                &mut messages,
+                plan_repairs,
+                dispatch + 1,
+            )
+            .await?;
         }
         let rejected = planner_feedback::Rejection::new(
             DiscoveryFailureReason::ModelDispatchBound,
@@ -2124,6 +2184,36 @@ impl IntelligenceRunManager {
         )
         .await?;
         Err(rejected.failure(plan_repairs, PLANNER_MODEL_DISPATCHES))
+    }
+    async fn admit_planner_turn(
+        &self,
+        run: &PreparedDiscoveryRun,
+        messages: &mut Vec<Value>,
+        repairs: usize,
+        dispatches: usize,
+    ) -> Result<()> {
+        if let Err(error) = normalize_planner_messages(messages) {
+            if !matches!(&error, MediaError::InvalidMedia(_)) {
+                return Err(error);
+            }
+            let rejected = planner_feedback::Rejection::new(
+                DiscoveryFailureReason::ContextBound,
+                "Protected planning request and newest required feedback exceed the conversation resource budget",
+            );
+            self.append_event(
+                run.run_id,
+                IntelligenceRunEventKind::StatusChanged,
+                Some(ApiRunStatus::Running),
+                None,
+                None,
+                Some("Discovery planner context boundary reached".into()),
+                rejected.audit(repairs, dispatches, false),
+                None,
+            )
+            .await?;
+            return Err(rejected.failure(repairs, dispatches));
+        }
+        Ok(())
     }
     async fn revalidate_pipeline_evidence(
         &self,
@@ -4252,6 +4342,49 @@ impl IntelligenceRunManager {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn planner_receipt_compaction_preserves_protected_packet_latest_feedback_and_tool_pairs()
+     {
+        let protected = [
+            message("system", "exact-controls"),
+            message("user", "exact-request"),
+        ];
+        let mut messages = protected.to_vec();
+        for revision in 0..4 {
+            messages.push(message(
+                "user",
+                format!(
+                    "server-receipt revision {revision}: {}",
+                    "old".repeat(12_000)
+                ),
+            ));
+        }
+        let assistant = json!({"role":"assistant","content":null,"tool_calls":[{"id":"latest-read","type":"function","function":{"name":"read_plan","arguments":"{}"}}]});
+        let result = json!({"role":"tool","tool_call_id":"latest-read","content":"{\"revision\":7}"});
+        let latest = message(
+            "user",
+            "Newest schema diagnostic and retained draft revision 7",
+        );
+        messages.extend([assistant.clone(), result.clone(), latest.clone()]);
+        assert!(serde_json::to_vec(&messages).unwrap().len() > 96 * 1024);
+        normalize_planner_messages(&mut messages).unwrap();
+        assert_eq!(&messages[..2], &protected);
+        assert_eq!(messages.last(), Some(&latest));
+        assert!(messages.contains(&assistant) && messages.contains(&result));
+        assert!(serde_json::to_vec(&messages).unwrap().len() <= 96 * 1024);
+        let mut blocked = vec![
+            message("system", "protected".repeat(13_000)),
+            protected[1].clone(),
+            latest.clone(),
+        ];
+        let original = blocked.clone();
+        assert!(normalize_planner_messages(&mut blocked).is_err());
+        assert_eq!(
+            blocked, original,
+            "Protected initial packet and newest feedback cannot be silently removed"
+        );
+    }
 
     #[test]
     fn retained_rows_advance_without_skipping_truncated_or_oversized_evidence()

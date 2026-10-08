@@ -1,4 +1,7 @@
 //! Editable planning crosses the actual manager, accounting and authority fences.
+#[path = "planner_draft_large_authoring.rs"]
+mod large_authoring;
+
 use super::*;
 use ferrex_core::domain::intelligence::IntelligencePlanningDraftRejectionReason;
 
@@ -419,6 +422,16 @@ impl DiscoveryPipelineProvider for DraftProvider {
         assert_eq!(self.selection.classifications.load(Ordering::Relaxed), 0);
         assert_eq!(self.selection.researches.load(Ordering::Relaxed), 0);
         let ordinal = self.planning.fetch_add(1, Ordering::Relaxed);
+        let planning_ledger:(i64,i32)=sqlx::query_as("SELECT accounted_tokens,charged_requests FROM semantic_discovery_runs WHERE owner_id=$1 AND status='running'")
+            .bind(self.owner).fetch_one(&self.pool).await.unwrap();
+        assert_eq!(
+            planning_ledger,
+            (
+                i64::try_from(ordinal * 10).unwrap(),
+                i32::try_from(ordinal + 1).unwrap()
+            ),
+            "Before evaluation, prior planning responses settle once and only the current call is reserved"
+        );
         if ordinal == 2
             && let DraftMode::TransportRejected(reason, revoke) = self.mode
         {
@@ -504,15 +517,25 @@ async fn assert_accounting(
     pool: &PgPool,
     id: Uuid,
     tokens: i64,
-    dispatches: i32,
-    known: bool,
+    planning_dispatches: usize,
+    selection: &ScriptedProvider,
 ) {
     let actual:(i64,i32,bool)=sqlx::query_as("SELECT accounted_tokens,charged_requests,usage_known FROM semantic_discovery_runs WHERE id=$1")
         .bind(id).fetch_one(pool).await.unwrap();
+    let selector_dispatches = selection.typed_calls.lock().unwrap().len();
+    let evidence_dispatches = selection.classifications.load(Ordering::Relaxed)
+        + selection.researches.load(Ordering::Relaxed);
     assert_eq!(
         actual,
-        (tokens, dispatches, known),
-        "Every actual response is settled once; a pending dispatch stays conservatively charged"
+        (
+            tokens,
+            i32::try_from(
+                planning_dispatches + selector_dispatches + evidence_dispatches
+            )
+            .unwrap(),
+            false
+        ),
+        "Token receipts settle once; every planning, selection and evidence call is reserved. Super's unknown initial usage remains sticky."
     );
 }
 async fn assert_no_evaluation(pool: &PgPool, owner: Uuid) {
@@ -547,7 +570,14 @@ async fn schema_guided_section_edits_submit_without_full_plan_generation(
     );
     assert_eq!(p.planning.load(Ordering::Relaxed), 4);
     assert_accepted(&audit(&runtime, run_id, f.owner).await, 0);
-    assert_accounting(&pool, id, 50, 5, true).await;
+    assert_accounting(
+        &pool,
+        id,
+        50,
+        p.planning.load(Ordering::Relaxed),
+        p.selection.as_ref(),
+    )
+    .await;
     let requests = p.requests.lock().unwrap();
     assert_eq!(requests.len(), 4);
     assert_eq!(
@@ -615,7 +645,14 @@ async fn rejected_schema_submission_retains_draft_and_repairs_the_reported_leaf(
             "Public audit must not copy model values or model-owned instance paths: {private}"
         );
     }
-    assert_accounting(&pool, id, 70, 7, true).await;
+    assert_accounting(
+        &pool,
+        id,
+        70,
+        p.planning.load(Ordering::Relaxed),
+        p.selection.as_ref(),
+    )
+    .await;
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -659,7 +696,14 @@ async fn third_invalid_submission_exhausts_two_repairs_without_evaluating(
     let public = serde_json::to_string(&(events, failure)).unwrap();
     assert!(!public.contains("unsupported-model-field"));
     assert!(!public.contains("private-draft-schema-marker"));
-    assert_accounting(&pool, id, 50, 5, true).await;
+    assert_accounting(
+        &pool,
+        id,
+        50,
+        p.planning.load(Ordering::Relaxed),
+        p.selection.as_ref(),
+    )
+    .await;
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -672,7 +716,14 @@ async fn malformed_stale_and_immutable_edits_are_atomic_without_consuming_submit
         assert_eq!(result.unwrap().choices.len(), 3);
         assert_eq!(p.planning.load(Ordering::Relaxed), 5);
         assert_accepted(&audit(&runtime, run_id, f.owner).await, 0);
-        assert_accounting(&pool, id, 60, 6, true).await;
+        assert_accounting(
+            &pool,
+            id,
+            60,
+            p.planning.load(Ordering::Relaxed),
+            p.selection.as_ref(),
+        )
+        .await;
     }
 }
 
@@ -690,7 +741,14 @@ async fn mixed_mutation_batches_neither_apply_edits_nor_submit_a_draft(
         assert_eq!(result.unwrap().choices.len(), 3);
         assert_eq!(p.planning.load(Ordering::Relaxed), 5);
         assert_accepted(&audit(&runtime, run_id, f.owner).await, 0);
-        assert_accounting(&pool, id, 60, 6, true).await;
+        assert_accounting(
+            &pool,
+            id,
+            60,
+            p.planning.load(Ordering::Relaxed),
+            p.selection.as_ref(),
+        )
+        .await;
     }
 }
 
@@ -723,7 +781,14 @@ async fn attributed_draft_transport_rejections_discard_the_batch_and_settle_usag
                         .iter()
                         .any(|e| e["outcome"]["accepted"] == true)
                 );
-                assert_accounting(&pool, id, 30, 3, true).await;
+                assert_accounting(
+                    &pool,
+                    id,
+                    30,
+                    p.planning.load(Ordering::Relaxed),
+                    p.selection.as_ref(),
+                )
+                .await;
             } else {
                 assert_eq!(result.unwrap().choices.len(), 3);
                 assert_eq!(p.planning.load(Ordering::Relaxed), 5);
@@ -735,7 +800,14 @@ async fn attributed_draft_transport_rejections_discard_the_batch_and_settle_usag
                     &audit(&runtime, run_id, f.owner).await,
                     repairs,
                 );
-                assert_accounting(&pool, id, 60, 6, true).await;
+                assert_accounting(
+                    &pool,
+                    id,
+                    60,
+                    p.planning.load(Ordering::Relaxed),
+                    p.selection.as_ref(),
+                )
+                .await;
             }
         }
     }
@@ -758,7 +830,14 @@ async fn revoked_authority_after_edits_blocks_submission_and_evaluation(
             .iter()
             .any(|e| e["repair_outcome"] == "accepted")
     );
-    assert_accounting(&pool, id, 30, 3, true).await;
+    assert_accounting(
+        &pool,
+        id,
+        30,
+        p.planning.load(Ordering::Relaxed),
+        p.selection.as_ref(),
+    )
+    .await;
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -814,5 +893,12 @@ async fn cancellation_during_draft_blocks_submission_and_keeps_usage_conservativ
             .iter()
             .any(|e| e["repair_outcome"] == "accepted")
     );
-    assert_accounting(&pool, id, 20, 3, false).await;
+    assert_accounting(
+        &pool,
+        id,
+        20,
+        p.planning.load(Ordering::Relaxed),
+        p.selection.as_ref(),
+    )
+    .await;
 }
