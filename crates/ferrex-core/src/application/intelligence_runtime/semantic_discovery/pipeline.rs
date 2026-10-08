@@ -1424,12 +1424,16 @@ impl IntelligenceRunManager {
         let controls = options_at(run, deadline, stage)?;
         let selection_stage =
             request.stage == DiscoveryGenerationStage::Selection;
+        let diagnostic_call = Uuid::now_v7();
+        let diagnostic_started = Instant::now();
+        run.diagnostics.record("provider_request", || json!({"call_id":diagnostic_call,"request":diagnostics::chat_request(&request)}));
         let response = time::timeout(
             controls.timeout.unwrap(),
             provider.chat(request, controls),
         )
         .await
         .map_err(|_| {
+            run.diagnostics.record("provider_error", || json!({"call_id":diagnostic_call,"code":"timeout","latency_ms":diagnostic_started.elapsed().as_millis()}));
             run.usage_known
                 .store(false, std::sync::atomic::Ordering::Relaxed);
             provider_error_at(
@@ -1441,8 +1445,12 @@ impl IntelligenceRunManager {
             )
         })?;
         let response = match response {
-            Ok(response) => response,
+            Ok(response) => {
+                run.diagnostics.record("provider_response", || json!({"call_id":diagnostic_call,"latency_ms":diagnostic_started.elapsed().as_millis(),"response":diagnostics::chat_response(&response)}));
+                response
+            }
             Err(error) => {
+                run.diagnostics.record("provider_error", || json!({"call_id":diagnostic_call,"latency_ms":diagnostic_started.elapsed().as_millis(),"error":diagnostics::provider_error(&error)}));
                 if let IntelligenceProviderError::IncompleteOutput {
                     reason,
                     max_output_tokens,
@@ -1769,6 +1777,7 @@ impl IntelligenceRunManager {
         let mut recovery_pending = false;
         let mut rejected_output = None;
         for dispatch in 0..PLANNER_MODEL_DISPATCHES {
+            run.diagnostics.record("planner_draft", || json!({"dispatch":dispatch+1,"revision":draft.revision(),"draft":draft.value(),"outline":diagnostics::plan_outline(draft.value()),"accepted_expressions":accepted_expressions,"resolved_entities":resolved_entities}));
             let recovering_output = recovery_pending;
             if !recovering_output
                 && (unchanged_turns == PLANNER_UNCHANGED_TURNS
@@ -1979,6 +1988,10 @@ impl IntelligenceRunManager {
                 )?;
                 let plan = match validated {
                     Ok(plan) => {
+                        run.diagnostics.record(
+                            "planner_validated",
+                            || json!({"dispatch":dispatch+1,"plan":plan}),
+                        );
                         self.append_event(run.run_id, IntelligenceRunEventKind::StatusChanged,
                             Some(ApiRunStatus::Running), None, None,
                             Some("Discovery interpretation validated".into()),
@@ -1987,6 +2000,24 @@ impl IntelligenceRunManager {
                         plan
                     }
                     Err(rejected) => {
+                        run.diagnostics.record(
+                            "planner_validation_rejected",
+                            || {
+                                let submitted = response
+                                    .content
+                                    .as_deref()
+                                    .and_then(|s| {
+                                        serde_json::from_str::<Value>(s).ok()
+                                    })
+                                    .unwrap_or(Value::Null);
+                                diagnostics::validation_rejection(
+                                    &submitted,
+                                    draft.revision(),
+                                    &rejected.feedback,
+                                    dispatch + 1,
+                                )
+                            },
+                        );
                         last_rejection_reason = Some(rejected.reason);
                         let repair_available = plan_repairs < 2
                             && dispatch + 1 < PLANNER_MODEL_DISPATCHES;
@@ -2070,6 +2101,7 @@ impl IntelligenceRunManager {
                         self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
                             Some("Discovery draft batch rejected without mutation".into()),
                             json!({"stage":"planning","model_dispatches":dispatch+1,"tool":call.name,"tool_ordinal":ordinal+1,"validated":false,"draft_revision":draft.revision(),"reason":DiscoveryFailureReason::ToolExpression}),None).await?;
+                        run.diagnostics.record("tool_result", || json!({"stage":"planning","tool_call_id":call.id,"tool":call.name,"result":result,"draft_revision":draft.revision()}));
                         messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&result)?}));
                     }
                     compact_planner_exchange(
@@ -2113,6 +2145,7 @@ impl IntelligenceRunManager {
                         &resolved_entities,
                     )? {
                         Ok(plan) => {
+                            run.diagnostics.record("planner_validated", || json!({"dispatch":dispatch+1,"revision":draft.revision(),"plan":plan}));
                             self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
                                 Some("Discovery plan draft submitted and validated".into()),
                                 json!({"stage":"planning","model_dispatches":dispatch+1,"validation_repairs":plan_repairs,"repair_outcome":if plan_repairs>0 {"accepted"} else {"not_needed"},"last_rejection_reason":last_rejection_reason,"draft_revision":draft.revision()}),None).await?;
@@ -2122,6 +2155,17 @@ impl IntelligenceRunManager {
                             return Ok((plan, response.model_snapshot));
                         }
                         Err(rejected) => {
+                            run.diagnostics.record(
+                                "planner_validation_rejected",
+                                || {
+                                    diagnostics::validation_rejection(
+                                        draft.value(),
+                                        draft.revision(),
+                                        &rejected.feedback,
+                                        dispatch + 1,
+                                    )
+                                },
+                            );
                             last_rejection_reason = Some(rejected.reason);
                             let repair_available = plan_repairs < 2
                                 && dispatch + 1 < PLANNER_MODEL_DISPATCHES;
@@ -2179,6 +2223,7 @@ impl IntelligenceRunManager {
                         "outcome":outcome,"reason":reason}),None).await?;
                 let novel =
                     information.insert(canonical_hash(&(&call.name, &result))?);
+                run.diagnostics.record("tool_result", || json!({"stage":"planning","tool_call_id":call.id,"tool":call.name,"result":result,"draft_revision":draft.revision()}));
                 messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&result)?}));
                 let compacted = compact_planner_exchange(
                     &mut messages,
@@ -2231,10 +2276,12 @@ impl IntelligenceRunManager {
                                 },evidence_options(run,deadline)?).await;
                                 match response {
                                     Ok(response)=> {
+                                        run.diagnostics.record("planning_clarification", || json!({"binding_hash":binding,"sources":response.sources,"cache_hit":response.cached,"receipt":diagnostics::research_usage(&response.usage),"latency_ms":started.elapsed().as_millis()}));
                                         self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,Some("Stored general clarification research receipt".into()),json!({"stage":"planning_clarification","provider":"parallel","cache_hit":response.cached,"dispatch_count":usize::from(!response.cached),"latency_ms":started.elapsed().as_millis(),"receipt":response.usage}),None).await?;
                                         json!({"general_clarification_sources":response.sources,"scope":"concept clarification only; these excerpts are not candidate-specific evidence"})
                                     },
-                                    Err(_)=> {
+                                    Err(error)=> {
+                                        run.diagnostics.record("planning_clarification_error", || json!({"binding_hash":binding,"error":diagnostics::provider_error(&error),"latency_ms":started.elapsed().as_millis()}));
                                         self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,Some("General clarification unavailable; inspect independent ledger for dispatch and reservation".into()),json!({"stage":"planning_clarification","provider":"parallel","outcome":"unavailable_or_unknown","dispatch_count":null,"actual_cost_known":false,"latency_ms":started.elapsed().as_millis()}),None).await?;
                                         json!({"unavailable":"General clarification unavailable; preserve named uncertainties"})
                                     },
@@ -2327,6 +2374,7 @@ impl IntelligenceRunManager {
                 } else {
                     failed_tools += 1;
                 }
+                run.diagnostics.record("tool_result", || json!({"stage":"planning","tool_call_id":call.id,"tool":call.name,"result":result,"draft_revision":draft.revision()}));
                 messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&result)?}));
             }
             let compacted = compact_planner_exchange(
@@ -2530,27 +2578,36 @@ impl IntelligenceRunManager {
         let identity =
             serde_json::to_string(&candidate.evidence.metadata.media_id)?;
         let controls = evidence_options(run, deadline)?;
+        let classification_request = DiscoveryClassificationRequest {
+            identity: identity.clone(),
+            query_plan_version: plan.version,
+            rubric_revision: "ferrex_semantic_noul_v1".into(),
+            evidence_hash: candidate.evidence_hash.clone(),
+            criteria: criteria(plan),
+            state,
+        };
+        let diagnostic_call = Uuid::now_v7();
+        let diagnostic_started = Instant::now();
+        run.diagnostics.record("classifier_request", || json!({"call_id":diagnostic_call,"request":classification_request}));
         let response = time::timeout(
             controls.timeout.unwrap(),
-            provider.classify(
-                DiscoveryClassificationRequest {
-                    identity: identity.clone(),
-                    query_plan_version: plan.version,
-                    rubric_revision: "ferrex_semantic_noul_v1".into(),
-                    evidence_hash: candidate.evidence_hash.clone(),
-                    criteria: criteria(plan),
-                    state,
-                },
-                controls,
-            ),
+            provider.classify(classification_request, controls),
         )
         .await
         .map_err(|_| {
+            run.diagnostics.record("classifier_error", || json!({"call_id":diagnostic_call,"code":"timeout","latency_ms":diagnostic_started.elapsed().as_millis()}));
             invalid(format!(
                 "{EVIDENCE_UNAVAILABLE}classifier stage deadline reached"
             ))
         })?
-        .map_err(evidence_provider_error)?;
+        .map_err(|error| {
+            run.diagnostics.record("classifier_error", || json!({"call_id":diagnostic_call,"error":diagnostics::provider_error(&error),"latency_ms":diagnostic_started.elapsed().as_millis()}));
+            evidence_provider_error(error)
+        })?;
+        run.diagnostics.record("classifier_response", || json!({"call_id":diagnostic_call,"latency_ms":diagnostic_started.elapsed().as_millis(),
+            "identity":response.identity,"evidence_hash":response.evidence_hash,"query_plan_version":response.query_plan_version,
+            "rubric_revision":response.rubric_revision,"criteria":diagnostics::criterion_judgments(&response.criteria),"match_probability":response.match_probability,
+            "evidence_sufficient":response.evidence_sufficient,"model_snapshot":response.model_snapshot,"usage":diagnostics::numeric_usage(&response.usage)}));
         if response.identity != identity
             || response.evidence_hash != candidate.evidence_hash
             || response.query_plan_version != plan.version
@@ -2895,13 +2952,18 @@ impl IntelligenceRunManager {
                 .collect();
             let binding_hash = canonical_hash(&(root, &targets, &query_hash))?;
             let controls = evidence_options(run, deadline)?;
-            let response_result = time::timeout(controls.timeout.unwrap(),provider.research(DiscoveryResearchRequest {
-                identity:identity.clone(),evidence_hash:candidate.evidence_hash.clone(),criteria:criteria(plan),
-                state:json!({"version":1,"binding_hash":binding_hash,"operation_id":run.proposal_id,"objective":objective,"search_queries":search_queries,"cache_only":!new_attempt || shared_cache_only}),
-            },controls)).await.map_err(|_| invalid(format!("{EVIDENCE_UNAVAILABLE}research outcome unknown; attempt retained"))).and_then(|r|r.map_err(research_provider_error));
+            let research_request = DiscoveryResearchRequest {
+                identity: identity.clone(),
+                evidence_hash: candidate.evidence_hash.clone(),
+                criteria: criteria(plan),
+                state: json!({"version":1,"binding_hash":binding_hash,"operation_id":run.proposal_id,"objective":objective,"search_queries":search_queries,"cache_only":!new_attempt || shared_cache_only}),
+            };
+            run.diagnostics.record("research_request", || json!({"media_id":candidate.evidence.metadata.media_id,"binding_revision":query_hash,"request":research_request}));
+            let response_result = time::timeout(controls.timeout.unwrap(),provider.research(research_request,controls)).await.map_err(|_| invalid(format!("{EVIDENCE_UNAVAILABLE}research outcome unknown; attempt retained"))).and_then(|r|r.map_err(research_provider_error));
             let response = match response_result {
                 Ok(response) => response,
                 Err(error) => {
+                    run.diagnostics.record("research_error", || json!({"media_id":candidate.evidence.metadata.media_id,"binding_revision":query_hash,"outcome":"unavailable_or_unknown","latency_ms":started.elapsed().as_millis()}));
                     self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,Some("Research unavailable; inspect independent ledger for dispatch and reservation".into()),json!({"stage":"research","provider":"parallel","media_id":candidate.evidence.metadata.media_id,"binding_revision":query_hash,"outcome":"unavailable_or_unknown","dispatch_count":null,"actual_cost_known":false,"latency_ms":started.elapsed().as_millis()}),None).await?;
                     if shared_owner {
                         run.repository
@@ -2941,6 +3003,8 @@ impl IntelligenceRunManager {
             }
             sources
         };
+        run.diagnostics.record("research_evidence", || json!({"media_id":candidate.evidence.metadata.media_id,"evidence_hash":candidate.evidence_hash,"binding_revision":query_hash,
+            "sources":sources,"cache_hit":!fetched || provider_cached,"receipt":parallel_receipt.as_ref().map(diagnostics::research_usage),"latency_ms":started.elapsed().as_millis()}));
         self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,
             Some("Stored criterion-bound research receipt".into()),
             json!({"stage":"research","provider":"parallel","media_id":candidate.evidence.metadata.media_id,
@@ -4591,6 +4655,7 @@ impl IntelligenceRunManager {
                         messages.push(response.message);
                         for call in response.tool_calls {
                             let report = json!({"category":"candidate_argument_validation","attempt":argument_repairs,"batch_dispatched":false,"error":redacted_excerpt(&error.to_string(),256),"instruction":"The whole batch was rejected before research dispatch. Re-copy exact references from the supplied server candidate evidence, or use candidate_page to read them. Do not infer, rewrite or substitute an identity. Return final supported items when no further lookup is needed."});
+                            run.diagnostics.record("tool_result", || json!({"stage":"selection","tool_call_id":call.id,"tool":call.name,"result":report}));
                             messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&report)?}));
                         }
                         continue;
@@ -4690,7 +4755,9 @@ impl IntelligenceRunManager {
                     // Exhaustion, truncation and evidence status are information
                     // too; changing an offset alone is not fresh support.
                     new_information |= supplied_information.insert(canonical_hash(&json!({"page_exhausted":page_exhausted,"retained_candidates_omitted":fetched_count-selectable_count,"evidence_status":status,"packet_complete":packet_complete,"blocked_reference":blocked_singleton.then_some(&first_reference),"packet_bound_notice":packet_bound_notice}))?);
-                    messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&json!({"candidates":candidates.iter().map(|c|candidate_tool_packet(c,plan,&call.name)).collect::<Vec<_>>(),"next_offset":call.arguments["offset"].as_u64().map(|o|o+advanced as u64),"page_exhausted":page_exhausted,"retained_candidates_omitted":fetched_count-selectable_count,"evidence_status":status,"packet_complete":packet_complete,"blocked_reference":blocked_singleton.then_some(first_reference),"packet_bound_notice":packet_bound_notice}))?}));
+                    let tool_result = json!({"candidates":candidates.iter().map(|c|candidate_tool_packet(c,plan,&call.name)).collect::<Vec<_>>(),"next_offset":call.arguments["offset"].as_u64().map(|o|o+advanced as u64),"page_exhausted":page_exhausted,"retained_candidates_omitted":fetched_count-selectable_count,"evidence_status":status,"packet_complete":packet_complete,"blocked_reference":blocked_singleton.then_some(first_reference),"packet_bound_notice":packet_bound_notice});
+                    run.diagnostics.record("tool_result", || json!({"stage":"selection","tool_call_id":call.id,"tool":call.name,"result":tool_result,"read_source_handles":read_source_handles}));
+                    messages.push(json!({"role":"tool","tool_call_id":call.id,"content":serde_json::to_string(&tool_result)?}));
                 }
                 unchanged_tool_turns = if new_information {
                     0
@@ -4761,6 +4828,74 @@ mod tests {
         });
         (plan, candidate)
     }
+    #[cfg(all(feature = "discovery-diagnostics", unix))]
+    #[test]
+    fn diagnostics_captures_actual_unknown_predicate_rejection() {
+        let (mut plan, _) = routing_fixture(false, 0.5, 0.5);
+        plan.logic.as_mut().unwrap().expression =
+            crate::query::discovery_logic::DiscoveryPlanExpression::Criterion {
+                id: "undefined_quality".into(),
+            };
+        let request = DiscoveryRequest {
+            request_id: Uuid::now_v7(),
+            pipeline: Default::default(),
+            prompt: "Find dramatic performances".into(),
+            library_ids: vec![],
+            filters: Default::default(),
+            reference_media_ids: vec![],
+            pinned_media_ids: vec![],
+            target_count: 8,
+            use_watch_history: false,
+            language: None,
+        };
+        let mut submitted = serde_json::to_value(&plan).unwrap();
+        // Native planner wire schema requires explicit empty/default fields;
+        // persisted DTO serialization intentionally omits historical defaults.
+        submitted["semantic_criteria"][0]["required_fields"] = json!([]);
+        submitted["explicit_filters"]["genres_all"] = json!([]);
+        submitted["hard_filters"]["genres_all"] = json!([]);
+        submitted["logic"]["result_limit"] = Value::Null;
+        let content = serde_json::to_string(&submitted).unwrap();
+        let rejected = match planner_feedback::validate_draft(
+            Some(&content),
+            &request,
+            &[],
+            &Default::default(),
+        )
+        .unwrap()
+        {
+            Err(rejected) => rejected,
+            Ok(_) => panic!("undefined criterion was accepted"),
+        };
+        assert_eq!(rejected.reason, DiscoveryFailureReason::UnknownPredicates);
+        let (root, capture) = diagnostics::test_capture();
+        capture.record("planner_validation_rejected", || {
+            diagnostics::validation_rejection(
+                &submitted,
+                7,
+                &rejected.feedback,
+                24,
+            )
+        });
+        capture.finish("failed", || json!({"reason":rejected.reason}));
+        let bytes = std::fs::read(
+            root.path()
+                .join(format!("runs/{}/0000.json", Uuid::from_u128(4))),
+        )
+        .unwrap();
+        let event: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(event["payload"]["feedback"], rejected.feedback);
+        assert_eq!(
+            event["payload"]["outline"]["expression_references"][0]["id"],
+            "undefined_quality"
+        );
+        assert_eq!(
+            event["payload"]["outline"]["defined_criterion_ids"],
+            json!(["quality"])
+        );
+        assert_eq!(event["payload"]["revision"], 7);
+    }
+
     #[test]
     fn hybrid_negative_is_terminal_and_named_insufficiency_can_research() {
         let (plan, negative) = routing_fixture(false, 0.01, 0.99);

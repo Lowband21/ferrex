@@ -306,6 +306,7 @@ impl IntelligenceRunManager {
         provider: Arc<dyn IntelligenceModelProvider>,
         tools: IntelligenceToolRegistry,
     ) -> Self {
+        semantic_discovery::initialize_diagnostics();
         Self {
             config,
             store,

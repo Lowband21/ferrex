@@ -88,6 +88,8 @@ wayland-client = { version = "0.31.15", features = ["system"], optional = true }
 wayland-protocols = { version = "0.32.13", features = ["client", "staging"], optional = true }
 
 [features]
+# Opt-in private diagnostics; never enabled by the normal player package.
+discovery-diagnostics = ["ferrex-player-ui/discovery-diagnostics"]
 default = []
 mpv = ["ferrex-player-ui/mpv"]
 mpv-vulkan-composited = [
@@ -122,3 +124,4 @@ profiling-stats = ["ferrex-player-ui/profiling-stats"]
 [dev-dependencies]
 tempfile.workspace = true
 ferrex-player-ui = { workspace = true, features = ["iced_tester"] }
+iced_runtime = { git = "https://github.com/Lowband21/iced-ferrex.git", package = "iced_runtime" }

@@ -2213,6 +2213,7 @@ dependencies = [
  "ferrex-player-ui",
  "iced",
  "iced_aw",
+ "iced_runtime",
  "iced_test",
  "iced_wgpu",
  "iced_winit",

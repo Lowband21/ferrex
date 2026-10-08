@@ -6,7 +6,8 @@ use iced::{
     Theme, window,
 };
 use iced_aw::ICED_AW_FONT_BYTES;
-const SEARCH_FONT: &[u8] = include_bytes!("../../../../design/assets/fonts/Inter.ttf");
+const SEARCH_FONT: &[u8] =
+    include_bytes!("../../../../design/assets/fonts/Inter.ttf");
 use log::LevelFilter;
 
 use crate::common::messages::DomainMessage;
@@ -286,7 +287,7 @@ fn daemon_boot(
         transparent: true,
         #[cfg(target_os = "linux")]
         platform_specific: window::settings::PlatformSpecific {
-            application_id: APPLICATION_ID.to_string(),
+            application_id: application_id().to_string(),
             ..Default::default()
         },
         ..Default::default()
@@ -318,7 +319,28 @@ fn daemon_settings() -> Settings {
     }
 }
 
+fn application_title() -> &'static str {
+    #[cfg(all(target_os = "linux", feature = "discovery-diagnostics"))]
+    if crate::evaluation_transport::requested() {
+        return "Ferrex — Discovery diagnostics";
+    }
+    "Ferrex Player"
+}
+
+#[cfg(target_os = "linux")]
+fn application_id() -> &'static str {
+    #[cfg(feature = "discovery-diagnostics")]
+    if crate::evaluation_transport::requested() {
+        return "io.github.lowband21.FerrexPlayer.DiscoveryDiagnostics";
+    }
+    APPLICATION_ID
+}
+
 fn daemon_title(state: &State, window_id: window::Id) -> String {
+    #[cfg(all(target_os = "linux", feature = "discovery-diagnostics"))]
+    if crate::evaluation_transport::requested() {
+        return application_title().into();
+    }
     if state
         .windows
         .get(WindowKind::Search)
@@ -357,7 +379,7 @@ pub fn application(
         view_adapter,
     )
     .settings(application_settings())
-    .title("Ferrex Player")
+    .title(application_title())
     .subscription(subscriptions::subscription)
     .font(ICED_AW_FONT_BYTES)
     .font(SEARCH_FONT)
@@ -424,7 +446,7 @@ pub fn application_with_presets(
         view_adapter,
     )
     .settings(application_settings())
-    .title("Ferrex Player")
+    .title(application_title())
     .subscription(subscriptions::subscription)
     .font(ICED_AW_FONT_BYTES)
     .font(SEARCH_FONT)

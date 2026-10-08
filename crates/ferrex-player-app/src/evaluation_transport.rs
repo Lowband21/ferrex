@@ -14,7 +14,9 @@ use ferrex_core::{
     },
     domain::content_access::ContentAccessSnapshot,
 };
+use ferrex_player_ui::domains::ui::exploration::{self, diagnostics};
 use iced::Subscription;
+use iced::futures::SinkExt;
 use inbox::{Inbox, digest};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -79,11 +81,18 @@ pub enum Action {
     Preflight {
         search: Option<GlobalSearchRequest>,
     },
-    StartDiscovery {
-        request: DiscoveryRequest,
+    NativeState,
+    PrepareDiscover {
+        prompt: String,
+        target_count: usize,
     },
-    RefineDiscovery {
-        request: DiscoveryRefinementRequest,
+    PrepareContinue,
+    PrepareRefine {
+        instruction: String,
+    },
+    DispatchPrepared {
+        request_id: Uuid,
+        effective_request_sha256: String,
     },
     ReadOperation {
         request_id: Uuid,
@@ -101,18 +110,11 @@ pub enum Action {
     },
 }
 impl Action {
-    fn inference(&self) -> bool {
-        matches!(
-            self,
-            Self::StartDiscovery { .. } | Self::RefineDiscovery { .. }
-        )
-    }
     fn request_id(&self) -> Option<Uuid> {
         match self {
-            Self::StartDiscovery { request } => Some(request.request_id),
-            Self::RefineDiscovery { request } => Some(request.request_id),
-            Self::ReadOperation { request_id } => Some(*request_id),
-            Self::ReadEvents {
+            Self::DispatchPrepared { request_id, .. }
+            | Self::ReadOperation { request_id }
+            | Self::ReadEvents {
                 target: Target::Request { request_id },
                 ..
             }
@@ -123,12 +125,8 @@ impl Action {
         }
     }
     fn effective_request(&self) -> Result<Value, String> {
-        match self {
-            Self::StartDiscovery { request } => serde_json::to_value(request),
-            Self::RefineDiscovery { request } => serde_json::to_value(request),
-            _ => serde_json::to_value(self),
-        }
-        .map_err(|_| "Cannot encode typed command".into())
+        serde_json::to_value(self)
+            .map_err(|_| "Cannot encode typed command".into())
     }
 }
 impl Command {
@@ -139,7 +137,7 @@ impl Command {
                 && s.bytes()
                     .all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b))
         };
-        if self.version != 1
+        if self.version != 2
             || self.command_id.is_nil()
             || !label(&self.scenario)
             || !label(&self.stage)
@@ -189,7 +187,8 @@ impl Hash for Context {
             s.corpus_revision.hash(h);
             s.permitted_library_ids.hash(h);
         }
-        self.displayed_proposal.hash(h);
+        // Native results change while a command is being receipted. Only
+        // authentication/authority changes may replace this stream.
     }
 }
 
@@ -207,15 +206,30 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     {
         return Subscription::none();
     }
-    let Some(scope) = ContentTaskAuthority::capture(state) else {
-        return Subscription::none();
+    let scope = ContentTaskAuthority::capture(state)
+        .filter(|s| s.is_current(state) && s.snapshot.is_some());
+    let Some(scope) = scope else {
+        return Subscription::run_with(PathBuf::from(root), |root| {
+            let root = root.clone();
+            iced::stream::channel(1, async move |mut output| {
+                let mut inbox = None;
+                loop {
+                    if inbox.is_none() {
+                        inbox = Inbox::open(root.clone()).ok();
+                    }
+                    if let Some(inbox) = &inbox {
+                        let _=inbox.status(&json!({"version":2,"feature":"discovery-diagnostics","status":"login_required","recorded_at":Utc::now()}));
+                    }
+                    // Retry a transient lock handoff while holding the successful
+                    // lock until the authenticated subscription replaces us.
+                    tokio::time::sleep(Duration::from_secs(1)).await;
+                    if output.send(DomainMessage::NoOp).await.is_err() {
+                        return;
+                    }
+                }
+            })
+        });
     };
-    if !scope.is_current(state)
-        || scope.snapshot.is_none()
-        || state.domains.search.state.is_discovering
-    {
-        return Subscription::none();
-    }
     let data = Context {
         root: root.into(),
         scope,
@@ -227,69 +241,97 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         return Subscription::none();
     }
     Subscription::run_with(data, |context| {
-        iced::futures::stream::unfold(
-            (context.clone(), None),
-            |(context, mut inbox)| async move {
+        let context = context.clone();
+        iced::stream::channel(1, async move |mut output| {
+            let mut inbox = None;
+            loop {
                 tokio::time::sleep(Duration::from_millis(500)).await;
                 if inbox.is_none() {
-                    // Invalid configuration stays inert. Never log command contents or auth state.
                     inbox = Inbox::open(context.root.clone()).ok();
                 }
-                if let Some(inbox) = &inbox {
-                    if let Ok(Some((command, source_hash))) = inbox.next() {
-                        let Some(mut session) = context.auth.session_changes()
-                        else {
-                            return None;
-                        };
-                        // AuthService clones its long-lived receiver. Establish
-                        // this command's baseline before fencing later changes.
-                        drop(session.borrow_and_update());
-                        let fresh_session = || {
-                            !session.has_changed().unwrap_or(true)
-                                && session.borrow().user().is_some_and(|u| {
-                                    u.id == context.scope.account_id
-                                })
-                        };
-                        let Some(snapshot) = &context.scope.snapshot else {
-                            return None;
-                        };
-                        let binding = Binding::from_snapshot(
-                            context.scope.server_url.clone(),
-                            snapshot,
-                        );
-                        let result = process(
-                            &*context.api,
-                            inbox,
-                            &command,
-                            &binding,
-                            context.displayed_proposal,
-                            fresh_session,
-                        )
-                        .await;
-                        let receipt = match result {
-                            Ok(mut receipt) => {
-                                receipt["source_command_sha256"] =
-                                    json!(source_hash);
-                                receipt
-                            }
-                            Err(status) => {
-                                json!({"version":1, "driver":"ferrex-private-discovery-v1", "command_id":command.command_id,
-                            "scenario":command.scenario,"stage":command.stage,"request_id":command.action.request_id(),
-                            "source_command_sha256":source_hash,"status":status,"recorded_at":Utc::now(),
-                            "recovery":"Read the original operation; never replay inference automatically."})
-                            }
-                        };
-                        let _ = inbox.write_new(
-                            "receipts",
-                            &format!("{}.json", command.command_id),
-                            &receipt,
-                        );
-                    }
+                let Some(inbox) = &inbox else {
+                    continue;
+                };
+                let _=inbox.status(&json!({"version":2,"feature":"discovery-diagnostics","status":"authenticated","recorded_at":Utc::now()}));
+                if let Ok(Some((command, source_hash))) = inbox.next() {
+                    let Some(mut session) = context.auth.session_changes()
+                    else {
+                        return;
+                    };
+                    drop(session.borrow_and_update());
+                    let fresh_session = || {
+                        !session.has_changed().unwrap_or(true)
+                            && session.borrow().user().is_some_and(|u| {
+                                u.id == context.scope.account_id
+                            })
+                    };
+                    let Some(snapshot) = &context.scope.snapshot else {
+                        return;
+                    };
+                    let binding = Binding::from_snapshot(
+                        context.scope.server_url.clone(),
+                        snapshot,
+                    );
+                    let result = process(
+                        &*context.api,
+                        inbox,
+                        &command,
+                        &binding,
+                        context.displayed_proposal,
+                        fresh_session,
+                        Some((&mut output, &context.scope)),
+                    )
+                    .await;
+                    let receipt = match result {
+                        Ok(mut value) => {
+                            value["source_command_sha256"] = json!(source_hash);
+                            value
+                        }
+                        Err(status) => {
+                            json!({"version":2,"driver":"ferrex-native-discovery-v2","command_id":command.command_id,"scenario":command.scenario,"stage":command.stage,"request_id":command.action.request_id(),"source_command_sha256":source_hash,"status":status,"recorded_at":Utc::now(),"recovery":"Read the original operation; never replay inference automatically."})
+                        }
+                    };
+                    let _ = inbox.write_new(
+                        "receipts",
+                        &format!("{}.json", command.command_id),
+                        &receipt,
+                    );
                 }
-                Some((DomainMessage::NoOp, (context, inbox)))
-            },
-        )
+            }
+        })
     })
+}
+
+type NativeBridge<'a> = Option<(
+    &'a mut iced::futures::channel::mpsc::Sender<DomainMessage>,
+    &'a ContentTaskAuthority,
+)>;
+async fn native(
+    bridge: &mut NativeBridge<'_>,
+    binding: &Binding,
+    action: diagnostics::Action,
+) -> Result<Value, String> {
+    let Some((output, scope)) = bridge.as_mut() else {
+        return Err("native_controller_unavailable".into());
+    };
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    output
+        .send(DomainMessage::ContentScoped {
+            authority: (*scope).clone(),
+            message: Box::new(exploration::message(
+                exploration::Message::Diagnostic(diagnostics::Envelope {
+                    action,
+                    authority: binding.authority.clone(),
+                    reply: Arc::new(std::sync::Mutex::new(Some(tx))),
+                }),
+            )),
+        })
+        .await
+        .map_err(|_| "native_controller_unavailable")?;
+    tokio::time::timeout(Duration::from_secs(10), rx)
+        .await
+        .map_err(|_| "native_controller_timeout")?
+        .map_err(|_| "stale_native_controller")?
 }
 
 async fn checked_snapshot(
@@ -346,8 +388,9 @@ async fn process(
     inbox: &Inbox,
     command: &Command,
     binding: &Binding,
-    displayed_proposal: Option<Uuid>,
+    _displayed_proposal: Option<Uuid>,
     current: impl Fn() -> bool,
+    mut bridge: NativeBridge<'_>,
 ) -> Result<Value, String> {
     command.validate()?;
     if !current()
@@ -359,8 +402,8 @@ async fn process(
         return Err("stale_authority".into());
     }
     let started = Utc::now();
-    let effective = command.action.effective_request()?;
-    let hash = digest(
+    let mut effective = command.action.effective_request()?;
+    let mut hash = digest(
         &serde_json::to_vec(&effective)
             .map_err(|_| "request_encoding_failed")?,
     );
@@ -370,22 +413,53 @@ async fn process(
     )
     .await
     .map_err(|_| "authorization_timeout")??;
-    if command.action.inference() {
+    let mut admitted_caps = None;
+    if let Action::DispatchPrepared {
+        request_id,
+        effective_request_sha256,
+    } = &command.action
+    {
+        let state =
+            native(&mut bridge, binding, diagnostics::Action::State).await?;
+        let prepared = &state["prepared"];
+        if prepared["request_id"] != json!(request_id)
+            || prepared["effective_request_sha256"]
+                != json!(effective_request_sha256)
+        {
+            return Err("prepared_request_mismatch".into());
+        }
+        effective = prepared["effective_request"].clone();
+        hash = digest(
+            &serde_json::to_vec(&effective)
+                .map_err(|_| "request_encoding_failed")?,
+        );
         let admission = inbox.admission(command, binding, &hash)?;
-        let profiles = api
-            .discovery_profiles()
+        let caps = api
+            .discovery_pipeline_capabilities()
             .await
-            .map_err(|_| "profile_unavailable")?;
-        if !profiles.iter().any(|p| {
-            p.id == "super" && p.is_default && p.model == admission.model
-        }) {
-            return Err("profile_mismatch".into());
+            .map_err(|_| "capabilities_unavailable")?;
+        if diagnostics::digest(&Some(&caps)) != admission.capabilities_sha256
+            || prepared["pipeline"] != json!(admission.pipeline)
+            || !caps.enabled
+            || !matches!(caps.version, 1 | 2)
+            || !caps.profiles.contains(&DiscoveryPipelineProfile::Luna)
+            || admission.pipeline.planner_profile
+                != DiscoveryPipelineProfile::Luna
+            || admission.pipeline.selector_profile
+                != DiscoveryPipelineProfile::Luna
+            || (admission.pipeline.classifier_enabled
+                && !caps.classifier_available)
+            || admission.pipeline.max_evaluated_candidates
+                > caps.max_evaluated_candidates
+        {
+            return Err("capabilities_mismatch".into());
         }
         checked_snapshot(api, binding, &current).await?;
         if command.expires_at <= Utc::now() {
             return Err("admission_expired".into());
         }
         inbox.claim_request(command, &hash)?;
+        admitted_caps = Some(admission.capabilities_sha256);
     }
     if !current() {
         return Err("stale_authority".into());
@@ -397,10 +471,15 @@ async fn process(
                 let search = if let Some(request) = search {
                     Some(api.global_search(request.clone()).await.map_err(|_| "search_unavailable")?)
                 } else { None };
-                json!({"binding":binding,"profiles":profiles,"search":search,"displayed_proposal_id":displayed_proposal})
+                let caps=api.discovery_pipeline_capabilities().await.map_err(|_|"capabilities_unavailable")?;
+                let native_state=native(&mut bridge,binding,diagnostics::Action::State).await.map_err(|_|"native_controller_unavailable")?;
+                json!({"binding":binding,"profiles":profiles,"capabilities":caps,"capabilities_sha256":diagnostics::digest(&Some(&caps)),"search":search,"displayed_proposal_id":native_state["current"]["record"]["proposal_id"],"native_state":native_state,"parallel_funding":"Separate server configuration and ledger; not authorized by model capabilities."})
             }
-            Action::StartDiscovery { request } => json!(api.start_discovery(request.clone()).await.map_err(|_| "uncertain; read_original_request")?),
-            Action::RefineDiscovery { request } => json!(api.refine_discovery(request.clone()).await.map_err(|_| "uncertain; read_original_request")?),
+            Action::NativeState=>native(&mut bridge,binding,diagnostics::Action::State).await.map_err(|_|"native_state_unavailable")?,
+            Action::PrepareDiscover {prompt,target_count}=>native(&mut bridge,binding,diagnostics::Action::PrepareDiscover {prompt:prompt.clone(),target_count:*target_count}).await.map_err(|_|"native_preparation_rejected; read_native_state")?,
+            Action::PrepareContinue=>native(&mut bridge,binding,diagnostics::Action::PrepareContinue).await.map_err(|_|"native_preparation_rejected; read_native_state")?,
+            Action::PrepareRefine {instruction}=>native(&mut bridge,binding,diagnostics::Action::PrepareRefine {instruction:instruction.clone()}).await.map_err(|_|"native_preparation_rejected; read_native_state")?,
+            Action::DispatchPrepared {request_id,effective_request_sha256}=>native(&mut bridge,binding,diagnostics::Action::Dispatch {request_id:*request_id,effective_request_sha256:effective_request_sha256.clone(),capabilities_sha256:admitted_caps.clone().ok_or("missing_admission")?,expires_at:command.expires_at}).await.map_err(|_|"native_dispatch_uncertain; read_original_request")?,
             Action::ReadOperation { request_id } => {
                 let op = api.read_discovery_operation(*request_id).await.map_err(|_| "operation_unavailable")?;
                 if op.request_id != *request_id || op.authority != binding.authority { return Err("stale_authority"); }
@@ -437,7 +516,7 @@ async fn process(
     }
     // All restricted content stays in one atomically published private receipt.
     Ok(
-        json!({"version":1,"driver":"ferrex-private-discovery-v1","package_version":env!("CARGO_PKG_VERSION"),
+        json!({"version":2,"driver":"ferrex-native-discovery-v2","package_version":env!("CARGO_PKG_VERSION"),
         "command_id":command.command_id,"scenario":command.scenario,"stage":command.stage,
         "request_id":command.action.request_id(),"status":"complete","started_at":started,"received_at":Utc::now(),
         "effective_request":effective,"effective_request_sha256":hash,"pre_authority":pre,"post_authority":post,
@@ -450,6 +529,7 @@ mod tests {
     use super::*;
     use std::sync::Mutex;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    mod native_loopback;
     fn binding() -> (Binding, ContentAccessSnapshot) {
         let snapshot = ContentAccessSnapshot {
             account_id: Uuid::new_v4(),
@@ -553,43 +633,6 @@ mod tests {
             );
         (api, calls, handle)
     }
-    fn discovery() -> DiscoveryRequest {
-        DiscoveryRequest {
-            pipeline: Default::default(),
-            request_id: Uuid::new_v4(),
-            prompt: "Exact approved fixture prompt".into(),
-            library_ids: vec![],
-            filters: Default::default(),
-            reference_media_ids: vec![],
-            pinned_media_ids: vec![],
-            target_count: 2,
-            use_watch_history: false,
-            language: None,
-        }
-    }
-    fn admit(inbox: &Inbox, command: &Command, binding: &Binding) {
-        let hash = digest(
-            &serde_json::to_vec(&command.action.effective_request().unwrap())
-                .unwrap(),
-        );
-        inbox
-            .write_new(
-                "admissions",
-                &format!("{}.json", command.command_id),
-                &Admission {
-                    version: 1,
-                    command_id: command.command_id,
-                    scenario: command.scenario.clone(),
-                    stage: command.stage.clone(),
-                    request_id: command.action.request_id().unwrap(),
-                    effective_request_sha256: hash,
-                    expected_authority: binding.clone(),
-                    model: NEMOTRON_MODEL.into(),
-                    expires_at: command.expires_at,
-                },
-            )
-            .unwrap();
-    }
     fn private_temp() -> tempfile::TempDir {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempfile::tempdir().unwrap();
@@ -602,7 +645,7 @@ mod tests {
     }
     pub(super) fn command() -> Command {
         Command {
-            version: 1,
+            version: 2,
             command_id: Uuid::new_v4(),
             scenario: "fixture".into(),
             stage: "preflight".into(),
@@ -611,137 +654,6 @@ mod tests {
             action: Action::Preflight { search: None },
         }
     }
-    #[tokio::test]
-    async fn missing_or_stale_authority_cannot_dispatch_inference() {
-        use crate::infra::testing::stubs::TestApiService;
-        let api = TestApiService::default();
-        let root = private_temp();
-        let inbox = Inbox::open(root.path().into()).unwrap();
-        let binding = Binding {
-            server_url: "http://localhost:3000".into(),
-            authority: DiscoveryAuthority {
-                owner_id: Uuid::new_v4(),
-                server_id: Uuid::new_v4(),
-                policy_revision: 1,
-                corpus_revision: 1,
-            },
-            permitted_library_ids: vec![],
-        };
-        let mut c = command();
-        c.action = Action::StartDiscovery {
-            request: DiscoveryRequest {
-                pipeline: Default::default(),
-                request_id: Uuid::new_v4(),
-                prompt: "fixture".into(),
-                library_ids: vec![],
-                filters: Default::default(),
-                reference_media_ids: vec![],
-                pinned_media_ids: vec![],
-                target_count: 2,
-                use_watch_history: false,
-                language: None,
-            },
-        };
-        assert!(
-            process(&api, &inbox, &c, &binding, None, || true)
-                .await
-                .is_err()
-        );
-        c.expected_authority = Some(binding.clone());
-        assert!(
-            process(&api, &inbox, &c, &binding, None, || false)
-                .await
-                .is_err()
-        );
-        c.expected_authority
-            .as_mut()
-            .unwrap()
-            .authority
-            .policy_revision += 1;
-        assert!(
-            process(&api, &inbox, &c, &binding, None, || true)
-                .await
-                .is_err()
-        );
-        assert!(api.discovery_requests().is_empty());
-        assert!(!api.supports_private_discovery_capture());
-    }
-
-    #[tokio::test]
-    async fn admitted_start_and_refinement_preserve_payload_and_never_reclaim_identity()
-     {
-        for action in [
-            Action::StartDiscovery {
-                request: discovery(),
-            },
-            Action::RefineDiscovery {
-                request: DiscoveryRefinementRequest {
-                    continue_evaluation: false,
-                    reviewed_media_ids: None,
-                    request_id: Uuid::new_v4(),
-                    base_proposal_id: Uuid::new_v4(),
-                    base_revision: "opaque-reviewed-revision".into(),
-                    scope: DiscoveryRefinementScope::Remaining,
-                    steering: DiscoverySteering {
-                        target: DiscoveryRefinementTarget::Results,
-                        instruction: "More atmospheric".into(),
-                    },
-                    keep_media_ids: vec![],
-                    exclude_media_ids: vec![],
-                },
-            },
-        ] {
-            let (binding, snapshot) = binding();
-            let temp = private_temp();
-            let inbox = Inbox::open(temp.path().into()).unwrap();
-            let mut c = command();
-            c.action = action;
-            c.expected_authority = Some(binding.clone());
-            admit(&inbox, &c, &binding);
-            let ack = DiscoveryStartResponse {
-                proposal_id: Uuid::new_v4(),
-                run_id: Uuid::new_v4(),
-            };
-            let (api, calls, server) = server(vec![
-                json_response(&snapshot),
-                json_response(vec![DiscoveryProviderProfile {
-                    id: "super".into(),
-                    model: NEMOTRON_MODEL.into(),
-                    is_default: true,
-                }]),
-                json_response(&snapshot),
-                json_response(&ack),
-                json_response(&snapshot),
-            ])
-            .await;
-            let receipt = process(&api, &inbox, &c, &binding, None, || true)
-                .await
-                .unwrap();
-            server.await.unwrap();
-            let calls = calls.lock().unwrap();
-            assert_eq!(calls.len(), 5);
-            assert_eq!(calls[3].1, c.action.effective_request().unwrap());
-            assert_eq!(
-                receipt["response"]["proposal_id"],
-                ack.proposal_id.to_string()
-            );
-            assert!(
-                inbox
-                    .claim_request(
-                        &c,
-                        receipt["effective_request_sha256"].as_str().unwrap()
-                    )
-                    .is_err()
-            );
-            assert!(
-                temp.path()
-                    .join("requests")
-                    .join(format!("{}.json", c.action.request_id().unwrap()))
-                    .is_file()
-            );
-        }
-    }
-
     #[tokio::test]
     async fn failed_proposal_audit_is_read_only_and_retains_rejection_and_dispatch_events()
      {
@@ -774,7 +686,7 @@ mod tests {
             json_response(&snapshot),
         ])
         .await;
-        let receipt = process(&api, &inbox, &c, &binding, None, || true)
+        let receipt = process(&api, &inbox, &c, &binding, None, || true, None)
             .await
             .unwrap();
         server.await.unwrap();
@@ -817,7 +729,7 @@ mod tests {
             json_response(&changed),
         ])
         .await;
-        let error = process(&api, &inbox, &c, &binding, None, || true)
+        let error = process(&api, &inbox, &c, &binding, None, || true, None)
             .await
             .unwrap_err();
         server.await.unwrap();

@@ -199,6 +199,8 @@ num-bigint = "0.4.6"
 # tap = "1.0.1"
 
 [features]
+# Opt-in private diagnostics; never enabled by the normal player package.
+discovery-diagnostics = ["ferrex-player-api/discovery-diagnostics"]
 default = []
 mpv = ["ferrex-player-playback/mpv"]
 mpv-vulkan-composited = [

@@ -9,11 +9,21 @@ pub fn update(
     state: &mut State,
     message: DomainMessage,
 ) -> Task<DomainMessage> {
-    #[cfg(target_os = "linux")]
+    #[cfg(all(target_os = "linux", feature = "discovery-diagnostics"))]
+    if crate::evaluation_transport::requested() {
+        state.domains.ui.state.exploration.diagnostics.enabled = true;
+    }
+    #[cfg(all(target_os = "linux", feature = "discovery-diagnostics"))]
     if crate::evaluation_transport::requested() && matches!(message,
         DomainMessage::Search(crate::domains::search::messages::SearchMessage::Discover)
         | DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Exploration(
             crate::domains::ui::exploration::Message::Start
+            | crate::domains::ui::exploration::Message::Continue
+            | crate::domains::ui::exploration::Message::DiscoverPrimary
+            | crate::domains::ui::exploration::Message::RetryFailed
+            | crate::domains::ui::exploration::Message::RetryFailedWithPrimary
+            | crate::domains::ui::exploration::Message::SubmitEditedFailed
+            | crate::domains::ui::exploration::Message::Create
             | crate::domains::ui::exploration::Message::SubmitRefinement
             | crate::domains::ui::exploration::Message::CompareLocal
             | crate::domains::ui::exploration::Message::CompareLuna

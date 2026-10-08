@@ -144,3 +144,4 @@ ed25519-dalek = { version = "2", default-features = false }
 # Enable long-running external end-to-end HTTP tests
 e2e = []
 demo = ["ferrex-core/demo"]
+discovery-diagnostics = ["ferrex-core/discovery-diagnostics"]

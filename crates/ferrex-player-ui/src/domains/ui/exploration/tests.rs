@@ -1004,3 +1004,6 @@ async fn input_drafts_survive_invalid_intermediate_values_and_journal_restore()
             .contains("512")
     );
 }
+
+#[cfg(feature = "discovery-diagnostics")]
+mod diagnostic_controller;

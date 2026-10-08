@@ -7,7 +7,7 @@ use std::{
     io::{Read, Write},
     os::{
         fd::AsRawFd,
-        unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
+        unix::fs::{MetadataExt, OpenOptionsExt},
     },
     path::{Component, Path, PathBuf},
 };
@@ -28,7 +28,9 @@ pub struct Admission {
     pub request_id: Uuid,
     pub effective_request_sha256: String,
     pub expected_authority: Binding,
-    pub model: String,
+    pub pipeline:
+        ferrex_core::api::types::semantic_discovery::DiscoveryPipelineOptions,
+    pub capabilities_sha256: String,
     pub expires_at: chrono::DateTime<chrono::Utc>,
 }
 
@@ -179,6 +181,17 @@ impl Inbox {
         result.map_err(str::to_owned)
     }
 
+    pub fn status(&self, value: &impl Serialize) -> Result<(), String> {
+        let name = format!(".status-{}.json", Uuid::new_v4());
+        self.write_new("receipts", &name, value)?;
+        let destination = self.root.join("status.json");
+        if destination.exists() {
+            private(&destination, false)?;
+        }
+        fs::rename(self.path("receipts", &name)?, destination)
+            .map_err(|_| "Cannot publish diagnostic status".to_owned())
+    }
+
     pub fn next(&self) -> Result<Option<(Command, String)>, String> {
         private(&self.root.join("ready"), true)?;
         let mut files = fs::read_dir(self.root.join("ready"))
@@ -216,7 +229,7 @@ impl Inbox {
             let (command, bytes) = match parsed {
                 Ok(parsed) => parsed,
                 Err(reason) => {
-                    let rejected = serde_json::json!({"version":1,"command_id":id,"status":"rejected","reason":reason});
+                    let rejected = serde_json::json!({"version":2,"command_id":id,"status":"rejected","reason":reason});
                     self.write_new("claims", name, &rejected)?;
                     self.write_new("receipts", name, &rejected)?;
                     continue;
@@ -241,15 +254,15 @@ impl Inbox {
             self.read("admissions", &format!("{}.json", command.command_id))?;
         let a: Admission = serde_json::from_slice(&bytes)
             .map_err(|_| "Invalid inference admission")?;
-        if a.version != 1
+        if a.version != 2
             || a.command_id != command.command_id
             || a.scenario != command.scenario
             || a.stage != command.stage
             || Some(a.request_id) != command.action.request_id()
             || a.effective_request_sha256 != hash
             || a.expected_authority != *binding
-            || a.model
-                != ferrex_core::api::types::semantic_discovery::NEMOTRON_MODEL
+            || a.capabilities_sha256.len() != 64
+            || a.expires_at > chrono::Utc::now() + chrono::Duration::hours(1)
             || a.expires_at <= chrono::Utc::now()
             || a.expires_at < command.expires_at
         {
@@ -277,6 +290,7 @@ impl Inbox {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
     fn root() -> tempfile::TempDir {
         let temp = tempfile::tempdir().unwrap();
         fs::set_permissions(temp.path(), fs::Permissions::from_mode(0o700))
@@ -305,5 +319,94 @@ mod tests {
         .unwrap();
         assert!(inbox.read("admissions", "link.json").is_err());
         assert!(inbox.read("admissions", "../driver.lock").is_err());
+    }
+    #[test]
+    fn luna_admission_binds_authority_request_and_capabilities_without_replay()
+    {
+        use ferrex_core::api::types::semantic_discovery::*;
+        let root = root();
+        let inbox = Inbox::open(root.path().into()).unwrap();
+        let binding = Binding {
+            server_url: "http://fixture".into(),
+            authority: DiscoveryAuthority {
+                owner_id: Uuid::new_v4(),
+                server_id: Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 2,
+            },
+            permitted_library_ids: vec![],
+        };
+        let request = DiscoveryRequest {
+            request_id: Uuid::new_v4(),
+            prompt: "Dramatic performances in comedy".into(),
+            target_count: 12,
+            pipeline: DiscoveryPipelineOptions {
+                planner_profile: DiscoveryPipelineProfile::Luna,
+                selector_profile: DiscoveryPipelineProfile::Luna,
+                ..Default::default()
+            },
+            library_ids: vec![],
+            filters: Default::default(),
+            reference_media_ids: vec![],
+            pinned_media_ids: vec![],
+            use_watch_history: false,
+            language: None,
+        };
+        let hash = super::super::diagnostics::digest(&request);
+        let mut command = super::super::tests::command();
+        command.expected_authority = Some(binding.clone());
+        command.action = super::super::Action::DispatchPrepared {
+            request_id: request.request_id,
+            effective_request_sha256: hash.clone(),
+        };
+        let caps = DiscoveryPipelineCapabilities {
+            version: 2,
+            enabled: true,
+            profiles: vec![DiscoveryPipelineProfile::Luna],
+            classifier_available: true,
+            max_evaluated_candidates: 4096,
+            max_requested_count: 10000,
+        };
+        let admission = Admission {
+            version: 2,
+            command_id: command.command_id,
+            scenario: command.scenario.clone(),
+            stage: command.stage.clone(),
+            request_id: request.request_id,
+            effective_request_sha256: hash.clone(),
+            expected_authority: binding.clone(),
+            pipeline: request.pipeline,
+            capabilities_sha256: super::super::diagnostics::digest(&Some(caps)),
+            expires_at: command.expires_at,
+        };
+        inbox
+            .write_new(
+                "admissions",
+                &format!("{}.json", command.command_id),
+                &admission,
+            )
+            .unwrap();
+        assert!(inbox.admission(&command, &binding, &hash).is_ok());
+        let mut revoked = binding.clone();
+        revoked.authority.policy_revision += 1;
+        assert!(inbox.admission(&command, &revoked, &hash).is_err());
+        assert!(
+            inbox
+                .admission(&command, &binding, "changed-input")
+                .is_err()
+        );
+        assert_eq!(
+            fs::read_dir(root.path().join("requests")).unwrap().count(),
+            0
+        );
+        inbox.claim_request(&command, &hash).unwrap();
+        drop(inbox);
+        let inbox = Inbox::open(root.path().into()).unwrap();
+        assert!(inbox.claim_request(&command, &hash).is_err());
+        command.command_id = Uuid::new_v4();
+        assert!(
+            inbox.claim_request(&command, &hash).is_err(),
+            "a new command UUID cannot reclaim an old request"
+        );
     }
 }

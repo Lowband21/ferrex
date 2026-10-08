@@ -88,7 +88,7 @@ pub async fn start(
             false,
         )
         .await;
-    let prepared = match prepared {
+    let mut prepared = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             // A racing request can win the reservation while this caller waits.
@@ -100,6 +100,7 @@ pub async fn start(
             return Err(error.into());
         }
     };
+    prepared.admit_diagnostics(&request);
     let response = DiscoveryStartResponse {
         proposal_id: prepared.proposal_id,
         run_id: prepared.run_id,
@@ -159,7 +160,7 @@ pub async fn refine(
             Some(context),
         )
         .await;
-    let prepared = match prepared {
+    let mut prepared = match prepared {
         Ok(prepared) => prepared,
         Err(error) => {
             if let Some(record) =
@@ -170,6 +171,7 @@ pub async fn refine(
             return Err(error.into());
         }
     };
+    prepared.admit_diagnostics(&request);
     let response = DiscoveryStartResponse {
         proposal_id: prepared.proposal_id,
         run_id: prepared.run_id,

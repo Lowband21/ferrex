@@ -16,7 +16,7 @@ mod curation_preview;
 /// Opt-in native design preview session and validated reload bridge.
 pub mod design_preview;
 /// Private opt-in transport through the signed-in player's existing API service.
-#[cfg(target_os = "linux")]
+#[cfg(all(target_os = "linux", feature = "discovery-diagnostics"))]
 pub mod evaluation_transport;
 mod pair_preview;
 /// Screenshot capture helpers used by QA and tooling.

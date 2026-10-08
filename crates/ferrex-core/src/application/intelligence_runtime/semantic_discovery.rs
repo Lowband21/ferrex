@@ -22,6 +22,7 @@ use crate::{
 };
 
 mod comparison;
+mod diagnostics;
 mod dispatch;
 mod eligibility;
 pub mod pipeline;
@@ -37,6 +38,7 @@ pub use crate::application::discovery_constraints::{
 pub struct PreparedDiscoveryRun {
     pub proposal_id: Uuid,
     pub run_id: Uuid,
+    diagnostics: diagnostics::Capture,
     corpus: AuthorizedCorpus,
     request: DiscoveryRequest,
     reliability: Option<Arc<dyn pipeline::DiscoveryPipelineProvider>>,
@@ -51,7 +53,24 @@ pub struct PreparedDiscoveryRun {
     tmdb: Option<Arc<TmdbApiProvider>>,
     token: CancellationToken,
 }
+pub(super) fn initialize_diagnostics() {
+    diagnostics::initialize();
+}
+
 impl PreparedDiscoveryRun {
+    /// Called only by authenticated HTTP start/refine after preparing a new run.
+    /// Capture admission never changes execution authorization or accounting.
+    pub fn admit_diagnostics(&mut self, wire_request: &impl serde::Serialize) {
+        self.diagnostics = diagnostics::Capture::admit(
+            self.corpus.account_id(),
+            self.request.request_id,
+            self.proposal_id,
+            self.run_id,
+            wire_request,
+        );
+        self.diagnostics.record("admitted", || json!({"wire_request":wire_request,"effective_request":self.request}));
+    }
+
     fn selection_request(&self) -> DiscoveryRequest {
         let mut request = self.request.clone();
         if let Some(eligibility) = &self.eligibility {
@@ -336,6 +355,7 @@ impl IntelligenceRunManager {
         Ok(PreparedDiscoveryRun {
             proposal_id,
             run_id,
+            diagnostics: diagnostics::Capture::default(),
             corpus,
             request,
             reliability,
@@ -370,6 +390,8 @@ impl IntelligenceRunManager {
             .repository
             .finish_with_failure(run.proposal_id, None, Some(&abandoned), true)
             .await;
+        run.diagnostics
+            .finish("abandoned", || json!({"failure":abandoned}));
         self.unregister_active(run.run_id);
         persisted.map(|_| ())
     }
@@ -394,6 +416,10 @@ impl IntelligenceRunManager {
             tokio::select! {_=run.token.cancelled()=>Err(MediaError::Cancelled("Discovery cancelled".into())),result=time::timeout(total_timeout,self.discover(&run,deadline))=>result.unwrap_or_else(|_|Err(MediaError::DiscoveryFailed(DiscoveryFailure::new(DiscoveryFailureKind::Timeout, DiscoveryFailureStage::Execution, true, Default::default()))))}
         };
         let failure = result.as_ref().err().map(terminal_failure);
+        run.diagnostics.record("execution_outcome", || json!({
+            "failure":failure,"usage_known":run.usage_known.load(std::sync::atomic::Ordering::Relaxed),
+            "proposal":result.as_ref().ok().map(|p| json!({"id":p.id,"choices":p.choices,"coverage":p.coverage,"evaluation":p.evaluation}))
+        }));
         let error = failure.as_ref().map(ToString::to_string);
         let persisted = run
             .repository
@@ -407,11 +433,19 @@ impl IntelligenceRunManager {
         let terminal_written = match persisted {
             Ok(written) => written,
             Err(error) => {
+                run.diagnostics.finish(
+                    "persistence_failed",
+                    || json!({"outcome":"terminal_persistence_failed"}),
+                );
                 self.unregister_active(run.run_id);
                 return Err(error);
             }
         };
         if !terminal_written {
+            run.diagnostics.finish(
+                "terminal_conflict",
+                || json!({"outcome":"already_terminal"}),
+            );
             self.unregister_active(run.run_id);
             return Err(MediaError::Conflict(
                 "Discovery attempt already reached a terminal state".into(),
@@ -446,6 +480,7 @@ impl IntelligenceRunManager {
             )
             .await;
         self.unregister_active(run.run_id);
+        run.diagnostics.finish(if result.is_ok() {"succeeded"} else {"failed"}, || json!({"failure":failure,"terminal_event_written":event.is_ok()}));
         event?;
         result
     }

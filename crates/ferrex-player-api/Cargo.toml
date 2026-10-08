@@ -30,6 +30,8 @@ all-features = true
 rustdoc-args = ["--cfg", "docsrs"]
 
 [features]
+# Opt-in private diagnostics; never enabled by the normal player package.
+discovery-diagnostics = []
 default = []
 demo = ["ferrex-core/demo"]
 

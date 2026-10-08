@@ -378,7 +378,7 @@ impl ApiClientAdapter {
 #[async_trait]
 impl ApiService for ApiClientAdapter {
     fn supports_private_discovery_capture(&self) -> bool {
-        true
+        cfg!(feature = "discovery-diagnostics")
     }
 
     async fn get_rkyv(

@@ -1,5 +1,7 @@
 //! Native reviewed exploration. Journal durability precedes every submission;
 //! restart recovery performs readback only, and all responses carry authority.
+#[cfg(feature = "discovery-diagnostics")]
+pub mod diagnostics;
 mod journal;
 mod network;
 #[cfg(test)]
@@ -105,6 +107,8 @@ impl PreviewConsidered {
 
 #[derive(Debug)]
 pub struct ExplorationState {
+    #[cfg(feature = "discovery-diagnostics")]
+    pub diagnostics: diagnostics::Session,
     pub epoch: Uuid,
     pub journal: Option<Journal>,
     store: Option<Store>,
@@ -141,6 +145,8 @@ pub struct ExplorationState {
 impl Default for ExplorationState {
     fn default() -> Self {
         Self {
+            #[cfg(feature = "discovery-diagnostics")]
+            diagnostics: Default::default(),
             epoch: Uuid::new_v4(),
             journal: None,
             store: None,
@@ -740,6 +746,8 @@ async fn restore_compatible(
 
 #[derive(Clone)]
 pub enum Message {
+    #[cfg(feature = "discovery-diagnostics")]
+    Diagnostic(diagnostics::Envelope),
     Loaded {
         epoch: Uuid,
         result: Result<Box<Restored>, String>,
@@ -1492,6 +1500,8 @@ fn run_pending(
     let Some((scope, grant)) = authority(state) else {
         return Task::none();
     };
+    #[cfg(feature = "discovery-diagnostics")]
+    let diagnostic_session = diagnostics::active(state);
     let e = &mut state.domains.ui.state.exploration;
     let (Some(store), Some(journal)) = (e.store.clone(), e.journal.clone())
     else {
@@ -1502,6 +1512,20 @@ fn run_pending(
     };
     let pending = pending.clone();
     let command = pending.command.clone();
+    #[cfg(feature = "discovery-diagnostics")]
+    if submit
+        && diagnostic_session
+        && e.diagnostics.admitted.take() != Some(command.id())
+    {
+        e.error = Some("Explicit diagnostic admission is required.".into());
+        return Task::none();
+    }
+    #[cfg(feature = "discovery-diagnostics")]
+    let diagnostic_admission = if submit && diagnostic_session {
+        e.diagnostics.admitted_capabilities.take()
+    } else {
+        None
+    };
     let local_rejection = invalid_continuation(e.current.as_ref(), &command);
     let id = command.id();
     let epoch = e.epoch;
@@ -1548,6 +1572,17 @@ fn run_pending(
             if submit && !store.is_current(ticket) {
                 return Message::Skipped { epoch, id };
             }
+            #[cfg(feature = "discovery-diagnostics")]
+            if let Some((hash, expires)) = diagnostic_admission {
+                let caps = api.discovery_pipeline_capabilities().await;
+                if expires <= chrono::Utc::now()
+                    || caps.as_ref().ok().is_none_or(|caps| {
+                        diagnostics::digest(&Some(caps)) != hash
+                    })
+                {
+                    return Message::Outcome { epoch, id, result:Err("Diagnostic capabilities changed or admission expired before dispatch; read status only.".to_owned().into()) };
+                }
+            }
             let result = if submit
                 && !cancel
                 && pending.rejection.is_none()
@@ -1591,6 +1626,10 @@ fn run_pending(
 }
 
 fn begin(state: &mut State, command: Command) -> Task<DomainMessage> {
+    #[cfg(feature = "discovery-diagnostics")]
+    if diagnostics::hold(state, &command) {
+        return Task::none();
+    }
     let e = &mut state.domains.ui.state.exploration;
     if e.loading || e.blocked || e.pending().is_some() || e.preview.is_some() {
         e.error = Some(
@@ -1803,6 +1842,10 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
     DomainUpdateResult::task(update_task(state, msg))
 }
 fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
+    #[cfg(feature = "discovery-diagnostics")]
+    if let Message::Diagnostic(envelope) = msg {
+        return diagnostics::handle(state, envelope);
+    }
     if authority(state).is_none() {
         clear(state);
         return Task::none();
@@ -1824,6 +1867,10 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         return restore_from_store(state, scope, grant, store);
     }
     match msg {
+        #[cfg(feature = "discovery-diagnostics")]
+        Message::Diagnostic(_) => {
+            unreachable!("handled before authority fence")
+        }
         Message::RefreshModels => {
             let Some((scope, grant)) = authority(state) else {
                 return Task::none();
