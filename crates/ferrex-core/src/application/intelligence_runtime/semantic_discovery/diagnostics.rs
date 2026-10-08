@@ -140,8 +140,8 @@ pub(super) fn criterion_judgments(
 pub(super) fn research_usage(value: &Value) -> Value {
     json!({"usage":numeric_usage(value),"search_id":value["search_id"].as_str(),
         "provider_usage":value["provider_usage"].as_array().map(|items| items.iter().take(16)
-            .filter(|item|item["type"]=="search")
-            .map(|item|json!({"type":"search","count":item["count"].as_u64()})).collect::<Vec<_>>())})
+            .filter(|item|item["name"]=="sku_search")
+            .map(|item|json!({"name":"sku_search","count":item["count"].as_u64()})).collect::<Vec<_>>())})
 }
 
 pub(super) fn provider_error(
@@ -1022,12 +1022,12 @@ mod tests {
         assert_eq!(chat_response(&response)["usage"]["output_tokens"], 3);
         let receipt = research_usage(
             &json!({"search_id":"search-123","reserved_microusd":1000,
-            "provider_usage":[{"type":"search","count":1,"authorization":"AUTH_SECRET"},{"type":"AUTH_SECRET","count":4}]}),
+            "provider_usage":[{"name":"sku_search","count":1,"authorization":"AUTH_SECRET"},{"name":"AUTH_SECRET","count":4}]}),
         );
         assert_eq!(receipt["search_id"], "search-123");
         assert_eq!(
             receipt["provider_usage"],
-            json!([{"type":"search","count":1}])
+            json!([{"name":"sku_search","count":1}])
         );
         assert!(!receipt.to_string().contains("AUTH_SECRET"));
         let judgment:crate::infra::intelligence::DiscoveryCriterionJudgment=serde_json::from_value(json!({

@@ -473,3 +473,63 @@ async fn concurrent_provider_receipts_have_unique_contiguous_durable_sequences(
     let stored:i64 = sqlx::query_scalar("SELECT COUNT(*) FROM intelligence_run_events WHERE run_id=$1 AND payload ? 'fixture_receipt'").bind(run.run_id).fetch_one(&pool).await.unwrap();
     assert_eq!(stored, 32);
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn invalid_local_research_construction_never_claims_or_dispatches_32_candidates(
+    pool: PgPool,
+) {
+    let mut f = fixture(&pool, 40).await;
+    f.request.pinned_media_ids.clear();
+    f.request.reference_media_ids.clear();
+    f.request.filters.exclude_media_ids.clear();
+    f.request.prompt = "Character-focused dramatic performances".into();
+    f.request.target_count = 6;
+    let provider = ScriptedProvider::new(vec![
+        Step::OversizedResearchPlan,
+        // Six real selector pages cover 32 candidates at target_count 6.
+        Step::PickNone,
+        Step::PickNone,
+        Step::PickNone,
+        Step::PickNone,
+        Step::PickNone,
+        Step::PickNone,
+    ]);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
+    let run = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let proposal = runtime.execute_discovery(run).await.unwrap();
+    assert_eq!(proposal.evaluation.as_ref().unwrap().evaluated_count, 32);
+    assert_eq!(
+        provider
+            .researches
+            .load(std::sync::atomic::Ordering::Relaxed),
+        0,
+        "local invalid construction must never reach a provider"
+    );
+    let progress = f.repository.read_progress(proposal.id).await.unwrap();
+    assert_eq!(
+        progress
+            .queue
+            .iter()
+            .filter(|e| e.operation.is_some())
+            .count(),
+        32
+    );
+    assert!(
+        progress.queue.iter().all(|e| !e.search_attempted),
+        "construction must precede every durable search claim"
+    );
+    assert!(
+        proposal.choices.is_empty(),
+        "mandatory missing external evidence remains Unknown"
+    );
+}

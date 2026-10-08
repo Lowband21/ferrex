@@ -70,6 +70,7 @@ mod required_pipeline;
 #[derive(Clone)]
 enum Step {
     Plan,
+    OversizedResearchPlan,
     AnimationPlan,
     BadPlan,
     Pick,
@@ -158,6 +159,29 @@ impl ScriptedProvider {
         let malformed = matches!(&step, Step::BadPlan) || invalid_selection;
         let content = match step {
             Step::Plan => typed_scripted_provider::plan_from_packet(&request),
+            Step::OversizedResearchPlan => {
+                let mut plan =
+                    typed_scripted_provider::plan_from_packet(&request);
+                let recipe =
+                    &mut plan["semantic_criteria"][0]["research_recipe"];
+                recipe["requires_external_evidence"] = json!(true);
+                recipe["question"] =
+                    json!("Exact performance evidence. ".repeat(35));
+                recipe["scope"] =
+                    json!("Only this exact role and work. ".repeat(30));
+                recipe["required_evidence"] = json!(
+                    (0..8)
+                        .map(|i| format!(
+                            "Requirement {i}: {}",
+                            "documented performance evidence ".repeat(15)
+                        ))
+                        .collect::<Vec<_>>()
+                );
+                request.response_schema.validate(&plan).expect(
+                    "Oversized aggregate remains a valid planner recipe",
+                );
+                plan
+            }
             Step::AnimationPlan => {
                 typed_scripted_provider::plan_from_packet(&request)
             }

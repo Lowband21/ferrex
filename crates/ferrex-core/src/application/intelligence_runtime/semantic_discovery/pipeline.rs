@@ -39,6 +39,8 @@ use std::collections::BTreeMap;
 mod planner_draft;
 #[path = "planner_feedback.rs"]
 mod planner_feedback;
+#[path = "research_objective.rs"]
+mod research_objective;
 
 // A tool turn is one complete assistant/tool exchange, regardless of how
 // many calls it contains. Final structured output gets a separate dispatch.
@@ -1731,7 +1733,7 @@ impl IntelligenceRunManager {
             stage_tool(
                 "planning_clarification",
                 "Optional one general concept clarification search for this plan; source excerpts only, never candidate evaluation or identity authority",
-                json!({"type":"object","additionalProperties":false,"required":["question","search_queries"],"properties":{"question":{"type":"string","minLength":1,"maxLength":2048},"search_queries":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"string","minLength":1,"maxLength":256}}}}),
+                json!({"type":"object","additionalProperties":false,"required":["question","search_queries"],"properties":{"question":{"type":"string","minLength":1,"maxLength":2048},"search_queries":{"type":"array","minItems":1,"maxItems":3,"items":{"type":"string","minLength":1,"maxLength":200}}}}),
             ),
             stage_tool(
                 "supported_fields",
@@ -2264,6 +2266,10 @@ impl IntelligenceRunManager {
                     }
                     let result=match call.name.as_str() {
                         "planning_clarification" => {
+                            let queries:Vec<String> = serde_json::from_value(call.arguments["search_queries"].clone())?;
+                            if let Err(error) = crate::infra::parallel::validate_search_input(call.arguments["question"].as_str().unwrap_or_default(), &queries) {
+                                return Ok((planner_feedback::tool_rejection(error),false));
+                            }
                             if clarification_used.swap(true,std::sync::atomic::Ordering::SeqCst) {
                                 json!({"unavailable":"The single optional planning clarification was already attempted"})
                             } else {
@@ -2812,6 +2818,23 @@ impl IntelligenceRunManager {
         run.repository
             .attach_catalog_details(&mut target_evidence)
             .await?;
+        // This pure construction must finish before either shared ownership or
+        // the per-candidate durable search attempt is claimed. One invalid local
+        // recipe disables fresh research for this operation without charging it.
+        let (objective, search_queries) = match research_objective::build(
+            plan,
+            &targets,
+            &target_evidence,
+        ) {
+            Ok(input) => input,
+            Err(error) => {
+                research_unavailable
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+                return Err(invalid(format!(
+                    "{RESEARCH_ROUTE_UNAVAILABLE}Local research request could not be constructed; no search attempt claimed: {error}"
+                )));
+            }
+        };
         let target_facts: Vec<_> = targets.iter().filter_map(|id|target_evidence.iter().find(|e|e.evidence.metadata.media_id == *id))
             .map(|e|json!({"identity":e.evidence.metadata,"metadata_hash":e.evidence.metadata_hash,"structured_metadata":e.evidence.details.as_ref().and_then(|d|d.structured_metadata.as_ref())})).collect();
         let query_hash = if shared {
@@ -2903,6 +2926,10 @@ impl IntelligenceRunManager {
                     "{RESEARCH_ROUTE_UNAVAILABLE}{RESEARCH_UNAVAILABLE_NOTICE}"
                 )));
             }
+            let identity =
+                serde_json::to_string(&candidate.evidence.metadata.media_id)?;
+            let binding_hash = canonical_hash(&(root, &targets, &query_hash))?;
+            let controls = evidence_options(run, deadline)?;
             let new_attempt = run
                 .repository
                 .claim_progress_stage(
@@ -2912,46 +2939,6 @@ impl IntelligenceRunManager {
                     true,
                 )
                 .await?;
-            let identity =
-                serde_json::to_string(&candidate.evidence.metadata.media_id)?;
-            let recipes: Vec<_> = plan
-                .semantic_criteria
-                .iter()
-                .map(|c| json!({"criterion":c.id,"recipe":c.research_recipe}))
-                .collect();
-            let objective = serde_json::to_string(
-                &json!({"exact_applicable_targets":target_facts,
-                "research_recipes":recipes,"instruction":"Find evidence for and against these questions for this exact work and role scope; do not transfer film-specific claims from another work or role."}),
-            )?;
-            let search_queries: Vec<_> = plan
-                .semantic_criteria
-                .iter()
-                .take(3)
-                .map(|c| {
-                    format!(
-                        "{} {} {} {}",
-                        if shared {
-                            target_evidence
-                                .iter()
-                                .map(|e| e.evidence.metadata.title.as_str())
-                                .collect::<Vec<_>>()
-                                .join(" ")
-                        } else {
-                            candidate.evidence.metadata.title.clone()
-                        },
-                        candidate
-                            .evidence
-                            .metadata
-                            .year
-                            .map(|y| y.to_string())
-                            .unwrap_or_default(),
-                        c.scope,
-                        c.question
-                    )
-                })
-                .collect();
-            let binding_hash = canonical_hash(&(root, &targets, &query_hash))?;
-            let controls = evidence_options(run, deadline)?;
             let research_request = DiscoveryResearchRequest {
                 identity: identity.clone(),
                 evidence_hash: candidate.evidence_hash.clone(),
@@ -4790,7 +4777,7 @@ impl IntelligenceRunManager {
 mod tests {
     use super::*;
 
-    fn routing_fixture(
+    pub(super) fn routing_fixture(
         external: bool,
         matched: f64,
         sufficiency: f64,

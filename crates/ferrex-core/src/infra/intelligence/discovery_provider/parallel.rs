@@ -194,6 +194,52 @@ struct SearchResult {
     excerpts: Vec<String>,
 }
 
+/// Shared producer/adapter preflight. Provider character limits supplement our
+/// existing byte bounds; validation must precede all attempt/reservation claims.
+pub(crate) fn validate_search_input(
+    objective: &str,
+    queries: &[String],
+) -> IntelligenceProviderResult<()> {
+    if objective.trim().is_empty()
+        || objective.len() > 16_000
+        || objective.chars().count() > 5_000
+    {
+        return Err(invalid(
+            "Parallel requires bounded criterion-specific recipes (5000 characters, 16000 bytes)",
+        ));
+    }
+    if queries.is_empty()
+        || queries.len() > 3
+        || queries.iter().any(|q| {
+            q.trim().is_empty() || q.len() > 1024 || q.chars().count() > 200
+        })
+    {
+        return Err(invalid(
+            "Parallel requires 1–3 exact-candidate queries of at most 200 characters",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+pub(crate) async fn loopback_search(
+    request: DiscoveryResearchRequest,
+    endpoint: String,
+    ledger: PathBuf,
+) -> IntelligenceProviderResult<DiscoveryResearchResponse> {
+    search_with_config(
+        Config {
+            key: "fixture-key".into(),
+            ledger,
+            cap: 1000,
+            endpoint,
+        },
+        request,
+        Default::default(),
+    )
+    .await
+}
+
 pub async fn search(
     request: DiscoveryResearchRequest,
     options: IntelligenceProviderRequestOptions,
@@ -225,22 +271,11 @@ async fn search_with_config(
         .ok_or_else(|| invalid("Parallel requires an operation bound"))?;
     let objective = request.state["objective"]
         .as_str()
-        .filter(|s| !s.is_empty() && s.len() <= 16000)
-        .ok_or_else(|| {
-            invalid("Parallel requires bounded criterion-specific recipes")
-        })?;
-    let queries = request.state["search_queries"]
-        .as_array()
-        .filter(|v| !v.is_empty() && v.len() <= 3)
-        .ok_or_else(|| {
-            invalid("Parallel requires bounded exact-candidate queries")
-        })?;
-    if queries
-        .iter()
-        .any(|q| q.as_str().is_none_or(|s| s.is_empty() || s.len() > 1024))
-    {
-        return Err(invalid("Invalid Parallel search queries"));
-    }
+        .ok_or_else(|| invalid("Parallel requires an objective"))?;
+    let queries: Vec<String> =
+        serde_json::from_value(request.state["search_queries"].clone())
+            .map_err(|_| invalid("Parallel requires search queries"))?;
+    validate_search_input(objective, &queries)?;
     let client = reqwest::Client::builder()
         .redirect(reqwest::redirect::Policy::none())
         .timeout(
@@ -276,9 +311,10 @@ async fn search_with_config(
                 .json(&json!({"mode":"fast","objective":objective,"search_queries":queries,"max_chars_total":8000}))
                 .send().await.map_err(|_| invalid("Parallel outcome unknown; charge remains reserved and request will not be retried"))?;
             if !response.status().is_success() {
-                return Err(not_configured(
-                    "Parallel search unavailable; charge remains reserved",
-                ));
+                return Err(not_configured(&format!(
+                    "Parallel search HTTP {}; charge remains reserved",
+                    response.status().as_u16()
+                )));
             }
             let mut bytes = Vec::new();
             while let Some(chunk) = response.chunk().await.map_err(|_| {
@@ -405,7 +441,7 @@ mod tests {
             assert_eq!(body["mode"], "fast");
             assert_eq!(body["max_chars_total"], 8000);
             assert!(body.get("max_results").is_none());
-            let body=json!({"search_id":"search_fixture","results":[{"url":"https://example.test/source","excerpts":["Exact production evidence"]}],"usage":[{"type":"search","count":1}]}).to_string();
+            let body=json!({"search_id":"search_fixture","results":[{"url":"https://example.test/source","excerpts":["Exact production evidence"]}],"usage":[{"name":"sku_search","count":1}]}).to_string();
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
         });
         let binding = crate::application::lab_selection::canonical_hash(&json!({
@@ -562,5 +598,75 @@ mod tests {
             .is_err(),
             "malformed keys must never reach the provider"
         );
+    }
+    #[tokio::test]
+    async fn documented_unicode_bounds_reject_before_any_reservation() {
+        assert!(
+            validate_search_input(&"界".repeat(5000), &["界".repeat(200)])
+                .is_ok()
+        );
+        assert!(
+            validate_search_input(&"😀".repeat(4000), &["query".into()])
+                .is_ok()
+        );
+        let dir = tempfile::tempdir().unwrap();
+        let binding =
+            crate::application::lab_selection::canonical_hash(&json!("bounds"))
+                .unwrap();
+        for (objective, queries) in [
+            ("界".repeat(5001), vec!["query".to_owned()]),
+            ("😀".repeat(4001), vec!["query".to_owned()]),
+            ("objective".into(), vec!["界".repeat(201)]),
+        ] {
+            let mut input = request(&binding);
+            input.state["objective"] = json!(objective);
+            input.state["search_queries"] = json!(queries);
+            assert!(
+                search_with_config(
+                    config(dir.path(), "http://127.0.0.1:1", 1000),
+                    input,
+                    Default::default()
+                )
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains("Parallel requires")
+            );
+            assert!(!dir.path().join("parallel.json").exists());
+        }
+    }
+    #[tokio::test]
+    async fn rejected_http_status_is_safe_and_unknown_charge_stays_reserved() {
+        let dir = tempfile::tempdir().unwrap();
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint =
+            format!("http://{}/v1/search", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = [0; 16384];
+            socket.read(&mut bytes).await.unwrap();
+            socket.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 6\r\nX-Private: SECRET\r\nConnection: close\r\n\r\nSECRET").await.unwrap();
+        });
+        let binding =
+            crate::application::lab_selection::canonical_hash(&json!("status"))
+                .unwrap();
+        let error = search_with_config(
+            config(dir.path(), &endpoint, 1000),
+            request(&binding),
+            Default::default(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        server.await.unwrap();
+        assert!(error.contains("HTTP 403"));
+        assert!(!error.contains("SECRET"));
+        let ledger: Ledger = serde_json::from_slice(
+            &fs::read(dir.path().join("parallel.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ledger.attempts[&binding].reserved_microusd, 1000);
+        assert!(ledger.attempts[&binding].response.is_none());
     }
 }
