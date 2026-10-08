@@ -138,7 +138,7 @@ pub(super) fn criterion_judgments(
 }
 
 pub(super) fn research_usage(value: &Value) -> Value {
-    json!({"usage":numeric_usage(value),"search_id":value["search_id"].as_str(),
+    json!({"usage":numeric_usage(value),"search_id":value["search_id"].as_str(),"mode":value["mode"].as_str().filter(|mode|matches!(*mode,"fast"|"turbo")),
         "provider_usage":value["provider_usage"].as_array().map(|items| items.iter().take(16)
             .filter(|item|item["name"]=="sku_search")
             .map(|item|json!({"name":"sku_search","count":item["count"].as_u64()})).collect::<Vec<_>>())})
@@ -1020,6 +1020,11 @@ mod tests {
         assert_eq!(chat_response(&response)["usage"]["prompt_tokens"], 12);
         assert_eq!(chat_response(&response)["usage"]["input_tokens"], 12);
         assert_eq!(chat_response(&response)["usage"]["output_tokens"], 3);
+        assert_eq!(research_usage(&json!({"mode":"turbo"}))["mode"], "turbo");
+        assert_eq!(research_usage(&json!({"mode":"fast"}))["mode"], "fast");
+        assert!(
+            research_usage(&json!({"mode":"PRIVATE_SECRET"}))["mode"].is_null()
+        );
         let receipt = research_usage(
             &json!({"search_id":"search-123","reserved_microusd":1000,
             "provider_usage":[{"name":"sku_search","count":1,"authorization":"AUTH_SECRET"},{"name":"AUTH_SECRET","count":4}]}),

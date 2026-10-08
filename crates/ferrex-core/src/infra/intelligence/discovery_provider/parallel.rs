@@ -16,6 +16,21 @@ use std::{
 };
 
 const REQUEST_MICROUSD: u64 = 1_000;
+const SEARCH_MODE: SearchMode = SearchMode::Turbo;
+#[derive(Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SearchMode {
+    Fast,
+    Turbo,
+}
+impl SearchMode {
+    fn snapshot(self) -> &'static str {
+        match self {
+            Self::Fast => "parallel-search-fast-v1",
+            Self::Turbo => "parallel-search-turbo-v1",
+        }
+    }
+}
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Ledger {
@@ -27,6 +42,10 @@ struct Ledger {
 #[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Attempt {
+    // Version-1 entries written before mode provenance always dispatched fast.
+    // Absence retains that history; it never authorizes a new dispatch.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    mode: Option<SearchMode>,
     operation: String,
     reserved_microusd: u64,
     // None is deliberately retained after crashes, timeouts or uncertain errors.
@@ -101,6 +120,8 @@ impl Config {
                 .map_err(|_| invalid("Incompatible Parallel ledger"))?,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ledger {
                 version: 1,
+                // Stable funding bucket, not the current request mode. Renaming
+                // it would discard existing charges or reject the live ledger.
                 provider: "parallel-fast-v1".into(),
                 cap_microusd: self.cap,
                 attempts: BTreeMap::new(),
@@ -136,14 +157,19 @@ impl Config {
     fn cached(
         &self,
         binding: &str,
-    ) -> IntelligenceProviderResult<Option<serde_json::Value>> {
+    ) -> IntelligenceProviderResult<Option<(SearchMode, serde_json::Value)>>
+    {
         let mut cached = None;
         self.update(|ledger| {
             cached = ledger
                 .attempts
                 .get(binding)
-                .and_then(|e| e.response.clone())
-                .filter(|stored| {
+                .and_then(|e| {
+                    e.response.clone().map(|stored| {
+                        (e.mode.unwrap_or(SearchMode::Fast), stored)
+                    })
+                })
+                .filter(|(_, stored)| {
                     stored["retrieved_at"]
                         .as_str()
                         .and_then(|s| {
@@ -178,7 +204,7 @@ impl Config {
             if used.checked_add(REQUEST_MICROUSD).is_none_or(|sum| sum > ledger.cap_microusd) {
                 return Err(not_configured("Independent Parallel funding cap exhausted"));
             }
-            ledger.attempts.insert(binding.into(), Attempt { operation: operation.into(), reserved_microusd: REQUEST_MICROUSD, completed_search_id: None, response: None });
+            ledger.attempts.insert(binding.into(), Attempt { mode: Some(SEARCH_MODE), operation: operation.into(), reserved_microusd: REQUEST_MICROUSD, completed_search_id: None, response: None });
             Ok(())
         })
     }
@@ -291,7 +317,7 @@ async fn search_with_config(
     }
     let cached = config.cached(binding)?;
     let was_cached = cached.is_some();
-    let stored = if let Some(cached) = cached {
+    let (mode, stored) = if let Some(cached) = cached {
         cached
     } else {
         if request.state["cache_only"].as_bool() == Some(true) {
@@ -308,7 +334,7 @@ async fn search_with_config(
         let dispatch = async {
             let mut response = client.post(&config.endpoint)
                 .header("x-api-key",config.key.trim())
-                .json(&json!({"mode":"fast","objective":objective,"search_queries":queries,"max_chars_total":8000}))
+                .json(&json!({"mode":SEARCH_MODE,"objective":objective,"search_queries":queries,"max_chars_total":8000}))
                 .send().await.map_err(|_| invalid("Parallel outcome unknown; charge remains reserved and request will not be retried"))?;
             if !response.status().is_success() {
                 return Err(not_configured(&format!(
@@ -354,7 +380,7 @@ async fn search_with_config(
         };
         tokio::select! { biased;
             _ = cancel.cancelled() => return Err(invalid("Parallel search cancelled; charge remains reserved")),
-            result = dispatch => result?,
+            result = dispatch => (SEARCH_MODE,result?),
         }
     };
     let result: SearchResponse =
@@ -391,9 +417,9 @@ async fn search_with_config(
         identity: request.identity,
         evidence_hash: request.evidence_hash,
         sources,
-        model_snapshot: "parallel-search-fast-v1".into(),
+        model_snapshot: mode.snapshot().into(),
         cached: was_cached,
-        usage: json!({"provider":"parallel","search_id":result.search_id,"reserved_microusd":REQUEST_MICROUSD,"actual_cost_known":false,"remote_balance_known":false,"provider_usage":stored["response"]["usage"]}),
+        usage: json!({"provider":"parallel","mode":mode,"search_id":result.search_id,"reserved_microusd":REQUEST_MICROUSD,"actual_cost_known":false,"remote_balance_known":false,"provider_usage":stored["response"]["usage"]}),
     })
 }
 
@@ -421,7 +447,7 @@ mod tests {
         }
     }
     #[tokio::test]
-    async fn canonical_runtime_binding_reaches_direct_fast_search_and_is_preserved_on_replay()
+    async fn canonical_runtime_binding_reaches_direct_turbo_search_and_is_preserved_on_replay()
      {
         let dir = tempfile::tempdir().unwrap();
         let listener =
@@ -438,7 +464,7 @@ mod tests {
             let body: serde_json::Value =
                 serde_json::from_str(text.split("\r\n\r\n").nth(1).unwrap())
                     .unwrap();
-            assert_eq!(body["mode"], "fast");
+            assert_eq!(body["mode"], "turbo");
             assert_eq!(body["max_chars_total"], 8000);
             assert!(body.get("max_results").is_none());
             let body=json!({"search_id":"search_fixture","results":[{"url":"https://example.test/source","excerpts":["Exact production evidence"]}],"usage":[{"name":"sku_search","count":1}]}).to_string();
@@ -457,6 +483,8 @@ mod tests {
         server.await.unwrap();
         assert_eq!(result.sources.len(), 1);
         assert!(!result.cached);
+        assert_eq!(result.model_snapshot, "parallel-search-turbo-v1");
+        assert_eq!(result.usage["mode"], "turbo");
         let cached = search_with_config(
             config(dir.path(), &endpoint, 2000),
             request(&binding),
@@ -465,6 +493,8 @@ mod tests {
         .await
         .unwrap();
         assert!(cached.cached);
+        assert_eq!(cached.model_snapshot, "parallel-search-turbo-v1");
+        assert_eq!(cached.usage["mode"], "turbo");
         assert_eq!(cached.sources, result.sources);
         let ledger: Ledger = serde_json::from_slice(
             &fs::read(dir.path().join("parallel.json")).unwrap(),
@@ -668,5 +698,76 @@ mod tests {
         .unwrap();
         assert_eq!(ledger.attempts[&binding].reserved_microusd, 1000);
         assert!(ledger.attempts[&binding].response.is_none());
+    }
+    #[tokio::test]
+    async fn historical_fast_cache_and_unknown_reservations_survive_turbo_upgrade()
+     {
+        let dir = tempfile::tempdir().unwrap();
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint =
+            format!("http://{}/v1/search", listener.local_addr().unwrap());
+        let binding = crate::application::lab_selection::canonical_hash(
+            &json!("legacy-success"),
+        )
+        .unwrap();
+        let unknown = crate::application::lab_selection::canonical_hash(
+            &json!("legacy-unknown"),
+        )
+        .unwrap();
+        let mut attempts = serde_json::Map::new();
+        attempts.insert(binding.clone(),json!({"operation":"old-op","reserved_microusd":1000,"completed_search_id":"legacy-fast", "response":{"retrieved_at":chrono::Utc::now().to_rfc3339(),"response":{"search_id":"legacy-fast","results":[{"url":"https://example.test/old","excerpts":["Existing source"]}],"usage":[{"name":"sku_search","count":1}]}}}));
+        attempts.insert(unknown.clone(),json!({"operation":"old-op","reserved_microusd":1000,"completed_search_id":null,"response":null}));
+        fs::write(dir.path().join("parallel.json"),serde_json::to_vec(&json!({"version":1,"provider":"parallel-fast-v1","cap_microusd":3000,"attempts":attempts})).unwrap()).unwrap();
+        let cached = search_with_config(
+            config(dir.path(), &endpoint, 3000),
+            request(&binding),
+            Default::default(),
+        )
+        .await
+        .unwrap();
+        assert!(cached.cached);
+        assert_eq!(cached.model_snapshot, "parallel-search-fast-v1");
+        assert_eq!(cached.usage["mode"], "fast");
+        assert_eq!(cached.sources[0].excerpt, "Existing source");
+        let error = search_with_config(
+            config(dir.path(), &endpoint, 3000),
+            request(&unknown),
+            Default::default(),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("already attempted"));
+        assert!(
+            tokio::time::timeout(
+                std::time::Duration::from_millis(30),
+                listener.accept()
+            )
+            .await
+            .is_err(),
+            "neither historical outcome authorizes another POST"
+        );
+        let config = config(dir.path(), &endpoint, 3000);
+        config.reserve("new-turbo-attempt", "new-op").unwrap();
+        assert!(config.reserve("over-cap", "other-op").is_err());
+        let ledger: serde_json::Value = serde_json::from_slice(
+            &fs::read(dir.path().join("parallel.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ledger["provider"], "parallel-fast-v1");
+        assert_eq!(ledger["attempts"].as_object().unwrap().len(), 3);
+        assert_eq!(ledger["attempts"][&binding], attempts[&binding]);
+        assert_eq!(ledger["attempts"][&unknown], attempts[&unknown]);
+        assert_eq!(ledger["attempts"]["new-turbo-attempt"]["mode"], "turbo");
+        assert_eq!(
+            ledger["attempts"]
+                .as_object()
+                .unwrap()
+                .values()
+                .map(|a| a["reserved_microusd"].as_u64().unwrap())
+                .sum::<u64>(),
+            3000
+        );
     }
 }

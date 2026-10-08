@@ -355,7 +355,7 @@ mod tests {
                 }
             };
             assert_eq!(body["objective"], expected);
-            assert_eq!(body["mode"], "fast");
+            assert_eq!(body["mode"], "turbo");
             assert_eq!(body["max_chars_total"], 8000);
             let response=json!({"search_id":"fixture","results":[{"url":"https://example.test/exact","excerpts":["Evidence about the exact role"]}],"usage":[{"name":"sku_search","count":1}]}).to_string();
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",response.len(),response).as_bytes()).await.unwrap();
