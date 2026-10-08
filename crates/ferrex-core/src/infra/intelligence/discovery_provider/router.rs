@@ -134,14 +134,50 @@ pub(super) struct Quote {
     pub model_snapshot: String,
     pub provider_name: String,
     prompt: f64,
-    // Cache writes can cost more than uncached input. Reserve at the larger
-    // rate without raising the provider's normal-route prompt price limit.
+    // Cache writes can cost more than uncached input. This base rate and every
+    // reachable context tier participate in the reservation, not admission.
     input_billing_rate: f64,
     completion: f64,
     context_length: u64,
     max_completion: u64,
     max_prompt: Option<u64>,
-    minimum_price_tier: Option<u64>,
+    price_tiers: Vec<PriceTier>,
+}
+
+#[derive(Clone, Copy)]
+struct TokenPrices {
+    prompt: f64,
+    input_billing_rate: f64,
+    completion: f64,
+}
+
+#[derive(Clone)]
+struct PriceTier {
+    minimum_prompt_tokens: u64,
+    prices: TokenPrices,
+}
+
+impl Quote {
+    fn prices_for_input_bound(&self, input_bound: u64) -> TokenPrices {
+        let mut prices = TokenPrices {
+            prompt: self.prompt,
+            input_billing_rate: self.input_billing_rate,
+            completion: self.completion,
+        };
+        // A byte-based reservation can span more than one actual token tier.
+        // Cover each reachable tier without asserting that it was consumed.
+        for tier in &self.price_tiers {
+            if tier.minimum_prompt_tokens <= input_bound {
+                prices.prompt = prices.prompt.max(tier.prices.prompt);
+                prices.input_billing_rate = prices
+                    .input_billing_rate
+                    .max(tier.prices.input_billing_rate);
+                prices.completion =
+                    prices.completion.max(tier.prices.completion);
+            }
+        }
+        prices
+    }
 }
 
 /// Resolve the actual wire ceiling from this serving endpoint, not a caller or
@@ -506,16 +542,7 @@ impl RouterClient {
         // A UTF-8 byte upper bound is conservative for text tokens. Add fixed
         // protocol overhead. Source and previous output context accumulates in
         // internal server-tool turns, so reserve every turn at its largest size.
-        if quote
-            .minimum_price_tier
-            .is_some_and(|minimum| input_bound >= minimum)
-        {
-            return Err(IntelligenceProviderError::ProviderRejectedOptions {
-                message:
-                    "pinned Luna price tier intersects bounded request input"
-                        .into(),
-            });
-        }
+        let prices = quote.prices_for_input_bound(input_bound);
         if input_bound + u64::from(output_tokens) > quote.context_length
             || u64::from(output_tokens) > quote.max_completion
             || quote.max_prompt.is_some_and(|limit| input_bound > limit)
@@ -539,8 +566,8 @@ impl RouterClient {
             turns
         };
         let reserve = usd_to_microusd(
-            (input_bound as f64 * quote.input_billing_rate
-                + f64::from(output_tokens) * quote.completion)
+            (input_bound as f64 * prices.input_billing_rate
+                + f64::from(output_tokens) * prices.completion)
                 * f64::from(billed_evaluations)
                 + if research {
                     f64::from(WEB_MAX_USES) * 0.007
@@ -553,7 +580,7 @@ impl RouterClient {
         // undercut of 0.09999999999999999 that excludes the quoted endpoint.
         body["provider"] = json!({"only":[provider],"allow_fallbacks":false,
             "require_parameters": operation != "classify",
-            "max_price":{"prompt":quote.prompt * 1_000_000_000.0 / 1000.0,"completion":quote.completion * 1_000_000_000.0 / 1000.0}});
+            "max_price":{"prompt":prices.prompt * 1_000_000_000.0 / 1000.0,"completion":prices.completion * 1_000_000_000.0 / 1000.0}});
         if research {
             body["stop_server_tools_when"] = json!([
                 {"type":"step_count_is","step_count":2},
@@ -813,11 +840,10 @@ impl RouterClient {
                 ));
             }
         }
-        // Check tier intersections against this request's complete conservative
-        // input bound in execute_inner, including server-tool continuation.
-        // A larger ordinary tool packet does not imply the same-sized research
-        // input. Cache this bound along with the quote, never a tier waiver.
-        let mut minimum_price_tier = None;
+        // Context pricing changes the charge, not the model's capability.
+        // Cache advertised tier rates so each request can reserve for every
+        // reachable tier, including provider-managed research continuation.
+        let mut price_tiers = Vec::new();
         if model == LUNA_MODEL {
             if let Some(overrides) = endpoint.pointer("/pricing/overrides") {
                 let overrides = overrides.as_array().ok_or_else(|| {
@@ -831,11 +857,25 @@ impl RouterClient {
                         .ok_or_else(|| {
                             malformed("pinned Luna price tier is malformed")
                         })?;
-                    minimum_price_tier = Some(
-                        minimum_price_tier.map_or(minimum, |previous: u64| {
-                            previous.min(minimum)
-                        }),
-                    );
+                    let tier_price = |name: &str, fallback: f64| {
+                        tier.get(name)
+                            .map(parse_nonnegative)
+                            .transpose()
+                            .map(|price| price.unwrap_or(fallback))
+                    };
+                    let tier_prompt = tier_price("prompt", prompt)?;
+                    let tier_input = input_billing_rate
+                        .max(tier_prompt)
+                        .max(tier_price("input_cache_write", cache_write)?)
+                        .max(tier_price("input_cache_read", 0.0)?);
+                    price_tiers.push(PriceTier {
+                        minimum_prompt_tokens: minimum,
+                        prices: TokenPrices {
+                            prompt: tier_prompt,
+                            input_billing_rate: tier_input,
+                            completion: tier_price("completion", completion)?,
+                        },
+                    });
                 }
             }
         }
@@ -888,7 +928,7 @@ impl RouterClient {
                     )?)
                 }
             },
-            minimum_price_tier,
+            price_tiers,
         };
         self.quotes.lock().await.insert(key, quote.clone());
         Ok(quote)
@@ -2315,7 +2355,7 @@ mod tests {
         json!({"data":{"endpoints":[{
             "name":"OpenAI | openai/gpt-6-luna-20260922", "tag":"openai", "provider_name":"OpenAI", "status":0,
             "pricing":{"prompt":"0.0000001", "completion":"0.0000005", "input_cache_write":"0.000000125", "input_cache_read":"0.00000001",
-                "overrides":[{"min_prompt_tokens":272000,"prompt":"0.0000002","completion":"0.00000075"}]},
+                "overrides":[{"min_prompt_tokens":272000,"prompt":"0.0000002","completion":"0.00000075","input_cache_write":"0.00000025","input_cache_read":"0.00000002"}]},
             "context_length":1050000, "max_completion_tokens":128000,
             "supported_parameters":["reasoning","tools","max_tokens","response_format","structured_outputs"]
         }]}})
@@ -2390,9 +2430,7 @@ mod tests {
             inner: Arc::new(inner),
         };
         assert!(provider.luna_only());
-        let mut manifest = luna_manifest();
-        manifest["data"]["endpoints"][0]["pricing"]["overrides"] = json!([]);
-        *transport.endpoint_manifest.lock().await = Some(manifest);
+        *transport.endpoint_manifest.lock().await = Some(luna_manifest());
         for stage in [
             DiscoveryGenerationStage::Planning,
             DiscoveryGenerationStage::Selection,
@@ -3207,22 +3245,8 @@ mod tests {
         *transport.endpoint_manifest.lock().await = Some(luna_manifest());
         let mut input = research_request();
         input.criteria.clear();
-        // Native completion space across internal research turns can intersect
-        // a higher paid tier. Preserve normal-route funding policy rather than
-        // silently reducing output capacity to stay under that tier.
-        assert!(matches!(
-            provider.research(input.clone(), Default::default()).await,
-            Err(IntelligenceProviderError::ProviderRejectedOptions { .. })
-        ));
-        assert!(transport.posts.lock().await.is_empty());
-        assert!(transport.funds_gets.lock().await.is_empty());
-        assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
-        // A separately scripted flat-price endpoint proves extractive research
-        // and caching independent of the price-tier rejection above.
-        let mut flat_price = luna_manifest();
-        flat_price["data"]["endpoints"][0]["pricing"]["overrides"] = json!([]);
-        *transport.endpoint_manifest.lock().await = Some(flat_price);
-        provider.inner.quotes.lock().await.clear();
+        // Research keeps its native output capability and dispatches against
+        // the real tiered quote; it does not need a flat-price fixture.
         let result = provider
             .research(input.clone(), Default::default())
             .await
@@ -3493,11 +3517,12 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn rich_tool_packets_preserve_request_and_price_tier_bounds() {
-        for (content_bytes, tier, dispatch) in [
-            (96 * 1024, 272000, true),
-            (128 * 1024, 272000, true),
-            (96 * 1024, 90000, false),
+    async fn rich_tool_packets_reserve_reachable_price_tiers_without_rejection()
+    {
+        for (content_bytes, tier) in [
+            (96 * 1024, 272000),
+            (128 * 1024, 272000),
+            (96 * 1024, 90000),
         ] {
             let directory = tempfile::tempdir().unwrap();
             let (provider, transport) = provider(
@@ -3512,37 +3537,31 @@ mod tests {
             request.messages = vec![
                 json!({"role":"user","content":"x".repeat(content_bytes)}),
             ];
-            let result = provider
+            provider
                 .complete_chat_turn(request, Default::default())
-                .await;
-            assert_eq!(result.is_ok(), dispatch);
-            assert_eq!(
-                transport.posts.lock().await.len(),
-                usize::from(dispatch)
-            );
+                .await
+                .unwrap();
+            assert_eq!(transport.posts.lock().await.len(), 1);
             let snapshot = provider.budget_snapshot().unwrap();
-            assert_eq!(snapshot.reservations, usize::from(dispatch));
-            if dispatch {
-                let bodies = transport.bodies.lock().await;
-                let mut before_routing = bodies[0].clone();
-                before_routing.as_object_mut().unwrap().remove("provider");
-                let bound =
-                    serde_json::to_vec(&before_routing).unwrap().len() + 1024;
-                assert!(bound > content_bytes && bound < content_bytes + 4096);
-                assert_eq!(
-                    snapshot.outstanding_microusd,
-                    usd_to_microusd(
-                        bound as f64 * 0.000000125 + 128000.0 * 0.0000005
-                    )
-                    .unwrap()
-                );
+            assert_eq!(snapshot.reservations, 1);
+            let bodies = transport.bodies.lock().await;
+            let mut before_routing = bodies[0].clone();
+            before_routing.as_object_mut().unwrap().remove("provider");
+            let bound =
+                serde_json::to_vec(&before_routing).unwrap().len() + 1024;
+            assert!(bound > content_bytes && bound < content_bytes + 4096);
+            let (prompt, input, output) = if bound >= tier {
+                (0.2, 0.00000025, 0.00000075)
             } else {
-                assert_eq!(
-                    transport.gets.lock().await.len(),
-                    1,
-                    "rejection precedes authenticated funds admission"
-                );
-            }
+                (0.1, 0.000000125, 0.0000005)
+            };
+            assert_eq!(bodies[0]["max_tokens"], 128000);
+            assert_eq!(bodies[0]["provider"]["max_price"]["prompt"], prompt);
+            assert_eq!(
+                snapshot.outstanding_microusd,
+                usd_to_microusd(bound as f64 * input + 128000.0 * output)
+                    .unwrap()
+            );
         }
     }
 
@@ -3638,6 +3657,142 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[tokio::test]
+    async fn luna_research_tiers_preserve_native_output_funds_and_reconciliation()
+     {
+        for (known_cost, enough_funds) in
+            [(true, true), (false, true), (true, false)]
+        {
+            let directory = tempfile::tempdir().unwrap();
+            let mut receipt = research_response();
+            receipt["model"] = json!(LUNA_MODEL);
+            receipt["provider"] = json!("OpenAI");
+            receipt
+                .as_object_mut()
+                .unwrap()
+                .remove("openrouter_metadata");
+            if !known_cost {
+                receipt["usage"].as_object_mut().unwrap().remove("cost");
+            }
+            let (mut provider, transport) =
+                provider(&directory, vec![Reply::Json(200, receipt)]);
+            let inner = Arc::get_mut(&mut provider.inner).unwrap();
+            inner.config.research.model = LUNA_MODEL.into();
+            inner.config.research.provider = "openai".into();
+            *transport.endpoint_manifest.lock().await = Some(luna_manifest());
+            if !enough_funds {
+                transport.funds_replies.lock().await.push_back(Reply::Json(200,
+                    json!({"data":{"limit":0.01,"limit_remaining":0.01,"usage":0}})));
+            }
+            let input = research_request();
+            assert!(serde_json::to_vec(&input).unwrap().len() < 1024);
+            let result =
+                provider.research(input.clone(), Default::default()).await;
+            if !enough_funds {
+                assert!(matches!(
+                    result,
+                    Err(IntelligenceProviderError::ProviderStatus {
+                        status: 402,
+                        ..
+                    })
+                ));
+                assert!(transport.posts.lock().await.is_empty());
+                assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
+                continue;
+            }
+            let result = result.unwrap();
+            assert_eq!(result.identity, input.identity);
+            assert_eq!(result.sources.len(), 1);
+            let bodies = transport.bodies.lock().await;
+            assert_eq!(bodies.len(), 1);
+            let body = &bodies[0];
+            assert_eq!(body["max_tokens"], 128000);
+            assert_eq!(body["provider"]["only"], json!(["openai"]));
+            assert_eq!(body["provider"]["allow_fallbacks"], false);
+            assert_eq!(
+                body["provider"]["max_price"],
+                json!({"prompt":0.2,"completion":0.75})
+            );
+            let mut before_routing = body.clone();
+            let fields = before_routing.as_object_mut().unwrap();
+            fields.remove("provider");
+            fields.remove("stop_server_tools_when");
+            // Small real input; only the worst-case reservation crosses 272k.
+            let request_bytes =
+                serde_json::to_vec(&before_routing).unwrap().len();
+            assert!(request_bytes < 4096);
+            let input_bound = request_bytes as u64
+                + 1024
+                + 6 * 3000 * 4
+                + 6 * 1024
+                + 2 * 128000;
+            assert!(input_bound > 272000 && input_bound < 340000);
+            let reserved = usd_to_microusd(
+                (input_bound as f64 * 0.00000025 + 128000.0 * 0.00000075) * 3.0
+                    + 2.0 * 0.007,
+            )
+            .unwrap();
+            assert_eq!(
+                body["stop_server_tools_when"][1]["max_cost_in_dollars"],
+                reserved as f64 / 1_000_000.0
+            );
+            let snapshot = provider.budget_snapshot().unwrap();
+            assert_eq!(snapshot.reservations, 1);
+            assert_eq!(
+                snapshot.settled_microusd,
+                if known_cost { 14000 } else { 0 }
+            );
+            assert_eq!(
+                snapshot.outstanding_microusd,
+                if known_cost { 0 } else { reserved }
+            );
+            drop(bodies);
+            assert!(
+                provider
+                    .research(input, Default::default())
+                    .await
+                    .unwrap()
+                    .cached
+            );
+            assert_eq!(transport.posts.lock().await.len(), 1);
+            assert_eq!(provider.budget_snapshot().unwrap().reservations, 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn luna_tier_boundaries_cover_every_reachable_rate_and_inherit_omitted_prices()
+     {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, transport) = provider(&directory, vec![]);
+        let mut manifest = luna_manifest();
+        manifest["data"]["endpoints"][0]["pricing"]["overrides"] = json!([
+            {"min_prompt_tokens":500000,"prompt":"0.0000009"},
+            {"min_prompt_tokens":272000,"prompt":"0.0000002","completion":"0.00000075",
+                "input_cache_write":"0.00000025"},
+            {"min_prompt_tokens":300000,"prompt":"0.00000015","input_cache_read":"0.0000003"}
+        ]);
+        *transport.endpoint_manifest.lock().await = Some(manifest);
+        let quote = provider
+            .inner
+            .quote(LUNA_MODEL, "openai", true)
+            .await
+            .unwrap();
+        let below = quote.prices_for_input_bound(271999);
+        assert_eq!(below.prompt, 0.0000001);
+        assert_eq!(below.input_billing_rate, 0.000000125);
+        assert_eq!(below.completion, 0.0000005);
+        let at = quote.prices_for_input_bound(272000);
+        assert_eq!(at.prompt, 0.0000002);
+        assert_eq!(at.input_billing_rate, 0.00000025);
+        assert_eq!(at.completion, 0.00000075);
+        let multiple = quote.prices_for_input_bound(335168);
+        assert_eq!(multiple.prompt, 0.0000002);
+        assert_eq!(multiple.input_billing_rate, 0.0000003);
+        assert_eq!(multiple.completion, 0.00000075);
+        assert_eq!(quote.price_tiers[0].prices.completion, quote.completion);
+        assert!(transport.posts.lock().await.is_empty());
     }
 
     #[tokio::test]
@@ -3753,7 +3908,23 @@ mod tests {
             ),
             (
                 "/data/endpoints/0/pricing/overrides",
-                json!([{"min_prompt_tokens":1024,"prompt":"0.0000002"}]),
+                json!([{"min_prompt_tokens":1024,"prompt":"NaN"}]),
+            ),
+            (
+                "/data/endpoints/0/pricing/overrides",
+                json!([{"min_prompt_tokens":272000,"completion":-1}]),
+            ),
+            (
+                "/data/endpoints/0/pricing/overrides",
+                json!([{"min_prompt_tokens":272000,"input_cache_write":"inf"}]),
+            ),
+            (
+                "/data/endpoints/0/pricing/overrides",
+                json!([{"min_prompt_tokens":272000,"input_cache_read":null}]),
+            ),
+            (
+                "/data/endpoints/0/pricing/overrides",
+                json!([{"min_prompt_tokens":0,"prompt":"0.0000002"}]),
             ),
             ("/data/endpoints/0/pricing/overrides", json!([{}])),
         ] {
@@ -3800,7 +3971,7 @@ mod tests {
             context_length: 1000000,
             max_completion: 8192,
             max_prompt: None,
-            minimum_price_tier: None,
+            price_tiers: Vec::new(),
         };
         let endpoint = json!({"provider":"Nvidia","model":super::super::SUPER_MODEL,"selected":true});
         let valid = json!({"model":super::super::SUPER_MODEL,"openrouter_metadata":{"attempt":1,"strategy":"free",
@@ -3873,7 +4044,7 @@ mod tests {
             context_length: 32000,
             max_completion: 4096,
             max_prompt: None,
-            minimum_price_tier: None,
+            price_tiers: Vec::new(),
         };
         let marker = "DO_NOT_LOG_PRIVATE_KEY_OR_REQUEST_TEXT";
         let value = json!({"model":"fixture-model","provider":marker,
@@ -3905,7 +4076,7 @@ mod tests {
             context_length: 1000000,
             max_completion: 8192,
             max_prompt: None,
-            minimum_price_tier: None,
+            price_tiers: Vec::new(),
         }
     }
 
@@ -4710,7 +4881,7 @@ mod tests {
                 context_length: 32000,
                 max_completion: 2048,
                 max_prompt: None,
-                minimum_price_tier: None,
+                price_tiers: Vec::new(),
             },
         };
         let prefix = super::super::DISCOVERY_FINAL_RESULT_ERROR_PREFIX;
@@ -4857,7 +5028,7 @@ mod tests {
                 context_length: 32000,
                 max_completion: 2048,
                 max_prompt: None,
-                minimum_price_tier: None,
+                price_tiers: Vec::new(),
             },
         };
         let advisory = json!({"media_id":"exact-catalog-id","evidence_fields":"malformed advisory"});
