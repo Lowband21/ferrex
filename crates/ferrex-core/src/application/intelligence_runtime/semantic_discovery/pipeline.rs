@@ -4846,6 +4846,87 @@ mod tests {
         (plan, candidate)
     }
     #[test]
+    fn canonical_plan_scope_and_field_bounds_reach_complete_jev_preparation_losslessly()
+     {
+        let (mut plan, candidate) = routing_fixture(false, 0.5, 0.5);
+        plan.version = 4;
+        let criterion = &mut plan.semantic_criteria[0];
+        criterion.scope = "s".repeat(257);
+        criterion.required_fields = vec![
+            QueryField::MediaKind,
+            QueryField::Title,
+            QueryField::Description,
+            QueryField::ReleaseDate,
+            QueryField::ReleaseYear,
+            QueryField::FirstAirDate,
+            QueryField::LastAirDate,
+            QueryField::ProductionCompanyId,
+            QueryField::Genre,
+            QueryField::KeywordId,
+            QueryField::Keyword,
+            QueryField::CollectionId,
+            QueryField::RuntimeMinutes,
+            QueryField::OriginalLanguage,
+            QueryField::SpokenLanguage,
+            QueryField::ProductionCountry,
+            QueryField::OriginCountry,
+        ];
+        let recipe = criterion.research_recipe.as_mut().unwrap();
+        recipe.version = 2;
+        recipe.kind = Some(DiscoveryResearchKind::Interpretive);
+        let request = DiscoveryRequest {
+            request_id: Uuid::now_v7(),
+            pipeline: Default::default(),
+            prompt: "Dramatic performances".into(),
+            library_ids: vec![],
+            filters: Default::default(),
+            reference_media_ids: vec![],
+            pinned_media_ids: vec![],
+            target_count: 6,
+            use_watch_history: false,
+            language: None,
+        };
+        plan.logic.as_mut().unwrap().clause_mappings =
+            vec![crate::query::discovery_logic::DiscoveryClauseMapping {
+                clause: request.prompt.clone(),
+                filter_ids: vec![],
+                criterion_ids: vec!["quality".into()],
+            }];
+        let plan = planning::validate_plan(plan, &request)
+            .expect("canonical accepted bounds");
+        let mut state = evidence_packet_for_plan(&candidate.evidence, &plan);
+        state["research_recipes"] = serde_json::to_value(
+            plan.semantic_criteria
+                .iter()
+                .map(|c| (&c.id, c.research_recipe.as_ref().unwrap()))
+                .collect::<BTreeMap<_, _>>(),
+        )
+        .unwrap();
+        let input = DiscoveryClassificationRequest {
+            identity: serde_json::to_string(
+                &candidate.evidence.metadata.media_id,
+            )
+            .unwrap(),
+            query_plan_version: 4,
+            rubric_revision: "ferrex_semantic_advisory_v3".into(),
+            evidence_hash: candidate.evidence_hash,
+            criteria: criteria(&plan),
+            state,
+        };
+        let prepared = crate::infra::prepare_classification(input).unwrap();
+        assert_eq!(prepared.request().criteria[0].scope, "s".repeat(257));
+        assert_eq!(prepared.request().criteria[0].required_fields.len(), 17);
+        let body = serde_json::to_string(prepared.body()).unwrap();
+        assert!(body.contains(&"s".repeat(257)));
+        assert!(body.contains("origin_country"));
+        let mut invalid = prepared.into_request();
+        invalid.criteria[0].positive_criteria = vec!["rubric".into(); 17];
+        assert!(
+            crate::infra::prepare_classification(invalid).is_err(),
+            "positive rubric bound remains16"
+        );
+    }
+    #[test]
     fn model_research_choice_alone_controls_priority_and_semantic_advice_never_becomes_server_verdict()
      {
         let (mut plan, mut candidate) = routing_fixture(true, 0.01, 0.01);

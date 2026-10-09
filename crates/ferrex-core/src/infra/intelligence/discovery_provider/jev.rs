@@ -214,19 +214,20 @@ pub(super) fn validate_identity_input(
             || criterion.question.is_empty()
             || criterion.question.len() > 1000
             || !ids.insert(criterion.id.as_str())
-            || criterion.scope.len() > 256
-            || [
-                &criterion.positive_criteria,
-                &criterion.negative_criteria,
-                &criterion.required_fields,
-            ]
-            .iter()
-            .any(|items| {
-                items.len() > 16
-                    || items
-                        .iter()
-                        .any(|item| item.is_empty() || item.len() > 512)
-            })
+            || criterion.scope.len() > 1024
+            || criterion.required_fields.len() > 32
+            || criterion
+                .required_fields
+                .iter()
+                .any(|field| field.is_empty() || field.len() > 512)
+            || [&criterion.positive_criteria, &criterion.negative_criteria]
+                .iter()
+                .any(|items| {
+                    items.len() > 16
+                        || items
+                            .iter()
+                            .any(|item| item.is_empty() || item.len() > 512)
+                })
         {
             return Err(invalid(
                 "semantic criteria must be concise, distinct and bounded",

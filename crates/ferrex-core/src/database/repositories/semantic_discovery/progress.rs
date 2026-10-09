@@ -191,6 +191,55 @@ impl DiscoveryProgress {
         allocations.insert(proposal, selected);
         Ok(result)
     }
+    fn claim_stage(
+        &mut self,
+        proposal: Uuid,
+        id: MediaID,
+        evidence: &str,
+        search: bool,
+    ) -> Result<bool> {
+        if search
+            && self.version == 2
+            && !self
+                .research_allocations
+                .as_ref()
+                .and_then(|a| a.get(&proposal))
+                .is_some_and(|jobs| jobs.iter().any(|j| j.id == id))
+        {
+            return Ok(false);
+        }
+        let Some(entry) = self
+            .queue
+            .iter_mut()
+            .find(|e| e.id == id && e.operation == Some(proposal))
+        else {
+            return Ok(false);
+        };
+        if search {
+            if entry.search_attempted {
+                return Ok(false);
+            }
+            entry.search_attempted = true;
+        } else {
+            if entry.classifier_dispatches >= 2
+                || (entry.classifier_dispatches > 0
+                    && entry.evidence_revision.as_deref() == Some(evidence))
+            {
+                return Ok(false);
+            }
+            entry.classifier_dispatches += 1;
+            entry.evidence_revision = Some(evidence.into());
+        }
+        entry.outcome = Some(
+            if search {
+                "search_reserved_unknown"
+            } else {
+                "judgment_reserved_unknown"
+            }
+            .into(),
+        );
+        Ok(true)
+    }
     fn validate(&self) -> Result<()> {
         if !matches!(self.version, 1 | 2)
             || (self.version == 2
@@ -239,7 +288,7 @@ impl DiscoveryProgress {
                 ) || (entry.outcome.as_deref()
                     == Some("error_or_timeout_unknown")
                     && entry.search_attempted
-                    && entry.classifier_dispatches == 0))
+                    && entry.classifier_dispatches <= 1))
             {
                 entry.operation = Some(operation);
                 admitted.push(entry.id);
@@ -446,47 +495,7 @@ impl SemanticDiscoveryRepository {
         search: bool,
     ) -> Result<bool> {
         self.update_progress(proposal, |state| {
-            if search
-                && state.version == 2
-                && !state
-                    .research_allocations
-                    .as_ref()
-                    .and_then(|a| a.get(&proposal))
-                    .is_some_and(|jobs| jobs.iter().any(|j| j.id == id))
-            {
-                return Ok(false);
-            }
-            let Some(entry) = state
-                .queue
-                .iter_mut()
-                .find(|e| e.id == id && e.operation == Some(proposal))
-            else {
-                return Ok(false);
-            };
-            if search {
-                if entry.search_attempted {
-                    return Ok(false);
-                }
-                entry.search_attempted = true;
-            } else {
-                if entry.classifier_dispatches >= 2
-                    || (entry.classifier_dispatches > 0
-                        && entry.evidence_revision.as_deref() == Some(evidence))
-                {
-                    return Ok(false);
-                }
-                entry.classifier_dispatches += 1;
-                entry.evidence_revision = Some(evidence.into());
-            }
-            entry.outcome = Some(
-                if search {
-                    "search_reserved_unknown"
-                } else {
-                    "judgment_reserved_unknown"
-                }
-                .into(),
-            );
-            Ok(true)
+            state.claim_stage(proposal, id, evidence, search)
         })
         .await
     }
@@ -580,6 +589,110 @@ mod tests {
                 )
             })
             .collect()
+    }
+    #[tokio::test]
+    async fn post_search_persist_failure_recovers_cached_response_after_first_classifier_without_redispatch()
+     {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let mut state =
+            DiscoveryProgress::freeze(candidates(1), "plan").unwrap();
+        let first = Uuid::now_v7();
+        let second = Uuid::now_v7();
+        let id = state.queue[0].id;
+        assert_eq!(state.admit(first, &[], 1, &[], &[id]), vec![id]);
+        state
+            .allocate(first, &[(id, "quality".into())], false)
+            .unwrap();
+        assert!(state.claim_stage(first, id, "catalog", false).unwrap());
+        assert!(state.claim_stage(first, id, "catalog", true).unwrap());
+        let dir = tempfile::tempdir().unwrap();
+        let ledger = dir.path().join("parallel.json");
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint =
+            format!("http://{}/v1/search", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0u8; 8192];
+            loop {
+                let n = socket.read(&mut buffer).await.unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&buffer[..n]);
+                if let Some(start) =
+                    bytes.windows(4).position(|v| v == b"\r\n\r\n")
+                {
+                    let header = String::from_utf8_lossy(&bytes[..start])
+                        .to_ascii_lowercase();
+                    let length: usize = header
+                        .lines()
+                        .find_map(|line| line.strip_prefix("content-length:"))
+                        .unwrap()
+                        .trim()
+                        .parse()
+                        .unwrap();
+                    if bytes.len() >= start + 4 + length {
+                        break;
+                    }
+                }
+            }
+            let body=serde_json::json!({"search_id":"durable","results":[{"url":"https://example.test/exact","excerpts":["Bound recovered evidence"]}]}).to_string();
+            socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",body.len(),body).as_bytes()).await.unwrap();
+        });
+        let binding = canonical_hash(&("root", id, "quality")).unwrap();
+        let mut request = crate::infra::DiscoveryResearchRequest {
+            identity: serde_json::to_string(&id).unwrap(),
+            evidence_hash: canonical_hash(&"catalog").unwrap(),
+            criteria: vec![],
+            state: serde_json::json!({"binding_hash":binding,"operation_id":first,"objective":"Exact work question","search_queries":["Exact work question"]}),
+        };
+        let first_response = crate::infra::parallel::loopback_search(
+            request.clone(),
+            endpoint.clone(),
+            ledger.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(!first_response.cached);
+        server.await.unwrap();
+        // Simulate interruption after durable provider response, before candidate/event persistence.
+        drop(first_response);
+        state.queue[0].outcome = Some("error_or_timeout_unknown".into());
+        let mut restored: DiscoveryProgress =
+            serde_json::from_value(serde_json::to_value(state).unwrap())
+                .unwrap();
+        assert_eq!(restored.admit(second, &[first], 1, &[], &[id]), vec![id]);
+        assert_eq!(restored.queue[0].classifier_dispatches, 1);
+        restored
+            .allocate(second, &[(id, "quality".into())], false)
+            .unwrap();
+        assert!(!restored.claim_stage(second, id, "catalog", true).unwrap());
+        assert!(!restored.claim_stage(second, id, "catalog", false).unwrap());
+        request.state["operation_id"] = serde_json::json!(second);
+        request.state["cache_only"] = serde_json::json!(true);
+        // Listener is gone: this can only succeed via the actual durable adapter cache.
+        let response = crate::infra::parallel::loopback_search(
+            request,
+            endpoint,
+            ledger.clone(),
+        )
+        .await
+        .unwrap();
+        assert!(response.cached);
+        assert_eq!(response.sources.len(), 1);
+        assert!(
+            restored
+                .claim_stage(second, id, "catalog-with-recovered-source", false)
+                .unwrap()
+        );
+        assert!(
+            !restored
+                .claim_stage(second, id, "third-revision", false)
+                .unwrap()
+        );
+        let ledger: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(ledger).unwrap()).unwrap();
+        assert_eq!(ledger["attempts"].as_object().unwrap().len(), 1);
     }
     #[test]
     fn recall_window_skips_pending_membership_and_preserves_cumulative_allowance()
