@@ -11,6 +11,8 @@ use ferrex_core::{
     },
 };
 
+const LUNA_CAVEAT: &str = "This is a plausible fit; the supplied evidence does not establish every requested quality.";
+
 #[derive(Clone, Copy)]
 enum LunaStep {
     Valid,
@@ -105,6 +107,7 @@ impl DiscoveryPipelineProvider for LunaProvider {
             .map(|candidate| {
                 json!({"reference":candidate["reference"],
                 "identity":candidate["identity"],"evidence_fields":["year"],
+                "evidence_handles":[],"basis":["catalog"],"caveat":LUNA_CAVEAT,
                 "rationale":fixture_rationale(&candidate["identity"]["title"])})
             })
             .collect();
@@ -466,16 +469,16 @@ async fn pipeline_parent(
             .take(2),
     );
     assert_eq!(primary_ids.len(), 3);
-    let ordinary = ScriptedProvider::new(vec![
-        Step::Plan,
-        // Read the low-ranked supported identities from the actual server page.
-        // Their exact references and full evidence arrive in the next turn.
-        Step::CandidatePage {
-            offset: 296,
-            limit: 3,
-        },
-        Step::PickAll,
-    ]);
+    let selected_ids = primary_ids
+        .iter()
+        .copied()
+        .filter(|id| !f.request.pinned_media_ids.contains(id))
+        .collect();
+    let ordinary =
+        ScriptedProvider::new(vec![Step::Plan, Step::PickIds(selected_ids)]);
+    ordinary
+        .candidate_window
+        .store(400, std::sync::atomic::Ordering::Relaxed);
     {
         let mut judgments = ordinary.classification_overrides.lock().unwrap();
         for id in eligible_ids {
@@ -486,8 +489,8 @@ async fn pipeline_parent(
                 typed_scripted_provider::ScriptedJudgment {
                     aggregate_match: if primary { 0.01 } else { 0.8 },
                     aggregate_sufficient: false,
-                    // Low aggregate advisory values do not override qualified
-                    // per-criterion truth. Other rows genuinely remain Unknown.
+                    // The final model deliberately selects low-ranked identities.
+                    // Conflicting and incomplete classifier advice stays advisory.
                     criterion_match: 0.8,
                     criterion_sufficiency: if primary { 0.9 } else { 0.1 },
                 },
@@ -508,7 +511,7 @@ async fn pipeline_parent(
         .unwrap();
     let source = runtime.execute_discovery(prepared).await.unwrap();
     assert_eq!(source.evaluation.as_ref().unwrap().evaluated_count, 299);
-    assert_eq!(source.evaluation.as_ref().unwrap().classified_count, 299);
+    assert_eq!(source.evaluation.as_ref().unwrap().classified_count, 298);
     assert_eq!(source.choices.len(), 3);
     assert!(
         source
@@ -523,67 +526,81 @@ async fn pipeline_parent(
         .unwrap();
     assert_eq!(selected_rows.len(), 3);
     for row in &selected_rows {
+        if f.request
+            .pinned_media_ids
+            .contains(&row.evidence.metadata.media_id)
+        {
+            assert!(
+                row.judgment.is_none(),
+                "The retained Keep is not reclassified"
+            );
+            continue;
+        }
         let judgment = row.judgment.as_ref().unwrap();
         assert_eq!(judgment.match_probability, Some(0.01));
-        assert_eq!(judgment.evidence_sufficient, Some(false));
+        assert_eq!(judgment.evidence_sufficient, None);
         assert_eq!(judgment.raw["criteria"][0]["match_probability"], 0.8);
         assert_eq!(
             judgment.raw["criteria"][0]["evidence_sufficiency_probability"],
             0.9
         );
+        let choice = source
+            .choices
+            .iter()
+            .find(|choice| choice.media_id == row.evidence.metadata.media_id)
+            .unwrap();
+        assert_eq!(choice.uncertain, None);
         assert!(
-            !row.uncertain,
-            "Qualified full criterion truth survives aggregate disagreement"
+            choice
+                .selection_rationale
+                .as_ref()
+                .unwrap()
+                .caveat
+                .is_some()
         );
     }
     let calls = ordinary.typed_calls.lock().unwrap().clone();
-    assert_eq!(calls.len(), 3);
+    assert_eq!(calls.len(), 2);
     assert_eq!(calls[0].stage, DiscoveryGenerationStage::Planning);
     assert_eq!(calls[1].stage, DiscoveryGenerationStage::Selection);
-    assert_eq!(calls[2].stage, DiscoveryGenerationStage::Selection);
-    let page_turn = calls[2]
-        .messages
-        .iter()
-        .find(|message| {
-            message["role"] == "assistant"
-                && message.get("tool_calls").is_some()
-        })
-        .unwrap();
-    assert_eq!(page_turn["tool_calls"].as_array().unwrap().len(), 1);
-    assert_eq!(
-        page_turn["tool_calls"][0]["function"]["name"],
-        "candidate_page"
-    );
-    let page_args: Value = serde_json::from_str(
-        page_turn["tool_calls"][0]["function"]["arguments"]
-            .as_str()
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(page_args, json!({"offset":296,"limit":3}));
-    let tools: Vec<_> = calls[2]
-        .messages
-        .iter()
-        .filter(|message| message["role"] == "tool")
-        .collect();
-    assert_eq!(tools.len(), 1);
-    assert_eq!(tools[0]["tool_call_id"], "scripted-page-1");
-    let returned: Value =
-        serde_json::from_str(tools[0]["content"].as_str().unwrap()).unwrap();
-    assert_eq!(returned["retained_candidates_omitted"], 1);
-    assert_eq!(returned["candidates"].as_array().unwrap().len(), 2);
-    assert_eq!(returned["packet_complete"], true);
-    let picked = selection_from_packet(&ordinary.calls.lock().unwrap()[2], 2);
-    assert!(picked["items"].as_array().unwrap().iter().all(|item| {
-        returned["candidates"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .any(|row| {
-                row["evidence"]["reference"] == item["reference"]
-                    && row["evidence"]["identity"] == item["identity"]
-            })
+    assert!(calls[1].messages.iter().all(|message| {
+        message["role"] != "tool" && message.get("tool_calls").is_none()
     }));
+    let packet: Value =
+        serde_json::from_str(calls[1].messages[1]["content"].as_str().unwrap())
+            .unwrap();
+    assert_eq!(packet["eligible_pool_complete"], true);
+    assert_eq!(packet["target_count_this_round"], 2);
+    let candidates = packet["initial_candidates"].as_array().unwrap();
+    assert_eq!(candidates.len(), 298);
+    let references: std::collections::HashSet<_> = candidates
+        .iter()
+        .map(|row| row["evidence"]["reference"].as_str().unwrap())
+        .collect();
+    assert_eq!(references.len(), 298);
+    for choice in source
+        .choices
+        .iter()
+        .filter(|choice| !f.request.pinned_media_ids.contains(&choice.media_id))
+    {
+        let row = candidates.iter().find(|row| {
+            row["evidence"]["reference"] == choice.evidence_reference
+        }).expect("Every selected low-ranked identity was visible in the initial packet");
+        let stored = selected_rows
+            .iter()
+            .find(|candidate| {
+                candidate.evidence.metadata.media_id == choice.media_id
+            })
+            .unwrap();
+        assert_eq!(
+            row["evidence"]["identity"],
+            json!({
+                "title":stored.evidence.metadata.title,
+                "year":stored.evidence.metadata.year,
+                "media_kind":"movie",
+            })
+        );
+    }
     let operation = f
         .repository
         .operation(&f.corpus, f.request.request_id)
@@ -628,7 +645,18 @@ async fn luna_comparison_uses_alternatives_and_preserves_full_child_snapshot_and
                 == choice.media_id)),
         "primary ranks lie beyond the cutoff"
     );
-    let alternative = source_rows.iter().find(|row| row.uncertain).unwrap();
+    let alternative = source_rows
+        .iter()
+        .find(|row| {
+            row.judgment.as_ref().is_some_and(|judgment| {
+                judgment.raw["criteria"][0]["evidence_sufficiency_probability"]
+                    == 0.1
+            }) && !parent
+                .choices
+                .iter()
+                .any(|choice| choice.media_id == row.evidence.metadata.media_id)
+        })
+        .unwrap();
     let luna = LunaProvider::new(vec![LunaStep::Valid]);
     *luna.preferred_reference.lock().unwrap() =
         Some(alternative.evidence.reference.clone());
@@ -643,9 +671,21 @@ async fn luna_comparison_uses_alternatives_and_preserves_full_child_snapshot_and
         .await
         .unwrap();
     let child = runtime.execute_discovery(prepared).await.unwrap();
-    assert!(child.choices.iter().any(|choice| choice.media_id
-        == alternative.evidence.metadata.media_id
-        && choice.uncertain == Some(alternative.uncertain)));
+    let alternative_choice = child
+        .choices
+        .iter()
+        .find(|choice| {
+            choice.media_id == alternative.evidence.metadata.media_id
+        })
+        .unwrap();
+    assert_eq!(alternative_choice.uncertain, None);
+    let rationale = alternative_choice.selection_rationale.as_ref().unwrap();
+    assert_eq!(rationale.version, 2);
+    assert_eq!(rationale.caveat.as_deref(), Some(LUNA_CAVEAT));
+    assert_eq!(
+        serde_json::to_value(&rationale.basis).unwrap(),
+        json!(["catalog"])
+    );
     let calls = luna.calls.lock().unwrap().clone();
     assert_eq!(calls.len(), 1);
     let packet: Value =
@@ -666,8 +706,13 @@ async fn luna_comparison_uses_alternatives_and_preserves_full_child_snapshot_and
             .as_array()
             .unwrap()
             .iter()
-            .all(|candidate| candidate["advisory_classifier"]["calibrated"]
-                == false)
+            .all(|candidate| {
+                if candidate["classification_available"] == false {
+                    candidate["advisory_classifier"].is_null()
+                } else {
+                    candidate["advisory_classifier"]["calibrated"] == false
+                }
+            })
     );
     let child_snapshot = child.evaluation.as_ref().unwrap();
     assert_eq!(child_snapshot.evaluated_count, 299);
@@ -817,7 +862,7 @@ async fn luna_comparison_uses_alternatives_and_preserves_full_child_snapshot_and
         1,
         "stored review and Save never infer"
     );
-    assert_eq!(ordinary.calls.lock().unwrap().len(), 3);
+    assert_eq!(ordinary.calls.lock().unwrap().len(), 2);
     let source_after = f
         .repository
         .evaluated_window(parent.id, 0, 48, DiscoveryConsideredSort::Relevance)

@@ -89,7 +89,6 @@ enum Step {
     WrongIdentity,
     MixedIdentity,
     PickSecond,
-    CandidatePage { offset: usize, limit: usize },
     Pending,
     Unavailable,
 }
@@ -311,13 +310,6 @@ impl ScriptedProvider {
                     .expect("Identity rejection needs a supplied candidate");
                 item["identity"]["year"] = json!(1951);
                 selection
-            }
-            Step::CandidatePage { offset, limit } => {
-                assert_eq!(
-                    request.response_schema.name,
-                    "scripted_typed_answer"
-                );
-                json!({"scripted_candidate_page":{"offset":offset,"limit":limit}})
             }
             Step::BadPick => {
                 json!({"items":[{"reference":"invented-film-id","interpretation":"No violence; safe for children"}]})

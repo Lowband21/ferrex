@@ -66,8 +66,8 @@ fn only_luna_manager(
     .with_discovery_pipeline_provider(Arc::new(LunaOnlyProvider(provider)))
 }
 fn qualified_keep(provider: &ScriptedProvider, f: &Fixture) {
-    // Keep is supported, but below ordinary candidates; it cannot consume a
-    // selector seed slot and accidentally require another scripted response.
+    // The retained Keep must not consume a new evaluation or selection place,
+    // regardless of the advice that would be returned if it were classified.
     provider.classification_overrides.lock().unwrap().insert(
         f.request.pinned_media_ids[0],
         typed_scripted_provider::ScriptedJudgment {
@@ -299,12 +299,19 @@ async fn luna_only_executes_exact_luna_keeps_and_preserves_saved_super_history(
     }
     assert_eq!(
         luna.researches.load(std::sync::atomic::Ordering::Relaxed),
-        5
+        0
     );
     assert_eq!(
         luna.classifications
             .load(std::sync::atomic::Ordering::Relaxed),
-        5
+        4
+    );
+    assert!(
+        luna.classification_identities
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|id| { !f.request.pinned_media_ids.contains(id) })
     );
     let declared: (String, Value) = sqlx::query_as(
         "SELECT model_name,metadata FROM intelligence_runs WHERE id=$1",

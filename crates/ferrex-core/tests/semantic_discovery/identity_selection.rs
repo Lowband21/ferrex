@@ -58,7 +58,7 @@ async fn invalid_corrected_selection_keeps_only_server_retained_identity(
     assert_eq!(provider.calls.lock().unwrap().len(), 3);
     let audit: Value = sqlx::query_scalar("SELECT payload FROM intelligence_run_events WHERE run_id=$1 AND payload ? 'validation' ORDER BY sequence LIMIT 1")
         .bind(proposal.run_id).fetch_one(&pool).await.unwrap();
-    assert_eq!(audit["selection_contract_version"], 3);
+    assert_eq!(audit["selection_contract_version"], 5);
     assert_eq!(
         audit["validation"]["rejection_counts"]["identity_mismatch"],
         1
@@ -82,23 +82,23 @@ async fn invalid_corrected_selection_keeps_only_server_retained_identity(
 async fn latest_valid_correction_replaces_the_prior_subset(pool: PgPool) {
     let (_, provider, result) = execute_fixture(
         &pool,
-        vec![
-            Step::Plan,
-            Step::MixedIdentity,
-            Step::PickSecond,
-            Step::PickAll,
-        ],
+        vec![Step::Plan, Step::MixedIdentity, Step::PickSecond],
         false,
     )
     .await;
     let proposal = result.unwrap();
     let calls = provider.calls.lock().unwrap();
     let last = selection_from_packet(&calls[2], 2);
-    assert_eq!(proposal.choices.len(), 2);
-    assert!(proposal.choices.iter().any(
-        |choice| choice.evidence_reference == last["items"][1]["reference"]
-    ));
-    assert_eq!(calls.len(), 4);
+    assert_eq!(proposal.choices.len(), 1);
+    assert_eq!(
+        proposal.choices[0].evidence_reference,
+        last["items"][1]["reference"]
+    );
+    assert_ne!(
+        proposal.choices[0].evidence_reference, last["items"][0]["reference"],
+        "The rejected first draft cannot contribute a retained subset"
+    );
+    assert_eq!(calls.len(), 3);
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -223,10 +223,9 @@ async fn explicit_frozen_local_comparison_preserves_identity_and_keep(
 ) {
     let mut f = fixture(&pool, 5).await;
     f.request.target_count = 3;
-    // Retained pins bypass new classification; the two supported new matches
-    // fit in one compact selection packet without changing required membership.
-    let ordinary =
-        ScriptedProvider::new(vec![Step::Plan, Step::PickAll, Step::PickAll]);
+    // The retained Keep bypasses classification; every eligible alternative
+    // is visible in the single selection packet for the two remaining places.
+    let ordinary = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
     ordinary.classification_overrides.lock().unwrap().insert(
         f.request.pinned_media_ids[0],
         typed_scripted_provider::ScriptedJudgment {
@@ -266,13 +265,16 @@ async fn explicit_frozen_local_comparison_preserves_identity_and_keep(
                 .unwrap();
         assert_eq!(packet["target_count_this_round"], count);
         let rows = packet["initial_candidates"].as_array().unwrap();
-        assert_eq!(rows.len(), 2);
+        assert_eq!(rows.len(), 3);
+        assert_eq!(packet["eligible_pool_complete"], true);
+        let retained = parent
+            .choices
+            .iter()
+            .find(|choice| choice.media_id == f.request.pinned_media_ids[0])
+            .unwrap();
         for row in rows {
             let evidence = &row["evidence"];
-            assert_ne!(
-                evidence["media_id"],
-                serde_json::to_value(f.request.pinned_media_ids[0]).unwrap()
-            );
+            assert_ne!(evidence["reference"], retained.evidence_reference);
             selectable_refs.push(evidence["reference"].clone());
         }
     }
@@ -706,7 +708,7 @@ async fn selector_reason_is_separate_from_catalog_facts_and_survives_stored_revi
             .iter()
             .find(|item| item["reference"] == choice.evidence_reference)
             .unwrap();
-        assert_eq!(reason.version, 1);
+        assert_eq!(reason.version, 2);
         assert_eq!(reason.text, item["rationale"].as_str().unwrap());
         assert!(choice.interpretation.contains("Catalog"));
         assert!(!choice.interpretation.contains(&reason.text));

@@ -9,7 +9,7 @@ use ferrex_core::{
         DiscoveryClassificationRequest, DiscoveryClassificationResponse,
         DiscoveryCriterionJudgment, DiscoveryGenerationStage,
         DiscoveryMissingValueStatus, DiscoveryResearchRequest,
-        DiscoveryResearchResponse, DiscoveryToolCall,
+        DiscoveryResearchResponse,
     },
 };
 
@@ -154,34 +154,6 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
                 options,
             )
             .await?;
-        if let Some(arguments) = response.content.get("scripted_candidate_page")
-        {
-            let tool = tools
-                .iter()
-                .find(|tool| tool.name == "candidate_page")
-                .expect(
-                    "The actual selector must expose its read-only page tool",
-                );
-            validate_json_schema(arguments, &tool.parameters).unwrap();
-            let call = DiscoveryToolCall {
-                id: "scripted-page-1".into(),
-                name: tool.name.clone(),
-                arguments: arguments.clone(),
-            };
-            return Ok(DiscoveryChatTurnResponse {
-                message: json!({"role":"assistant","content":"","tool_calls":[{
-                    "id":call.id,"type":"function","function":{
-                        "name":call.name,"arguments":call.arguments.to_string()
-                    }
-                }]}),
-                content: None,
-                tool_calls: vec![call],
-                model_snapshot: "scripted-reviewed-20261007".into(),
-                response_model: self.model.clone(),
-                provider: self.provider.clone(),
-                usage: json!({"total_tokens":10}),
-            });
-        }
         let content = response.content.to_string();
         Ok(DiscoveryChatTurnResponse {
             message: json!({"role":"assistant","content":content}),
