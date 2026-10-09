@@ -788,7 +788,9 @@ impl DiscoveryPipelineProvider for PipelineProvider {
         }
         if self.mode == PipelineMode::UnavailableClassifier
             || (self.mode == PipelineMode::UnavailableToolClassifier
-                && self.selection_turns.load(Ordering::Relaxed) > 0)
+                && request.state["details"]["research_source_table"]["rows"]
+                    .as_array()
+                    .is_some_and(|rows| !rows.is_empty()))
         {
             return Err(IntelligenceProviderError::Unavailable {
                 message: "fixture classifier unavailable".into(),
@@ -834,7 +836,7 @@ impl DiscoveryPipelineProvider for PipelineProvider {
             evidence_missing: DiscoveryMissingValueStatus::Present,
             criteria,
             raw: json!({"match_probability":0.7,"research_action": {
-                "priority": if matches!(self.mode, PipelineMode::Normal | PipelineMode::WrongIdentityThenCorrect | PipelineMode::DuplicateThenCorrect | PipelineMode::UnknownReferenceThenCorrect | PipelineMode::InvalidJsonThenCorrect | PipelineMode::TaggedJsonThenCorrect | PipelineMode::TaggedSchemaThenCorrect | PipelineMode::RepeatRetainedKeep) { "none" } else { "high_value" },
+                "priority": if matches!(self.mode, PipelineMode::Normal | PipelineMode::WrongIdentityThenCorrect | PipelineMode::DuplicateThenCorrect | PipelineMode::UnknownReferenceThenCorrect | PipelineMode::InvalidJsonThenCorrect | PipelineMode::TaggedJsonThenCorrect | PipelineMode::TaggedSchemaThenCorrect | PipelineMode::RepeatRetainedKeep | PipelineMode::BadRationales | PipelineMode::BadCitations) { "none" } else { "high_value" },
                 "criterion_id": request.criteria.first().map(|c| c.id.clone())
             }}),
             usage: json!({"total_tokens":10}),
@@ -1184,7 +1186,7 @@ async fn selector_single_batch_reads_exact_stored_evidence_without_new_research(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn tool_evidence_failures_keep_current_unknown_candidates_reviewable(
+async fn evaluation_evidence_failures_keep_exact_current_candidates_reviewable(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
@@ -1192,11 +1194,7 @@ async fn tool_evidence_failures_keep_current_unknown_candidates_reviewable(
         PipelineMode::UnavailableToolResearch,
         PipelineMode::UnavailableToolClassifier,
     ] {
-        configure_pipeline(
-            &mut f,
-            1,
-            mode == PipelineMode::UnavailableToolClassifier,
-        );
+        configure_pipeline(&mut f, 1, true);
         f.request.request_id = Uuid::new_v4();
         let provider = PipelineProvider::new(mode);
         let runtime = pipeline_manager(&pool, provider.clone());
@@ -1206,11 +1204,12 @@ async fn tool_evidence_failures_keep_current_unknown_candidates_reviewable(
             serde_json::from_str(batches[0][0]["content"].as_str().unwrap())
                 .unwrap();
         let researched_id: MediaID = serde_json::from_value(
-            data["candidates"][0]["evidence"]["media_id"].clone(),
+            data["candidates"][0]["scoped_catalog_evidence"]["media_id"]
+                .clone(),
         )
         .unwrap();
         assert!(
-            !proposal
+            proposal
                 .choices
                 .iter()
                 .any(|choice| choice.media_id == researched_id)
@@ -1221,10 +1220,12 @@ async fn tool_evidence_failures_keep_current_unknown_candidates_reviewable(
             .await
             .unwrap()
             .remove(0);
-        assert!(record.uncertain);
-        assert!(
+        assert_eq!(proposal.choices.len(), 1);
+        assert!(proposal.choices[0].uncertain.is_none());
+        assert_eq!(
             record.judgment.is_none(),
-            "A failed reclassification cannot retain a judgment for earlier evidence"
+            mode == PipelineMode::UnavailableToolClassifier,
+            "Failed reassessment clears the stale judgment; a failed search preserves the judgment for unchanged evidence"
         );
         assert_eq!(
             record.evidence_hash,
@@ -1234,16 +1235,32 @@ async fn tool_evidence_failures_keep_current_unknown_candidates_reviewable(
             .unwrap()
         );
         if mode == PipelineMode::UnavailableToolClassifier {
-            // Initial insufficient evidence causes a fresh additional-source
-            // lookup, rather than an unchanged cache hit that needs no Jev call.
-            assert_eq!(provider.researches.load(Ordering::Relaxed), 7);
-            assert_eq!(provider.classifications.load(Ordering::Relaxed), 7);
+            // Every initial judgment requests one search. Changed evidence
+            // gets one reassessment; selector reads never dispatch research.
+            assert_eq!(provider.researches.load(Ordering::Relaxed), 6);
+            assert_eq!(provider.classifications.load(Ordering::Relaxed), 12);
             assert_eq!(record.judgment_history.len(), 1);
             assert_ne!(
                 record.judgment_history[0].evidence_hash,
                 record.evidence_hash
             );
+        } else {
+            assert_eq!(provider.researches.load(Ordering::Relaxed), 6);
+            assert_eq!(provider.classifications.load(Ordering::Relaxed), 6);
+            assert_eq!(
+                record.judgment.as_ref().unwrap().evidence_hash,
+                record.evidence_hash
+            );
         }
+        assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 2);
+        assert!(
+            provider
+                .selection_research_counts
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|count| *count == 6)
+        );
         let before_review = provider.calls();
         let page = f
             .repository
@@ -1256,7 +1273,7 @@ async fn tool_evidence_failures_keep_current_unknown_candidates_reviewable(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn research_route_404_stops_dispatch_and_keeps_unknown_candidates_considered(
+async fn research_route_404_stops_dispatch_and_preserves_model_owned_picks(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
@@ -1271,50 +1288,54 @@ async fn research_route_404_stops_dispatch_and_keeps_unknown_candidates_consider
         } else {
             1
         };
-        configure_pipeline(
-            &mut f,
-            count,
-            mode == PipelineMode::MissingResearchRoute,
-        );
+        configure_pipeline(&mut f, count, true);
         f.request.request_id = Uuid::new_v4();
         let provider = PipelineProvider::new(mode);
         let runtime = pipeline_manager(&pool, provider.clone());
         let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
-        assert!(
-            proposal.choices.is_empty(),
-            "A missing research route cannot turn unknown criterion support into primary matches"
-        );
+        assert_eq!(proposal.choices.len(), count as usize);
+        assert!(proposal.choices.iter().all(|choice| {
+            choice
+                .selection_rationale
+                .as_ref()
+                .is_some_and(|reason| reason.caveat.is_some())
+        }));
         assert!(
             proposal
                 .choices
                 .iter()
-                .all(|choice| choice.uncertain == Some(true))
+                .all(|choice| choice.uncertain.is_none())
         );
         assert_eq!(
             provider.researches.load(Ordering::Relaxed),
             1,
             "A 404 must disable subsequent research dispatches in this run"
         );
-        assert_eq!(
-            provider.selection_turns.load(Ordering::Relaxed),
-            if count == 4 { 4 } else { 8 }
-        );
+        assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 2);
         let evaluation = proposal.evaluation.as_ref().unwrap();
         assert!(!evaluation.complete);
-        assert_eq!(
-            evaluation.partial_reason.as_deref(),
-            Some(
-                "Web research is unavailable; picks use available catalog evidence and uncertainty labels."
-            )
-        );
+        assert!(evaluation.partial_reason.as_deref().is_some_and(|reason| {
+            reason.starts_with("Web research is unavailable")
+        }));
         let batches = provider.completed_tool_batches.lock().unwrap();
-        assert_eq!(batches.len(), 2);
+        assert_eq!(batches.len(), 1);
         for batch in batches.iter() {
-            assert_eq!(batch.len(), count);
+            assert_eq!(batch.len(), 1);
             let reply: Value =
                 serde_json::from_str(batch[0]["content"].as_str().unwrap())
                     .unwrap();
-            assert!(reply.to_string().contains("Web research is unavailable"));
+            assert_eq!(
+                reply["candidates"].as_array().unwrap().len(),
+                (2 * count as usize).min(6)
+            );
+            assert!(
+                reply["candidates"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|candidate| candidate["stored_evidence_complete"]
+                        == true)
+            );
         }
         drop(batches);
         let before_review = provider.calls();
@@ -1324,17 +1345,17 @@ async fn research_route_404_stops_dispatch_and_keeps_unknown_candidates_consider
             .await
             .unwrap();
         assert_eq!(page.total, 6);
-        assert!(page.items.iter().all(|item| item.uncertain));
+        assert!(page.items.iter().all(|item| item.classified));
         assert_eq!(provider.calls(), before_review);
     }
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn runtime_fatal_fix_tool_research_cancellation_revocation_and_paid_stop_do_not_become_ordinary_failures(
+async fn evaluation_research_cancellation_revocation_and_paid_stop_remain_fatal(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
-    configure_pipeline(&mut f, 1, false);
+    configure_pipeline(&mut f, 1, true);
     for (mode, revoke) in [
         (PipelineMode::CancelledToolResearch, false),
         (PipelineMode::BudgetStopToolResearch, false),
@@ -1361,7 +1382,7 @@ async fn runtime_fatal_fix_tool_research_cancellation_revocation_and_paid_stop_d
             .unwrap();
         let proposal_id = prepared.proposal_id;
         let result = runtime.execute_discovery(prepared).await;
-        assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 1);
+        assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 0);
         assert_eq!(provider.researches.load(Ordering::Relaxed), 1);
         if mode == PipelineMode::BudgetStopToolResearch {
             let proposal = result.unwrap();
@@ -1403,7 +1424,7 @@ async fn runtime_fatal_fix_tool_research_cancellation_revocation_and_paid_stop_d
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn runtime_fatal_fix_entire_tool_batch_is_validated_before_any_research_dispatch(
+async fn invalid_stored_read_batch_consumes_one_read_and_preserves_valid_final_picks(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 6).await;
@@ -1412,12 +1433,15 @@ async fn runtime_fatal_fix_entire_tool_batch_is_validated_before_any_research_di
     let provider = PipelineProvider::new(PipelineMode::InvalidToolBatch);
     let runtime = pipeline_manager(&pool, provider.clone());
     let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
-    assert!(proposal.choices.is_empty());
+    assert_eq!(proposal.choices.len(), 2);
     assert_eq!(provider.researches.load(Ordering::Relaxed), 0);
-    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 3);
+    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 2);
     assert_eq!(proposal.evaluation.as_ref().unwrap().evaluated_count, 6);
-    assert!(!proposal.evaluation.as_ref().unwrap().complete);
+    assert!(proposal.evaluation.as_ref().unwrap().complete);
     let inputs = provider.selection_inputs.lock().unwrap();
+    assert_eq!(inputs.len(), 2);
+    assert_eq!(inputs[0].tools.len(), 1);
+    assert!(inputs[1].tools.is_empty());
     for (index, input) in inputs.iter().enumerate() {
         let reports: Vec<_> = input
             .messages
@@ -1426,15 +1450,9 @@ async fn runtime_fatal_fix_entire_tool_batch_is_validated_before_any_research_di
             .filter_map(|message| {
                 serde_json::from_str::<Value>(message["content"].as_str()?).ok()
             })
-            .filter(|report| {
-                report["category"] == "candidate_argument_validation"
-            })
+            .filter(|report| report["error"] == "invalid_stored_evidence_batch")
             .collect();
-        assert_eq!(reports.len(), index * 4);
-        for (report_index, report) in reports.iter().enumerate() {
-            assert_eq!(report["attempt"], report_index / 4 + 1);
-            assert_eq!(report["batch_dispatched"], false);
-        }
+        assert_eq!(reports.len(), index);
     }
     drop(inputs);
     let rows = f
@@ -1443,11 +1461,12 @@ async fn runtime_fatal_fix_entire_tool_batch_is_validated_before_any_research_di
         .await
         .unwrap();
     assert_eq!(rows.len(), 6);
-    assert!(
-        rows.iter().all(|row| row.uncertain
-            && row.judgment.is_none()
-            && !row.selected)
-    );
+    assert!(rows.iter().all(|row| row.judgment.is_none()));
+    assert_eq!(rows.iter().filter(|row| row.selected).count(), 2);
+    assert!(proposal.choices.iter().all(|choice| {
+        rows.iter()
+            .any(|row| row.evidence.metadata.media_id == choice.media_id)
+    }));
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -2144,7 +2163,7 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn independent_missing_evidence_remains_uncertain_and_uncalibrated_without_false_exclusion(
+async fn independent_missing_evidence_remains_advisory_and_uncalibrated_without_false_exclusion(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 32).await;
@@ -2167,7 +2186,7 @@ async fn independent_missing_evidence_remains_uncertain_and_uncalibrated_without
     }));
     assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 1);
     assert!(provider.peak.load(Ordering::Relaxed) <= 4);
-    assert!(provider.researches.load(Ordering::Relaxed) <= 64);
+    assert_eq!(provider.researches.load(Ordering::Relaxed), 8);
     let records = f
         .repository
         .evaluated_window(p.id, 0, 96, DiscoveryConsideredSort::Relevance)
@@ -2186,7 +2205,7 @@ async fn independent_missing_evidence_remains_uncertain_and_uncalibrated_without
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn evidence_failures_preserve_partial_snapshot_without_primary_padding(
+async fn evidence_failures_preserve_partial_snapshot_and_model_owned_recommendations(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 20).await;
@@ -2208,10 +2227,15 @@ async fn evidence_failures_preserve_partial_snapshot_without_primary_padding(
             assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 0);
             assert!(p.choices.is_empty());
         } else {
-            assert!(
-                p.choices.is_empty(),
-                "Missing current evidence remains considered, with no primary padding"
-            );
+            assert_eq!(p.choices.len(), 12);
+            assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 1);
+            assert!(p.choices.iter().all(|choice| {
+                choice.uncertain.is_none()
+                    && choice
+                        .selection_rationale
+                        .as_ref()
+                        .is_some_and(|reason| reason.caveat.is_some())
+            }));
         }
         assert_eq!(
             f.repository
@@ -2736,7 +2760,7 @@ async fn changed_reference_evidence_cannot_be_redisclosed_after_a_planning_tool_
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn timed_out_classifier_preserves_considered_candidates_without_primary_padding(
+async fn timed_out_classifier_preserves_considered_candidates_and_model_owned_recommendations(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 20).await;
@@ -2748,10 +2772,15 @@ async fn timed_out_classifier_preserves_considered_candidates_without_primary_pa
         Duration::from_millis(20),
     );
     let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
-    assert!(
-        proposal.choices.is_empty(),
-        "A timed-out classifier leaves unknown support reviewable without promoting it"
-    );
+    assert_eq!(proposal.choices.len(), 12);
+    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 1);
+    assert!(proposal.choices.iter().all(|choice| {
+        choice.uncertain.is_none()
+            && choice
+                .selection_rationale
+                .as_ref()
+                .is_some_and(|reason| reason.caveat.is_some())
+    }));
     assert!(!proposal.evaluation.as_ref().unwrap().complete);
     assert!(
         proposal
@@ -2770,7 +2799,7 @@ async fn timed_out_classifier_preserves_considered_candidates_without_primary_pa
         .await
         .unwrap();
     assert_eq!(page.total, 20);
-    assert!(page.items.iter().all(|c| c.uncertain && !c.classified));
+    assert!(page.items.iter().all(|c| !c.classified));
     assert_eq!(provider.calls(), before_browse);
 }
 
@@ -2955,11 +2984,8 @@ async fn rationale_survives_complete_pool_selection_refine_readback_and_exact_sa
     let runtime = pipeline_manager(&pool, provider.clone());
     let parent = run_pipeline(&f, &runtime, f.request.clone()).await;
     assert_eq!(parent.choices.len(), 30);
-    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 3);
-    assert!(
-        !parent.evaluation.as_ref().unwrap().complete,
-        "eight untouched candidates remain pending after32 admissions"
-    );
+    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 1);
+    assert!(parent.evaluation.as_ref().unwrap().complete);
     assert_eq!(
         parent
             .choices
@@ -3226,8 +3252,8 @@ async fn rationale_annotation_failures_preserve_exact_membership_and_keep_withou
         640,
         "Bounds count characters, not UTF-8 bytes"
     );
-    assert_eq!(reasons[0].version, 1);
-    assert!(proposal.choices.iter().all(|c| c.uncertain == Some(false)));
+    assert_eq!(reasons[0].version, DISCOVERY_RECOMMENDATION_VERSION);
+    assert!(proposal.choices.iter().all(|c| c.uncertain.is_none()));
     let reports = final_validation_reports(&runtime, &proposal, f.owner).await;
     assert_eq!(
         reports.len(),
@@ -3274,7 +3300,19 @@ async fn stored_source_handles_require_actual_excerpt_reads_without_paid_selecti
         let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
         assert_eq!(proposal.choices.len(), 4);
         assert_eq!(provider.researches.load(Ordering::SeqCst), 4);
-        assert_eq!(provider.classifications.load(Ordering::SeqCst), 4);
+        assert_eq!(provider.classifications.load(Ordering::SeqCst), 8);
+        assert_eq!(
+            provider.selection_turns.load(Ordering::SeqCst),
+            if supported { 2 } else { 1 }
+        );
+        assert!(
+            provider
+                .selection_research_counts
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|count| *count == 4)
+        );
         for choice in proposal.choices {
             assert_eq!(choice.selection_rationale.is_some(), supported);
             if let Some(reason) = choice.selection_rationale {
@@ -3305,7 +3343,7 @@ async fn shared_source_dispatch_is_deduplicated_with_exact_per_work_bindings(
     assert_eq!(provider.researches.load(Ordering::SeqCst), 1);
     assert_eq!(
         provider.classifications.load(Ordering::SeqCst),
-        4,
+        8,
         "notices={:?} progress={:?}",
         proposal.notices,
         f.repository.read_progress(proposal.id).await.unwrap()
