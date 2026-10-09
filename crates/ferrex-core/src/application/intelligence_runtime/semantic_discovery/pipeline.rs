@@ -54,7 +54,7 @@ const EVIDENCE_UNAVAILABLE: &str =
 
 const RESEARCH_ROUTE_UNAVAILABLE: &str =
     "Discovery research route unavailable: ";
-const RESEARCH_UNAVAILABLE_NOTICE: &str = "Web research is unavailable; picks use available catalog evidence and uncertainty labels.";
+const RESEARCH_UNAVAILABLE_NOTICE: &str = "Web research is unavailable; recommendations may use catalog facts, stored evidence and model knowledge, with model-authored caveats.";
 
 enum PipelineChatResult {
     Response(DiscoveryChatTurnResponse),
@@ -2746,7 +2746,12 @@ impl IntelligenceRunManager {
             std::slice::from_ref(&candidate.evidence),
         )
         .await?;
-        if current_classification(plan, &candidate)? {
+        if current_classification(plan, &candidate)?
+            || historical_classification_matches(plan, &candidate)?
+        {
+            // Continue preserves unchanged reviewed advice and its consumed
+            // claim. A legacy rubric is not relabeled as a current cache hit;
+            // changed evidence fails this exact binding and can be reassessed.
             return Ok(candidate);
         }
         let mut state = evidence_packet_for_plan(&candidate.evidence, plan);

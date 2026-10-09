@@ -263,7 +263,7 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
                     raw: json!({"scripted":true}),
                 })
                 .collect(),
-            raw: json!({"scripted":true}),
+            raw: json!({"scripted":true,"research_action":{"priority":self.research_actions.lock().unwrap().get(&identity).copied().unwrap_or("none"),"criterion_id":request.criteria.first().map(|c|c.id.as_str())}}),
             usage: json!({"total_tokens":0}),
             calibrated: false,
         })

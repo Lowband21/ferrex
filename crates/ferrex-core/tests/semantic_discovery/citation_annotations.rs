@@ -33,7 +33,7 @@ async fn all_eight_citation_failures_are_retained_without_correction_in_discover
         .unwrap();
     let proposal = runtime.execute_discovery(run).await.unwrap();
     assert_eq!(proposal.choices.len(), 8);
-    assert_eq!(proposal.selection_contract_version, Some(3));
+    assert_eq!(proposal.selection_contract_version, Some(5));
     assert!(proposal.choices.iter().all(|choice| {
         choice
             .selection_rationale

@@ -383,6 +383,13 @@ async fn negative_needs_no_search_and_empty_unknown_is_not_retried_on_continue(
         .await
         .unwrap();
     for (index, item) in ids.iter().enumerate() {
+        if index >= 4 {
+            provider
+                .research_actions
+                .lock()
+                .unwrap()
+                .insert(item.evidence.metadata.media_id, "high_value");
+        }
         provider.classification_overrides.lock().unwrap().insert(
             item.evidence.metadata.media_id,
             typed_scripted_provider::ScriptedJudgment {
@@ -419,7 +426,7 @@ async fn negative_needs_no_search_and_empty_unknown_is_not_retried_on_continue(
             .researches
             .load(std::sync::atomic::Ordering::SeqCst),
         4,
-        "supported negatives need no positive-seeking search"
+        "only the four explicit model-requested lookups dispatch; sufficiency is not a server trigger"
     );
     let next = ScriptedProvider::new(vec![Step::PickNone]);
     let continued = continue_from(&f, &proposal, next.clone(), &pool).await;
@@ -484,7 +491,7 @@ async fn concurrent_provider_receipts_have_unique_contiguous_durable_sequences(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn invalid_local_research_construction_never_claims_or_dispatches_32_candidates(
+async fn invalid_local_research_construction_never_claims_or_dispatches_broad_window(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 40).await;
@@ -495,7 +502,7 @@ async fn invalid_local_research_construction_never_claims_or_dispatches_32_candi
     f.request.target_count = 6;
     let provider = ScriptedProvider::new(vec![
         Step::OversizedResearchPlan,
-        // Six real selector pages cover 32 candidates at target_count 6.
+        // The model elects not to select any of the complete broad window.
         Step::PickNone,
         Step::PickNone,
         Step::PickNone,
@@ -503,6 +510,18 @@ async fn invalid_local_research_construction_never_claims_or_dispatches_32_candi
         Step::PickNone,
         Step::PickNone,
     ]);
+    for row in f
+        .repository
+        .corpus_window(&f.corpus, &f.request.library_ids, None, false)
+        .await
+        .unwrap()
+    {
+        provider
+            .research_actions
+            .lock()
+            .unwrap()
+            .insert(row.evidence.metadata.media_id, "high_value");
+    }
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
     let run = runtime
         .prepare_discovery(
@@ -516,7 +535,7 @@ async fn invalid_local_research_construction_never_claims_or_dispatches_32_candi
         .await
         .unwrap();
     let proposal = runtime.execute_discovery(run).await.unwrap();
-    assert_eq!(proposal.evaluation.as_ref().unwrap().evaluated_count, 32);
+    assert_eq!(proposal.evaluation.as_ref().unwrap().evaluated_count, 40);
     assert_eq!(
         provider
             .researches
@@ -531,7 +550,7 @@ async fn invalid_local_research_construction_never_claims_or_dispatches_32_candi
             .iter()
             .filter(|e| e.operation.is_some())
             .count(),
-        32
+        40
     );
     assert!(
         progress.queue.iter().all(|e| !e.search_attempted),
@@ -539,7 +558,7 @@ async fn invalid_local_research_construction_never_claims_or_dispatches_32_candi
     );
     assert!(
         proposal.choices.is_empty(),
-        "mandatory missing external evidence remains Unknown"
+        "the scripted model chose no results; invalid research does not invent support"
     );
 }
 
@@ -579,8 +598,18 @@ async fn provider_context_partial_preserves_supported_rows_and_never_retries_rej
         .await
         .unwrap();
     let proposal = runtime.execute_discovery(run).await.unwrap();
-    assert_eq!(proposal.choices.len(), 1);
-    assert_ne!(proposal.choices[0].media_id, rejected);
+    assert_eq!(
+        proposal.choices.len(),
+        2,
+        "the selector can recommend despite missing classifier advice"
+    );
+    assert!(
+        proposal
+            .choices
+            .iter()
+            .any(|choice| choice.media_id != rejected),
+        "valid work remains present alongside the partial failure"
+    );
     assert_eq!(provider.classification_state_bytes.lock().unwrap().len(), 2);
     assert!(
         provider
@@ -617,7 +646,7 @@ async fn provider_context_partial_preserves_supported_rows_and_never_retries_rej
             .as_deref(),
         Some("provider_context_rejected")
     );
-    let next = ScriptedProvider::new(vec![Step::PickNone, Step::PickNone]);
+    let next = ScriptedProvider::new(vec![Step::PickAll]);
     let continued = continue_from(&f, &proposal, next.clone(), &pool).await;
     assert!(
         continued
@@ -741,7 +770,7 @@ async fn historical_v1_supported_choice_survives_projection_upgrade_without_new_
 async fn recall_policy_migration_preserves_legacy_bytes_and_admits_only_supported_progress(
     pool: PgPool,
 ) {
-    let f = fixture(&pool, 1).await;
+    let f = fixture(&pool, 2).await;
     let runtime = manager(
         &pool,
         ScriptedProvider::new(vec![]),

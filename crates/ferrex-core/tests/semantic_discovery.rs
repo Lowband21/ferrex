@@ -80,6 +80,7 @@ enum Step {
     AnimationPlan,
     BadPlan,
     Pick,
+    PickIds(Vec<MediaID>),
     PickAll,
     PickNone,
     BadCitations,
@@ -93,6 +94,7 @@ enum Step {
     Unavailable,
 }
 struct ScriptedProvider {
+    research_actions: Mutex<HashMap<MediaID, &'static str>>,
     model: String,
     provider: String,
     steps: Mutex<VecDeque<Step>>,
@@ -132,6 +134,7 @@ impl ScriptedProvider {
             candidate_window: std::sync::atomic::AtomicUsize::new(96),
             researches: std::sync::atomic::AtomicUsize::new(0),
             classification_overrides: Mutex::new(HashMap::new()),
+            research_actions: Mutex::new(HashMap::new()),
             classification_context_rejections: Mutex::new(HashSet::new()),
             classification_identities: Mutex::new(vec![]),
             classification_state_bytes: Mutex::new(vec![]),
@@ -201,6 +204,26 @@ impl ScriptedProvider {
             }
             Step::BadPlan => json!({"invented_constraint":"drop all pins"}),
             Step::Pick => selection_from_packet(&request, 1),
+            Step::PickIds(ids) => {
+                let packet: Value = request
+                    .messages
+                    .iter()
+                    .rev()
+                    .filter_map(|message| {
+                        serde_json::from_str::<Value>(&message.content).ok()
+                    })
+                    .find(|value| value.get("candidates").is_some())
+                    .expect(
+                        "Selection must receive actual candidate identities",
+                    );
+                let candidates = packet["candidates"].as_array().unwrap();
+                json!({"items":ids.iter().map(|id| {
+                    let candidate = candidates.iter().find(|candidate| {
+                        candidate["media_id"] == serde_json::to_value(id).unwrap()
+                    }).expect("Explicit fixture pick must be in the supplied candidate pool");
+                    json!({"reference":candidate["reference"], "identity":candidate["identity"], "evidence_fields":["genres"], "rationale":fixture_rationale(&candidate["identity"]["title"]), "basis":["model_knowledge"], "caveat":"Interpretive fit is uncertain; the advisory classifier disagrees.", "evidence_handles":[]})
+                }).collect::<Vec<_>>()})
+            }
             Step::PickAll => selection_from_packet(&request, usize::MAX),
             Step::PickNone => json!({"items":[]}),
             Step::BadCitations | Step::BadCitationsWrongIdentity => {
@@ -387,7 +410,7 @@ fn selection_from_packet(
             .unwrap() as usize,
     );
     json!({"items":packet["candidates"].as_array().unwrap().iter().take(count).map(|candidate| {
-        json!({"reference":candidate["reference"], "identity":candidate["identity"], "evidence_fields":["genres"],"rationale":fixture_rationale(&candidate["identity"]["title"])})
+        json!({"reference":candidate["reference"], "identity":candidate["identity"], "evidence_fields":["genres"],"rationale":fixture_rationale(&candidate["identity"]["title"]),"basis":["catalog"],"caveat":null,"evidence_handles":[]})
     }).collect::<Vec<_>>()})
 }
 

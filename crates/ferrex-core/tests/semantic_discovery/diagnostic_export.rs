@@ -219,22 +219,27 @@ async fn diagnostic_export_includes_negatives_unknowns_and_rejects_revoked_acces
     assert_eq!(
         stored
             .iter()
-            .filter(|r| r
-                .judgment
-                .as_ref()
-                .is_some_and(|j| j.evidence_sufficient == Some(true)))
+            .filter(|r| r.judgment.as_ref().is_some_and(|j| j.raw["criteria"]
+                [0]["evidence_sufficiency_probability"]
+                == json!(0.9)))
             .count(),
         4
     );
     assert_eq!(
         stored
             .iter()
-            .filter(|r| r
-                .judgment
-                .as_ref()
-                .is_some_and(|j| j.evidence_sufficient == Some(false)))
+            .filter(|r| r.judgment.as_ref().is_some_and(|j| j.raw["criteria"]
+                [0]["evidence_sufficiency_probability"]
+                == json!(0.1)))
             .count(),
         4
+    );
+    assert!(
+        stored.iter().all(|row| row
+            .judgment
+            .as_ref()
+            .is_some_and(|j| j.evidence_sufficient.is_none())),
+        "new contract preserves raw advice without server-derived support labels"
     );
     let before = stored_state(&pool, proposal.id).await;
     let mut query = DiscoveryEvidenceExportRequest {
