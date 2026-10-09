@@ -126,7 +126,7 @@ fn result(
     refinement: Option<DiscoveryRefinementRequest>,
 ) -> DiscoveryOperation {
     let plan = DiscoveryQueryPlan {
-        version: 3,
+        version: 4,
         logic: None,
         explicit_filters: request.filters.clone(),
         hard_filters: request.filters.clone(),
@@ -154,7 +154,7 @@ fn result(
         choices: vec![],
         notices: vec![],
         model: LUNA_COMPARISON_MODEL.into(),
-        selection_contract_version: Some(4),
+        selection_contract_version: Some(5),
         eligibility: Some(DiscoveryEligibility {
             version: 1,
             filters: request.filters.clone(),
@@ -228,7 +228,7 @@ async fn admitted_native_discover_then_continue_cross_authenticated_http_with_ex
     snapshot.account_id = user.id;
     let binding = Binding::from_snapshot(url.clone(), &snapshot);
     let caps = DiscoveryPipelineCapabilities {
-        version: 2,
+        version: 3,
         enabled: true,
         profiles: vec![DiscoveryPipelineProfile::Luna],
         classifier_available: true,

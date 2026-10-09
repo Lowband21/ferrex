@@ -407,7 +407,10 @@ impl DiscoveryPipelineProvider for DraftProvider {
             )
             .await;
         }
-        assert_eq!(options.max_retries, None, "router configuration owns the bounded retry policy");
+        assert_eq!(
+            options.max_retries, None,
+            "router configuration owns the bounded retry policy"
+        );
         for name in ["read_plan", "edit_plan", "submit_plan"] {
             assert!(
                 req.tools.iter().any(|t| t.name == name),

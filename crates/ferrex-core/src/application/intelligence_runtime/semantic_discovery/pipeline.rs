@@ -1282,16 +1282,11 @@ fn candidate_packet(
         .filter(|_| historical_classification_matches(plan, c).unwrap_or(false))
         .map(|j| selection::advisory_classifier_packet(j, Some(plan)));
     let packet = selection::model_evidence(&c.evidence);
-    let handles: Vec<_> = c
+    let source_count = c
         .evidence
         .details
-        .iter()
-        .flat_map(|d| &d.research_sources)
-        .enumerate()
-        .filter_map(|(index,s)| {
-            s.binding.as_ref().map(|b| json!({"handle":format!("s{}",index+1),"criteria":b.criteria}))
-        })
-        .collect();
+        .as_ref()
+        .map_or(0, |d| d.research_sources.len());
     let mut people = std::collections::BTreeSet::new();
     if let Some(logic) = &plan.logic {
         for filter in &logic.deterministic_filters {
@@ -1303,19 +1298,71 @@ fn candidate_packet(
         .details
         .as_ref()
         .and_then(|d| d.structured_metadata.as_ref());
-    let relevant_credits: Vec<_> = metadata
-        .into_iter()
-        .flat_map(|m| &m.credits)
-        .filter(|credit| {
-            people
-                .iter()
-                .any(|(kind, id)| kind == "person" && *id == credit.person_id)
+    // Repeated episode records share factual person/role/scope attributes.
+    // Keep distinctions and coverage counts here; stored reads retain every ID.
+    let mut credit_groups: BTreeMap<
+        String,
+        (Value, usize, std::collections::BTreeSet<Uuid>, Option<u32>),
+    > = BTreeMap::new();
+    for credit in
+        metadata
+            .into_iter()
+            .flat_map(|m| &m.credits)
+            .filter(|credit| {
+                people.iter().any(|(kind, id)| {
+                    kind == "person" && *id == credit.person_id
+                })
+            })
+    {
+        let fact = json!({"person_id":credit.person_id,"name":credit.name,"kind":credit.kind,"character":credit.character,"job":credit.job,"department":credit.department,"scope":credit.scope,"episode_count":credit.episode_count,"total_episode_count":credit.total_episode_count});
+        let key = fact.to_string();
+        let entry = credit_groups.entry(key).or_insert((
+            fact,
+            0,
+            Default::default(),
+            None,
+        ));
+        entry.1 += 1;
+        if let Some(episode) = credit.episode_id {
+            entry.2.insert(episode);
+        }
+        if let Some(order) = credit.order {
+            entry.3 =
+                Some(entry.3.map_or(order, |previous| previous.min(order)));
+        }
+    }
+    let relevant_credits: Vec<_> = credit_groups
+        .into_values()
+        .map(|(mut fact, count, episodes, order)| {
+            fact["record_count"] = json!(count);
+            fact["distinct_stored_episode_count"] = json!(episodes.len());
+            fact["minimum_billing_order"] = json!(order);
+            fact
         })
         .collect();
     json!({"read_contract_version":evidence_projection::VERSION,"evidence":packet,"evidence_hash":c.evidence_hash,"classifier":annotation,"inspected":c.inspected,
         "relevant_credits":relevant_credits,"complete_credit_scopes":metadata.map(|m| &m.complete_credit_scopes),"classification_available":c.judgment.is_some(),
-        "named_gaps":if plan.version < 4 { obvious_research_gaps(plan,c) } else { Vec::new() },"research_action":c.judgment.as_ref().map(|j|json!({"priority":j.raw["research_action"]["priority"],"criterion_id":j.raw["research_action"]["criterion_id"]})),"operational_missing_information":c.evidence.details.as_ref().map(|d| &d.missing_information),"evidence_handles":handles,
-        "catalog_detail_scope":"Compact overview; omitted credits do not establish absence. Use the optional candidate_evidence_batch for bounded stored catalog details and excerpts."})
+        "named_gaps":if plan.version < 4 { obvious_research_gaps(plan,c) } else { Vec::new() },"research_action":c.judgment.as_ref().map(|j|json!({"priority":j.raw["research_action"]["priority"],"criterion_id":j.raw["research_action"]["criterion_id"]})),"operational_missing_information":c.evidence.details.as_ref().map(|d| &d.missing_information),"stored_evidence_reference":c.evidence.reference,"source_count":source_count,
+        "catalog_detail_scope":"Compact overview; omitted credits do not establish absence. Use the optional candidate_evidence_batch for complete stored scoped catalog records and excerpts."})
+}
+fn stored_candidate_batch_packet(
+    c: &EvaluatedCandidate,
+    plan: &DiscoveryQueryPlan,
+) -> Value {
+    let mut packet = candidate_packet(c, plan);
+    // The one read cycle must deliver every requested stored record. Source
+    // tables intern repeated URLs/bindings without shortening any excerpt.
+    let mut catalog = evidence_packet_for_plan(&c.evidence, plan);
+    let sources = catalog["details"]
+        .as_object_mut()
+        .and_then(|details| details.remove("research_source_table"));
+    packet["stored_source_table"] = sources.unwrap_or(Value::Null);
+    packet["scoped_catalog_evidence"] = catalog;
+    packet["stored_evidence_complete"] = json!(true);
+    packet["source_scope"] = json!(
+        "All stored source excerpts and requested scoped catalog records are included. Stored completeness is distinct from catalog coverage. Cite source_hash from the returned source table; no further read cycle is available."
+    );
+    packet
 }
 fn candidate_information_hash(
     candidate: &EvaluatedCandidate,
@@ -4438,7 +4485,7 @@ impl IntelligenceRunManager {
         let read_limit = request.target_count.saturating_mul(2).min(pool.len());
         let tools = vec![stage_tool(
             "candidate_evidence_batch",
-            "One optional batch of stored evidence for exact candidate references. Returns bounded catalog details and up to four complete stored excerpts each; no new research. After this batch finalize with tools disabled.",
+            "One optional batch of stored evidence for exact candidate references. Returns all stored scoped catalog records and complete source excerpts for each requested identity; no new research. After this batch finalize with tools disabled.",
             json!({"type":"object","additionalProperties":false,"required":["references"],"properties":{"references":{"type":"array","minItems":1,"maxItems":read_limit,"uniqueItems":true,"items":{"type":"string","maxLength":160}}}}),
         )];
         let mut messages = vec![
@@ -4780,19 +4827,24 @@ impl IntelligenceRunManager {
                             .collect::<Vec<_>>(),
                     )
                     .await?;
-                    let packets: Vec<_> = candidates.iter().map(|c| {
-                            let args = json!({"offset":0,"limit":4});
-                            let mut packet = evidence_projection::tool_packet(c, plan, "candidate_details", &json!({"offset":0,"limit":64}));
-                            let sources = evidence_projection::source_page(c, &args);
-                            for source in &sources {
+                    let packets: Vec<_> = candidates
+                        .iter()
+                        .map(|c| {
+                            for source in
+                                c.evidence.details.iter().flat_map(|details| {
+                                    &details.research_sources
+                                })
+                            {
                                 if let Some(binding) = &source.binding {
-                                    read_source_handles.insert((c.evidence.metadata.media_id, binding.source_hash.clone()));
+                                    read_source_handles.insert((
+                                        c.evidence.metadata.media_id,
+                                        binding.source_hash.clone(),
+                                    ));
                                 }
                             }
-                            packet["stored_sources"] = json!(sources);
-                            packet["source_scope"] = json!("At most four stored excerpts; omitted sources make no absence claim. Cite the source_hash or candidate-local shorthand shown in the compact packet.");
-                            packet
-                        }).collect();
+                            stored_candidate_batch_packet(c, plan)
+                        })
+                        .collect();
                     let call = &response.tool_calls[0];
                     let result = json!({"candidates":packets,"instruction":"Finalize now. No further tools are available."});
                     run.diagnostics.record("tool_result", || json!({"stage":"selection","tool_call_id":call.id,"tool":call.name,"result":result,"read_source_handles":read_source_handles}));

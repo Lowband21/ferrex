@@ -178,16 +178,12 @@ pub(super) fn validate_source_provenance(
         .collect();
     let mut resolved = Vec::new();
     for handle in &rationale.evidence_handles {
-        let source = handle
-            .strip_prefix('s')
-            .and_then(|n| n.parse::<usize>().ok())
-            .and_then(|n| n.checked_sub(1))
-            .and_then(|index| sources.get(index).copied())
-            .or_else(|| {
-                sources.iter().copied().find(|s| {
-                    s.binding.as_ref().is_some_and(|b| b.source_hash == *handle)
-                })
-            });
+        let source = sources.iter().copied().find(|source| {
+            source
+                .binding
+                .as_ref()
+                .is_some_and(|binding| binding.source_hash == *handle)
+        });
         let binding = source.and_then(|source| {
             source.binding.as_ref().filter(|binding| {
                 binding.version == 1

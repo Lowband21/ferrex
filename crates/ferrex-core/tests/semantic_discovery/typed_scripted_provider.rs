@@ -55,7 +55,10 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
         request: DiscoveryChatTurnRequest,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
-        assert_eq!(options.max_retries, None, "router configuration owns the bounded retry policy");
+        assert_eq!(
+            options.max_retries, None,
+            "router configuration owns the bounded retry policy"
+        );
         if request.stage == DiscoveryGenerationStage::Planning {
             assert!(
                 serde_json::to_vec(&request.messages).unwrap().len()

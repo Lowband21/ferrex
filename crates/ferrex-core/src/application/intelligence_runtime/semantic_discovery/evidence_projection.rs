@@ -181,13 +181,65 @@ mod tests {
         let (_, mut c) = super::super::tests::routing_fixture(true, 0.8, 0.9);
         c.evidence = item.evidence;
         c.evidence_hash = canonical_hash(&c.evidence).unwrap();
-        for n in 0..3 {
+        for n in 0..9 {
             c.evidence.details.as_mut().unwrap().research_sources.push(DiscoveryResearchSource {url:format!("https://example.test/{n}"),excerpt:"Complete source text. ".repeat(10000),retrieved_at:chrono::Utc::now().to_rfc3339(),binding:Some(serde_json::from_value(json!({"version":1,"identity":c.evidence.metadata.media_id,"applicable_targets":[],"criteria":["quality"],"scope":["exact role"],"recipe_revision":"v1:revision","source_hash":format!("hash{n}")})).unwrap())});
         }
-        let before = canonical_hash(&c.evidence).unwrap();
+        c.evidence_hash = canonical_hash(&c.evidence).unwrap();
+        let before = c.evidence_hash.clone();
         let compact = candidate_packet(&c, &plan);
         assert!(serde_json::to_vec(&compact).unwrap().len() < 8000);
         assert_eq!(compact["evidence"]["reference"], c.evidence.reference);
+        assert_eq!(compact["stored_evidence_reference"], c.evidence.reference);
+        assert_eq!(compact["evidence_hash"], c.evidence_hash);
+        assert_eq!(compact["source_count"], 9);
+        for hidden in ["evidence_handles", "stored_sources", "research_sources"]
+        {
+            assert!(
+                compact.get(hidden).is_none(),
+                "Overview must not carry per-source records or handles"
+            );
+        }
+        assert!(!compact.to_string().contains("Complete source text."));
+        let roles = compact["relevant_credits"].as_array().unwrap();
+        assert_eq!(
+            roles.len(),
+            3,
+            "Different credit kind and scope remain separate facts"
+        );
+        assert_eq!(
+            roles
+                .iter()
+                .map(|role| role["record_count"].as_u64().unwrap())
+                .sum::<u64>(),
+            402
+        );
+        let repeated = roles
+            .iter()
+            .find(|role| role["record_count"] == 400)
+            .unwrap();
+        assert_eq!(repeated["distinct_stored_episode_count"], 400);
+        assert_eq!(repeated["scope"], "guest_star");
+        assert_eq!(repeated["kind"], "cast");
+        assert_eq!(repeated["character"], "Dramatic witness");
+        let batch = stored_candidate_batch_packet(&c, &plan);
+        assert_eq!(batch["stored_evidence_complete"], true);
+        let expanded = expand(
+            &json!({"details":{"research_source_table":batch["stored_source_table"]}}),
+        );
+        assert_eq!(
+            expanded["details"]["research_sources"],
+            json!(c.evidence.details.as_ref().unwrap().research_sources),
+            "One batch preserves all nine complete excerpts and exact bindings"
+        );
+        let batch_credit_count:usize = ["cast","crew"].iter().map(|kind|batch["scoped_catalog_evidence"]["details"]["structured_metadata"][kind]["rows"].as_array().unwrap().len()).sum();
+        assert_eq!(
+            batch_credit_count, 3002,
+            "Single read exposes all scoped credit records, including all402 relevant records, without64-record paging"
+        );
+        assert_eq!(
+            batch["scoped_catalog_evidence"]["evidence_projection"]["all_available_required_credit_records_included"],
+            true
+        );
         assert_eq!(
             evidence_packet_for_plan(&c.evidence, &plan)["evidence_projection"]
                 ["all_available_required_credit_records_included"],

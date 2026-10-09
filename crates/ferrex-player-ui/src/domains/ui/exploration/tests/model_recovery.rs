@@ -399,7 +399,9 @@ async fn capability_refresh_respects_the_advertised_default_and_never_submits_wh
     act(&mut state, Message::Start).await;
     assert!(api.discovery_requests().is_empty());
     api.set_discovery_capabilities_error(false);
-    api.set_discovery_pipeline_capabilities(capabilities());
+    let mut current = capabilities();
+    current.version = 3;
+    api.set_discovery_pipeline_capabilities(current);
     act(&mut state, Message::RefreshModels).await;
     assert!(
         state
@@ -427,4 +429,31 @@ async fn capability_refresh_respects_the_advertised_default_and_never_submits_wh
         "actor requests remain broad"
     );
     assert!(api.discovery_comparison_requests().is_empty());
+}
+
+#[test]
+fn current_and_historical_capabilities_preserve_profile_and_classifier_fences()
+{
+    let options = DiscoveryPipelineOptions::default();
+    for version in [1, 2, 3] {
+        let mut caps = capabilities();
+        caps.version = version;
+        assert!(
+            pipeline_supported(&options, &caps),
+            "supported capability version {version}"
+        );
+        caps.enabled = false;
+        assert!(!pipeline_supported(&options, &caps));
+        caps.enabled = true;
+        caps.profiles.clear();
+        assert!(!pipeline_supported(&options, &caps));
+        caps.profiles = capabilities().profiles;
+        caps.classifier_available = false;
+        let mut classified = options.clone();
+        classified.classifier_enabled = true;
+        assert!(!pipeline_supported(&classified, &caps));
+    }
+    let mut future = capabilities();
+    future.version = 99;
+    assert!(!pipeline_supported(&options, &future));
 }

@@ -652,14 +652,19 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                         items.iter_mut().zip(candidates.iter())
                     {
                         item["basis"] = json!(["stored_sources"]);
-                        item["evidence_handles"] = json!(
-                            candidate["evidence_handles"]
-                                .as_array()
-                                .unwrap()
-                                .iter()
-                                .map(|h| h["handle"].clone())
-                                .collect::<Vec<_>>()
-                        );
+                        item["evidence_handles"] =
+                            if self.mode == PipelineMode::EvidenceUnread {
+                                json!(["not-returned-by-a-stored-read"])
+                            } else {
+                                json!(
+                                    candidate["stored_source_table"]["rows"]
+                                        .as_array()
+                                        .unwrap()
+                                        .iter()
+                                        .filter_map(|row| row[4].as_str())
+                                        .collect::<Vec<_>>()
+                                )
+                            };
                     }
                 }
                 if (matches!(

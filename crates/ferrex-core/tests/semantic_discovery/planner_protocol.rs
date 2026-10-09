@@ -110,7 +110,10 @@ impl DiscoveryPipelineProvider for ProtocolProvider {
             )
             .await;
         }
-        assert_eq!(options.max_retries, None, "router configuration owns the bounded retry policy");
+        assert_eq!(
+            options.max_retries, None,
+            "router configuration owns the bounded retry policy"
+        );
         assert_eq!(req.response_schema.is_none(), !req.tools.is_empty());
         assert_eq!(
             sqlx::query_scalar::<_, i64>(
