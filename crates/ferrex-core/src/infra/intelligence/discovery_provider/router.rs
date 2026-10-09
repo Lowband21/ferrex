@@ -24,7 +24,9 @@ use crate::{
         IntelligenceOutputFinishReason,
         IntelligencePlanningDraftRejectionReason, IntelligenceProviderError,
         IntelligenceProviderRequestOptions, IntelligenceProviderResult,
-        IntelligenceTokenUsage, validate_json_schema,
+        IntelligenceTokenUsage, ProviderFailure, ProviderFailureCategory,
+        ProviderFailurePhase, ProviderFailureProvider, ProviderFailureStage,
+        ProviderFailureType, ProviderMessageCategory, validate_json_schema,
     },
     infra::intelligence::discovery_budget::{
         DiscoveryProviderFunds, SharedDiscoveryBudget, usd_to_microusd,
@@ -507,7 +509,7 @@ impl RouterClient {
             _ = token.cancelled() => Err(cancelled()),
             _ = self.stop.cancelled() => Err(stopped()),
             _ = tokio::time::sleep_until(deadline) => Err(IntelligenceProviderError::Timeout { message: "bounded discovery provider deadline elapsed".into() }),
-            result = self.execute_inner(operation, lookup_model, provider, &mut body, output_tokens, research, &options, &token) => result,
+            result = self.execute_inner(operation, lookup_model, provider, &mut body, output_tokens, research, &options, &token, deadline) => result,
         }
     }
 
@@ -521,6 +523,7 @@ impl RouterClient {
         research: bool,
         options: &IntelligenceProviderRequestOptions,
         token: &CancellationToken,
+        deadline: tokio::time::Instant,
     ) -> IntelligenceProviderResult<PaidResponse> {
         let _permit = self.workers.acquire().await.map_err(|_| stopped())?;
         let quote =
@@ -679,55 +682,66 @@ impl RouterClient {
                             .and_then(|v| v.get("id"))
                             .and_then(Value::as_str),
                     )?;
-                    if terminal {
-                        return Err(IntelligenceProviderError::ProviderStatus {
-                            status: response.status, message: "provider credentials or credits stopped the shared experiment".into(),
-                        });
-                    }
-                    if provider_context_limit(response.status, raw.as_ref()) {
-                        return Err(status_error(
+                    let failed = terminal
+                        || in_flight
+                        || !(200..300).contains(&response.status)
+                        || raw
+                            .as_ref()
+                            .is_some_and(|v| v.get("error").is_some());
+                    if failed {
+                        let mut failure = normalized_failure(
                             response.status,
                             RouterFailurePhase::InferenceDispatch,
                             raw.as_ref(),
-                        ));
-                    }
-                    if (200..300).contains(&response.status) && !in_flight {
-                        let value = raw.ok_or_else(|| {
-                            malformed("router returned malformed JSON")
-                        })?;
-                        if value.get("error").is_some() {
-                            return Err(malformed(
-                                "router returned an error envelope in a successful response",
-                            ));
-                        }
-                        let research_metadata_verified = if research {
-                            verify_research_identity(&value, &quote)?
-                        } else {
-                            false
+                        );
+                        failure.stage = match operation {
+                            "classify" => ProviderFailureStage::Classification,
+                            "selection" => ProviderFailureStage::Selection,
+                            "research" => ProviderFailureStage::Research,
+                            _ => ProviderFailureStage::Planning,
                         };
-                        return Ok(PaidResponse {
-                            value,
-                            max_output_tokens: output_tokens,
-                            quote,
-                            research_metadata_verified,
-                        });
+                        failure.upstream_provider = match provider {
+                            "openai" => ProviderFailureProvider::Openai,
+                            "typesafe" => ProviderFailureProvider::Typesafe,
+                            "nvidia" => ProviderFailureProvider::Nvidia,
+                            _ => ProviderFailureProvider::Other,
+                        };
+                        failure.attempts = attempt + 1;
+                        if !terminal
+                            && failure.is_transient()
+                            && attempt < retries
+                            && wait_retry(
+                                response
+                                    .retry_after
+                                    .unwrap_or_else(|| retry_delay(attempt)),
+                                deadline,
+                                token,
+                                &self.stop,
+                            )
+                            .await?
+                        {
+                            continue;
+                        }
+                        return Err(
+                            IntelligenceProviderError::ProviderFailure {
+                                failure,
+                            },
+                        );
                     }
-                    if (in_flight || transient_status(response.status))
-                        && attempt < retries
-                    {
-                        tokio::time::sleep(
-                            response.retry_after.unwrap_or_else(|| {
-                                Duration::from_millis(250 * (1 << attempt))
-                            }),
-                        )
-                        .await;
-                        continue;
-                    }
-                    return Err(status_error(
-                        response.status,
-                        RouterFailurePhase::InferenceDispatch,
-                        raw.as_ref(),
-                    ));
+                    let value = raw.ok_or_else(|| {
+                        malformed("router returned malformed JSON")
+                    })?;
+                    let research_metadata_verified = if research {
+                        verify_research_identity(&value, &quote)?
+                    } else {
+                        false
+                    };
+                    return Ok(PaidResponse {
+                        value,
+                        max_output_tokens: output_tokens,
+                        quote,
+                        research_metadata_verified,
+                    });
                 }
                 Err(error) => {
                     // Transport failures can happen after provider dispatch.
@@ -737,11 +751,16 @@ impl RouterClient {
                         IntelligenceProviderError::Unavailable { .. }
                     ) && attempt < retries
                     {
-                        tokio::time::sleep(Duration::from_millis(
-                            250 * (1 << attempt),
-                        ))
-                        .await;
-                        continue;
+                        if wait_retry(
+                            retry_delay(attempt),
+                            deadline,
+                            token,
+                            &self.stop,
+                        )
+                        .await?
+                        {
+                            continue;
+                        }
                     }
                     return Err(error);
                 }
@@ -774,19 +793,19 @@ impl RouterClient {
             .transport
             .get(&format!("v1/models/{model}/endpoints"), None)
             .await?;
-        if response.status != 200 {
-            let raw: Option<Value> =
-                serde_json::from_slice(&response.body).ok();
+        let raw: Option<Value> = serde_json::from_slice(&response.body).ok();
+        if response.status != 200
+            || raw.as_ref().is_some_and(|v| v.get("error").is_some())
+        {
             return Err(status_error(
                 response.status,
                 RouterFailurePhase::CapabilityLookup,
                 raw.as_ref(),
             ));
         }
-        let value: Value =
-            serde_json::from_slice(&response.body).map_err(|_| {
-                malformed("provider capability manifest is malformed")
-            })?;
+        let value = raw.ok_or_else(|| {
+            malformed("provider capability manifest is malformed")
+        })?;
         let endpoints = value
             .pointer("/data/endpoints")
             .and_then(Value::as_array)
@@ -2059,6 +2078,7 @@ fn in_flight_exhaustion(status: u16, raw: Option<&Value>) -> bool {
 fn effective_status(status: u16, raw: Option<&Value>) -> u16 {
     raw.and_then(|v| v.pointer("/error/code"))
         .and_then(Value::as_u64)
+        .filter(|code| (100..=599).contains(code))
         .and_then(|code| u16::try_from(code).ok())
         .unwrap_or(status)
 }
@@ -2071,27 +2091,11 @@ fn transient_status(status: u16) -> bool {
     matches!(status, 429 | 500 | 502 | 503 | 504 | 524 | 529)
 }
 fn terminal_status(status: u16, raw: Option<&Value>) -> bool {
-    let effective_status = effective_status(status, raw);
-    if in_flight_exhaustion(status, raw) {
-        return false;
-    }
-    if matches!(effective_status, 401 | 402 | 403) {
-        return true;
-    }
-    // 429 is a rate/capacity limit, not credit exhaustion. Only documented
-    // credit-limit provenance can make an unusual 429 terminal.
-    effective_status == 429
-        && matches!(
-            raw.and_then(|v| v.pointer("/error/metadata/limit_source"))
-                .and_then(Value::as_str),
-            Some("openrouter_key_limit" | "openrouter_credits")
-        )
+    normalized_failure(status, RouterFailurePhase::InferenceDispatch, raw)
+        .stops_paid_work()
 }
-#[derive(Clone, Copy)]
-enum RouterFailurePhase {
-    CapabilityLookup,
-    InferenceDispatch,
-}
+
+type RouterFailurePhase = ProviderFailurePhase;
 
 fn nested_context_type(value: Option<&Value>) -> Option<&'static str> {
     let raw = value?.pointer("/error/metadata/raw")?;
@@ -2127,42 +2131,7 @@ fn status_diagnostic(
     // OpenRouter documents this canonical error-type field. Exact allowlisting
     // is deliberate: unknown type strings, provider metadata and message text
     // can contain a credential or private candidate/request data.
-    let error_type = match nested_context_type(value).or_else(|| {
-        value
-            .and_then(|v| v.pointer("/error/metadata/error_type"))
-            .and_then(Value::as_str)
-    }) {
-        Some(
-            kind @ ("context_length_exceeded"
-            | "max_tokens_exceeded"
-            | "token_limit_exceeded"
-            | "string_too_long"
-            | "authentication"
-            | "permission_denied"
-            | "payment_required"
-            | "rate_limit_exceeded"
-            | "provider_overloaded"
-            | "provider_unavailable"
-            | "invalid_request"
-            | "invalid_prompt"
-            | "not_found"
-            | "precondition_failed"
-            | "payload_too_large"
-            | "unprocessable"
-            | "content_policy_violation"
-            | "refusal"
-            | "invalid_image"
-            | "image_too_large"
-            | "image_too_small"
-            | "unsupported_image_format"
-            | "image_not_found"
-            | "image_download_failed"
-            | "server"
-            | "timeout"
-            | "unmapped"),
-        ) => kind,
-        _ => "unknown",
-    };
+    let error_type = typed_error_type(value);
     let error_code = value
         .and_then(|v| v.pointer("/error/code"))
         .and_then(Value::as_u64)
@@ -2233,59 +2202,135 @@ fn status_diagnostic(
     })
 }
 
-fn provider_context_limit(status: u16, value: Option<&Value>) -> bool {
-    let diagnostic =
-        status_diagnostic(status, RouterFailurePhase::InferenceDispatch, value);
-    matches!(
-        diagnostic["error_type"].as_str(),
-        Some(
-            "context_length_exceeded"
-                | "max_tokens_exceeded"
-                | "token_limit_exceeded"
-                | "string_too_long"
-                | "payload_too_large"
-        )
-    ) || diagnostic["message_category"] == "context_limit"
+fn typed_error_type(value: Option<&Value>) -> ProviderFailureType {
+    value
+        .and_then(|v| v.pointer("/error/metadata/error_type"))
+        .filter(|v| v.as_str().is_some_and(|s| s.len() <= 64))
+        .and_then(|v| serde_json::from_value(v.clone()).ok())
+        .unwrap_or(ProviderFailureType::Unknown)
 }
+
+fn provider_context_limit(_status: u16, value: Option<&Value>) -> bool {
+    let kind = typed_error_type(value);
+    kind.is_context_limit()
+        || (matches!(
+            kind,
+            ProviderFailureType::Unknown
+                | ProviderFailureType::Unmapped
+                | ProviderFailureType::InvalidRequest
+        ) && nested_context_type(value).is_some())
+}
+
+fn normalized_failure(
+    status: u16,
+    phase: RouterFailurePhase,
+    value: Option<&Value>,
+) -> ProviderFailure {
+    use ProviderFailureCategory as C;
+    use ProviderFailureType as T;
+    let diagnostic = status_diagnostic(status, phase, value);
+    let kind = typed_error_type(value);
+    let effective = effective_status(status, value);
+    let category = if in_flight_exhaustion(status, value) {
+        C::RateLimited
+    } else if provider_context_limit(status, value) {
+        C::ContextLimit
+    } else if kind.is_known() {
+        match kind {
+            T::Authentication => C::Authentication,
+            T::PermissionDenied => C::PermissionDenied,
+            T::PaymentRequired => C::PaymentRequired,
+            T::RateLimitExceeded => C::RateLimited,
+            T::ProviderOverloaded | T::ProviderUnavailable | T::Server => {
+                C::Unavailable
+            }
+            T::Timeout => C::Timeout,
+            T::NotFound => C::NotFound,
+            T::ContentPolicyViolation | T::Refusal => C::ContentPolicy,
+            _ => C::InvalidRequest,
+        }
+    } else {
+        match effective {
+            401 => C::Authentication,
+            402 => C::PaymentRequired,
+            403 => C::PermissionDenied,
+            404 => C::NotFound,
+            429 => C::RateLimited,
+            s if transient_status(s) => C::Unavailable,
+            _ => C::Unknown,
+        }
+    };
+    // Documented funding provenance wins over an unusual rate-limit status.
+    let category = if effective == 429
+        && matches!(
+            value
+                .and_then(|v| v.pointer("/error/metadata/limit_source"))
+                .and_then(Value::as_str),
+            Some("openrouter_key_limit" | "openrouter_credits")
+        ) {
+        C::PaymentRequired
+    } else {
+        category
+    };
+    ProviderFailure {
+        provider: ProviderFailureProvider::OpenRouter,
+        upstream_provider: ProviderFailureProvider::Other,
+        phase,
+        stage: match phase {
+            RouterFailurePhase::CapabilityLookup => {
+                ProviderFailureStage::CapabilityLookup
+            }
+            RouterFailurePhase::InferenceDispatch => {
+                ProviderFailureStage::Planning
+            }
+        },
+        category,
+        http_status: status,
+        effective_status: effective,
+        error_code: diagnostic["error_code"].as_u64().map(|code| code as u16),
+        error_type: kind,
+        message_category: serde_json::from_value(
+            diagnostic["message_category"].clone(),
+        )
+        .unwrap_or(ProviderMessageCategory::Unknown),
+        attempts: 1,
+        usage_present: diagnostic["usage_present"] == true,
+        cost_present: diagnostic["cost_present"] == true,
+    }
+}
+
 fn status_error(
     status: u16,
     phase: RouterFailurePhase,
     value: Option<&Value>,
 ) -> IntelligenceProviderError {
-    let diagnostic = status_diagnostic(status, phase, value);
-    if status == 404 {
-        // A friendly research fallback can consume the error, so retain only
-        // this fixed, sanitized diagnostic in the runtime journal as well.
-        tracing::warn!(diagnostic = %diagnostic, "bounded router status failure");
+    IntelligenceProviderError::ProviderFailure {
+        failure: normalized_failure(status, phase, value),
     }
-    let effective = effective_status(status, value);
-    if provider_context_limit(status, value) {
-        return IntelligenceProviderError::ProviderStatus {
-            status: effective,
-            message: format!(
-                "Upstream provider rejected discovery context (HTTP {effective}); code=context_limit; diagnostic={diagnostic}"
-            ),
-        };
+}
+
+fn retry_delay(attempt: u32) -> Duration {
+    let base_ms = 250_u64 * (1 << attempt.min(1));
+    Duration::from_millis(base_ms + rand::random_range(0..=base_ms / 2))
+}
+
+async fn wait_retry(
+    delay: Duration,
+    deadline: tokio::time::Instant,
+    token: &CancellationToken,
+    stop: &CancellationToken,
+) -> IntelligenceProviderResult<bool> {
+    // Never retry earlier than Retry-After to fit our own deadline.
+    if delay >= deadline.saturating_duration_since(tokio::time::Instant::now())
+    {
+        return Ok(false);
     }
-    if effective == 429 {
-        IntelligenceProviderError::RateLimited {
-            message: format!(
-                "router rate limit reached; diagnostic={diagnostic}"
-            ),
-        }
-    } else if transient_status(effective) {
-        IntelligenceProviderError::Unavailable {
-            message: format!(
-                "router returned transient HTTP {status}; diagnostic={diagnostic}"
-            ),
-        }
-    } else {
-        IntelligenceProviderError::ProviderStatus {
-            status: effective,
-            message: format!(
-                "Upstream provider rejected discovery request (HTTP {effective}); diagnostic={diagnostic}"
-            ),
-        }
+    tokio::select! {
+        biased;
+        _ = token.cancelled() => Err(cancelled()),
+        _ = stop.cancelled() => Err(stopped()),
+        _ = tokio::time::sleep_until(deadline) => Ok(false),
+        _ = tokio::time::sleep(delay) => Ok(true),
     }
 }
 
@@ -4400,17 +4445,11 @@ mod tests {
 
     fn diagnostic_from_404(error: IntelligenceProviderError) -> Value {
         match error {
-            IntelligenceProviderError::ProviderStatus {
-                status: 404,
-                message,
-            } => {
-                let (_, diagnostic) =
-                    message.split_once("; diagnostic=").unwrap();
-                serde_json::from_str(diagnostic).unwrap()
+            IntelligenceProviderError::ProviderFailure { failure } => {
+                assert_eq!(failure.effective_status, 404);
+                serde_json::to_value(failure).unwrap()
             }
-            other => {
-                panic!("expected unchanged ProviderStatus404, got {other:?}")
-            }
+            other => panic!("expected typed route rejection, got {other:?}"),
         }
     }
 
@@ -4533,7 +4572,9 @@ mod tests {
                 let visible = format!("{error:?}");
                 assert!(!visible.contains(secret));
                 assert!(!visible.contains(candidate));
-                assert!(visible.len() < 512);
+                assert!(visible.len() < 1024);
+                assert!(error.to_string().len() < 160);
+                assert!(!error.to_string().contains("diagnostic="));
             }
         }
         for invalid_code in [json!(-1), json!(600), json!(404.5), json!([])] {
@@ -5167,6 +5208,211 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn typed_transient_envelopes_retry_identical_requests_and_reconcile_each_cost()
+     {
+        for status in [200, 400] {
+            for kind in ["provider_overloaded", "rate_limit_exceeded"] {
+                let directory = tempfile::tempdir().unwrap();
+                let (provider, transport) = provider(
+                    &directory,
+                    vec![
+                        Reply::Json(
+                            status,
+                            json!({"error":{"code":400,"message":"Maximum context length exceeded PRIVATE_PROMPT",
+                        "metadata":{"error_type":kind,"raw":{"error":{"type":"context_length_exceeded"}}}},
+                        "usage":{"cost":0.000003}}),
+                        ),
+                        Reply::Json(200, response()),
+                    ],
+                );
+                provider
+                    .classify(request(), Default::default())
+                    .await
+                    .unwrap();
+                let bodies = transport.bodies.lock().await;
+                assert_eq!(bodies.len(), 2);
+                assert_eq!(
+                    bodies[0], bodies[1],
+                    "Retry must not prune or rewrite the request"
+                );
+                let budget = provider.budget_snapshot().unwrap();
+                assert_eq!(budget.reservations, 2);
+                assert_eq!(budget.settled_microusd, 23);
+                assert_eq!(budget.outstanding_microusd, 0);
+                assert_eq!(transport.funds_gets.lock().await.len(), 4);
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn typed_permanent_and_unknown_400_never_retry_or_leak_provider_text()
+    {
+        for (status, kind, category) in [
+            (
+                503,
+                Some("invalid_request"),
+                ProviderFailureCategory::InvalidRequest,
+            ),
+            (500, Some("refusal"), ProviderFailureCategory::ContentPolicy),
+            (400, None, ProviderFailureCategory::Unknown),
+            (
+                200,
+                Some("invalid_request"),
+                ProviderFailureCategory::InvalidRequest,
+            ),
+        ] {
+            let directory = tempfile::tempdir().unwrap();
+            let (provider, transport) = provider(
+                &directory,
+                vec![Reply::Json(
+                    status,
+                    json!({"error":{"code":400,"message":"PRIVATE_PROMPT AUTH_SECRET",
+                    "metadata":{"error_type":kind,"raw":"AUTH_SECRET","provider_name":"AUTH_SECRET"}}}),
+                )],
+            );
+            let error = provider
+                .classify(request(), Default::default())
+                .await
+                .unwrap_err();
+            assert!(!error.is_retryable());
+            let IntelligenceProviderError::ProviderFailure { failure } = &error
+            else {
+                panic!("{error:?}")
+            };
+            assert_eq!(failure.category, category);
+            assert_eq!(failure.http_status, status);
+            assert_eq!(failure.stage, ProviderFailureStage::Classification);
+            assert_eq!(
+                failure.upstream_provider,
+                ProviderFailureProvider::Typesafe
+            );
+            assert_eq!(failure.attempts, 1);
+            let visible =
+                format!("{error:?} {}", error.to_intelligence_error().details);
+            assert!(!visible.contains("PRIVATE_PROMPT"));
+            assert!(!visible.contains("AUTH_SECRET"));
+            assert!(!error.to_string().contains("diagnostic="));
+            assert_eq!(transport.posts.lock().await.len(), 1);
+            let budget = provider.budget_snapshot().unwrap();
+            assert_eq!(budget.reservations, 1);
+            assert!(budget.outstanding_microusd > 0);
+            assert!(budget.stopped_reason.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn typed_retry_exhaustion_obeys_config_cap_and_keeps_unknown_reservations()
+     {
+        for retries in [1, 2] {
+            let directory = tempfile::tempdir().unwrap();
+            let replies = (0..=retries).map(|_| Reply::Json(400,
+                json!({"error":{"code":400,"metadata":{"error_type":"provider_unavailable"}}}))).collect();
+            let (mut provider, transport) = provider(&directory, replies);
+            Arc::get_mut(&mut provider.inner)
+                .unwrap()
+                .config
+                .max_retries = retries;
+            let error = provider
+                .classify(
+                    request(),
+                    IntelligenceProviderRequestOptions {
+                        max_retries: Some(99),
+                        ..Default::default()
+                    },
+                )
+                .await
+                .unwrap_err();
+            let IntelligenceProviderError::ProviderFailure { failure } = &error
+            else {
+                panic!("{error:?}")
+            };
+            assert_eq!(failure.attempts, retries + 1);
+            assert!(failure.is_transient());
+            assert_eq!(
+                transport.posts.lock().await.len(),
+                (retries + 1) as usize
+            );
+            let budget = provider.budget_snapshot().unwrap();
+            assert_eq!(budget.reservations, (retries + 1) as usize);
+            assert_eq!(budget.settled_microusd, 0);
+            assert!(budget.outstanding_microusd > 0);
+            assert!(budget.stopped_reason.is_none());
+        }
+    }
+
+    #[tokio::test]
+    async fn retry_after_beyond_deadline_does_not_redispatch_early() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, transport) = provider(
+            &directory,
+            vec![Reply::RetryAfter(
+                400,
+                json!({"error":{"code":400,"metadata":{"error_type":"provider_unavailable"}}}),
+                Duration::from_secs(60),
+            )],
+        );
+        let started = Instant::now();
+        let error = provider
+            .classify(
+                request(),
+                IntelligenceProviderRequestOptions {
+                    timeout: Some(Duration::from_millis(100)),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            IntelligenceProviderError::ProviderFailure { .. }
+        ));
+        assert!(started.elapsed() < Duration::from_secs(1));
+        assert_eq!(transport.posts.lock().await.len(), 1);
+        assert!(provider.budget_snapshot().unwrap().outstanding_microusd > 0);
+    }
+
+    #[tokio::test]
+    async fn cancellation_during_backoff_keeps_one_dispatch_and_charge() {
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, transport) = provider(
+            &directory,
+            vec![Reply::RetryAfter(
+                503,
+                json!({"error":{"code":503}}),
+                Duration::from_secs(1),
+            )],
+        );
+        let token = CancellationToken::new();
+        let cancel = token.clone();
+        let observed = transport.clone();
+        let cancellation = tokio::spawn(async move {
+            loop {
+                if !observed.posts.lock().await.is_empty() {
+                    break;
+                }
+                tokio::task::yield_now().await;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+            cancel.cancel();
+        });
+        let error = provider
+            .classify(
+                request(),
+                IntelligenceProviderRequestOptions {
+                    cancellation_token: Some(token),
+                    ..Default::default()
+                },
+            )
+            .await
+            .unwrap_err();
+        cancellation.await.unwrap();
+        assert!(matches!(error, IntelligenceProviderError::Cancelled { .. }));
+        assert_eq!(transport.posts.lock().await.len(), 1);
+        assert_eq!(provider.budget_snapshot().unwrap().reservations, 1);
+        assert!(provider.budget_snapshot().unwrap().outstanding_microusd > 0);
+    }
+
+    #[tokio::test]
     async fn transient_retry_reserves_each_attempt_and_unknown_cost_stays_charged()
      {
         let directory = tempfile::tempdir().unwrap();
@@ -5403,7 +5649,7 @@ mod tests {
             if !selection {
                 assert_eq!(sent, expected);
             }
-            assert!(error.to_string().contains("code=context_limit"));
+            assert!(error.is_context_limit());
             assert!(!error.to_string().contains("PRIVATE_"));
             assert_eq!(fixture.posts.lock().await.len(), 1);
             let budget = provider.budget_snapshot().unwrap();

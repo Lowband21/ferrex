@@ -42,6 +42,9 @@ impl fmt::Display for IntelligenceOutputFinishReason {
     }
 }
 
+mod provider_failure;
+pub use provider_failure::*;
+
 /// Provider-neutral error taxonomy for model discovery and completion calls.
 #[derive(Debug, Clone, Error, PartialEq, Eq)]
 pub enum IntelligenceProviderError {
@@ -110,6 +113,9 @@ pub enum IntelligenceProviderError {
     /// Provider returned a non-success HTTP status that is otherwise classified.
     #[error("intelligence provider returned status {status}: {message}")]
     ProviderStatus { status: u16, message: String },
+    /// Safe typed router rejection, independent of the transport status.
+    #[error("{failure}")]
+    ProviderFailure { failure: ProviderFailure },
     /// Internal integration failure without provider-secret material.
     #[error("intelligence provider internal error: {message}")]
     Internal { message: String },
@@ -123,6 +129,47 @@ pub enum IntelligencePlanningDraftRejectionReason {
 }
 
 impl IntelligenceProviderError {
+    /// Classification helpers also accept legacy provider errors. They do not
+    /// create another retry loop; the discovery router owns automatic retries.
+    pub fn is_transient(&self) -> bool {
+        match self {
+            Self::ProviderFailure { failure } => failure.is_transient(),
+            Self::Unavailable { .. }
+            | Self::RateLimited { .. }
+            | Self::Timeout { .. } => true,
+            Self::ProviderStatus { status, .. } => {
+                matches!(status, 429 | 500 | 502 | 503 | 504 | 524 | 529)
+            }
+            _ => false,
+        }
+    }
+    pub fn stops_paid_work(&self) -> bool {
+        match self {
+            Self::ProviderFailure { failure } => failure.stops_paid_work(),
+            Self::Unauthorized { .. }
+            | Self::ProviderStatus {
+                status: 401 | 402 | 403,
+                ..
+            } => true,
+            _ => false,
+        }
+    }
+    pub fn is_context_limit(&self) -> bool {
+        match self {
+            Self::ProviderFailure { failure } => failure.is_context_limit(),
+            Self::ProviderStatus { message, .. } => {
+                message.contains("code=context_limit")
+            }
+            _ => false,
+        }
+    }
+    pub fn provider_status(&self) -> Option<u16> {
+        match self {
+            Self::ProviderFailure { failure } => Some(failure.effective_status),
+            Self::ProviderStatus { status, .. } => Some(*status),
+            _ => None,
+        }
+    }
     /// Convert this provider error into the stable intelligence API error DTO.
     pub fn to_intelligence_error(&self) -> IntelligenceError {
         IntelligenceError {
@@ -136,6 +183,22 @@ impl IntelligenceProviderError {
     /// Stable error code for transport and runtime handlers.
     pub fn intelligence_error_code(&self) -> IntelligenceErrorCode {
         match self {
+            Self::ProviderFailure { failure } => match failure.category {
+                ProviderFailureCategory::Authentication
+                | ProviderFailureCategory::PermissionDenied => {
+                    IntelligenceErrorCode::ProviderUnauthorized
+                }
+                ProviderFailureCategory::RateLimited => {
+                    IntelligenceErrorCode::ProviderRateLimited
+                }
+                ProviderFailureCategory::Unavailable => {
+                    IntelligenceErrorCode::ProviderUnavailable
+                }
+                ProviderFailureCategory::Timeout => {
+                    IntelligenceErrorCode::ProviderTimeout
+                }
+                _ => IntelligenceErrorCode::ProviderError,
+            },
             Self::NotConfigured { .. } => {
                 IntelligenceErrorCode::ProviderNotConfigured
             }
@@ -172,6 +235,9 @@ impl IntelligenceProviderError {
 
     /// Whether retrying the same provider operation may succeed later.
     pub fn is_retryable(&self) -> bool {
+        if let Self::ProviderFailure { failure } = self {
+            return failure.is_transient();
+        }
         matches!(
             self,
             Self::Unavailable { .. }
@@ -188,6 +254,8 @@ impl IntelligenceProviderError {
 
     fn details(&self) -> Value {
         match self {
+            Self::ProviderFailure { failure } => serde_json::to_value(failure)
+                .expect("fixed provider diagnostic serializes"),
             Self::IncompleteOutput {
                 reason,
                 max_output_tokens,

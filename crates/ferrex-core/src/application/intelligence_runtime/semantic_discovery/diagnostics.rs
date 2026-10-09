@@ -172,6 +172,13 @@ pub(super) fn provider_error(
     use crate::domain::intelligence::IntelligenceProviderError as E;
     let mut result = json!({"code":error.intelligence_error_code()});
     match error {
+        E::ProviderFailure { failure } => {
+            result["provider_failure"] = json!(failure);
+            result["http_status"] = json!(failure.http_status);
+            if failure.is_context_limit() {
+                result["reason"] = json!("context_limit");
+            }
+        }
         E::ProviderStatus { status, message } => {
             result["http_status"] = json!(status);
             if message.contains("code=context_limit") {

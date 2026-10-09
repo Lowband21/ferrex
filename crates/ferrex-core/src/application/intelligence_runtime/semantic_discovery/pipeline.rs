@@ -804,7 +804,7 @@ fn options_at(
     }
     Ok(IntelligenceProviderRequestOptions {
         timeout: Some(timeout),
-        max_retries: Some(1),
+        max_retries: None,
         cancellation_token: Some(run.token.clone()),
     })
 }
@@ -831,6 +831,28 @@ fn provider_error_at(
     stage: DiscoveryFailureStage,
     attempts: u8,
 ) -> MediaError {
+    if let IntelligenceProviderError::ProviderFailure { failure } = &error {
+        use crate::domain::intelligence::ProviderFailureCategory as C;
+        let kind = match failure.category {
+            C::Timeout => DiscoveryFailureKind::Timeout,
+            C::PaymentRequired => DiscoveryFailureKind::BudgetExceeded,
+            C::Authentication | C::PermissionDenied => {
+                DiscoveryFailureKind::AccessChanged
+            }
+            C::ContentPolicy => DiscoveryFailureKind::ContentFilter,
+            _ => DiscoveryFailureKind::ProviderUnavailable,
+        };
+        return MediaError::DiscoveryFailed(DiscoveryFailure::new(
+            kind,
+            stage,
+            failure.is_transient(),
+            DiscoveryFailureDetails {
+                attempts: Some(failure.attempts.min(u32::from(u8::MAX)) as u8),
+                provider_failure: Some(failure.clone()),
+                ..Default::default()
+            },
+        ));
+    }
     let (kind, details) = match &error {
         IntelligenceProviderError::IncompleteOutput {
             reason,
@@ -941,14 +963,7 @@ fn provider_error_at(
 fn provider_non_output_error(error: IntelligenceProviderError) -> MediaError {
     if matches!(error, IntelligenceProviderError::Cancelled { .. }) {
         MediaError::Cancelled("Discovery cancelled".into())
-    } else if matches!(
-        error,
-        IntelligenceProviderError::Unauthorized { .. }
-            | IntelligenceProviderError::ProviderStatus {
-                status: 401 | 402 | 403,
-                ..
-            }
-    ) {
+    } else if error.stops_paid_work() {
         invalid(format!(
             "Discovery paid work stopped: {}",
             sanitized_provider_error(&error).message
@@ -962,11 +977,19 @@ fn paid_stop(
     error: &MediaError,
 ) -> bool {
     provider.paid_work_stopped()
+        || matches!(error, MediaError::DiscoveryFailed(failure) if failure.details.provider_failure.as_ref().is_some_and(|p| p.stops_paid_work()))
         || matches!(error,MediaError::InvalidMedia(message) if message.starts_with("Discovery paid work stopped:"))
 }
 // Only evidence-provider failures can degrade to uncertainty. Local request,
 // identity, authority and persistence failures keep their normal error path.
 fn evidence_provider_error(error: IntelligenceProviderError) -> MediaError {
+    if matches!(&error, IntelligenceProviderError::ProviderFailure { .. }) {
+        return provider_error_at(
+            error,
+            DiscoveryFailureStage::Classification,
+            1,
+        );
+    }
     if matches!(
         error,
         IntelligenceProviderError::Unavailable { .. }
@@ -989,11 +1012,9 @@ fn evidence_provider_error(error: IntelligenceProviderError) -> MediaError {
     }
 }
 fn research_provider_error(error: IntelligenceProviderError) -> MediaError {
-    if matches!(
-        error,
-        IntelligenceProviderError::ProviderStatus { status: 404, .. }
-            | IntelligenceProviderError::NotConfigured { .. }
-    ) {
+    if error.provider_status() == Some(404)
+        || matches!(error, IntelligenceProviderError::NotConfigured { .. })
+    {
         invalid(format!(
             "{RESEARCH_ROUTE_UNAVAILABLE}{}",
             sanitized_provider_error(&error).message
@@ -1007,6 +1028,7 @@ fn research_route_unavailable(error: &MediaError) -> bool {
 }
 fn recoverable_evidence_error(error: &MediaError) -> bool {
     matches!(error, MediaError::InvalidMedia(message) if message.starts_with(EVIDENCE_UNAVAILABLE))
+        || matches!(error, MediaError::DiscoveryFailed(failure) if failure.details.provider_failure.as_ref().is_some_and(|p| p.is_transient()))
 }
 fn stage_tool(
     name: &str,
