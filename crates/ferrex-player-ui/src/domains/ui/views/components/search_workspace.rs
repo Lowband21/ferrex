@@ -1314,7 +1314,7 @@ fn result_card<'a>(
 }
 
 /// Catalog context is useful even when a stored result has no supplied rationale.
-/// It must not imply that these fields establish the requested semantic fit.
+/// Report available catalog data without assessing the model's recommendation.
 fn catalog_fallback(result: &SearchResponse) -> String {
     let mut details = Vec::new();
     if let Some(year) = result.year {
@@ -1347,15 +1347,11 @@ fn catalog_fallback(result: &SearchResponse) -> String {
         ));
     }
     if !details.is_empty() {
-        format!(
-            "Catalog details only; thematic fit is unverified. {}",
-            details.join("; ")
-        )
+        format!("Catalog details. {}", details.join("; "))
     } else if !result.discovery_facts.is_empty() {
-        "Only the catalog facts above are available; thematic fit is unverified.".into()
+        "Catalog facts are shown above.".into()
     } else {
-        "No usable catalog details are available; thematic fit is unverified."
-            .into()
+        "No usable catalog details are available.".into()
     }
 }
 

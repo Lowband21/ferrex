@@ -53,6 +53,9 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
     fn evaluation_policy(&self) -> DiscoveryEvaluationPolicy {
         DiscoveryEvaluationPolicy {
             candidate_window: self.candidate_window.load(Ordering::Relaxed),
+            research_requests_per_operation: self
+                .research_limit
+                .load(Ordering::SeqCst),
             ..Default::default()
         }
     }

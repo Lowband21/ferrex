@@ -2734,7 +2734,13 @@ impl IntelligenceRunManager {
         request: &DiscoveryRequest,
         mut candidate: EvaluatedCandidate,
         deadline: Instant,
+        paid_stop_signal: &std::sync::atomic::AtomicBool,
     ) -> Result<EvaluatedCandidate> {
+        if paid_stop_signal.load(std::sync::atomic::Ordering::SeqCst)
+            || provider.paid_work_stopped()
+        {
+            return Ok(candidate);
+        }
         let projected_plan = unresolved_plan(plan, &candidate);
         if projected_plan.semantic_criteria.is_empty() {
             return Ok(candidate);
@@ -2794,12 +2800,22 @@ impl IntelligenceRunManager {
         {
             return Ok(candidate);
         }
+        if paid_stop_signal.load(std::sync::atomic::Ordering::SeqCst)
+            || provider.paid_work_stopped()
+        {
+            return Ok(candidate);
+        }
         run.repository
             .start_provider_request(run.proposal_id)
             .await?;
         let diagnostic_call = Uuid::now_v7();
         let diagnostic_started = Instant::now();
         run.diagnostics.record("classifier_request", || json!({"call_id":diagnostic_call,"request":classification_request,"projection_revision":evidence_projection::VERSION,"prepared_body_hash":prepared_body_hash,"prepared_body_bytes":prepared_body_bytes,"conservative_input_token_estimate":prepared_body_bytes.saturating_add(1024),"input_estimate_is_actual_usage":false}));
+        if paid_stop_signal.load(std::sync::atomic::Ordering::SeqCst)
+            || provider.paid_work_stopped()
+        {
+            return Ok(candidate);
+        }
         let response = time::timeout(
             controls.timeout.unwrap(),
             provider.classify_prepared(prepared, controls),
@@ -2897,15 +2913,20 @@ impl IntelligenceRunManager {
         request: &DiscoveryRequest,
         candidate: EvaluatedCandidate,
         deadline: Instant,
-        unavailable: &std::sync::atomic::AtomicBool,
+        paid_stop_signal: &std::sync::atomic::AtomicBool,
     ) -> Result<EvaluatedCandidate> {
         let projected = unresolved_plan(plan, &candidate);
         if projected.semantic_criteria.is_empty() {
             return Ok(candidate);
         }
-        let _ = unavailable;
         self.classify_candidate(
-            run, provider, &projected, request, candidate, deadline,
+            run,
+            provider,
+            &projected,
+            request,
+            candidate,
+            deadline,
+            paid_stop_signal,
         )
         .await
     }
@@ -2919,7 +2940,14 @@ impl IntelligenceRunManager {
         mut candidate: EvaluatedCandidate,
         deadline: Instant,
         research_unavailable: &std::sync::atomic::AtomicBool,
+        paid_stop_signal: &std::sync::atomic::AtomicBool,
     ) -> Result<EvaluatedCandidate> {
+        if research_unavailable.load(std::sync::atomic::Ordering::SeqCst)
+            || paid_stop_signal.load(std::sync::atomic::Ordering::SeqCst)
+            || provider.paid_work_stopped()
+        {
+            return Ok(candidate);
+        }
         if plan.semantic_criteria.is_empty() {
             return Ok(candidate);
         }
@@ -3079,6 +3107,30 @@ impl IntelligenceRunManager {
                 serde_json::to_string(&candidate.evidence.metadata.media_id)?;
             let binding_hash = canonical_hash(&(root, &targets, &query_hash))?;
             let controls = evidence_options(run, deadline)?;
+            let operation_search_limit = run
+                .repository
+                .read_progress(run.proposal_id)
+                .await?
+                .policy_for(run.proposal_id)?
+                .research_requests_per_operation;
+            if research_unavailable.load(std::sync::atomic::Ordering::SeqCst)
+                || paid_stop_signal.load(std::sync::atomic::Ordering::SeqCst)
+                || provider.paid_work_stopped()
+            {
+                if shared_owner {
+                    run.repository
+                        .finish_shared_sources(
+                            run.proposal_id,
+                            &query_hash,
+                            None,
+                        )
+                        .await?;
+                }
+                return Ok(candidate);
+            }
+            // A durable claim starts this rolling slot's in-flight attempt.
+            // Resolve all fallible preparation above it; once claimed, dispatch
+            // even if another slot observes a stop while this claim commits.
             let new_attempt = run
                 .repository
                 .claim_progress_stage(
@@ -3092,13 +3144,21 @@ impl IntelligenceRunManager {
                 identity: identity.clone(),
                 evidence_hash: candidate.evidence_hash.clone(),
                 criteria: criteria(plan),
-                state: json!({"version":1,"binding_hash":binding_hash,"operation_id":run.proposal_id,"operation_search_limit":run.repository.read_progress(run.proposal_id).await?.policy.ok_or_else(|| invalid("Missing persisted research policy"))?.research_requests_per_operation,"objective":objective,"search_queries":search_queries,"cache_only":!new_attempt || shared_cache_only}),
+                state: json!({"version":1,"binding_hash":binding_hash,"operation_id":run.proposal_id,"operation_search_limit":operation_search_limit,"objective":objective,"search_queries":search_queries,"cache_only":!new_attempt || shared_cache_only}),
             };
             run.diagnostics.record("research_request", || json!({"media_id":candidate.evidence.metadata.media_id,"binding_revision":query_hash,"request":research_request}));
             let response_result = time::timeout(controls.timeout.unwrap(),provider.research(research_request,controls)).await.map_err(|_| invalid(format!("{EVIDENCE_UNAVAILABLE}research outcome unknown; attempt retained"))).and_then(|r|r.map_err(research_provider_error));
             let response = match response_result {
                 Ok(response) => response,
                 Err(error) => {
+                    if research_route_unavailable(&error) {
+                        research_unavailable
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
+                    if paid_stop(provider, &error) {
+                        paid_stop_signal
+                            .store(true, std::sync::atomic::Ordering::SeqCst);
+                    }
                     run.diagnostics.record("research_error", || json!({"media_id":candidate.evidence.metadata.media_id,"binding_revision":query_hash,"outcome":"unavailable_or_unknown","latency_ms":started.elapsed().as_millis()}));
                     self.append_event(run.run_id,IntelligenceRunEventKind::StatusChanged,Some(ApiRunStatus::Running),None,None,Some("Research unavailable; inspect independent ledger for dispatch and reservation".into()),json!({"stage":"research","provider":"parallel","media_id":candidate.evidence.metadata.media_id,"binding_revision":query_hash,"outcome":"unavailable_or_unknown","dispatch_count":null,"actual_cost_known":false,"latency_ms":started.elapsed().as_millis()}),None).await?;
                     if shared_owner {
@@ -3404,9 +3464,7 @@ impl IntelligenceRunManager {
                 &initial_progress,
             )
             .await?;
-        let policy = initial_progress
-            .policy
-            .ok_or_else(|| invalid("Missing persisted discovery policy"))?;
+        let policy = initial_progress.policy_for(run.proposal_id)?;
         let mut membership_pending = Vec::new();
         let mut deterministic_resolved = Vec::new();
         let mut after = initial_progress.retrieval_after.clone();
@@ -3908,6 +3966,7 @@ impl IntelligenceRunManager {
         )
         .await?;
         let mut paid_stopped = false;
+        let paid_stop_signal = std::sync::atomic::AtomicBool::new(false);
         let mut research_count = 0usize;
         let research_unavailable = std::sync::atomic::AtomicBool::new(false);
         if settings.classifier_enabled && !plan.semantic_criteria.is_empty() {
@@ -3929,7 +3988,7 @@ impl IntelligenceRunManager {
             for candidate in candidates {
                 let plan = &plan;
                 let request = &request;
-                let unavailable = &research_unavailable;
+                let unavailable = &paid_stop_signal;
                 let provider = provider.as_ref();
                 queued.push(
                     async move {
@@ -3945,6 +4004,14 @@ impl IntelligenceRunManager {
                                 unavailable,
                             )
                             .await;
+                        if let Err(error) = &result {
+                            if paid_stop(provider, error) {
+                                unavailable.store(
+                                    true,
+                                    std::sync::atomic::Ordering::SeqCst,
+                                );
+                            }
+                        }
                         let outcome = match &result {
                             Ok(_) => "advisory_complete",
                             Err(error) if provider_context_rejected(error) => {
@@ -4035,6 +4102,7 @@ impl IntelligenceRunManager {
                 let request = &request;
                 let provider = provider.as_ref();
                 let unavailable = &research_unavailable;
+                let stopped = &paid_stop_signal;
                 jobs.push(
                     async move {
                         let before = candidate.evidence_hash.clone();
@@ -4047,6 +4115,7 @@ impl IntelligenceRunManager {
                                 candidate,
                                 deadline - Duration::from_secs(90),
                                 unavailable,
+                                stopped,
                             )
                             .await;
                         let result = match result {
@@ -4060,11 +4129,20 @@ impl IntelligenceRunManager {
                                     request,
                                     candidate,
                                     deadline - Duration::from_secs(90),
+                                    stopped,
                                 )
                                 .await
                             }
                             result => result,
                         };
+                        if let Err(error) = &result {
+                            if paid_stop(provider, error) {
+                                stopped.store(
+                                    true,
+                                    std::sync::atomic::Ordering::SeqCst,
+                                );
+                            }
+                        }
                         run.repository
                             .finish_progress(
                                 run.proposal_id,

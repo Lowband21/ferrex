@@ -455,7 +455,11 @@ fn all_eight_annotation_failures_keep_identity_valid_selections_and_their_keep()
     );
     let output = assessment.finish().unwrap();
     assert_eq!(output.choices.len(), 8);
-    assert!(output.choices[0].interpretation.starts_with("Catalog details (model citations unavailable; thematic fit unverified)."));
+    assert!(
+        output.choices[0]
+            .interpretation
+            .starts_with("Catalog details (model citations unavailable).")
+    );
     assert_eq!(
         output.choices[5].interpretation,
         "Catalog evidence used. Release year: 1927"
@@ -511,7 +515,7 @@ fn no_usable_metadata_keeps_the_choice_with_an_honest_limited_status() {
         assert_eq!(output.choices.len(), 1);
         assert_eq!(
             output.choices[0].interpretation,
-            "Catalog identity verified. No usable catalog details or citations were supplied; thematic fit is unverified."
+            "Catalog identity verified. No usable catalog details or citations were supplied."
         );
     }
 }
@@ -588,7 +592,9 @@ fn fallback_uses_only_supplied_projected_catalog_fields_with_supplement_attribut
     .finish()
     .unwrap();
     let rendered = &output.choices[0].interpretation;
-    assert!(rendered.starts_with("Catalog details (model citations unavailable; thematic fit unverified)."));
+    assert!(
+        rendered.starts_with("Catalog details (model citations unavailable).")
+    );
     assert!(rendered.contains("Supplement (tmdb:movie:123)"));
     assert!(
         !rendered.contains("UNSUPPLIED TAIL")

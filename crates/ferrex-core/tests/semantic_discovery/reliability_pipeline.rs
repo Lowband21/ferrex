@@ -1306,17 +1306,31 @@ async fn research_route_404_stops_dispatch_and_preserves_model_owned_picks(
                 .iter()
                 .all(|choice| choice.uncertain.is_none())
         );
+        let dispatched = provider.researches.load(Ordering::Relaxed);
+        assert!(
+            (1..=4).contains(&dispatched),
+            "A 404 stops queued searches while at most four already in-flight attempts finish"
+        );
+        let progress = f.repository.read_progress(proposal.id).await.unwrap();
         assert_eq!(
-            provider.researches.load(Ordering::Relaxed),
-            1,
-            "A 404 must disable subsequent research dispatches in this run"
+            progress
+                .queue
+                .iter()
+                .filter(|entry| entry.search_attempted)
+                .count(),
+            dispatched,
+            "Known-undispatched searches remain deferred"
         );
         assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 2);
         let evaluation = proposal.evaluation.as_ref().unwrap();
         assert!(!evaluation.complete);
-        assert!(evaluation.partial_reason.as_deref().is_some_and(|reason| {
-            reason.starts_with("Web research is unavailable")
-        }));
+        assert!(
+            evaluation.partial_reason.as_deref().is_some_and(|reason| {
+                reason.contains("research route unavailable")
+            }),
+            "The partial result exposes the operational route failure: {:?}",
+            evaluation.partial_reason
+        );
         let batches = provider.completed_tool_batches.lock().unwrap();
         assert_eq!(batches.len(), 1);
         for batch in batches.iter() {
@@ -1383,7 +1397,10 @@ async fn evaluation_research_cancellation_revocation_and_paid_stop_remain_fatal(
         let proposal_id = prepared.proposal_id;
         let result = runtime.execute_discovery(prepared).await;
         assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 0);
-        assert_eq!(provider.researches.load(Ordering::Relaxed), 1);
+        assert!(
+            (1..=4).contains(&provider.researches.load(Ordering::Relaxed)),
+            "Fatal research outcomes stop queued work without serializing the four rolling workers"
+        );
         if mode == PipelineMode::BudgetStopToolResearch {
             let proposal = result.unwrap();
             assert!(proposal.choices.is_empty());

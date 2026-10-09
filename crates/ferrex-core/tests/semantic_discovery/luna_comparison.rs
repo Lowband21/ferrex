@@ -469,13 +469,24 @@ async fn pipeline_parent(
             .take(2),
     );
     assert_eq!(primary_ids.len(), 3);
-    let selected_ids = primary_ids
+    let selected_ids: Vec<Uuid> = primary_ids
         .iter()
-        .copied()
         .filter(|id| !f.request.pinned_media_ids.contains(id))
+        .map(|id| *id.as_uuid())
         .collect();
-    let ordinary =
-        ScriptedProvider::new(vec![Step::Plan, Step::PickIds(selected_ids)]);
+    // Model packets deliberately contain opaque references, not database IDs.
+    // These fixture titles are unique; the answer copies the supplied identity.
+    let selected_titles: Vec<String> = sqlx::query_scalar(
+        "SELECT title FROM movie_references WHERE id=ANY($1) ORDER BY id",
+    )
+    .bind(&selected_ids)
+    .fetch_all(pool)
+    .await
+    .unwrap();
+    let ordinary = ScriptedProvider::new(vec![
+        Step::Plan,
+        Step::PickTitles(selected_titles),
+    ]);
     ordinary
         .candidate_window
         .store(400, std::sync::atomic::Ordering::Relaxed);

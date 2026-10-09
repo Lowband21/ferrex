@@ -378,7 +378,7 @@ fn render_evidence(
     cited: bool,
 ) -> String {
     if fields.is_empty() {
-        return "Catalog identity verified. No usable catalog details or citations were supplied; thematic fit is unverified.".into();
+        return "Catalog identity verified. No usable catalog details or citations were supplied.".into();
     }
     let mut parts = Vec::new();
     // Keep identity-bearing numeric facts before any synopsis truncation.
@@ -412,7 +412,7 @@ fn render_evidence(
     let heading = if cited {
         "Catalog evidence used."
     } else {
-        "Catalog details (model citations unavailable; thematic fit unverified)."
+        "Catalog details (model citations unavailable)."
     };
     let rendered = format!("{heading} {}", parts.join("; "));
     if rendered.chars().count() > 400 {
@@ -574,7 +574,7 @@ impl SelectionAssessment {
             .filter(|a| a["mode"] != "cited_fields")
             .count();
         if fallback_count > 0 {
-            notices.push(format!("{fallback_count} suggestions retained with catalog details or limited metadata because usable model citations were unavailable; thematic fit remains unverified"));
+            notices.push(format!("{fallback_count} suggestions retained with catalog details or limited metadata because usable model citations were unavailable"));
         }
         if self.choices.is_empty() {
             notices.push(

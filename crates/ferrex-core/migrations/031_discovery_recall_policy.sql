@@ -18,5 +18,6 @@ ALTER TABLE ferrex.semantic_discovery_progress
             AND (state#>>'{policy,research_requests_per_operation}') ~ '^[0-9]+$'
             AND (state#>>'{policy,research_requests_per_operation}')::numeric BETWEEN 0 AND 64
             AND jsonb_typeof(state->'research_allocations') = 'object'
+            AND jsonb_typeof(state->'operation_policies') = 'object'
         ), false
     ));

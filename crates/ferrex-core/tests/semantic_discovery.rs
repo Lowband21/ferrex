@@ -80,7 +80,7 @@ enum Step {
     AnimationPlan,
     BadPlan,
     Pick,
-    PickIds(Vec<MediaID>),
+    PickTitles(Vec<String>),
     PickAll,
     PickNone,
     BadCitations,
@@ -93,6 +93,7 @@ enum Step {
     Unavailable,
 }
 struct ScriptedProvider {
+    research_limit: std::sync::atomic::AtomicUsize,
     research_actions: Mutex<HashMap<MediaID, &'static str>>,
     model: String,
     provider: String,
@@ -124,6 +125,7 @@ impl ScriptedProvider {
         provider: &str,
     ) -> Arc<Self> {
         Arc::new(Self {
+            research_limit: std::sync::atomic::AtomicUsize::new(8),
             model: model.into(),
             provider: provider.into(),
             steps: Mutex::new(steps.into()),
@@ -203,7 +205,7 @@ impl ScriptedProvider {
             }
             Step::BadPlan => json!({"invented_constraint":"drop all pins"}),
             Step::Pick => selection_from_packet(&request, 1),
-            Step::PickIds(ids) => {
+            Step::PickTitles(titles) => {
                 let packet: Value = request
                     .messages
                     .iter()
@@ -216,9 +218,9 @@ impl ScriptedProvider {
                         "Selection must receive actual candidate identities",
                     );
                 let candidates = packet["candidates"].as_array().unwrap();
-                json!({"items":ids.iter().map(|id| {
+                json!({"items":titles.iter().map(|title| {
                     let candidate = candidates.iter().find(|candidate| {
-                        candidate["media_id"] == serde_json::to_value(id).unwrap()
+                        candidate["identity"]["title"].as_str() == Some(title.as_str())
                     }).expect("Explicit fixture pick must be in the supplied candidate pool");
                     json!({"reference":candidate["reference"], "identity":candidate["identity"], "evidence_fields":["genres"], "rationale":fixture_rationale(&candidate["identity"]["title"]), "basis":["model_knowledge"], "caveat":"Interpretive fit is uncertain; the advisory classifier disagrees.", "evidence_handles":[]})
                 }).collect::<Vec<_>>()})
@@ -504,9 +506,6 @@ async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corr
     let f = fixture(&pool, 2005).await;
     let provider =
         ScriptedProvider::new(vec![Step::Plan, Step::BadPick, Step::Pick]);
-    // This corpus-boundary regression explicitly evaluates the full fixture;
-    // progressive admission has separate default-96 coverage.
-    provider.candidate_window.store(4096, Ordering::Relaxed);
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(180));
     let original = serde_json::to_value(&f.request).unwrap();
     let prepared = runtime
@@ -577,11 +576,17 @@ async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corr
     );
     let proposal = runtime.execute_discovery(prepared).await.unwrap();
     assert_eq!(serde_json::to_value(&proposal.request).unwrap(), original);
-    assert!(proposal.coverage.complete);
+    assert!(!proposal.coverage.complete);
     assert_eq!(proposal.coverage.scanned_works, 2005);
     assert_eq!(proposal.coverage.eligible_works, 2004);
     assert!(proposal.evaluation.as_ref().unwrap().evaluated_count > 48);
-    assert_eq!(proposal.evaluation.as_ref().unwrap().evaluated_count, 2004);
+    assert_eq!(proposal.evaluation.as_ref().unwrap().evaluated_count, 97);
+    assert!(
+        proposal
+            .notices
+            .iter()
+            .any(|notice| notice.contains("await evaluation"))
+    );
     assert_eq!(proposal.candidates.len(), proposal.choices.len());
     assert_eq!(proposal.choices[0].media_id, f.request.pinned_media_ids[0]);
     assert_eq!(
@@ -895,7 +900,6 @@ async fn corpus_windows_have_no_1999_2000_2001_boundary(pool: PgPool) {
     for count in [1999, 2000, 2001] {
         let f = fixture(&pool, count).await;
         let provider = ScriptedProvider::new(vec![Step::Plan, Step::Pick]);
-        provider.candidate_window.store(4096, Ordering::Relaxed);
         let runtime = manager(&pool, provider, Duration::from_secs(180));
         let prepared = runtime
             .prepare_discovery(
@@ -909,14 +913,12 @@ async fn corpus_windows_have_no_1999_2000_2001_boundary(pool: PgPool) {
             .await
             .unwrap();
         let proposal = runtime.execute_discovery(prepared).await.unwrap();
-        assert!(proposal.coverage.complete);
+        assert!(!proposal.coverage.complete);
         assert_eq!(proposal.coverage.scanned_works, count as u64);
         assert!(proposal.coverage.candidate_works > 48);
-        assert_eq!(proposal.coverage.candidate_works, count as usize - 1);
-        assert_eq!(
-            proposal.evaluation.as_ref().unwrap().evaluated_count,
-            count as usize - 1
-        );
+        assert_eq!(proposal.coverage.eligible_works, count as u64 - 1);
+        assert_eq!(proposal.coverage.candidate_works, 97);
+        assert_eq!(proposal.evaluation.as_ref().unwrap().evaluated_count, 97);
     }
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]

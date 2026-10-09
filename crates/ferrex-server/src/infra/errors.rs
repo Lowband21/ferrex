@@ -7,7 +7,10 @@ use serde_json::json;
 use std::fmt;
 
 use ferrex_core::{
-    domain::intelligence::IntelligenceProviderError, error::MediaError,
+    domain::intelligence::{
+        IntelligenceProviderError, ProviderFailureCategory,
+    },
+    error::MediaError,
 };
 
 pub type AppResult<T> = Result<T, AppError>;
@@ -107,6 +110,21 @@ impl From<IntelligenceProviderError> for AppError {
     fn from(err: IntelligenceProviderError) -> Self {
         let message = err.to_string();
         match err {
+            IntelligenceProviderError::ProviderFailure { failure } => {
+                let status = match failure.category {
+                    ProviderFailureCategory::RateLimited => {
+                        StatusCode::TOO_MANY_REQUESTS
+                    }
+                    ProviderFailureCategory::Timeout => {
+                        StatusCode::GATEWAY_TIMEOUT
+                    }
+                    ProviderFailureCategory::Unavailable => {
+                        StatusCode::SERVICE_UNAVAILABLE
+                    }
+                    _ => StatusCode::BAD_GATEWAY,
+                };
+                Self::new(status, message)
+            }
             IntelligenceProviderError::NotConfigured { .. } => {
                 Self::new(StatusCode::SERVICE_UNAVAILABLE, message)
             }
@@ -164,5 +182,81 @@ impl From<sqlx::Error> for AppError {
     fn from(err: sqlx::Error) -> Self {
         tracing::error!(error = ?err, "database operation failed");
         Self::internal("Database operation failed")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ferrex_core::domain::intelligence::{
+        ProviderFailure, ProviderFailurePhase, ProviderFailureProvider,
+        ProviderFailureStage, ProviderFailureType, ProviderMessageCategory,
+    };
+
+    #[test]
+    fn typed_provider_envelopes_surface_failure_instead_of_outer_http_status() {
+        for (category, kind, effective_status, expected) in [
+            (
+                ProviderFailureCategory::RateLimited,
+                ProviderFailureType::RateLimitExceeded,
+                429,
+                StatusCode::TOO_MANY_REQUESTS,
+            ),
+            (
+                ProviderFailureCategory::Timeout,
+                ProviderFailureType::Timeout,
+                504,
+                StatusCode::GATEWAY_TIMEOUT,
+            ),
+            (
+                ProviderFailureCategory::Unavailable,
+                ProviderFailureType::ProviderUnavailable,
+                503,
+                StatusCode::SERVICE_UNAVAILABLE,
+            ),
+            (
+                ProviderFailureCategory::ContextLimit,
+                ProviderFailureType::ContextLengthExceeded,
+                400,
+                StatusCode::BAD_GATEWAY,
+            ),
+            (
+                ProviderFailureCategory::Authentication,
+                ProviderFailureType::Authentication,
+                401,
+                StatusCode::BAD_GATEWAY,
+            ),
+            (
+                ProviderFailureCategory::Unknown,
+                ProviderFailureType::Unknown,
+                400,
+                StatusCode::BAD_GATEWAY,
+            ),
+        ] {
+            for http_status in [200, 400] {
+                let failure = ProviderFailure {
+                    provider: ProviderFailureProvider::OpenRouter,
+                    upstream_provider: ProviderFailureProvider::Other,
+                    phase: ProviderFailurePhase::InferenceDispatch,
+                    stage: ProviderFailureStage::Selection,
+                    category,
+                    http_status,
+                    effective_status,
+                    error_code: Some(effective_status),
+                    error_type: kind,
+                    message_category: ProviderMessageCategory::Unknown,
+                    attempts: 2,
+                    usage_present: false,
+                    cost_present: false,
+                };
+                let expected_message = failure.to_string();
+                let result = AppError::from(
+                    IntelligenceProviderError::ProviderFailure { failure },
+                );
+                assert_eq!(result.status, expected);
+                assert_eq!(result.message, expected_message);
+                assert!(result.message.contains("after 2 attempts"));
+            }
+        }
     }
 }

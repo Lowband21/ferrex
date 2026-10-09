@@ -1321,6 +1321,7 @@ fn native_discovery_contract_versions() {
         ("unknown", Some(99), 1),
         ("unknown-rationale", Some(2), 99),
         ("v5-caveat", Some(5), 2),
+        ("v5-catalog-fallback", Some(5), 2),
     ] {
         // Deliberately retain the old projected row bytes as a restored client
         // can; the view must consult the current proposal version again.
@@ -1366,10 +1367,19 @@ fn native_discovery_contract_versions() {
                 proposal.choices[0].selection_rationale.as_mut().unwrap();
             annotation.basis = vec![DiscoveryRationaleBasis::ModelKnowledge];
             annotation.caveat = Some(MODEL_CAVEAT.into());
+            if name == "v5-catalog-fallback" {
+                proposal.choices[0].interpretation.clear();
+            }
             state.domains.search.state.results =
                 crate::domains::search::SearchService::discovery_results(
                     proposal,
                 );
+            if name == "v5-catalog-fallback" {
+                // A sparse restored row still has exact identity and stored
+                // facts; the client must not invent a semantic support verdict.
+                state.domains.search.state.results[0].year = None;
+                state.domains.search.state.results[0].media_ref = None;
+            }
         }
         let supported = matches!(version, Some(2 | 5));
         let reason_visible =
@@ -1391,7 +1401,7 @@ fn native_discovery_contract_versions() {
                 "search-explanation:{group}"
             )))
             .is_ok(),
-            supported
+            supported && name != "v5-catalog-fallback"
         );
         assert_eq!(
             ui.find(iced_test::selector::id(format!(
@@ -1417,6 +1427,16 @@ fn native_discovery_contract_versions() {
             )))
             .is_ok()
         );
+        if name == "v5-catalog-fallback" {
+            assert!(ui.find("Catalog facts are shown above.").is_ok());
+            assert!(
+                ui.find(iced_test::selector::id(format!(
+                    "search-catalog-fallback:{group}"
+                )))
+                .is_ok()
+            );
+            assert!(ui.find("Only the catalog facts above are available; thematic fit is unverified.").is_err());
+        }
         if version == Some(5) {
             assert!(
                 ui.find(MODEL_REASON).is_ok(),

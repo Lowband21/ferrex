@@ -12,6 +12,9 @@ pub struct DiscoveryProgress {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub policy: Option<DiscoveryEvaluationPolicy>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub operation_policies:
+        Option<std::collections::BTreeMap<Uuid, DiscoveryEvaluationPolicy>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub research_allocations:
         Option<std::collections::BTreeMap<Uuid, Vec<ResearchAllocation>>>,
     pub queue: Vec<ProgressEntry>,
@@ -91,6 +94,7 @@ impl DiscoveryProgress {
             version: 2,
             queue_revision,
             policy: Some(DiscoveryEvaluationPolicy::default()),
+            operation_policies: Some(Default::default()),
             research_allocations: Some(Default::default()),
             queue,
             retrieval_after: None,
@@ -99,6 +103,40 @@ impl DiscoveryProgress {
             scanned_works: 0,
             eligible_works: 0,
         })
+    }
+    pub fn policy_for(
+        &self,
+        operation: Uuid,
+    ) -> Result<DiscoveryEvaluationPolicy> {
+        self.operation_policies
+            .as_ref()
+            .and_then(|policies| policies.get(&operation))
+            .copied()
+            .ok_or_else(|| {
+                MediaError::Conflict(
+                    "Missing operation policy snapshot; start a fresh preview"
+                        .into(),
+                )
+            })
+    }
+    fn snapshot_policy(
+        &mut self,
+        operation: Uuid,
+        policy: DiscoveryEvaluationPolicy,
+    ) -> Result<()> {
+        if !policy.valid() {
+            return Err(MediaError::Conflict(
+                "Invalid operation policy".into(),
+            ));
+        }
+        self.operation_policies
+            .as_mut()
+            .ok_or_else(|| {
+                MediaError::Conflict("Missing operation policy history".into())
+            })?
+            .entry(operation)
+            .or_insert(policy);
+        Ok(())
     }
     fn merge_pending(&mut self, incoming: &Self) -> Result<()> {
         let existing = self.queue.clone();
@@ -143,10 +181,7 @@ impl DiscoveryProgress {
         general_attempted: bool,
     ) -> Result<Vec<(MediaID, String)>> {
         let cap = self
-            .policy
-            .ok_or_else(|| {
-                MediaError::Conflict("Missing research policy snapshot".into())
-            })?
+            .policy_for(proposal)?
             .research_requests_per_operation
             .saturating_sub(usize::from(general_attempted));
         let allocations =
@@ -244,6 +279,9 @@ impl DiscoveryProgress {
         if !matches!(self.version, 1 | 2)
             || (self.version == 2
                 && (self.policy.is_none_or(|p| !p.valid())
+                    || self.operation_policies.as_ref().is_none_or(
+                        |policies| policies.values().any(|p| !p.valid()),
+                    )
                     || self.research_allocations.is_none()))
             || self.queue_revision.is_empty()
             || self
@@ -268,10 +306,18 @@ impl DiscoveryProgress {
         retained: &[MediaID],
         eligible: &[MediaID],
     ) -> Vec<MediaID> {
+        // Repository initialization snapshots this before admission. Pure queue
+        // callers retain the same immutable operation semantics.
+        if let Some(policy) = self.policy {
+            self.snapshot_policy(operation, policy)
+                .expect("validated progress policy");
+        }
         let used = self.queue.iter().filter(|e| e.operation.is_some()).count();
-        let limit = allowance
-            .saturating_sub(used)
-            .min(self.policy.map_or(32, |p| p.candidate_window));
+        let limit = allowance.saturating_sub(used).min(
+            self.policy_for(operation)
+                .expect("operation policy")
+                .candidate_window,
+        );
         let mut admitted = Vec::new();
         for entry in &mut self.queue {
             if eligible.contains(&entry.id)
@@ -343,7 +389,14 @@ impl SemanticDiscoveryRepository {
         }
         sqlx::query!("INSERT INTO semantic_discovery_progress(proposal_id,root_id,plan_revision,state) VALUES($1,$2,$3,$4) ON CONFLICT(proposal_id) DO NOTHING",proposal,root,plan,state).execute(&mut *tx).await?;
         tx.commit().await?;
-        Ok(decoded)
+        let policy = frozen.policy.ok_or_else(|| {
+            MediaError::Conflict("Missing configured operation policy".into())
+        })?;
+        self.update_progress(proposal, |state| {
+            state.snapshot_policy(proposal, policy)?;
+            Ok(state.clone())
+        })
+        .await
     }
     async fn update_progress<T>(
         &self,
@@ -766,12 +819,44 @@ mod tests {
             .as_mut()
             .unwrap()
             .research_requests_per_operation = 0;
+        let disabled_operation = Uuid::now_v7();
+        restored
+            .snapshot_policy(disabled_operation, restored.policy.unwrap())
+            .unwrap();
+        for entry in &mut restored.queue {
+            entry.operation = Some(disabled_operation);
+            entry.search_attempted = false;
+        }
         assert!(
             restored
-                .allocate(Uuid::now_v7(), &requests, false)
+                .allocate(disabled_operation, &requests, false)
                 .unwrap()
                 .is_empty()
         );
+        assert!(restored.queue.iter().all(|entry| !entry.search_attempted));
+
+        // The global ceiling includes the optional planning request. Allocation
+        // only reserves identities; it must not claim their candidate attempts.
+        for general_attempted in [false, true] {
+            let mut maximum =
+                DiscoveryProgress::freeze(candidates(96), "plan").unwrap();
+            maximum
+                .policy
+                .as_mut()
+                .unwrap()
+                .research_requests_per_operation = 64;
+            let operation = Uuid::now_v7();
+            let eligible: Vec<_> =
+                maximum.queue.iter().map(|entry| entry.id).collect();
+            maximum.admit(operation, &[], 96, &[], &eligible);
+            let requests: Vec<_> =
+                eligible.iter().map(|id| (*id, "recipe".into())).collect();
+            let allocated = maximum
+                .allocate(operation, &requests, general_attempted)
+                .unwrap();
+            assert_eq!(allocated.len(), 64 - usize::from(general_attempted));
+            assert!(maximum.queue.iter().all(|entry| !entry.search_attempted));
+        }
     }
     #[test]
     fn queue_is_reproducible_unique_and_explores_every_fourth_identity() {

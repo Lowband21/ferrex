@@ -794,6 +794,7 @@ async fn recall_policy_migration_preserves_legacy_bytes_and_admits_only_supporte
     let mut legacy = serde_json::to_value(&current).unwrap();
     legacy["version"] = json!(1);
     legacy.as_object_mut().unwrap().remove("policy");
+    legacy.as_object_mut().unwrap().remove("operation_policies");
     legacy
         .as_object_mut()
         .unwrap()
@@ -847,6 +848,11 @@ async fn recall_policy_migration_preserves_legacy_bytes_and_admits_only_supporte
             v["research_allocations"] = Value::Null;
             v
         },
+        {
+            let mut v = state.clone();
+            v.as_object_mut().unwrap().remove("operation_policies");
+            v
+        },
     ] {
         let error=sqlx::query("UPDATE ferrex.semantic_discovery_progress SET state=$2 WHERE proposal_id=$1").bind(run.proposal_id).bind(invalid).execute(&pool).await.unwrap_err();
         assert_eq!(
@@ -856,4 +862,181 @@ async fn recall_policy_migration_preserves_legacy_bytes_and_admits_only_supporte
     }
     let final_state: Value=sqlx::query_scalar("SELECT state FROM ferrex.semantic_discovery_progress WHERE proposal_id=$1").bind(run.proposal_id).fetch_one(&pool).await.unwrap();
     assert_eq!(final_state, state);
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn model_research_priority_budget_and_changed_continue_policy_preserve_history(
+    pool: PgPool,
+) {
+    use std::sync::atomic::Ordering::SeqCst;
+    let mut f = fixture(&pool, 12).await;
+    f.request.pinned_media_ids.clear();
+    f.request.filters.exclude_media_ids.clear();
+    f.request.reference_media_ids.clear();
+    f.request.prompt = "Character-focused dramas".into();
+    f.request.target_count = 8;
+    f.request.pipeline.max_evaluated_candidates = 12;
+    let provider = ScriptedProvider::new(vec![Step::Plan, Step::PickNone]);
+    let rows = f
+        .repository
+        .corpus_window(&f.corpus, &f.request.library_ids, None, false)
+        .await
+        .unwrap();
+    let mut high = HashSet::new();
+    for (index, row) in rows.iter().enumerate() {
+        let id = row.evidence.metadata.media_id;
+        let priority = if index % 3 == 2 {
+            high.insert(id);
+            "high_value"
+        } else {
+            "useful"
+        };
+        provider
+            .research_actions
+            .lock()
+            .unwrap()
+            .insert(id, priority);
+    }
+    assert_eq!(high.len(), 4);
+    let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
+    let run = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    let first = runtime.execute_discovery(run).await.unwrap();
+    assert_eq!(provider.classifications.load(SeqCst), 12);
+    assert_eq!(provider.researches.load(SeqCst), 8);
+    let first_state = f.repository.read_progress(first.id).await.unwrap();
+    let expected: Vec<_> = [true, false]
+        .into_iter()
+        .flat_map(|priority| {
+            let high = &high;
+            first_state
+                .queue
+                .iter()
+                .filter(move |entry| high.contains(&entry.id) == priority)
+                .map(|entry| entry.id)
+        })
+        .take(8)
+        .collect();
+    let allocated: Vec<_> = first_state.research_allocations.as_ref().unwrap()
+        [&first.id]
+        .iter()
+        .map(|entry| entry.id)
+        .collect();
+    assert_eq!(
+        allocated, expected,
+        "high-value first, then stable queue order within each model priority"
+    );
+    assert_eq!(
+        first_state
+            .queue
+            .iter()
+            .filter(|entry| entry.search_attempted)
+            .count(),
+        8
+    );
+    assert_eq!(
+        first_state
+            .queue
+            .iter()
+            .filter(|entry| !entry.search_attempted)
+            .count(),
+        4
+    );
+
+    // A newly disabled server setting applies to the next operation, without
+    // changing the original operation's policy or turning deferred work into attempts.
+    let disabled = ScriptedProvider::new(vec![Step::PickNone]);
+    disabled.research_limit.store(0, SeqCst);
+    let second = continue_from(&f, &first, disabled.clone(), &pool).await;
+    assert_eq!(disabled.researches.load(SeqCst), 0);
+    assert_eq!(disabled.classifications.load(SeqCst), 0);
+    let second_state = f.repository.read_progress(second.id).await.unwrap();
+    assert_eq!(
+        second_state
+            .policy_for(first.id)
+            .unwrap()
+            .research_requests_per_operation,
+        8
+    );
+    assert_eq!(
+        second_state
+            .policy_for(second.id)
+            .unwrap()
+            .research_requests_per_operation,
+        0
+    );
+    assert_eq!(
+        second_state
+            .queue
+            .iter()
+            .filter(|entry| entry.search_attempted)
+            .count(),
+        8
+    );
+    assert_eq!(
+        serde_json::to_value(
+            &second_state.research_allocations.as_ref().unwrap()[&first.id]
+        )
+        .unwrap(),
+        serde_json::to_value(
+            &first_state.research_allocations.as_ref().unwrap()[&first.id]
+        )
+        .unwrap()
+    );
+    // Reinitializing the same operation cannot silently replace its snapshot.
+    let mut changed = DiscoveryProgress::freeze(vec![], "ignored").unwrap();
+    changed
+        .policy
+        .as_mut()
+        .unwrap()
+        .research_requests_per_operation = 64;
+    let plan_hash = first
+        .evaluation
+        .as_ref()
+        .unwrap()
+        .query_plan_revision
+        .clone();
+    let resumed = f
+        .repository
+        .initialize_progress(second.id, Some(first.id), &plan_hash, &changed)
+        .await
+        .unwrap();
+    assert_eq!(
+        resumed
+            .policy_for(second.id)
+            .unwrap()
+            .research_requests_per_operation,
+        0
+    );
+
+    let enabled = ScriptedProvider::new(vec![Step::PickNone]);
+    let third = continue_from(&f, &second, enabled.clone(), &pool).await;
+    assert_eq!(
+        enabled.researches.load(SeqCst),
+        4,
+        "only deferred identities get new searches; old empty receipts are reused"
+    );
+    assert_eq!(enabled.classifications.load(SeqCst), 0);
+    let final_state = f.repository.read_progress(third.id).await.unwrap();
+    assert_eq!(
+        final_state
+            .queue
+            .iter()
+            .filter(|entry| entry.search_attempted)
+            .count(),
+        12
+    );
+    let again = ScriptedProvider::new(vec![Step::PickNone]);
+    continue_from(&f, &third, again.clone(), &pool).await;
+    assert_eq!(again.researches.load(SeqCst), 0);
+    assert_eq!(again.classifications.load(SeqCst), 0);
 }

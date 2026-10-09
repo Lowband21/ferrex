@@ -836,6 +836,21 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
                         details.push_str(&format!("\nReason: {code}"));
                     }
                 }
+                if let Some(provider) =
+                    failure.details.provider_failure.as_ref()
+                    && let (
+                        Ok(serde_json::Value::String(name)),
+                        Ok(serde_json::Value::String(category)),
+                    ) = (
+                        serde_json::to_value(provider.provider),
+                        serde_json::to_value(provider.category),
+                    )
+                {
+                    details.push_str(&format!(
+                        "\nProvider: {name} · {category} · Attempts: {}",
+                        provider.attempts
+                    ));
+                }
                 if let Some(repairs) = failure.details.validation_repairs {
                     details
                         .push_str(&format!("\nValidation repairs: {repairs}"));
@@ -866,7 +881,9 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
                     details
                         .push_str(&format!(" · response limit {cap} tokens"));
                 }
-                if let Some(attempts) = failure.details.attempts {
+                if failure.details.provider_failure.is_none()
+                    && let Some(attempts) = failure.details.attempts
+                {
                     details
                         .push_str(&format!(" · Provider attempts: {attempts}"));
                 }
