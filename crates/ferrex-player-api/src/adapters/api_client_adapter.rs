@@ -856,6 +856,14 @@ impl ApiService for ApiClientAdapter {
             .map_err(map_discovery_error)
     }
 
+    #[cfg(feature = "discovery-diagnostics")]
+    async fn discovery_evaluated_evidence(&self, proposal_id: Uuid, query: ferrex_core::api::types::semantic_discovery::DiscoveryEvidenceExportRequest) -> RepositoryResult<ferrex_core::api::types::semantic_discovery::DiscoveryEvidenceExportPage>{
+        self.client
+            .discovery_evaluated_evidence(proposal_id, query)
+            .await
+            .map_err(map_collection_query_error)
+    }
+
     async fn discovery_considered_page(
         &self,
         proposal_id: Uuid,

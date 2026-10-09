@@ -358,3 +358,21 @@ pub async fn considered_identities(
             .await?,
     )))
 }
+
+/// Diagnostic-only original evidence; a fresh local admission is additional to auth.
+#[cfg(feature = "discovery-diagnostics")]
+pub async fn evaluated_evidence(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Path(id): Path<Uuid>,
+    Query(query): Query<DiscoveryEvidenceExportRequest>,
+) -> AppResult<Json<ApiResponse<DiscoveryEvidenceExportPage>>> {
+    if !ferrex_core::application::intelligence_runtime::semantic_discovery::diagnostic_evidence_export_admitted(corpus.account_id(), id, &query) {
+        return Err(AppError::new(StatusCode::FORBIDDEN, "Diagnostic evidence export is not admitted"));
+    }
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .diagnostic_evidence_export(&corpus, id, &query)
+            .await?,
+    )))
+}

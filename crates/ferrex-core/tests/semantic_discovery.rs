@@ -34,6 +34,10 @@ use std::{
 use tokio::sync::Notify;
 use uuid::Uuid;
 
+#[cfg(feature = "discovery-diagnostics")]
+#[path = "semantic_discovery/diagnostic_export.rs"]
+mod diagnostic_export;
+
 #[path = "semantic_discovery/evidence_routing.rs"]
 mod evidence_routing;
 

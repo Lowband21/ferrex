@@ -97,6 +97,10 @@ pub enum Action {
     ReadOperation {
         request_id: Uuid,
     },
+    ReadEvaluatedEvidence {
+        proposal_id: Uuid,
+        query: ferrex_core::api::types::semantic_discovery::DiscoveryEvidenceExportRequest,
+    },
     ReadProposal {
         proposal_id: Uuid,
     },
@@ -121,6 +125,7 @@ impl Action {
             | Self::CancelDiscovery {
                 target: Target::Request { request_id },
             } => Some(*request_id),
+            Self::ReadEvaluatedEvidence { query, .. } => Some(query.export_id),
             _ => None,
         }
     }
@@ -150,6 +155,16 @@ impl Command {
             && self.expected_authority.is_none()
         {
             return Err("A verified authority is required".into());
+        }
+        if let Action::ReadEvaluatedEvidence { proposal_id, query } =
+            &self.action
+        {
+            if proposal_id.is_nil()
+                || !query.valid()
+                || query.export_id != self.command_id
+            {
+                return Err("Invalid frozen evidence export binding".into());
+            }
         }
         if let Action::ReadEvents {
             limit,
@@ -485,6 +500,16 @@ async fn process(
                 if op.request_id != *request_id || op.authority != binding.authority { return Err("stale_authority"); }
                 json!(op)
             }
+            Action::ReadEvaluatedEvidence { proposal_id, query } => {
+                let page = api.discovery_evaluated_evidence(*proposal_id, query.clone()).await.map_err(|_| "evidence_export_unavailable")?;
+                if page.version != 1 || page.proposal_id != *proposal_id || page.evaluation.revision != query.evaluation_revision
+                    || page.offset != query.offset || page.items.len() > query.limit || page.total != page.evaluation.evaluated_count
+                    || page.offset > page.total || page.items.len() != query.limit.min(page.total - page.offset)
+                    || page.next_offset != ((page.offset + page.items.len() < page.total).then_some(page.offset + page.items.len())) {
+                    return Err("evidence_export_binding_changed");
+                }
+                json!(page)
+            }
             Action::ReadProposal { proposal_id } => json!(target_record(api, &Target::Proposal { proposal_id: *proposal_id }, binding).await.map_err(|_| "proposal_unavailable")?),
             Action::ReadEvents { target, after_sequence, limit } => {
                 let record = target_record(api, target, binding).await.map_err(|_| "operation_unavailable")?;
@@ -654,6 +679,63 @@ mod tests {
             action: Action::Preflight { search: None },
         }
     }
+    #[tokio::test]
+    async fn frozen_export_uses_bound_authenticated_get_without_dispatch() {
+        use ferrex_core::api::types::semantic_discovery::*;
+        let (binding, snapshot) = binding();
+        let temp = private_temp();
+        let inbox = Inbox::open(temp.path().into()).unwrap();
+        let proposal_id = Uuid::new_v4();
+        let mut c = command();
+        c.expected_authority = Some(binding.clone());
+        let query = DiscoveryEvidenceExportRequest {
+            export_id: c.command_id,
+            evaluation_revision: "a".repeat(64),
+            offset: 0,
+            limit: 4,
+        };
+        c.action = Action::ReadEvaluatedEvidence {
+            proposal_id,
+            query: query.clone(),
+        };
+        c.validate().unwrap();
+        assert_eq!(
+            c.action.effective_request().unwrap(),
+            query.admission_body(proposal_id)
+        );
+        let page = json!({"version":1,"proposal_id":proposal_id,"run_id":Uuid::new_v4(),
+            "evaluation":{"version":2,"revision":query.evaluation_revision,"query_plan_revision":"fixture","evaluated_count":0,"classified_count":0,"inspected_count":0,"complete":true,"partial_reason":null},
+            "query_plan":{"version":3,"explicit_filters":{},"hard_filters":{},"semantic_criteria":[],"assumptions":[],"recognized_clauses":[],"conflicts":[]},
+            "request":{"request_id":Uuid::new_v4(),"pipeline":DiscoveryPipelineOptions::default(),"prompt":"Frozen fixture","target_count":2,"use_watch_history":false,"language":null},
+            "items":[],"offset":0,"next_offset":null,"total":0});
+        let (api, calls, server) = server(vec![
+            json_response(&snapshot),
+            json_response(&page),
+            json_response(&snapshot),
+        ])
+        .await;
+        let receipt = process(&api, &inbox, &c, &binding, None, || true, None)
+            .await
+            .unwrap();
+        server.await.unwrap();
+        let calls = calls.lock().unwrap();
+        assert_eq!(calls.len(), 3);
+        assert!(calls.iter().all(|(line, _)| line.starts_with("GET ")));
+        assert!(calls[1].0.contains("/evaluated-evidence?"));
+        assert!(calls[1].0.contains(&format!("export_id={}", c.command_id)));
+        assert!(calls[1].0.contains(&format!(
+            "evaluation_revision={}",
+            query.evaluation_revision
+        )));
+        assert_eq!(receipt["response"]["proposal_id"], json!(proposal_id));
+        assert_eq!(
+            std::fs::read_dir(temp.path().join("requests"))
+                .unwrap()
+                .count(),
+            0
+        );
+    }
+
     #[tokio::test]
     async fn failed_proposal_audit_is_read_only_and_retains_rejection_and_dispatch_events()
      {

@@ -50,6 +50,28 @@ impl Capture {
     }
 }
 
+#[cfg(feature = "discovery-diagnostics")]
+pub(super) fn export_admitted(
+    owner: Uuid,
+    proposal: Uuid,
+    query: &crate::api::types::semantic_discovery::DiscoveryEvidenceExportRequest,
+) -> bool {
+    #[cfg(unix)]
+    {
+        query.valid()
+            && enabled::export_admitted(
+                owner,
+                query.export_id,
+                &query.admission_body(proposal),
+            )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = (owner, proposal, query);
+        false
+    }
+}
+
 pub(super) fn initialize() {
     #[cfg(all(feature = "discovery-diagnostics", unix))]
     enabled::initialize();
@@ -501,6 +523,111 @@ mod enabled {
         .ok()
         .flatten()
     }
+    fn validate_admission(
+        root: &Path,
+        allowed: &str,
+        uid: u32,
+        gid: u32,
+        owner: Uuid,
+        request: Uuid,
+        request_hash: &str,
+    ) -> Checked<Admission> {
+        let admission_path =
+            root.join("admissions").join(format!("{request}.json"));
+        directory(&root.join("admissions"), Some(uid), gid)?;
+        let allowed = allowed
+            .split(',')
+            .filter(|v| !v.is_empty())
+            .map(str::parse::<u32>)
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|_| "admission_uid_configuration")?;
+        let metadata = fs::symlink_metadata(&admission_path)
+            .map_err(|_| "admission_unavailable")?;
+        if !metadata.is_file()
+            || metadata.file_type().is_symlink()
+            || metadata.mode() & 0o027 != 0
+            || metadata.gid() != gid
+            || (metadata.uid() != uid && !allowed.contains(&metadata.uid()))
+            || metadata.nlink() != 1
+            || metadata.len() > 8192
+        {
+            return Err("admission_permissions");
+        }
+        let file =
+            File::open(&admission_path).map_err(|_| "admission_unavailable")?;
+        let opened = file.metadata().map_err(|_| "admission_unavailable")?;
+        if metadata.ino() != opened.ino() || metadata.dev() != opened.dev() {
+            return Err("admission_changed");
+        }
+        let mut bytes = Vec::new();
+        file.take(8193)
+            .read_to_end(&mut bytes)
+            .map_err(|_| "admission_read")?;
+        if bytes.len() > 8192 {
+            return Err("admission_size");
+        }
+        let admission: Admission =
+            serde_json::from_slice(&bytes).map_err(|_| "admission_format")?;
+        if admission.version != 1
+            || admission.owner_id != owner
+            || admission.request_id != request
+        {
+            return Err("admission_binding");
+        }
+        if admission.effective_request_sha256 != request_hash {
+            return Err("admission_request_hash");
+        }
+        let now = Utc::now();
+        if admission.expires_at <= now
+            || admission.expires_at > now + chrono::Duration::hours(1)
+        {
+            return Err("admission_expiry");
+        }
+        Ok(admission)
+    }
+
+    pub(super) fn export_admitted(
+        owner: Uuid,
+        request: Uuid,
+        body: &impl serde::Serialize,
+    ) -> bool {
+        let check = || -> Checked<()> {
+            let root = std::env::var_os("FERREX_DISCOVERY_DIAGNOSTICS_DIR")
+                .map(PathBuf::from)
+                .ok_or("disabled")?;
+            server_url(
+                &std::env::var("FERREX_DISCOVERY_DIAGNOSTICS_SERVER_URL")
+                    .unwrap_or_default(),
+            )?;
+            let allowed =
+                std::env::var("FERREX_DISCOVERY_DIAGNOSTICS_ADMISSION_UIDS")
+                    .unwrap_or_default();
+            if !root.is_absolute() {
+                return Err("root_not_absolute");
+            }
+            // Read process ownership without creating the capture writer's probe.
+            // Missing proc support fails closed on non-Linux Unix targets.
+            let uid = fs::metadata("/proc/self")
+                .map_err(|_| "process_owner")?
+                .uid();
+            let gid = fs::symlink_metadata(&root)
+                .map_err(|_| "root_unavailable")?
+                .gid();
+            directory(&root, Some(uid), gid)?;
+            validate_admission(
+                &root,
+                &allowed,
+                uid,
+                gid,
+                owner,
+                request,
+                &request_hash(body).map_err(|_| "request_encoding")?,
+            )
+            .map(|_| ())
+        };
+        check().is_ok()
+    }
+
     fn admit_at(
         root: &Path,
         allowed: &str,
@@ -537,57 +664,16 @@ mod enabled {
         private_directory(&statuses, uid, gid)?;
         let status_path = statuses.join(format!("{request}.json"));
         let binding = json!({"version":1,"owner_id":owner,"request_id":request,"proposal_id":proposal,"run_id":run,"effective_request_sha256":request_hash});
-        let admitted = (|| {
-            directory(&root.join("admissions"), Some(uid), gid)?;
-            let allowed = allowed
-                .split(',')
-                .filter(|v| !v.is_empty())
-                .map(str::parse::<u32>)
-                .collect::<std::result::Result<Vec<_>, _>>()
-                .map_err(|_| "admission_uid_configuration")?;
-            let metadata = fs::symlink_metadata(&admission_path)
-                .map_err(|_| "admission_unavailable")?;
-            if !metadata.is_file()
-                || metadata.file_type().is_symlink()
-                || metadata.mode() & 0o027 != 0
-                || metadata.gid() != gid
-                || (metadata.uid() != uid && !allowed.contains(&metadata.uid()))
-                || metadata.len() > 8192
-            {
-                return Err("admission_permissions");
-            }
-            let file = File::open(&admission_path)
-                .map_err(|_| "admission_unavailable")?;
-            let opened =
-                file.metadata().map_err(|_| "admission_unavailable")?;
-            if metadata.ino() != opened.ino() || metadata.dev() != opened.dev()
-            {
-                return Err("admission_changed");
-            }
-            let mut bytes = Vec::new();
-            file.take(8193)
-                .read_to_end(&mut bytes)
-                .map_err(|_| "admission_read")?;
-            if bytes.len() > 8192 {
-                return Err("admission_size");
-            }
-            let admission: Admission = serde_json::from_slice(&bytes)
-                .map_err(|_| "admission_format")?;
-            if admission.version != 1
-                || admission.owner_id != owner
-                || admission.request_id != request
-            {
-                return Err("admission_binding");
-            }
-            if admission.effective_request_sha256 != request_hash {
-                return Err("admission_request_hash");
-            }
-            let now = Utc::now();
-            if admission.expires_at <= now
-                || admission.expires_at > now + chrono::Duration::hours(1)
-            {
-                return Err("admission_expiry");
-            }
+        let admitted: Checked<Session> = (|| {
+            let admission = validate_admission(
+                root,
+                allowed,
+                uid,
+                gid,
+                owner,
+                request,
+                request_hash,
+            )?;
             let runs = root.join("runs");
             private_directory(&runs, uid, gid)?;
             let run_directory = runs.join(run.to_string());
@@ -753,6 +839,50 @@ mod enabled {
     #[cfg(test)]
     mod tests {
         use super::*;
+        #[test]
+        fn evidence_export_admission_checks_identity_hash_expiry_without_writes()
+         {
+            let (root, _) = fixture();
+            let uid = fs::metadata(root.path()).unwrap().uid();
+            let gid = fs::metadata(root.path()).unwrap().gid();
+            let owner = Uuid::from_u128(1);
+            let request = Uuid::from_u128(2);
+            let path = root.path().join(format!("admissions/{request}.json"));
+            let original = fs::read(&path).unwrap();
+            let check = |owner, hash: &str| {
+                validate_admission(
+                    root.path(),
+                    "",
+                    uid,
+                    gid,
+                    owner,
+                    request,
+                    hash,
+                )
+                .map(|_| ())
+            };
+            assert!(check(owner, &"a".repeat(64)).is_ok());
+            assert_eq!(
+                check(Uuid::new_v4(), &"a".repeat(64)),
+                Err("admission_binding")
+            );
+            assert_eq!(
+                check(owner, &"b".repeat(64)),
+                Err("admission_request_hash")
+            );
+            assert_eq!(fs::read(&path).unwrap(), original);
+            let mut expired: Value = serde_json::from_slice(&original).unwrap();
+            expired["expires_at"] =
+                json!(Utc::now() - chrono::Duration::seconds(1));
+            fs::write(&path, serde_json::to_vec(&expired).unwrap()).unwrap();
+            assert_eq!(check(owner, &"a".repeat(64)), Err("admission_expiry"));
+            fs::write(&path, &original).unwrap();
+            fs::hard_link(&path, root.path().join("second-link")).unwrap();
+            assert_eq!(
+                check(owner, &"a".repeat(64)),
+                Err("admission_permissions")
+            );
+        }
         #[test]
         fn diagnostics_permissions_survive_restrictive_service_umask() {
             const CHILD: &str = "FERREX_DIAGNOSTICS_UMASK_TEST_CHILD";

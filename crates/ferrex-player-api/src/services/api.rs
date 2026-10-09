@@ -27,9 +27,9 @@ use ferrex_core::{
         UpdateProgressRequest, User, UserPermissions, UserWatchState,
     },
 };
-use ferrex_model::image::ImageQuery;
-use ferrex_player_foundation::repository::{RepositoryResult,RepositoryError};
 use ferrex_model::MediaID;
+use ferrex_model::image::ImageQuery;
+use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 use rkyv::util::AlignedVec;
 use std::fmt::Debug;
 use std::time::Duration;
@@ -391,6 +391,13 @@ pub trait ApiService: Send + Sync + Debug {
                 "Discovery comparison is unavailable on this server".into(),
             ),
         )
+    }
+
+    #[cfg(feature = "discovery-diagnostics")]
+    async fn discovery_evaluated_evidence(&self, _proposal_id: Uuid, _query: ferrex_core::api::types::semantic_discovery::DiscoveryEvidenceExportRequest) -> RepositoryResult<ferrex_core::api::types::semantic_discovery::DiscoveryEvidenceExportPage>{
+        Err(RepositoryError::QueryFailed(
+            "Diagnostic evidence export unavailable".into(),
+        ))
     }
 
     async fn discovery_considered_page(

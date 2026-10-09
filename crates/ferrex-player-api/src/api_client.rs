@@ -1356,6 +1356,16 @@ impl ApiClient {
         self.get(v1::discovery::PROFILES).await
     }
 
+    #[cfg(feature = "discovery-diagnostics")]
+    pub async fn discovery_evaluated_evidence(&self, proposal_id: uuid::Uuid, query: ferrex_core::api::types::semantic_discovery::DiscoveryEvidenceExportRequest) -> Result<ferrex_core::api::types::semantic_discovery::DiscoveryEvidenceExportPage>{
+        self.get_with_query(
+            &v1::discovery::EVALUATED_EVIDENCE
+                .replace("{proposal_id}", &proposal_id.to_string()),
+            &query,
+        )
+        .await
+    }
+
     pub async fn discovery_considered_page(
         &self,
         proposal_id: uuid::Uuid,

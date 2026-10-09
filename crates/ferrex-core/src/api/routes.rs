@@ -79,9 +79,14 @@ pub mod v1 {
         pub const REQUEST: &str = v1_path!("/discovery/requests/{request_id}");
         pub const PROPOSAL: &str =
             v1_path!("/discovery/proposals/{proposal_id}");
-        pub const CONSIDERED: &str = v1_path!("/discovery/proposals/{proposal_id}/considered");
-        pub const CONSIDERED_IDENTITIES: &str = v1_path!("/discovery/proposals/{proposal_id}/considered:lookup");
-        pub const PIPELINE_CAPABILITIES: &str = v1_path!("/discovery/pipeline-capabilities");
+        pub const CONSIDERED: &str =
+            v1_path!("/discovery/proposals/{proposal_id}/considered");
+        pub const EVALUATED_EVIDENCE: &str =
+            v1_path!("/discovery/proposals/{proposal_id}/evaluated-evidence");
+        pub const CONSIDERED_IDENTITIES: &str =
+            v1_path!("/discovery/proposals/{proposal_id}/considered:lookup");
+        pub const PIPELINE_CAPABILITIES: &str =
+            v1_path!("/discovery/pipeline-capabilities");
         pub const CANCEL: &str =
             v1_path!("/discovery/proposals/{proposal_id}/cancel");
         pub const BUDGET: &str = v1_path!("/admin/discovery/budget");

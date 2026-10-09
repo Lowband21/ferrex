@@ -574,6 +574,49 @@ pub struct DiscoveryConsideredPage {
     pub next_cursor: Option<String>,
     pub total: usize,
 }
+/// Exact, independently admitted read of an immutable evaluation. No inference.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryEvidenceExportRequest {
+    pub export_id: Uuid,
+    pub evaluation_revision: String,
+    pub offset: usize,
+    pub limit: usize,
+}
+impl DiscoveryEvidenceExportRequest {
+    pub fn valid(&self) -> bool {
+        !self.export_id.is_nil()
+            && (1..=4).contains(&self.limit)
+            && self.evaluation_revision.len() == 64
+            && self
+                .evaluation_revision
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit())
+    }
+    /// Domain-separated hash input shared by server and native driver.
+    pub fn admission_body(&self, proposal_id: Uuid) -> serde_json::Value {
+        serde_json::json!({"operation":"read_evaluated_evidence", "proposal_id":proposal_id,"query":self})
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryEvidenceExportItem {
+    pub evidence_hash: String,
+    pub evidence: DiscoveryEvidence,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DiscoveryEvidenceExportPage {
+    pub version: u32,
+    pub proposal_id: Uuid,
+    pub run_id: Uuid,
+    pub evaluation: DiscoveryEvaluationSnapshot,
+    pub query_plan: DiscoveryQueryPlan,
+    pub request: DiscoveryRequest,
+    pub items: Vec<DiscoveryEvidenceExportItem>,
+    pub offset: usize,
+    pub next_offset: Option<usize>,
+    pub total: usize,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiscoveryPipelineCapabilities {
     pub version: u32,

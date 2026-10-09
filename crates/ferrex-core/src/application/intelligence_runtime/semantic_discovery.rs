@@ -23,6 +23,14 @@ use crate::{
 
 mod comparison;
 mod diagnostics;
+#[cfg(feature = "discovery-diagnostics")]
+pub fn diagnostic_evidence_export_admitted(
+    owner: uuid::Uuid,
+    proposal: uuid::Uuid,
+    query: &crate::api::types::semantic_discovery::DiscoveryEvidenceExportRequest,
+) -> bool {
+    diagnostics::export_admitted(owner, proposal, query)
+}
 mod dispatch;
 mod eligibility;
 pub mod pipeline;

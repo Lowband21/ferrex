@@ -477,6 +477,7 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         //    get(sync_handlers::get_sync_session_state_handler),
         //)
         .route(v1::sync::WEBSOCKET, axum::routing::any(websocket_handler))
+        .merge(discovery_diagnostic_routes())
         .route_layer(middleware::from_fn_with_state(
             state.clone(),
             auth::middleware::auth_middleware,
@@ -715,5 +716,19 @@ mod tests {
     fn library_reset_route_is_valid_axum_syntax() {
         let _: Router<AppState> = Router::new()
             .route(v1::libraries::RESET, post(reset_library_handler));
+    }
+}
+
+fn discovery_diagnostic_routes() -> Router<AppState> {
+    #[cfg(feature = "discovery-diagnostics")]
+    {
+        Router::new().route(
+            v1::discovery::EVALUATED_EVIDENCE,
+            get(semantic_discovery::evaluated_evidence),
+        )
+    }
+    #[cfg(not(feature = "discovery-diagnostics"))]
+    {
+        Router::new()
     }
 }

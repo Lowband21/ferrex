@@ -14,6 +14,8 @@ use ferrex_model::{LibraryId, MediaID, MovieID, SeriesID};
 use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
+#[cfg(feature = "discovery-diagnostics")]
+mod diagnostic_export;
 mod evaluation;
 mod progress;
 pub use progress::DiscoveryProgress;
