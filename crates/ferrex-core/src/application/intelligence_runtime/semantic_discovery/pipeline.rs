@@ -1547,6 +1547,30 @@ fn selection_schema(count: usize) -> Value {
 fn selection_wire_schema(count: usize) -> Value {
     selection::selection_wire_schema(&selection_schema(count))
 }
+/// The runtime's complete selector transport contract, also exercised against
+/// the real provider adapter so local admission cannot drift from offered tools.
+pub(crate) fn selection_chat_request(
+    profile: DiscoveryModelProfile,
+    messages: Vec<Value>,
+    count: usize,
+    read_limit: Option<usize>,
+    output_recovery: bool,
+) -> DiscoveryChatTurnRequest {
+    DiscoveryChatTurnRequest {
+        stage: DiscoveryGenerationStage::Selection,
+        profile,
+        output_recovery,
+        messages,
+        tools: read_limit.map(|read_limit| stage_tool(
+            "candidate_evidence_batch",
+            "One optional batch of stored evidence for exact candidate references. Returns all stored scoped catalog records and complete source excerpts for each requested identity; no new research. After this batch finalize with tools disabled.",
+            json!({"type":"object","additionalProperties":false,"required":["references"],"properties":{"references":{"type":"array","minItems":1,"maxItems":read_limit,"uniqueItems":true,"items":{"type":"string","maxLength":160}}}}),
+        )).into_iter().collect(),
+        response_schema: Some(selection_wire_schema(count)),
+        validation_schema: Some(selection_schema(count)),
+    }
+}
+
 impl IntelligenceRunManager {
     async fn pipeline_chat(
         &self,
@@ -4566,11 +4590,6 @@ impl IntelligenceRunManager {
             pool.iter().map(|c| c.evidence.clone()).collect();
         let remaining = request.target_count.saturating_sub(choices.len());
         let read_limit = request.target_count.saturating_mul(2).min(pool.len());
-        let tools = vec![stage_tool(
-            "candidate_evidence_batch",
-            "One optional batch of stored evidence for exact candidate references. Returns all stored scoped catalog records and complete source excerpts for each requested identity; no new research. After this batch finalize with tools disabled.",
-            json!({"type":"object","additionalProperties":false,"required":["references"],"properties":{"references":{"type":"array","minItems":1,"maxItems":read_limit,"uniqueItems":true,"items":{"type":"string","maxLength":160}}}}),
-        )];
         let mut messages = vec![
             message(
                 "system",
@@ -4610,19 +4629,13 @@ impl IntelligenceRunManager {
                 .pipeline_chat(
                     run,
                     provider,
-                    DiscoveryChatTurnRequest {
-                        stage: DiscoveryGenerationStage::Selection,
-                        profile: profile(settings.selector_profile),
-                        output_recovery: std::mem::take(&mut recovery_pending),
-                        messages: messages.clone(),
-                        tools: if finalize_now {
-                            Vec::new()
-                        } else {
-                            tools.clone()
-                        },
-                        response_schema: Some(selection_wire_schema(remaining)),
-                        validation_schema: Some(selection_schema(remaining)),
-                    },
+                    selection_chat_request(
+                        profile(settings.selector_profile),
+                        messages.clone(),
+                        remaining,
+                        (!finalize_now).then_some(read_limit),
+                        std::mem::take(&mut recovery_pending),
+                    ),
                     references,
                     deadline,
                     repairing_final.then_some(model_dispatches),

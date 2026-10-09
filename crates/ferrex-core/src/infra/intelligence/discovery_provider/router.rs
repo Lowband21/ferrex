@@ -1070,9 +1070,12 @@ impl DiscoveryReliabilityProvider {
                 "edit_plan",
                 "submit_plan",
             ],
-            DiscoveryGenerationStage::Selection => {
-                &["candidate_page", "candidate_details", "candidate_evidence"]
-            }
+            DiscoveryGenerationStage::Selection => &[
+                "candidate_page",
+                "candidate_details",
+                "candidate_evidence",
+                "candidate_evidence_batch",
+            ],
         };
         if request.tools.len() > allowed.len() {
             return Err(invalid(
@@ -2646,6 +2649,145 @@ mod tests {
         json!({"id":"gen-luna-fixture","model":"openai/gpt-6-luna-20260922","provider":"OpenAI",
             "choices":[{"finish_reason":"stop","message":{"role":"assistant","content":"{\"ok\":true}"}}],
             "usage":{"cost":if known_cost { json!(0.001) } else { Value::Null }}})
+    }
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn runtime_selector_contract_reaches_router_and_finalizes_after_optional_batch()
+     {
+        use crate::application::intelligence_runtime::semantic_discovery::pipeline::selection_chat_request;
+        let items = json!({"items":[{
+            "reference":"movie:fixture:uncut-gems",
+            "identity":{"title":"Uncut Gems","year":2019,"media_kind":"movie"},
+            "evidence_fields":["summary"],"evidence_handles":[],
+            "basis":["model_knowledge"],"caveat":"Genre interpretation is subjective.",
+            "rationale":"Sandler gives a dramatic lead performance."
+        }]});
+        for read_first in [false, true] {
+            let directory = tempfile::tempdir().unwrap();
+            let mut final_reply = luna_response(true);
+            final_reply["choices"][0]["message"]["content"] =
+                json!(items.to_string());
+            let mut replies = Vec::new();
+            if read_first {
+                let mut read = luna_response(true);
+                read["choices"][0] = json!({"finish_reason":"tool_calls","message":{
+                    "role":"assistant","content":null,"tool_calls":[{"id":"batch-1","type":"function",
+                    "function":{"name":"candidate_evidence_batch","arguments":json!({"references":["movie:fixture:uncut-gems"]}).to_string()}}]}});
+                replies.push(Reply::Json(200, read));
+            }
+            replies.push(Reply::Json(200, final_reply));
+            let (provider, transport) = provider(&directory, replies);
+            *transport.endpoint_manifest.lock().await = Some(luna_manifest());
+            let mut request = selection_chat_request(
+                DiscoveryModelProfile::Luna,
+                vec![
+                    json!({"role":"user","content":"Adam Sandler dramas; choose up to six from the supplied pool."}),
+                ],
+                6,
+                Some(12),
+                false,
+            );
+            let actual_contract = request.clone();
+            let mut response = provider
+                .complete_chat_turn(request.clone(), Default::default())
+                .await
+                .unwrap();
+            if read_first {
+                assert_eq!(response.tool_calls.len(), 1);
+                assert_eq!(response.tool_calls[0].id, "batch-1");
+                assert_eq!(
+                    response.tool_calls[0].name,
+                    "candidate_evidence_batch"
+                );
+                assert_eq!(
+                    response.tool_calls[0].arguments,
+                    json!({"references":["movie:fixture:uncut-gems"]})
+                );
+                request.messages.push(response.message);
+                request.messages.push(json!({"role":"tool","tool_call_id":"batch-1","content":"{\"sources\":[],\"bindings\":[]}"}));
+                request = selection_chat_request(
+                    DiscoveryModelProfile::Luna,
+                    request.messages,
+                    6,
+                    None,
+                    false,
+                );
+                response = provider
+                    .complete_chat_turn(request, Default::default())
+                    .await
+                    .unwrap();
+            }
+            assert_eq!(
+                serde_json::from_str::<Value>(
+                    response.content.as_deref().unwrap()
+                )
+                .unwrap(),
+                items
+            );
+            let bodies = transport.bodies.lock().await;
+            let expected_calls = if read_first { 2 } else { 1 };
+            assert_eq!(bodies.len(), expected_calls);
+            assert_eq!(transport.posts.lock().await.len(), expected_calls);
+            assert_eq!(
+                provider.budget_snapshot().unwrap().reservations,
+                expected_calls
+            );
+            assert_eq!(
+                bodies[0]["tools"][0]["function"]["name"],
+                "candidate_evidence_batch"
+            );
+            assert_eq!(
+                bodies[0]["tools"][0]["function"]["parameters"],
+                actual_contract.tools[0].parameters
+            );
+            assert_eq!(
+                bodies[0]["response_format"]["json_schema"]["schema"],
+                actual_contract.response_schema.unwrap()
+            );
+            assert_eq!(
+                bodies[0]["response_format"]["json_schema"]["schema"]["properties"]
+                    ["items"]["maxItems"],
+                6
+            );
+            if read_first {
+                assert!(bodies[1]["tools"].as_array().unwrap().is_empty());
+                assert_eq!(bodies[1]["messages"][2]["tool_call_id"], "batch-1");
+            }
+        }
+    }
+
+    #[cfg(feature = "database")]
+    #[tokio::test]
+    async fn runtime_selector_contract_rejects_duplicate_or_unapproved_tools_before_dispatch()
+     {
+        use crate::application::intelligence_runtime::semantic_discovery::pipeline::selection_chat_request;
+        let directory = tempfile::tempdir().unwrap();
+        let (provider, transport) = provider(&directory, vec![]);
+        let request = selection_chat_request(
+            DiscoveryModelProfile::Luna,
+            vec![json!({"role":"user","content":"Choose six."})],
+            6,
+            Some(12),
+            false,
+        );
+        for duplicate in [false, true] {
+            let mut invalid_request = request.clone();
+            if duplicate {
+                invalid_request.tools.push(invalid_request.tools[0].clone());
+            } else {
+                invalid_request.tools[0].name = "paid_web_search".into();
+            }
+            assert!(matches!(
+                provider
+                    .complete_chat_turn(invalid_request, Default::default())
+                    .await,
+                Err(IntelligenceProviderError::InvalidRequest { .. })
+            ));
+        }
+        assert!(transport.posts.lock().await.is_empty());
+        assert!(transport.gets.lock().await.is_empty());
+        assert_eq!(provider.budget_snapshot().unwrap().reservations, 0);
     }
 
     #[tokio::test]
