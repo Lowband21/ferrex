@@ -65,6 +65,7 @@ async fn explicit_eligibility_is_applied_before_ranking_and_survives_reviewed_op
     let original = serde_json::to_value(&f.request).unwrap();
     let provider =
         ScriptedProvider::new(vec![Step::AnimationPlan, Step::PickAll]);
+    provider.candidate_window.store(120, Ordering::Relaxed);
     // This single-selection-batch control retains a qualified Keep below the
     // first selectable seed, rather than depending on randomly assigned UUIDs.
     provider.classification_overrides.lock().unwrap().insert(

@@ -50,6 +50,13 @@ pub(super) fn plan_from_packet(
 
 #[async_trait]
 impl DiscoveryPipelineProvider for ScriptedProvider {
+    fn evaluation_policy(&self) -> DiscoveryEvaluationPolicy {
+        DiscoveryEvaluationPolicy {
+            candidate_window: self.candidate_window.load(Ordering::Relaxed),
+            ..Default::default()
+        }
+    }
+
     async fn chat(
         &self,
         request: DiscoveryChatTurnRequest,

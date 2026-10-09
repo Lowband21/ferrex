@@ -1,4 +1,6 @@
 //! No hosted calls: fixture corpus, scripted provider and durable reservations.
+#![recursion_limit = "256"]
+
 use async_trait::async_trait;
 use ferrex_core::{
     api::types::{
@@ -28,7 +30,7 @@ use serde_json::{Value, json};
 use sqlx::PgPool;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    sync::{Arc, Mutex},
+    sync::{Arc, Mutex, atomic::Ordering},
     time::Duration,
 };
 use tokio::sync::Notify;
@@ -98,6 +100,7 @@ struct ScriptedProvider {
     typed_calls:
         Mutex<Vec<ferrex_core::infra::intelligence::DiscoveryChatTurnRequest>>,
     classifications: std::sync::atomic::AtomicUsize,
+    candidate_window: std::sync::atomic::AtomicUsize,
     researches: std::sync::atomic::AtomicUsize,
     rolling_probe: std::sync::atomic::AtomicBool,
     rolling_gate: Notify,
@@ -126,6 +129,7 @@ impl ScriptedProvider {
             calls: Mutex::new(Vec::new()),
             typed_calls: Mutex::new(Vec::new()),
             classifications: std::sync::atomic::AtomicUsize::new(0),
+            candidate_window: std::sync::atomic::AtomicUsize::new(96),
             researches: std::sync::atomic::AtomicUsize::new(0),
             classification_overrides: Mutex::new(HashMap::new()),
             classification_context_rejections: Mutex::new(HashSet::new()),
@@ -485,6 +489,9 @@ async fn discovery_scans_beyond_snapshot_cap_preserves_excluded_context_and_corr
     let f = fixture(&pool, 2005).await;
     let provider =
         ScriptedProvider::new(vec![Step::Plan, Step::BadPick, Step::Pick]);
+    // This corpus-boundary regression explicitly evaluates the full fixture;
+    // progressive admission has separate default-96 coverage.
+    provider.candidate_window.store(4096, Ordering::Relaxed);
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(180));
     let original = serde_json::to_value(&f.request).unwrap();
     let prepared = runtime
@@ -873,6 +880,7 @@ async fn corpus_windows_have_no_1999_2000_2001_boundary(pool: PgPool) {
     for count in [1999, 2000, 2001] {
         let f = fixture(&pool, count).await;
         let provider = ScriptedProvider::new(vec![Step::Plan, Step::Pick]);
+        provider.candidate_window.store(4096, Ordering::Relaxed);
         let runtime = manager(&pool, provider, Duration::from_secs(180));
         let prepared = runtime
             .prepare_discovery(
@@ -1282,8 +1290,7 @@ async fn local_comparison_reuses_exact_packet_and_never_falls_back(
     let mut f = fixture(&pool, 6).await;
     f.request.target_count = 3;
     let super_provider = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
-    // This parent tests a single selection chunk. Retain a supported Keep
-    // below the equal .8 alternatives so UUID ties cannot consume a seed slot.
+    // The model sees every alternative while the reviewed Keep stays retained.
     super_provider
         .classification_overrides
         .lock()
@@ -1330,16 +1337,17 @@ async fn local_comparison_reuses_exact_packet_and_never_falls_back(
     .unwrap();
     assert_eq!(parent_packet["target_count_this_round"], 2);
     let seed = parent_packet["initial_candidates"].as_array().unwrap();
-    assert_eq!(seed.len(), 2);
-    for (candidate, choice) in seed.iter().zip(&parent.choices[1..]) {
+    assert_eq!(seed.len(), 4);
+    for candidate in seed {
         assert_ne!(
             candidate["evidence"]["media_id"],
             serde_json::to_value(f.request.pinned_media_ids[0]).unwrap()
         );
-        assert_eq!(
-            candidate["evidence"]["reference"],
-            choice.evidence_reference
-        );
+    }
+    for choice in &parent.choices[1..] {
+        assert!(seed.iter().any(|candidate| {
+            candidate["evidence"]["reference"] == choice.evidence_reference
+        }));
     }
     let local_provider = ScriptedProvider::with_profile(
         vec![Step::PickAll, Step::Unavailable],

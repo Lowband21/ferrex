@@ -736,3 +736,95 @@ async fn historical_v1_supported_choice_survives_projection_upgrade_without_new_
         "historical payload stays immutable"
     );
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn recall_policy_migration_preserves_legacy_bytes_and_admits_only_supported_progress(
+    pool: PgPool,
+) {
+    let f = fixture(&pool, 1).await;
+    let runtime = manager(
+        &pool,
+        ScriptedProvider::new(vec![]),
+        Duration::from_secs(120),
+    );
+    let run = runtime
+        .prepare_discovery(
+            f.corpus.clone(),
+            f.request.clone(),
+            f.repository.clone(),
+            f.access.clone(),
+            None,
+            false,
+        )
+        .await
+        .unwrap();
+    // Recreate the previous constraint and a genuine v1 stored state, then apply
+    // the actual forward migration. No provider or discovery execution occurs.
+    sqlx::raw_sql("ALTER TABLE ferrex.semantic_discovery_progress DROP CONSTRAINT semantic_discovery_progress_state_check; ALTER TABLE ferrex.semantic_discovery_progress ADD CONSTRAINT semantic_discovery_progress_state_check CHECK(state->>'version'='1');").execute(&pool).await.unwrap();
+    let current = DiscoveryProgress::freeze(vec![], "original-plan").unwrap();
+    let mut legacy = serde_json::to_value(&current).unwrap();
+    legacy["version"] = json!(1);
+    legacy.as_object_mut().unwrap().remove("policy");
+    legacy
+        .as_object_mut()
+        .unwrap()
+        .remove("research_allocations");
+    sqlx::query("INSERT INTO ferrex.semantic_discovery_progress(proposal_id,root_id,plan_revision,state) VALUES($1,$1,'original-plan',$2)").bind(run.proposal_id).bind(&legacy).execute(&pool).await.unwrap();
+    let before: String = sqlx::query_scalar("SELECT state::text FROM ferrex.semantic_discovery_progress WHERE proposal_id=$1").bind(run.proposal_id).fetch_one(&pool).await.unwrap();
+    sqlx::raw_sql(include_str!(
+        "../../migrations/031_discovery_recall_policy.sql"
+    ))
+    .execute(&pool)
+    .await
+    .unwrap();
+    let after: String = sqlx::query_scalar("SELECT state::text FROM ferrex.semantic_discovery_progress WHERE proposal_id=$1").bind(run.proposal_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(
+        before, after,
+        "migration must not rewrite historical JSONB bytes"
+    );
+    let state = serde_json::to_value(&current).unwrap();
+    sqlx::query("UPDATE ferrex.semantic_discovery_progress SET state=$2 WHERE proposal_id=$1").bind(run.proposal_id).bind(&state).execute(&pool).await.unwrap();
+    let loaded = f.repository.read_progress(run.proposal_id).await.unwrap();
+    assert_eq!(loaded.version, 2);
+    assert_eq!(loaded.policy, Some(DiscoveryEvaluationPolicy::default()));
+    for invalid in [
+        {
+            let mut v = state.clone();
+            v["version"] = json!(3);
+            v
+        },
+        {
+            let mut v = state.clone();
+            v.as_object_mut().unwrap().remove("policy");
+            v
+        },
+        {
+            let mut v = state.clone();
+            v["policy"]["version"] = json!(2);
+            v
+        },
+        {
+            let mut v = state.clone();
+            v["policy"]["candidate_window"] = json!(0);
+            v
+        },
+        {
+            let mut v = state.clone();
+            v["policy"]["research_requests_per_operation"] = json!(65);
+            v
+        },
+        {
+            let mut v = state.clone();
+            v["research_allocations"] = Value::Null;
+            v
+        },
+    ] {
+        let error=sqlx::query("UPDATE ferrex.semantic_discovery_progress SET state=$2 WHERE proposal_id=$1").bind(run.proposal_id).bind(invalid).execute(&pool).await.unwrap_err();
+        assert_eq!(
+            error.as_database_error().and_then(|e| e.constraint()),
+            Some("semantic_discovery_progress_state_check")
+        );
+    }
+    let final_state: Value=sqlx::query_scalar("SELECT state FROM ferrex.semantic_discovery_progress WHERE proposal_id=$1").bind(run.proposal_id).fetch_one(&pool).await.unwrap();
+    assert_eq!(final_state, state);
+}

@@ -1282,10 +1282,10 @@ fn native_advisory_citation_compatibility() {
 }
 
 /// A validated server subset with one rejected selection notice. The renderer
-/// must show only its catalog evidence, then suppress it for retained legacy
-/// and unknown-version outcomes without dropping cards or facts.
+/// must retain catalog facts, hide unsupported explanations, and display v5
+/// model reasons and caveats verbatim without changing the selected identities.
 #[test]
-#[ignore = "native v2, legacy and unknown explanation presentation"]
+#[ignore = "native v2/v5 model-caveat, legacy and unknown explanation presentation"]
 fn native_discovery_contract_versions() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
@@ -1320,6 +1320,7 @@ fn native_discovery_contract_versions() {
         ("legacy", None, 1),
         ("unknown", Some(99), 1),
         ("unknown-rationale", Some(2), 99),
+        ("v5-caveat", Some(5), 2),
     ] {
         // Deliberately retain the old projected row bytes as a restored client
         // can; the view must consult the current proposal version again.
@@ -1343,6 +1344,36 @@ fn native_discovery_contract_versions() {
             .as_mut()
             .unwrap()
             .version = rationale_version;
+        const MODEL_REASON: &str = "Its unresolved discoveries fit the mysterious side of this science-fiction evening.";
+        const MODEL_CAVEAT: &str = "This recommendation draws on general film knowledge; the requested production technique has not been verified.";
+        if version == Some(5) {
+            let proposal =
+                state.domains.search.state.discovery.as_mut().unwrap();
+            proposal.query_plan = Some(DiscoveryQueryPlan {
+                version: 4,
+                explicit_filters: proposal.request.filters.clone(),
+                hard_filters: proposal.request.filters.clone(),
+                semantic_criteria: vec![],
+                assumptions: vec![],
+                recognized_clauses: vec![],
+                conflicts: vec![],
+                logic: None,
+            });
+            // Interrupted checkpoints can present the model's annotation before
+            // final evaluation metadata exists; this is not a Save/Continue grant.
+            proposal.evaluation = None;
+            let annotation =
+                proposal.choices[0].selection_rationale.as_mut().unwrap();
+            annotation.basis = vec![DiscoveryRationaleBasis::ModelKnowledge];
+            annotation.caveat = Some(MODEL_CAVEAT.into());
+            state.domains.search.state.results =
+                crate::domains::search::SearchService::discovery_results(
+                    proposal,
+                );
+        }
+        let supported = matches!(version, Some(2 | 5));
+        let reason_visible =
+            matches!((version, rationale_version), (Some(2), 1) | (Some(5), 2));
         state.domains.search.state.explanation_id = Some(group.clone());
         state.domains.search.state.reset_result_positions();
         let original = serde_json::to_vec(
@@ -1360,16 +1391,16 @@ fn native_discovery_contract_versions() {
                 "search-explanation:{group}"
             )))
             .is_ok(),
-            version == Some(2)
+            supported
         );
         assert_eq!(
             ui.find(iced_test::selector::id(format!(
                 "search-selection-rationale:{group}"
             )))
             .is_ok(),
-            version == Some(2) && rationale_version == 1,
+            reason_visible,
         );
-        let first = if version == Some(2) && rationale_version == 1 {
+        let first = if reason_visible {
             "search-selection-rationale"
         } else {
             "search-rationale-unavailable"
@@ -1386,12 +1417,36 @@ fn native_discovery_contract_versions() {
             )))
             .is_ok()
         );
+        if version == Some(5) {
+            assert!(
+                ui.find(MODEL_REASON).is_ok(),
+                "The actual model reason must reach the rendered text tree"
+            );
+            assert!(
+                ui.find(MODEL_CAVEAT).is_ok(),
+                "The actual model caveat must reach the rendered text tree"
+            );
+            assert!(ui.find("Includes model knowledge").is_ok());
+            assert!(
+                ui.find(iced_test::selector::id(format!(
+                    "search-selection-caveat:{group}"
+                )))
+                .unwrap()
+                .visible_bounds()
+                .is_some(),
+                "The caveat must be visible, not merely retained in the DTO"
+            );
+            assert!(
+                ui.find("Uncertain fit").is_err(),
+                "The renderer must not invent a semantic uncertainty label"
+            );
+        }
         assert!(ui.find(iced_test::selector::id("search-result:1")).is_ok());
         assert!(
             ui.find(iced_test::selector::id("search-result:2")).is_err(),
             "Rejected choice must not be padded back in"
         );
-        if version != Some(2) {
+        if !supported {
             ui.click(iced_test::selector::id("search-rerun-discovery"))
                 .unwrap();
             assert_eq!(

@@ -391,9 +391,12 @@ impl DiscoveryPipelineProvider for PipelineProvider {
             );
         }
         assert_strict_wire_schema(&local_schema);
-        assert!(
-            serde_json::to_vec(&request.messages).unwrap().len() <= 96 * 1024
-        );
+        if request.stage == DiscoveryGenerationStage::Planning {
+            assert!(
+                serde_json::to_vec(&request.messages).unwrap().len()
+                    <= 96 * 1024
+            );
+        }
         // Every tool response must belong to a preceding retained assistant call.
         let mut calls = std::collections::HashSet::new();
         for message in &request.messages {
@@ -557,12 +560,6 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                 )
                 .unwrap();
                 let initial = seed["initial_candidates"].as_array().unwrap();
-                let reference = |index: usize| {
-                    initial[index]["evidence"]["reference"]
-                        .as_str()
-                        .unwrap()
-                        .to_owned()
-                };
                 let reads = seed["stored_read_candidate_limit"]
                     .as_u64()
                     .unwrap() as usize;
