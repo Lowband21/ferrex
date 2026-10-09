@@ -297,12 +297,24 @@ impl SearchState {
                 |card| card.id == result.group_id,
             );
             group_matches
-                && choice.selection_rationale.as_ref().is_some_and(|stored| {
-                    stored.version == rationale.version
-                        && stored.text == rationale.text
-                })
+                && choice
+                    .selection_rationale
+                    .as_ref()
+                    .is_some_and(|stored| stored == rationale)
         });
         current.then_some(rationale.text.as_str())
+    }
+
+    pub fn selection_caveat<'a>(
+        &self,
+        result: &'a SearchResponse,
+    ) -> Option<&'a str> {
+        self.selection_rationale(result)?;
+        result
+            .discovery_selection_rationale
+            .as_ref()?
+            .caveat
+            .as_deref()
     }
 
     pub fn discovery_explanation_notice(&self) -> Option<&'static str> {
@@ -522,6 +534,13 @@ pub(crate) fn supports_discovery_contract(
             proposal.query_plan.as_ref().is_some_and(|p| p.version == 3)
                 && proposal.evaluation.as_ref().is_some_and(|e| e.version == 2)
         }
+        Some(5) => {
+            proposal
+                .query_plan
+                .as_ref()
+                .is_some_and(|p| matches!(p.version, 3 | 4))
+                && proposal.evaluation.as_ref().is_none_or(|e| e.version == 2)
+        }
         Some(3) => {
             proposal
                 .query_plan
@@ -543,10 +562,14 @@ pub(crate) fn supports_selection_rationale(
         DISCOVERY_SELECTION_RATIONALE_MAX_CHARS,
         DISCOVERY_SELECTION_RATIONALE_VERSION,
     };
-    rationale.version == DISCOVERY_SELECTION_RATIONALE_VERSION
+    matches!(rationale.version, DISCOVERY_SELECTION_RATIONALE_VERSION | 2)
         && !rationale.text.trim().is_empty()
         && rationale.text.chars().count()
             <= DISCOVERY_SELECTION_RATIONALE_MAX_CHARS
+        && rationale.caveat.as_ref().is_none_or(|text| {
+            text.chars().count() <= DISCOVERY_SELECTION_RATIONALE_MAX_CHARS
+                && !text.chars().any(char::is_control)
+        })
 }
 
 /// Search decision engine that determines execution strategy

@@ -1024,6 +1024,21 @@ fn result_card<'a>(
                         result.group_id
                     )),
                 ));
+            if result.discovery_selection_rationale.as_ref().is_some_and(|annotation| annotation.basis.contains(&ferrex_core::api::types::semantic_discovery::DiscoveryRationaleBasis::ModelKnowledge)) {
+                reason = reason.push(text("Includes model knowledge").size(12.0 * scale).color(MUTED));
+            }
+            if let Some(caveat) =
+                state.domains.search.state.selection_caveat(result)
+            {
+                reason = reason.push(
+                    container(text(caveat).size(14.0 * scale).color(MUTED)).id(
+                        iced::widget::Id::from(format!(
+                            "search-selection-caveat:{}",
+                            result.group_id
+                        )),
+                    ),
+                );
+            }
         } else {
             reason = reason.push(
                 container(text(if considered_id.is_some() {

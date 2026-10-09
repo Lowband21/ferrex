@@ -47,6 +47,8 @@ struct Attempt {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     mode: Option<SearchMode>,
     operation: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    operation_limit: Option<usize>,
     reserved_microusd: u64,
     // None is deliberately retained after crashes, timeouts or uncertain errors.
     completed_search_id: Option<String>,
@@ -187,16 +189,29 @@ impl Config {
         })?;
         Ok(cached)
     }
+    #[cfg(test)]
     fn reserve(
         &self,
         binding: &str,
         operation: &str,
     ) -> IntelligenceProviderResult<()> {
+        self.reserve_with_limit(binding, operation, 64)
+    }
+    fn reserve_with_limit(
+        &self,
+        binding: &str,
+        operation: &str,
+        limit: usize,
+    ) -> IntelligenceProviderResult<()> {
+        if limit > 64 {
+            return Err(invalid("Invalid Parallel operation policy"));
+        }
         self.update(|ledger| {
             if ledger.attempts.contains_key(binding) {
                 return Err(invalid("Parallel exact-bound search already attempted; uncertain outcomes cannot be retried"));
             }
-            if ledger.attempts.values().filter(|a| a.operation == operation).count() >= 64 {
+            let effective_limit = ledger.attempts.values().filter(|a| a.operation == operation).filter_map(|a| a.operation_limit).min().unwrap_or(limit).min(limit);
+            if ledger.attempts.values().filter(|a| a.operation == operation).count() >= effective_limit {
                 return Err(invalid("Parallel operation dispatch limit reached"));
             }
             let used = ledger.attempts.values().try_fold(0u64, |sum, a| sum.checked_add(a.reserved_microusd))
@@ -204,7 +219,7 @@ impl Config {
             if used.checked_add(REQUEST_MICROUSD).is_none_or(|sum| sum > ledger.cap_microusd) {
                 return Err(not_configured("Independent Parallel funding cap exhausted"));
             }
-            ledger.attempts.insert(binding.into(), Attempt { mode: Some(SEARCH_MODE), operation: operation.into(), reserved_microusd: REQUEST_MICROUSD, completed_search_id: None, response: None });
+            ledger.attempts.insert(binding.into(), Attempt { mode: Some(SEARCH_MODE), operation: operation.into(), operation_limit: Some(effective_limit), reserved_microusd: REQUEST_MICROUSD, completed_search_id: None, response: None });
             Ok(())
         })
     }
@@ -325,7 +340,15 @@ async fn search_with_config(
                 "Prior Parallel outcome has no recoverable response; no retry is authorized",
             ));
         }
-        config.reserve(binding, operation)?;
+        let limit = match request.state.get("operation_search_limit") {
+            None => 64,
+            Some(value) => {
+                value.as_u64().filter(|v| *v <= 64).ok_or_else(|| {
+                    invalid("Invalid Parallel operation policy")
+                })? as usize
+            }
+        };
+        config.reserve_with_limit(binding, operation, limit)?;
         if cancel.is_cancelled() {
             return Err(invalid(
                 "Parallel search cancelled; reservation retained",
@@ -445,6 +468,42 @@ mod tests {
             criteria: vec![],
             state: json!({"binding_hash":binding,"operation_id":"operation","objective":"Specific production evidence for exact work","search_queries":["exact work production"]}),
         }
+    }
+    #[test]
+    fn operation_policy_survives_restart_and_unknown_reservations() {
+        let dir = tempfile::tempdir().unwrap();
+        let first = config(dir.path(), "http://127.0.0.1:1", 100000);
+        first.reserve_with_limit("general", "operation", 2).unwrap();
+        first
+            .reserve_with_limit("candidate", "operation", 2)
+            .unwrap();
+        let restored = config(dir.path(), "http://127.0.0.1:1", 100000);
+        assert!(
+            restored
+                .reserve_with_limit("extra", "operation", 64)
+                .is_err()
+        );
+        assert!(
+            restored
+                .reserve_with_limit("candidate", "another-operation", 64)
+                .is_err()
+        );
+        assert!(
+            restored
+                .reserve_with_limit("disabled", "disabled-operation", 0)
+                .is_err()
+        );
+        let ledger: Ledger = serde_json::from_slice(
+            &std::fs::read(dir.path().join("parallel.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(ledger.attempts.len(), 2);
+        assert!(
+            ledger
+                .attempts
+                .values()
+                .all(|a| a.response.is_none() && a.reserved_microusd == 1000)
+        );
     }
     #[tokio::test]
     async fn canonical_runtime_binding_reaches_direct_turbo_search_and_is_preserved_on_replay()

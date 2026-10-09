@@ -8,12 +8,24 @@ use std::collections::HashSet;
 pub struct DiscoveryProgress {
     pub version: u32,
     pub queue_revision: String,
+    /// Missing only in immutable legacy progress; new execution requires v2.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub policy: Option<DiscoveryEvaluationPolicy>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub research_allocations:
+        Option<std::collections::BTreeMap<Uuid, Vec<ResearchAllocation>>>,
     pub queue: Vec<ProgressEntry>,
     pub retrieval_after: Option<(String, Uuid)>,
     pub retrieval_complete: bool,
     pub retrieved_ids: Vec<MediaID>,
     pub scanned_works: u64,
     pub eligible_works: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResearchAllocation {
+    pub id: MediaID,
+    pub criterion_id: String,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -76,8 +88,10 @@ impl DiscoveryProgress {
         }
         let queue_revision = canonical_hash(&(1, plan_revision, &queue))?;
         Ok(Self {
-            version: 1,
+            version: 2,
             queue_revision,
+            policy: Some(DiscoveryEvaluationPolicy::default()),
+            research_allocations: Some(Default::default()),
             queue,
             retrieval_after: None,
             retrieval_complete: false,
@@ -86,8 +100,102 @@ impl DiscoveryProgress {
             eligible_works: 0,
         })
     }
+    fn merge_pending(&mut self, incoming: &Self) -> Result<()> {
+        let existing = self.queue.clone();
+        let mut ordered: Vec<_> = existing
+            .iter()
+            .filter(|e| e.operation.is_some())
+            .cloned()
+            .collect();
+        let mut seen: HashSet<_> = ordered.iter().map(|e| e.id).collect();
+        for next in &incoming.queue {
+            if seen.insert(next.id) {
+                let mut entry = existing
+                    .iter()
+                    .find(|e| e.id == next.id)
+                    .cloned()
+                    .unwrap_or_else(|| next.clone());
+                entry.catalog_hash = next.catalog_hash.clone();
+                if entry.operation.is_none() {
+                    entry.outcome = next.outcome.clone();
+                }
+                ordered.push(entry);
+            }
+        }
+        // Incomplete retrieval/hydration never drops a durable pending identity.
+        ordered.extend(existing.into_iter().filter(|e| seen.insert(e.id)));
+        self.queue = ordered;
+        // Only claimed history is frozen. Globally order the unclaimed suffix
+        // from all hydrated/retrieved candidates before the next admission.
+        self.queue_revision = canonical_hash(
+            &self
+                .queue
+                .iter()
+                .map(|e| (e.id, &e.catalog_hash))
+                .collect::<Vec<_>>(),
+        )?;
+        Ok(())
+    }
+    fn allocate(
+        &mut self,
+        proposal: Uuid,
+        requested: &[(MediaID, String)],
+        general_attempted: bool,
+    ) -> Result<Vec<(MediaID, String)>> {
+        let cap = self
+            .policy
+            .ok_or_else(|| {
+                MediaError::Conflict("Missing research policy snapshot".into())
+            })?
+            .research_requests_per_operation
+            .saturating_sub(usize::from(general_attempted));
+        let allocations =
+            self.research_allocations.as_mut().ok_or_else(|| {
+                MediaError::Conflict("Missing research allocation state".into())
+            })?;
+        if let Some(existing) = allocations.get(&proposal) {
+            return Ok(existing
+                .iter()
+                .map(|a| (a.id, a.criterion_id.clone()))
+                .collect());
+        }
+        let mut selected = Vec::new();
+        let mut used = 0;
+        let mut seen = HashSet::new();
+        for (id, criterion) in requested {
+            let Some(entry) = self
+                .queue
+                .iter()
+                .find(|e| e.id == *id && e.operation == Some(proposal))
+            else {
+                continue;
+            };
+            if !seen.insert(*id) {
+                continue;
+            }
+            if !entry.search_attempted {
+                if used >= cap {
+                    continue;
+                }
+                used += 1;
+            }
+            selected.push(ResearchAllocation {
+                id: *id,
+                criterion_id: criterion.clone(),
+            });
+        }
+        let result = selected
+            .iter()
+            .map(|a| (a.id, a.criterion_id.clone()))
+            .collect();
+        allocations.insert(proposal, selected);
+        Ok(result)
+    }
     fn validate(&self) -> Result<()> {
-        if self.version != 1
+        if !matches!(self.version, 1 | 2)
+            || (self.version == 2
+                && (self.policy.is_none_or(|p| !p.valid())
+                    || self.research_allocations.is_none()))
             || self.queue_revision.is_empty()
             || self
                 .queue
@@ -112,7 +220,9 @@ impl DiscoveryProgress {
         eligible: &[MediaID],
     ) -> Vec<MediaID> {
         let used = self.queue.iter().filter(|e| e.operation.is_some()).count();
-        let limit = allowance.saturating_sub(used).min(32);
+        let limit = allowance
+            .saturating_sub(used)
+            .min(self.policy.map_or(32, |p| p.candidate_window));
         let mut admitted = Vec::new();
         for entry in &mut self.queue {
             if eligible.contains(&entry.id)
@@ -123,6 +233,7 @@ impl DiscoveryProgress {
                         "admitted"
                             | "research_complete"
                             | "judgment_complete"
+                            | "advisory_complete"
                             | "search_reserved_unknown"
                     )
                 ) || (entry.outcome.as_deref()
@@ -139,6 +250,7 @@ impl DiscoveryProgress {
             if !eligible.contains(&entry.id)
                 || retained.contains(&entry.id)
                 || entry.operation.is_some()
+                || entry.outcome.as_deref() == Some("deterministic_complete")
             {
                 continue;
             }
@@ -177,6 +289,9 @@ impl SemanticDiscoveryRepository {
         };
         let decoded: DiscoveryProgress = serde_json::from_value(state.clone())?;
         decoded.validate()?;
+        if decoded.version != 2 {
+            return Err(MediaError::Conflict("This session predates model-owned research; start a fresh preview. Historical attempts remain preserved".into()));
+        }
         sqlx::query!("INSERT INTO semantic_discovery_progress(proposal_id,root_id,plan_revision,state) VALUES($1,$2,$3,$4) ON CONFLICT(proposal_id) DO NOTHING",proposal,root,plan,state).execute(&mut *tx).await?;
         tx.commit().await?;
         Ok(decoded)
@@ -231,20 +346,7 @@ impl SemanticDiscoveryRepository {
         incoming: &DiscoveryProgress,
     ) -> Result<DiscoveryProgress> {
         self.update_progress(proposal, |state| {
-            let mut seen: HashSet<_> =
-                state.queue.iter().map(|e| e.id).collect();
-            state.queue.extend(
-                incoming.queue.iter().filter(|e| seen.insert(e.id)).cloned(),
-            );
-            // Appending a later completed retrieval preserves the established
-            // queue prefix and publishes a new explicit membership revision.
-            state.queue_revision = canonical_hash(
-                &state
-                    .queue
-                    .iter()
-                    .map(|e| (e.id, &e.catalog_hash))
-                    .collect::<Vec<_>>(),
-            )?;
+            state.merge_pending(incoming)?;
             Ok(state.clone())
         })
         .await
@@ -287,6 +389,35 @@ impl SemanticDiscoveryRepository {
         })
         .await
     }
+    pub async fn resolve_deterministic_progress(
+        &self,
+        proposal: Uuid,
+        ids: &[MediaID],
+    ) -> Result<()> {
+        self.update_progress(proposal, |state| {
+            for entry in &mut state.queue {
+                if ids.contains(&entry.id) && entry.operation.is_none() {
+                    entry.outcome = Some("deterministic_complete".into());
+                }
+            }
+            Ok(())
+        })
+        .await
+    }
+    /// Atomically freeze model-selected recipe order before any search claim.
+    /// Retried execution reuses this exact list; a changed arrival order cannot
+    /// reset the budget or cause additional dispatches.
+    pub async fn allocate_research(
+        &self,
+        proposal: Uuid,
+        requested: &[(MediaID, String)],
+        general_attempted: bool,
+    ) -> Result<Vec<(MediaID, String)>> {
+        self.update_progress(proposal, |state| {
+            state.allocate(proposal, requested, general_attempted)
+        })
+        .await
+    }
     pub async fn progress_evidence(
         &self,
         proposal: Uuid,
@@ -315,6 +446,16 @@ impl SemanticDiscoveryRepository {
         search: bool,
     ) -> Result<bool> {
         self.update_progress(proposal, |state| {
+            if search
+                && state.version == 2
+                && !state
+                    .research_allocations
+                    .as_ref()
+                    .and_then(|a| a.get(&proposal))
+                    .is_some_and(|jobs| jobs.iter().any(|j| j.id == id))
+            {
+                return Ok(false);
+            }
             let Some(entry) = state
                 .queue
                 .iter_mut()
@@ -441,6 +582,85 @@ mod tests {
             .collect()
     }
     #[test]
+    fn recall_window_skips_pending_membership_and_preserves_cumulative_allowance()
+     {
+        let mut state =
+            DiscoveryProgress::freeze(candidates(160), "plan").unwrap();
+        let pending: Vec<_> = state.queue[..20].iter().map(|e| e.id).collect();
+        let eligible: Vec<_> = state.queue[20..].iter().map(|e| e.id).collect();
+        let first = state.admit(Uuid::now_v7(), &[], 120, &[], &eligible);
+        assert_eq!(first.len(), 96);
+        assert!(first.iter().all(|id| !pending.contains(id)));
+        let second = state.admit(Uuid::now_v7(), &[], 120, &[], &eligible);
+        assert_eq!(second.len(), 24);
+        assert!(first.iter().all(|id| !second.contains(id)));
+        assert_eq!(state.policy.unwrap().candidate_window, 96);
+        assert!(state.queue[..20].iter().all(|e| e.operation.is_none()));
+    }
+    #[test]
+    fn late_retrieval_high_rank_enters_global_schedule_without_reordering_claimed_history()
+     {
+        let input = candidates(300);
+        let mut state =
+            DiscoveryProgress::freeze(input[..256].to_vec(), "plan").unwrap();
+        let mut full = input.clone();
+        full[299].2 = 10000;
+        let global = DiscoveryProgress::freeze(full, "plan").unwrap();
+        state.merge_pending(&global).unwrap();
+        assert_eq!(state.queue[0].id, input[299].0);
+        assert_eq!(
+            state.queue.iter().map(|e| e.id).collect::<Vec<_>>(),
+            global.queue.iter().map(|e| e.id).collect::<Vec<_>>()
+        );
+        state.queue[0].operation = Some(Uuid::now_v7());
+        let claimed = state.queue[0].id;
+        state
+            .merge_pending(&DiscoveryProgress::freeze(input, "plan").unwrap())
+            .unwrap();
+        assert_eq!(state.queue[0].id, claimed);
+        assert!(state.queue[0].operation.is_some());
+    }
+    #[test]
+    fn research_allocation_is_durable_bounded_and_missing_required_state_is_not_defaulted()
+     {
+        let mut state =
+            DiscoveryProgress::freeze(candidates(20), "plan").unwrap();
+        let op = Uuid::now_v7();
+        let eligible: Vec<_> = state.queue.iter().map(|e| e.id).collect();
+        state.admit(op, &[], 20, &[], &eligible);
+        let requests: Vec<_> =
+            eligible.iter().map(|id| (*id, "recipe".into())).collect();
+        let chosen = state.allocate(op, &requests, true).unwrap();
+        assert_eq!(chosen.len(), 7); // general clarification counts toward eight
+        state.queue[0].search_attempted = true;
+        let mut restored: DiscoveryProgress =
+            serde_json::from_value(serde_json::to_value(&state).unwrap())
+                .unwrap();
+        let mut reversed = requests.clone();
+        reversed.reverse();
+        assert_eq!(restored.allocate(op, &reversed, false).unwrap(), chosen);
+        assert!(restored.queue[0].search_attempted);
+        let mut invalid = serde_json::to_value(&restored).unwrap();
+        invalid.as_object_mut().unwrap().remove("policy");
+        assert!(
+            serde_json::from_value::<DiscoveryProgress>(invalid)
+                .unwrap()
+                .validate()
+                .is_err()
+        );
+        restored
+            .policy
+            .as_mut()
+            .unwrap()
+            .research_requests_per_operation = 0;
+        assert!(
+            restored
+                .allocate(Uuid::now_v7(), &requests, false)
+                .unwrap()
+                .is_empty()
+        );
+    }
+    #[test]
     fn queue_is_reproducible_unique_and_explores_every_fourth_identity() {
         let input = candidates(100);
         let mut reversed = input.clone();
@@ -471,7 +691,7 @@ mod tests {
         let second = Uuid::now_v7();
         let eligible: Vec<_> = state.queue.iter().map(|e| e.id).collect();
         let ids = state.admit(first, &[], 40, &[], &eligible);
-        assert_eq!(ids.len(), 32);
+        assert_eq!(ids.len(), 40);
         state.queue[0].classifier_dispatches = 1;
         state.queue[0].outcome = Some("judgment_reserved_unknown".into());
         state.queue[1].search_attempted = true;
@@ -480,7 +700,7 @@ mod tests {
             serde_json::from_value(serde_json::to_value(state).unwrap())
                 .unwrap();
         let resumed = recovered.admit(second, &[first], 40, &[], &eligible);
-        assert_eq!(resumed.len(), 39); // 31 resumptions and only 8 new identities
+        assert_eq!(resumed.len(), 39); // 39 resumptions; cumulative allowance was already exhausted
         assert!(!resumed.contains(&ids[0]));
         assert!(recovered.queue[1].search_attempted);
         assert_eq!(

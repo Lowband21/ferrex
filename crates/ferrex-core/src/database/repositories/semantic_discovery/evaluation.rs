@@ -136,7 +136,7 @@ impl SemanticDiscoveryRepository {
             &reference_proof,
         )
         .await?;
-        let inserted = sqlx::query!("INSERT INTO semantic_discovery_evaluations(proposal_id,version,query_plan,query_plan_revision) SELECT $1,CASE WHEN ($2::jsonb->>'version')::int=3 THEN 2 ELSE 1 END,$2,$3 WHERE EXISTS(SELECT 1 FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$4 AND server_id=$5 AND policy_revision=$6 AND corpus_revision=$7 AND comparison->'request'->>'profile'='luna' AND comparison->'request'->>'base_proposal_id'=$8)",destination,serde_json::to_value(plan)?,plan_revision,corpus.account_id(),corpus.server_id(),corpus.policy_revision(),corpus.corpus_revision(),source.id.to_string()).execute(&mut *tx).await?;
+        let inserted = sqlx::query!("INSERT INTO semantic_discovery_evaluations(proposal_id,version,query_plan,query_plan_revision) SELECT $1,CASE WHEN ($2::jsonb->>'version')::int>=3 THEN 2 ELSE 1 END,$2,$3 WHERE EXISTS(SELECT 1 FROM semantic_discovery_runs WHERE id=$1 AND owner_id=$4 AND server_id=$5 AND policy_revision=$6 AND corpus_revision=$7 AND comparison->'request'->>'profile'='luna' AND comparison->'request'->>'base_proposal_id'=$8)",destination,serde_json::to_value(plan)?,plan_revision,corpus.account_id(),corpus.server_id(),corpus.policy_revision(),corpus.corpus_revision(),source.id.to_string()).execute(&mut *tx).await?;
         if inserted.rows_affected() != 1 {
             return Err(MediaError::Conflict(
                 "Comparison destination authority or parent binding changed"
@@ -149,7 +149,7 @@ impl SemanticDiscoveryRepository {
                 "Comparison source evaluation membership changed".into(),
             ));
         }
-        if plan.version == 3 {
+        if matches!(plan.version, 3 | 4) {
             sqlx::query!("INSERT INTO semantic_discovery_progress(proposal_id,root_id,plan_revision,state) SELECT $1,root_id,plan_revision,state FROM semantic_discovery_progress WHERE proposal_id=$2",destination,source.id).execute(&mut *tx).await?;
         }
         tx.commit().await?;
@@ -161,7 +161,7 @@ impl SemanticDiscoveryRepository {
         plan: &DiscoveryQueryPlan,
     ) -> Result<String> {
         let revision = canonical_hash(plan)?;
-        sqlx::query!("INSERT INTO semantic_discovery_evaluations(proposal_id,version,query_plan,query_plan_revision) VALUES($1,CASE WHEN ($2::jsonb->>'version')::int=3 THEN 2 ELSE 1 END,$2,$3)",proposal_id,serde_json::to_value(plan)?,revision).execute(&self.pool).await?;
+        sqlx::query!("INSERT INTO semantic_discovery_evaluations(proposal_id,version,query_plan,query_plan_revision) VALUES($1,CASE WHEN ($2::jsonb->>'version')::int>=3 THEN 2 ELSE 1 END,$2,$3)",proposal_id,serde_json::to_value(plan)?,revision).execute(&self.pool).await?;
         Ok(revision)
     }
     pub async fn store_evaluated(

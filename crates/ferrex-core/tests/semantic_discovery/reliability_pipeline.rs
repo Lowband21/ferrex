@@ -70,6 +70,7 @@ struct PipelineProvider {
     planning_inputs: Mutex<Vec<Value>>,
     planning_schema_rejections: Mutex<Vec<String>>,
     selection_inputs: Mutex<Vec<DiscoveryChatTurnRequest>>,
+    selection_research_counts: Mutex<Vec<usize>>,
     completed_tool_batches: Mutex<Vec<Vec<Value>>>,
     research_inputs: Mutex<Vec<(String, String)>>,
     research_active: AtomicUsize,
@@ -96,6 +97,7 @@ impl PipelineProvider {
             planning_inputs: Mutex::new(Vec::new()),
             planning_schema_rejections: Mutex::new(Vec::new()),
             selection_inputs: Mutex::new(Vec::new()),
+            selection_research_counts: Mutex::new(Vec::new()),
             completed_tool_batches: Mutex::new(Vec::new()),
             research_inputs: Mutex::new(Vec::new()),
             research_active: AtomicUsize::new(0),
@@ -351,6 +353,14 @@ fn assert_strict_wire_schema(schema: &Value) {
 }
 #[async_trait]
 impl DiscoveryPipelineProvider for PipelineProvider {
+    // Existing full-corpus authority/Save fixtures deliberately exercise 400 rows.
+    fn evaluation_policy(&self) -> DiscoveryEvaluationPolicy {
+        DiscoveryEvaluationPolicy {
+            version: 1,
+            candidate_window: 400,
+            research_requests_per_operation: 8,
+        }
+    }
     fn paid_work_stopped(&self) -> bool {
         (self.mode == PipelineMode::BudgetStop
             && self.classifications.load(Ordering::Relaxed) > 0)
@@ -500,10 +510,10 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                     json!({"op":"criterion","id":"practical"})
                 };
                 Ok(complete(json!({
-                    "version":3,"explicit_filters":wire_filters(&explicit),"hard_filters":wire_filters(&explicit),
+                    "version":4,"explicit_filters":wire_filters(&explicit),"hard_filters":wire_filters(&explicit),
                     "semantic_criteria":[{"id":"practical","question":"Does the supplied exact evidence support a practical-effects sensibility?",
                         "scope":"effects production for the requested work","positive_criteria":["practical-effects sensibility"],
-                        "negative_criteria":[],"research_recipe":{"version":1,"question":"Does exact work evidence establish the requested criterion?","required_evidence":["Evidence of the requested quality in this work"],"scope":"this exact work","requires_external_evidence":!matches!(self.mode, PipelineMode::Normal | PipelineMode::WrongIdentityThenCorrect | PipelineMode::DuplicateThenCorrect | PipelineMode::UnknownReferenceThenCorrect | PipelineMode::InvalidJsonThenCorrect | PipelineMode::TaggedJsonThenCorrect | PipelineMode::TaggedSchemaThenCorrect | PipelineMode::RepeatRetainedKeep),"shared_targets":self.shared_targets.lock().unwrap().clone(),"obvious_gap_fields":[]},"required_fields":["description"]}],
+                        "negative_criteria":[],"research_recipe":{"version":2,"kind":"interpretive","question":"Does exact work evidence establish the requested criterion?","required_evidence":["Evidence of the requested quality in this work"],"scope":"this exact work","requires_external_evidence":!matches!(self.mode, PipelineMode::Normal | PipelineMode::WrongIdentityThenCorrect | PipelineMode::DuplicateThenCorrect | PipelineMode::UnknownReferenceThenCorrect | PipelineMode::InvalidJsonThenCorrect | PipelineMode::TaggedJsonThenCorrect | PipelineMode::TaggedSchemaThenCorrect | PipelineMode::RepeatRetainedKeep),"shared_targets":self.shared_targets.lock().unwrap().clone(),"obvious_gap_fields":[]},"required_fields":["description"]}],
                     "assumptions":if era.is_some() {json!([{"id":"working-era","interpretation":"Editable movie-era interpretation with an executable branch predicate"}])} else {json!([])},
                     "recognized_clauses":[],"conflicts":[],
                     "logic":{"result_limit":original.target_count,
@@ -516,6 +526,10 @@ impl DiscoveryPipelineProvider for PipelineProvider {
             DiscoveryGenerationStage::Selection => {
                 let turn = self.selection_turns.fetch_add(1, Ordering::Relaxed);
                 self.selection_inputs.lock().unwrap().push(request.clone());
+                self.selection_research_counts
+                    .lock()
+                    .unwrap()
+                    .push(self.researches.load(Ordering::Relaxed));
                 if self.mode == PipelineMode::PendingFinal {
                     return std::future::pending().await;
                 }
@@ -549,71 +563,49 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                         .unwrap()
                         .to_owned()
                 };
-                let calls = match self.mode {
-                    PipelineMode::EvidenceRead if request.messages.len() == 2 => initial.iter().enumerate().map(|(i, row)| DiscoveryToolCall { id:format!("stored-evidence-{i}"), name:"candidate_evidence".into(), arguments:json!({"reference":row["evidence"]["reference"]}) }).collect::<Vec<_>>(),
-                    PipelineMode::EvidenceUnread if request.messages.len() == 2 => initial.chunks(8).enumerate().map(|(i, rows)| DiscoveryToolCall { id:format!("catalog-only-{i}"), name:"candidate_details".into(), arguments:json!({"references":rows.iter().map(|c|c["evidence"]["reference"].clone()).collect::<Vec<_>>()}) }).collect::<Vec<_>>(),
-                    PipelineMode::LongToolWalk | PipelineMode::ToolBatchBoundary
-                        if turn < if self.mode == PipelineMode::LongToolWalk { 30 } else { 64 } => (0..4).map(|index| DiscoveryToolCall {
-                        id: format!("page-batch-{turn}-{index}"),
-                        name: "candidate_page".into(),
-                        arguments: json!({"offset":turn * 4 + index,"limit":1}),
-                    }).collect::<Vec<_>>(),
-                    PipelineMode::ParallelResearch if turn < 2 => (0..4).map(|index| DiscoveryToolCall {
-                        id: format!("research-batch-{turn}-{index}"),
-                        name: "candidate_evidence".into(),
-                        arguments: json!({"reference":reference(turn * 4 + index)}),
-                    }).collect(),
-                    PipelineMode::OverlappingResearch if turn == 0 => vec![
-                        DiscoveryToolCall { id: "same-research-a".into(), name: "candidate_evidence".into(), arguments:json!({"reference":reference(0)}) },
-                        DiscoveryToolCall { id: "same-details".into(), name: "candidate_details".into(), arguments:json!({"references":[reference(0)]}) },
-                        DiscoveryToolCall { id: "same-research-b".into(), name: "candidate_evidence".into(), arguments:json!({"reference":reference(0)}) },
-                        DiscoveryToolCall { id: "same-page".into(), name: "candidate_page".into(), arguments:json!({"offset":0,"limit":1}) },
-                    ],
-                    PipelineMode::InvalidToolBatch => vec![
-                        DiscoveryToolCall { id:"valid-research-first".into(),name:"candidate_evidence".into(),arguments:json!({"reference":reference(0)}) },
-                        DiscoveryToolCall { id:"outside-snapshot-details".into(),name:"candidate_details".into(),arguments:json!({"references":["outside-server-snapshot"]}) },
-                        DiscoveryToolCall { id:"valid-research-second".into(),name:"candidate_evidence".into(),arguments:json!({"reference":reference(1)}) },
-                        DiscoveryToolCall { id:"valid-page".into(),name:"candidate_page".into(),arguments:json!({"offset":0,"limit":1}) },
-                    ],
-                    PipelineMode::MissingParallelResearchRoute if turn < 2 => (0..4).map(|index| DiscoveryToolCall {
-                        id:format!("queued-route-{turn}-{index}"), name:"candidate_evidence".into(), arguments:json!({"reference":reference(index)}),
-                    }).collect(),
-                    PipelineMode::MissingResearchRoute
-                    | PipelineMode::MissingToolResearchRoute if turn < 2 => vec![DiscoveryToolCall {
-                        id:format!("missing-route-{turn}"), name:"candidate_evidence".into(), arguments:json!({"reference":reference(0)}),
-                    }],
-                    PipelineMode::UnavailableToolResearch
-                    | PipelineMode::UnavailableToolClassifier
-                    | PipelineMode::CancelledToolResearch
-                    | PipelineMode::BudgetStopToolResearch if turn == 0 => vec![DiscoveryToolCall {
-                        id:"fallible-research".into(), name:"candidate_evidence".into(), arguments:json!({"reference":reference(0)}),
-                    }],
-                    _ => Vec::new(),
-                };
-                if !calls.is_empty() {
-                    return Ok(tool_calls_response(calls));
+                let reads = seed["stored_read_candidate_limit"]
+                    .as_u64()
+                    .unwrap() as usize;
+                let wants_batch = matches!(
+                    self.mode,
+                    PipelineMode::EvidenceRead
+                        | PipelineMode::LongToolWalk
+                        | PipelineMode::ToolBatchBoundary
+                        | PipelineMode::ParallelResearch
+                        | PipelineMode::OverlappingResearch
+                        | PipelineMode::MissingParallelResearchRoute
+                        | PipelineMode::MissingResearchRoute
+                        | PipelineMode::MissingToolResearchRoute
+                        | PipelineMode::UnavailableToolResearch
+                        | PipelineMode::UnavailableToolClassifier
+                        | PipelineMode::CancelledToolResearch
+                        | PipelineMode::BudgetStopToolResearch
+                        | PipelineMode::InvalidToolBatch
+                );
+                if wants_batch && turn == 0 {
+                    let references =
+                        if self.mode == PipelineMode::InvalidToolBatch {
+                            json!(["outside-server-snapshot"])
+                        } else {
+                            json!(
+                                initial
+                                    .iter()
+                                    .take(reads)
+                                    .map(|c| c["evidence"]["reference"].clone())
+                                    .collect::<Vec<_>>()
+                            )
+                        };
+                    return Ok(tool_calls_response(vec![DiscoveryToolCall {
+                        id: "stored-batch".into(),
+                        name: "candidate_evidence_batch".into(),
+                        arguments: json!({"references":references}),
+                    }]));
                 }
-                if self.mode == PipelineMode::ToolBatchBoundary {
+                if wants_batch {
                     assert!(
                         request.tools.is_empty(),
-                        "The boundary dispatch must let the model finalize without further tools"
+                        "Exactly one read batch is followed by final output with tools disabled"
                     );
-                }
-                if self.mode == PipelineMode::PageAfter256 && turn < 3 {
-                    let call = DiscoveryToolCall {
-                        id: format!("later-page-{turn}"),
-                        name: "candidate_page".into(),
-                        arguments: json!({"offset":256,"limit":32}),
-                    };
-                    return Ok(DiscoveryChatTurnResponse {
-                        message: json!({"role":"assistant","content":null,"tool_calls":[{"id":call.id,"type":"function","function":{"name":call.name,"arguments":call.arguments.to_string()}}]}),
-                        content: None,
-                        tool_calls: vec![call],
-                        model_snapshot: "scripted-dated-20261005".into(),
-                        response_model: "scripted".into(),
-                        provider: "fixture".into(),
-                        usage: json!({"total_tokens":10}),
-                    });
                 }
                 let data: Value = request
                     .messages
@@ -651,7 +643,7 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                         .unwrap()
                 };
                 let count=request.response_schema.as_ref().unwrap()["properties"]["items"]["maxItems"].as_u64().unwrap() as usize;
-                let mut items:Vec<_>=candidates.iter().take(count).map(|c|json!({"reference":c["evidence"]["reference"],"identity":c["evidence"]["identity"],"evidence_fields":["year","genres"],"rationale":fixture_rationale(&c["evidence"]["identity"]["title"])})).collect();
+                let mut items:Vec<_>=candidates.iter().take(count).map(|c|json!({"reference":c["evidence"]["reference"],"identity":c["evidence"]["identity"],"evidence_fields":["year","genres"],"rationale":fixture_rationale(&c["evidence"]["identity"]["title"]),"basis":["model_knowledge"],"caveat":"This interpretation includes general film knowledge; incomplete verification does not establish a definitive match."})).collect();
                 if matches!(
                     self.mode,
                     PipelineMode::EvidenceRead | PipelineMode::EvidenceUnread
@@ -659,6 +651,7 @@ impl DiscoveryPipelineProvider for PipelineProvider {
                     for (item, candidate) in
                         items.iter_mut().zip(candidates.iter())
                     {
+                        item["basis"] = json!(["stored_sources"]);
                         item["evidence_handles"] = json!(
                             candidate["evidence_handles"]
                                 .as_array()
@@ -838,7 +831,10 @@ impl DiscoveryPipelineProvider for PipelineProvider {
             match_missing: DiscoveryMissingValueStatus::Present,
             evidence_missing: DiscoveryMissingValueStatus::Present,
             criteria,
-            raw: json!({"match_probability":0.7}),
+            raw: json!({"match_probability":0.7,"research_action": {
+                "priority": if matches!(self.mode, PipelineMode::Normal | PipelineMode::WrongIdentityThenCorrect | PipelineMode::DuplicateThenCorrect | PipelineMode::UnknownReferenceThenCorrect | PipelineMode::InvalidJsonThenCorrect | PipelineMode::TaggedJsonThenCorrect | PipelineMode::TaggedSchemaThenCorrect | PipelineMode::RepeatRetainedKeep) { "none" } else { "high_value" },
+                "criterion_id": request.criteria.first().map(|c| c.id.clone())
+            }}),
             usage: json!({"total_tokens":10}),
             calibrated: false,
         })
@@ -1004,7 +1000,7 @@ async fn assert_safe_interrupted_partial(
     assert_eq!(record.error.as_deref(), Some(expected.to_string().as_str()));
     assert_eq!(record.error.as_deref(), Some(failure.to_string().as_str()));
     let proposal = record.proposal.unwrap();
-    assert_eq!(proposal.selection_contract_version, Some(4));
+    assert_eq!(proposal.selection_contract_version, Some(5));
     assert!(proposal.choices.is_empty());
     assert!(proposal.candidates.is_empty());
     assert!(proposal.can_continue_evaluation());
@@ -1080,15 +1076,15 @@ async fn compact_fixture_evidence(pool: &PgPool, f: &mut Fixture) {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn runtime_fatal_fix_selector_finishes_after_thirty_batches_and_at_the_chunk_boundary(
+async fn selector_complete_pool_and_one_read_batch_leave_final_call(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 400).await;
     configure_pipeline(&mut f, 4, true);
     compact_fixture_evidence(&pool, &mut f).await;
     for (mode, batches) in [
-        (PipelineMode::LongToolWalk, 30),
-        (PipelineMode::ToolBatchBoundary, 64),
+        (PipelineMode::LongToolWalk, 1),
+        (PipelineMode::ToolBatchBoundary, 1),
     ] {
         let provider = PipelineProvider::new(mode);
         let runtime = pipeline_manager(&pool, provider.clone());
@@ -1111,154 +1107,77 @@ async fn runtime_fatal_fix_selector_finishes_after_thirty_batches_and_at_the_chu
         assert_eq!(provider.chats.load(Ordering::Relaxed), batches + 2);
         let completed = provider.completed_tool_batches.lock().unwrap();
         assert_eq!(completed.len(), batches);
-        assert!(completed.iter().all(|batch| batch.len() == 4));
-        assert_eq!(provider.researches.load(Ordering::Relaxed), 64);
+        assert!(completed.iter().all(|batch| batch.len() == 1));
+        assert!(provider.researches.load(Ordering::Relaxed) <= 8);
         assert_eq!(provider.classifications.load(Ordering::Relaxed), 400);
     }
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn runtime_fatal_fix_parallel_tool_batches_join_before_dispatch_and_share_the_research_budget(
+async fn selector_single_batch_reads_exact_stored_evidence_without_new_research(
     pool: PgPool,
 ) {
-    let mut f = fixture(&pool, 12).await;
-    configure_pipeline(&mut f, 8, false);
-    compact_fixture_evidence(&pool, &mut f).await;
-    let provider = PipelineProvider::new(PipelineMode::ParallelResearch);
-    let runtime = pipeline_manager(&pool, provider.clone());
-    let proposal = tokio::time::timeout(
-        Duration::from_secs(10),
-        run_pipeline(&f, &runtime, f.request.clone()),
-    ).await.expect("Four independent research tools must run concurrently and rejoin as one batch");
-    assert!(
-        proposal.choices.is_empty(),
-        "Research without criterion classification cannot promote unknown matches"
-    );
-    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 4);
-    assert_eq!(provider.research_peak.load(Ordering::Relaxed), 4);
-    assert_eq!(provider.researches.load(Ordering::Relaxed), 8);
-    let completed = provider.completed_tool_batches.lock().unwrap();
-    assert_eq!(completed.len(), 2);
-    assert!(completed.iter().all(|batch| batch.len() == 4));
-    drop(completed);
-    let inputs = provider.research_inputs.lock().unwrap();
-    assert_eq!(
-        inputs
-            .iter()
-            .map(|(identity, _)| identity)
-            .collect::<std::collections::HashSet<_>>()
-            .len(),
-        8
-    );
-    drop(inputs);
-    let records = f
-        .repository
-        .evaluated_window(
-            proposal.id,
-            0,
-            96,
-            DiscoveryConsideredSort::Relevance,
-        )
-        .await
-        .unwrap();
-    assert_eq!(
-        records
-            .iter()
-            .filter(|row| row
-                .evidence
-                .details
-                .as_ref()
-                .is_some_and(|details| !details.research_sources.is_empty()))
-            .count(),
-        8
-    );
-    for row in &records {
-        assert_eq!(
-            row.evidence_hash,
-            ferrex_core::application::lab_selection::canonical_hash(
-                &row.evidence
+    for (size, requested, mode) in [
+        (12, 8, PipelineMode::ParallelResearch),
+        (8, 1, PipelineMode::OverlappingResearch),
+    ] {
+        let mut f = fixture(&pool, size).await;
+        configure_pipeline(&mut f, requested, false);
+        compact_fixture_evidence(&pool, &mut f).await;
+        let provider = PipelineProvider::new(mode);
+        let runtime = pipeline_manager(&pool, provider.clone());
+        let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
+        assert_eq!(proposal.choices.len(), requested);
+        assert!(
+            proposal
+                .choices
+                .iter()
+                .all(|choice| choice.uncertain.is_none())
+        );
+        assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 2);
+        let research_counts =
+            provider.selection_research_counts.lock().unwrap();
+        assert!(
+            research_counts
+                .iter()
+                .all(|count| *count == research_counts[0]),
+            "Stored selector reads cannot dispatch new research"
+        );
+        drop(research_counts);
+        let records = f
+            .repository
+            .evaluated_window(
+                proposal.id,
+                0,
+                96,
+                DiscoveryConsideredSort::Title,
             )
-            .unwrap()
-        );
-    }
-    assert!(
-        proposal
-            .choices
-            .iter()
-            .all(|choice| choice.uncertain == Some(true))
-    );
-}
-
-#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn runtime_fatal_fix_overlapping_research_and_details_return_one_latest_evidence_binding(
-    pool: PgPool,
-) {
-    let mut f = fixture(&pool, 8).await;
-    configure_pipeline(&mut f, 1, false);
-    compact_fixture_evidence(&pool, &mut f).await;
-    let provider = PipelineProvider::new(PipelineMode::OverlappingResearch);
-    let runtime = pipeline_manager(&pool, provider.clone());
-    let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
-    assert!(proposal.choices.is_empty());
-    assert_eq!(provider.researches.load(Ordering::Relaxed), 1);
-    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 9);
-    let record = f
-        .repository
-        .evaluated_window(
-            proposal.id,
-            0,
-            96,
-            DiscoveryConsideredSort::Relevance,
-        )
-        .await
-        .unwrap()
-        .into_iter()
-        .find(|row| {
-            row.evidence
-                .details
-                .as_ref()
-                .is_some_and(|details| !details.research_sources.is_empty())
-        })
-        .unwrap();
-    let researched_from = provider.research_inputs.lock().unwrap()[0].1.clone();
-    assert_ne!(record.evidence_hash, researched_from);
-    assert_eq!(
-        record.evidence_hash,
-        ferrex_core::application::lab_selection::canonical_hash(
-            &record.evidence
-        )
-        .unwrap()
-    );
-    assert_eq!(
-        record
-            .evidence
-            .details
-            .as_ref()
-            .unwrap()
-            .research_sources
-            .len(),
-        1
-    );
-    let batches = provider.completed_tool_batches.lock().unwrap();
-    assert_eq!(batches.len(), 1);
-    assert_eq!(batches[0].len(), 4);
-    for result in &batches[0] {
+            .await
+            .unwrap();
+        let batches = provider.completed_tool_batches.lock().unwrap();
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].len(), 1);
         let data: Value =
-            serde_json::from_str(result["content"].as_str().unwrap()).unwrap();
+            serde_json::from_str(batches[0][0]["content"].as_str().unwrap())
+                .unwrap();
         let candidates = data["candidates"].as_array().unwrap();
-        assert_eq!(candidates.len(), 1);
-        assert_eq!(candidates[0]["evidence_hash"], record.evidence_hash);
-        assert_eq!(
-            candidates[0]["evidence"]["media_id"],
-            json!(record.evidence.metadata.media_id)
-        );
-        assert_eq!(
-            candidates[0]["evidence"]["details"]["research_sources"]
-                .as_array()
+        assert_eq!(candidates.len(), (2 * requested).min(size as usize));
+        for candidate in candidates {
+            let row = records
+                .iter()
+                .find(|row| {
+                    row.evidence.reference == candidate["evidence"]["reference"]
+                })
+                .unwrap();
+            assert_eq!(candidate["evidence_hash"], row.evidence_hash);
+            assert_eq!(
+                row.evidence_hash,
+                ferrex_core::application::lab_selection::canonical_hash(
+                    &row.evidence
+                )
                 .unwrap()
-                .len(),
-            1
-        );
+            );
+        }
     }
 }
 
@@ -1709,84 +1628,35 @@ async fn stored_300_considered_candidates_allow_exact_35_member_atomic_save_and_
     let proposal = run_pipeline(&f, &runtime, f.request.clone()).await;
     assert_eq!(proposal.evaluation.as_ref().unwrap().evaluated_count, 300);
     assert_eq!(proposal.coverage.candidate_works, 300);
-    // Unknown support never fills the requested quota. The current selector
-    // advances through complete packed seeds until it has inspected the corpus.
     assert_eq!(proposal.evaluation.as_ref().unwrap().inspected_count, 300);
-    assert!(proposal.choices.is_empty());
-    assert!(proposal.candidates.is_empty());
-    let inputs = provider.selection_inputs.lock().unwrap();
-    let mut seeds: Vec<Vec<MediaID>> = Vec::new();
-    let mut seed_ids = std::collections::HashSet::new();
-    let mut page_calls = std::collections::BTreeMap::new();
-    for input in inputs.iter() {
-        let packet: Value = serde_json::from_str(
-            input.messages[1]["content"].as_str().unwrap(),
-        )
-        .unwrap();
-        assert_eq!(packet["target_count_this_round"], 8);
-        assert_eq!(packet["already_selected_media_ids"], json!([]));
-        let ids: Vec<MediaID> = packet["initial_candidates"]
-            .as_array()
-            .unwrap()
+    assert_eq!(
+        proposal.choices.len(),
+        8,
+        "Selector may recommend without Jev verification"
+    );
+    assert!(
+        proposal
+            .choices
             .iter()
-            .map(|candidate| {
-                serde_json::from_value(
-                    candidate["evidence"]["media_id"].clone(),
-                )
-                .unwrap()
-            })
-            .collect();
-        assert!(!ids.is_empty());
-        if seeds.last() != Some(&ids) {
-            assert!(ids.iter().all(|id| seed_ids.insert(*id)));
-            seeds.push(ids);
-        } else {
-            assert_eq!(
-                seeds.len(),
-                1,
-                "Only the first seed has the three scripted tool turns"
-            );
-        }
-        for message in &input.messages {
-            for call in message["tool_calls"].as_array().into_iter().flatten() {
-                assert_eq!(call["function"]["name"], "candidate_page");
-                let args: Value = serde_json::from_str(
-                    call["function"]["arguments"].as_str().unwrap(),
-                )
-                .unwrap();
-                assert_eq!(args, json!({"offset":256,"limit":32}));
-                page_calls
-                    .insert(call["id"].as_str().unwrap().to_owned(), args);
-            }
-        }
-    }
-    assert_eq!(
-        page_calls.keys().cloned().collect::<Vec<_>>(),
-        vec!["later-page-0", "later-page-1", "later-page-2"]
+            .all(|choice| choice.uncertain.is_none())
     );
-    assert_eq!(inputs.len(), seeds.len() + 3);
+    let inputs = provider.selection_inputs.lock().unwrap();
     assert_eq!(
-        provider.selection_turns.load(Ordering::Relaxed),
-        inputs.len()
+        inputs.len(),
+        1,
+        "All evaluated history is exposed in one final selector call"
     );
-    assert_eq!(provider.chats.load(Ordering::Relaxed), inputs.len() + 1);
+    let packet: Value = serde_json::from_str(
+        inputs[0].messages[1]["content"].as_str().unwrap(),
+    )
+    .unwrap();
+    assert_eq!(packet["target_count_this_round"], 8);
+    assert_eq!(packet["initial_candidates"].as_array().unwrap().len(), 300);
+    assert_eq!(packet["eligible_pool_complete"], true);
+    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 1);
     assert_eq!(provider.classifications.load(Ordering::Relaxed), 0);
     assert_eq!(provider.researches.load(Ordering::Relaxed), 0);
     drop(inputs);
-    let expected: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT id FROM movie_references WHERE library_id=$1",
-    )
-    .bind(f.request.library_ids[0].0)
-    .fetch_all(&pool)
-    .await
-    .unwrap();
-    assert_eq!(
-        seed_ids,
-        expected
-            .into_iter()
-            .map(|id| MediaID::Movie(MovieID(id)))
-            .collect::<std::collections::HashSet<_>>()
-    );
     let baseline_calls = provider.calls();
     let mut cursor = None;
     let mut all = Vec::new();
@@ -2073,7 +1943,7 @@ async fn explicit_80s_discover_and_refine_exclude_1991_2011_remakes_and_preserve
             .unwrap()
             .is_empty()
     );
-    assert_eq!(classic.query_plan.as_ref().unwrap().version, 3);
+    assert_eq!(classic.query_plan.as_ref().unwrap().version, 4);
     assert_eq!(
         classic
             .query_plan
@@ -2282,10 +2152,18 @@ async fn independent_missing_evidence_remains_uncertain_and_uncalibrated_without
     let p = run_pipeline(&f, &runtime, f.request.clone()).await;
     assert_eq!(p.evaluation.as_ref().unwrap().evaluated_count, 32);
     assert_eq!(p.evaluation.as_ref().unwrap().classified_count, 32);
-    assert!(
-        p.choices.is_empty(),
-        "Unknown criterion support cannot satisfy a primary-pick quota"
+    assert_eq!(
+        p.choices.len(),
+        30,
+        "Model-owned inclusion permits plausible picks despite unknown Jev support"
     );
+    assert!(p.choices.iter().all(|c| {
+        c.uncertain.is_none()
+            && c.selection_rationale
+                .as_ref()
+                .is_some_and(|r| r.caveat.is_some())
+    }));
+    assert_eq!(provider.selection_turns.load(Ordering::Relaxed), 1);
     assert!(provider.peak.load(Ordering::Relaxed) <= 4);
     assert!(provider.researches.load(Ordering::Relaxed) <= 64);
     let records = f
@@ -2298,7 +2176,11 @@ async fn independent_missing_evidence_remains_uncertain_and_uncalibrated_without
             !j.calibrated && j.evidence_hash == r.evidence_hash
         })
     }));
-    assert!(records.iter().all(|r| r.uncertain));
+    assert!(
+        records
+            .iter()
+            .all(|r| r.judgment.as_ref().is_some_and(|j| !j.calibrated))
+    );
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
@@ -3057,7 +2939,7 @@ async fn frozen_candidate_flags_and_lookups_preserve_media_kind_when_uuids_colli
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn rationale_survives_chunked_selection_refine_readback_and_exact_save(
+async fn rationale_survives_complete_pool_selection_refine_readback_and_exact_save(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 40).await;
@@ -3087,7 +2969,7 @@ async fn rationale_survives_chunked_selection_refine_readback_and_exact_save(
     );
     for choice in &parent.choices {
         let reason = choice.selection_rationale.as_ref().unwrap();
-        assert_eq!(reason.version, DISCOVERY_SELECTION_RATIONALE_VERSION);
+        assert_eq!(reason.version, DISCOVERY_RECOMMENDATION_VERSION);
         assert_eq!(reason.text, fixture_rationale(&json!(choice.title)));
         assert!(choice.interpretation.starts_with("Catalog evidence used."));
         assert!(!choice.interpretation.contains("Uncertain match:"));
@@ -3098,8 +2980,8 @@ async fn rationale_survives_chunked_selection_refine_readback_and_exact_save(
             input.messages[1]["content"].as_str().unwrap(),
         )
         .unwrap();
-        assert!(packet["target_count_this_round"].as_u64().unwrap() <= 12);
-        assert!(packet["initial_candidates"].as_array().unwrap().len() <= 12);
+        assert_eq!(packet["target_count_this_round"], 30);
+        assert_eq!(packet["initial_candidates"].as_array().unwrap().len(), 40);
         for candidate in packet["initial_candidates"].as_array().unwrap() {
             let annotations = &candidate["classifier"];
             assert_eq!(annotations["calibrated"], false);

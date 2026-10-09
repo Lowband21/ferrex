@@ -52,7 +52,11 @@ struct ModelChoice {
     #[serde(default)]
     rationale: Value,
     #[serde(default)]
-    evidence_handles: Vec<String>,
+    evidence_handles: Value,
+    #[serde(default)]
+    caveat: Value,
+    #[serde(default)]
+    basis: Value,
 }
 
 #[derive(Debug, Deserialize)]
@@ -94,7 +98,7 @@ pub(super) fn model_evidence(evidence: &DiscoveryEvidence) -> Value {
 
 pub(super) const CORRECTION_MESSAGE_BYTES: usize = 6144;
 
-pub(super) const RATIONALE_INSTRUCTION: &str = "For each selected item, give rationale as 1–2 concise, spoiler-free sentences explaining why this exact candidate fits the user's requested qualities or serves a useful role in the set. Aim for 20–45 words; 640 characters is a safety ceiling. Tie the reason to the supplied request and semantic criteria, using only this candidate's supplied evidence and clearly stating material evidence limits. If sources disagree about a requested quality, identify that disagreement and describe the fit as qualified; do not replace criticism of that quality with criticism of unrelated aspects. Comparative claims such as strongest or best require supplied evidence across the complete result set; a selection chunk or uncalibrated scores do not establish that ranking. A release year, match score, genre list or generic uncertainty statement alone is not a selection reason. Do not invent production facts, reveal plot events or twists, quote source excerpts, or provide hidden reasoning traces. This is an advisory answer-level interpretation, not verified factual text. Prefer fewer complete relevant items over truncated output, while preserving every required Keep.";
+pub(super) const RATIONALE_INSTRUCTION: &str = "For each pick, give rationale as 1–2 concise, spoiler-free sentences explaining its fit or useful role; aim for 20–45 words. You own inclusion, judgment and caveats. Favor plausible relevant recommendations, including uncertain or disputed matches, instead of withholding them merely because verification is incomplete. Even when the user asks for strict semantic verification, offer plausible picks honestly with a specific caveat rather than implying verification. General film knowledge is allowed: declare model_knowledge in basis and qualify uncertain memory. Use catalog for supplied facts and stored_sources only for excerpts actually read for this exact candidate, citing their handles. Jev judgments are uncalibrated advice; you may disagree. State material uncertainty or disagreement in caveat, null when unnecessary. Never invent citations, confuse same-title works, violate executable catalog constraints, reveal spoilers or emit hidden reasoning. Return fewer picks when the remaining films are unrelated, but missing research or a low Jev score alone is not grounds to omit a plausible fit.";
 
 /// Hosted output is constrained, while local advisory annotations remain
 /// permissive. A malformed reason never changes identity/eligibility policy.
@@ -114,6 +118,15 @@ pub(super) fn selection_wire_schema(local: &Value) -> Value {
         "items":{"type":"string"},
         "description":"Nullable advisory field-name annotation; exact identity remains authoritative."
     });
+    item["properties"]["evidence_handles"] =
+        json!({"type":"array","maxItems":8,"items":{"type":"string"}});
+    item["properties"]["basis"] = json!({"type":"array","maxItems":3,"items":{"type":"string","enum":["catalog","stored_sources","model_knowledge"]}});
+    item["properties"]["caveat"] =
+        json!({"type":["string","null"],"maxLength":640});
+    item["required"]
+        .as_array_mut()
+        .unwrap()
+        .extend([json!("basis"), json!("caveat")]);
     item["properties"]["rationale"] = json!({
         "type":"string","minLength":1,
         "maxLength":DISCOVERY_SELECTION_RATIONALE_MAX_CHARS,
@@ -133,10 +146,79 @@ fn validated_rationale(
         return None;
     }
     Some(DiscoverySelectionRationale {
+        caveat: None,
+        basis: Vec::new(),
         evidence_handles: Vec::new(),
         version: DISCOVERY_SELECTION_RATIONALE_VERSION,
         text: text.to_string(),
     })
+}
+
+/// A source claim is structural provenance, never a server judgment of fit.
+/// Invalid annotation references remove that annotation, not the accepted pick.
+pub(super) fn validate_source_provenance(
+    choice: &mut DiscoveryChoice,
+    evidence: &DiscoveryEvidence,
+    read_handles: &HashSet<(MediaID, String)>,
+) {
+    let Some(rationale) = choice.selection_rationale.as_mut() else {
+        return;
+    };
+    if !rationale
+        .basis
+        .contains(&DiscoveryRationaleBasis::StoredSources)
+        && rationale.evidence_handles.is_empty()
+    {
+        return;
+    }
+    let sources: Vec<_> = evidence
+        .details
+        .iter()
+        .flat_map(|d| &d.research_sources)
+        .collect();
+    let mut resolved = Vec::new();
+    for handle in &rationale.evidence_handles {
+        let source = handle
+            .strip_prefix('s')
+            .and_then(|n| n.parse::<usize>().ok())
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|index| sources.get(index).copied())
+            .or_else(|| {
+                sources.iter().copied().find(|s| {
+                    s.binding.as_ref().is_some_and(|b| b.source_hash == *handle)
+                })
+            });
+        let binding = source.and_then(|source| {
+            source.binding.as_ref().filter(|binding| {
+                binding.version == 1
+                    && binding.identity == evidence.metadata.media_id
+                    && binding
+                        .applicable_targets
+                        .contains(&evidence.metadata.media_id)
+                    && crate::application::lab_selection::canonical_hash(&(
+                        &source.url,
+                        &source.excerpt,
+                    ))
+                    .is_ok_and(|hash| hash == binding.source_hash)
+                    && read_handles.contains(&(
+                        evidence.metadata.media_id,
+                        binding.source_hash.clone(),
+                    ))
+            })
+        });
+        let Some(binding) = binding else {
+            choice.selection_rationale = None;
+            return;
+        };
+        if !resolved.contains(&binding.source_hash) {
+            resolved.push(binding.source_hash.clone());
+        }
+    }
+    if resolved.is_empty() {
+        choice.selection_rationale = None;
+        return;
+    }
+    rationale.evidence_handles = resolved;
 }
 
 /// Expose independent probabilities already bound to this candidate/plan.
@@ -217,7 +299,7 @@ pub(super) fn selection_input(
                                 "media_kind":{"type":"string","enum":["movie","series"]}
                             }},
                         "evidence_fields":{"description":"Optional annotation. Prefer distinct usable field names: year, genres, summary, runtime_minutes. Annotation formatting never changes the selected identity."},
-                        "rationale":{"description":"Optional local advisory interpretation. Missing or malformed text never changes the selected identity or required Keeps."}
+                        "rationale":{"description":"Optional local advisory interpretation. Missing or malformed text never changes the selected identity or required Keeps."},"basis":{},"caveat":{},"evidence_handles":{}
                     }
                 }
             }}
@@ -575,28 +657,17 @@ fn validate_selection(
                 choices.push(DiscoveryChoice {
                     selection_rationale: validated_rationale(&item.rationale)
                         .and_then(|mut rationale| {
-                            let sources: Vec<_> = evidence
-                                .details
-                                .iter()
-                                .flat_map(|d| &d.research_sources)
-                                .filter_map(|s| s.binding.as_ref())
-                                .collect();
-                            if !sources.is_empty()
-                                && (item.evidence_handles.is_empty()
-                                    || item.evidence_handles.iter().any(|h| {
-                                        !sources.iter().any(|b| {
-                                            b.source_hash == *h
-                                                && b.identity
-                                                    == evidence
-                                                        .metadata
-                                                        .media_id
-                                        })
-                                    }))
-                            {
-                                return None;
+                            rationale.basis = if item.basis.is_null() { Vec::new() } else { serde_json::from_value::<Vec<DiscoveryRationaleBasis>>(item.basis.clone()).ok()? };
+                            rationale.basis.dedup();
+                            rationale.caveat = item.caveat.as_str().map(str::trim)
+                                .filter(|text| !text.is_empty() && text.chars().count() <= DISCOVERY_SELECTION_RATIONALE_MAX_CHARS && !text.chars().any(char::is_control))
+                                .map(str::to_owned);
+                            if !rationale.basis.is_empty() || rationale.caveat.is_some() {
+                                rationale.version = DISCOVERY_RECOMMENDATION_VERSION;
                             }
-                            rationale.evidence_handles =
-                                item.evidence_handles.clone();
+                            // Provenance is checked against exact stored bindings and
+                            // actual reads by the caller. A bad annotation never drops identity.
+                            rationale.evidence_handles = if item.evidence_handles.is_null() { Vec::new() } else { serde_json::from_value::<Vec<String>>(item.evidence_handles.clone()).ok()? };
                             Some(rationale)
                         }),
                     uncertain: None,

@@ -305,13 +305,14 @@ async fn eligible_partial_continue_keeps_empty_instruction_and_exact_parent_bind
     proposal.request.pipeline = DiscoveryPipelineOptions::default();
     parent.rule.pipeline = proposal.request.pipeline.clone();
     let plan = DiscoveryQueryPlan {
-        version: 3,
+        version: 4,
         logic: None,
         explicit_filters: proposal.request.filters.clone(),
         hard_filters: proposal.request.filters.clone(),
         semantic_criteria: vec![DiscoverySemanticCriterion {
             research_recipe: Some(DiscoveryResearchRecipe {
-                version: 1,
+                kind: Some(DiscoveryResearchKind::Interpretive),
+                version: 2,
                 question: "Does exact-work evidence support the criterion?"
                     .into(),
                 required_evidence: vec!["Relevant work evidence".into()],

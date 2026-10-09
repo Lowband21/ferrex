@@ -337,7 +337,7 @@ pub async fn pipeline_capabilities(
         .unwrap_or_default();
     let enabled = !profiles.is_empty();
     Ok(Json(ApiResponse::success(DiscoveryPipelineCapabilities {
-        version: 2,
+        version: 3,
         enabled,
         profiles,
         classifier_available: enabled,

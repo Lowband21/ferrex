@@ -69,6 +69,8 @@ impl Default for DiscoveryStageSettings {
 
 #[derive(Clone)]
 pub struct DiscoveryReliabilityProviderConfig {
+    pub evaluation_policy:
+        crate::api::types::semantic_discovery::DiscoveryEvaluationPolicy,
     pub api_key: String,
     /// Optional distinct management credential for accounts whose credits
     /// endpoint rejects ordinary inference keys. Never sent to inference.
@@ -115,6 +117,9 @@ impl DiscoveryReliabilityProvider {
     pub fn new(
         config: DiscoveryReliabilityProviderConfig,
     ) -> IntelligenceProviderResult<Self> {
+        if !config.evaluation_policy.valid() {
+            return Err(invalid("Invalid server discovery evaluation policy"));
+        }
         Ok(Self {
             inner: Arc::new(router::RouterClient::new(config)?),
         })
@@ -171,6 +176,11 @@ impl DiscoveryReliabilityProvider {
                 Ok(settings)
             };
         Self::new(DiscoveryReliabilityProviderConfig {
+            evaluation_policy: crate::api::types::semantic_discovery::DiscoveryEvaluationPolicy {
+                version: 1,
+                candidate_window: env_number("FERREX_DISCOVERY_CANDIDATE_WINDOW", 96_usize)?,
+                research_requests_per_operation: env_number("FERREX_DISCOVERY_RESEARCH_REQUESTS_PER_OPERATION", 8_usize)?,
+            },
             api_key,
             credits_api_key: env::var("FERREX_DISCOVERY_CREDITS_API_KEY_FILE")
                 .ok()
@@ -199,6 +209,12 @@ impl DiscoveryReliabilityProvider {
             )?,
         })
         .map(Some)
+    }
+
+    pub fn evaluation_policy(
+        &self,
+    ) -> crate::api::types::semantic_discovery::DiscoveryEvaluationPolicy {
+        self.inner.config.evaluation_policy
     }
 
     pub fn luna_only(&self) -> bool {

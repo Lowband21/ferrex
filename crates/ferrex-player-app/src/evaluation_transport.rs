@@ -456,7 +456,7 @@ async fn process(
         if diagnostics::digest(&Some(&caps)) != admission.capabilities_sha256
             || prepared["pipeline"] != json!(admission.pipeline)
             || !caps.enabled
-            || !matches!(caps.version, 1 | 2)
+            || !matches!(caps.version, 1 | 2 | 3)
             || !caps.profiles.contains(&DiscoveryPipelineProfile::Luna)
             || admission.pipeline.planner_profile
                 != DiscoveryPipelineProfile::Luna

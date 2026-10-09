@@ -2454,6 +2454,7 @@ mod tests {
             funds_replies: Mutex::new(VecDeque::new()),
         });
         let config = DiscoveryReliabilityProviderConfig {
+            evaluation_policy: Default::default(),
             api_key: "fake-server-only-key".into(),
             credits_api_key: None,
             budget_ledger: directory.path().join("budget.json"),
@@ -2508,6 +2509,7 @@ mod tests {
                 provider: "openai".into(),
             };
             let mut config = DiscoveryReliabilityProviderConfig {
+                evaluation_policy: Default::default(),
                 api_key: "fake-server-only-key".into(),
                 credits_api_key: None,
                 budget_ledger: directory.path().join("uncreated-ledger.json"),

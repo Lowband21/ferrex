@@ -17,6 +17,8 @@ pub const DISCOVERY_CANDIDATE_LIMIT: usize = 256;
 pub const DISCOVERY_SELECTION_CONTRACT_VERSION: u32 = 2;
 /// Version of the concise, model-authored answer-level selection interpretation.
 pub const DISCOVERY_SELECTION_RATIONALE_VERSION: u32 = 1;
+/// Recall-oriented selector-authored reason, caveat and provenance.
+pub const DISCOVERY_RECOMMENDATION_VERSION: u32 = 2;
 /// Unicode character ceiling applied when accepting a new model rationale.
 pub const DISCOVERY_SELECTION_RATIONALE_MAX_CHARS: usize = 640;
 // Three bounded 64 KiB prompts plus three 2500-token generations, rounded up.
@@ -98,10 +100,23 @@ pub struct DiscoveryChoice {
 /// consumers render only versions they support.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DiscoverySelectionRationale {
+    /// Model-authored qualification; the server validates its shape, not its judgment.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub caveat: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub basis: Vec<DiscoveryRationaleBasis>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub evidence_handles: Vec<String>,
     pub version: u32,
     pub text: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryRationaleBasis {
+    Catalog,
+    StoredSources,
+    ModelKnowledge,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -141,7 +156,7 @@ impl DiscoveryProposal {
         else {
             return false;
         };
-        plan.version == 3
+        plan.version == 4
             && evaluation.version == 2
             && !evaluation.revision.is_empty()
             && crate::application::lab_selection::canonical_hash(plan)
@@ -412,11 +427,44 @@ pub struct DiscoverySemanticCriterion {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub required_fields: Vec<crate::query::expression::QueryField>,
 }
+/// Server-owned operation policy. Never accepted from a discovery request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiscoveryEvaluationPolicy {
+    pub version: u32,
+    pub candidate_window: usize,
+    pub research_requests_per_operation: usize,
+}
+impl Default for DiscoveryEvaluationPolicy {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            candidate_window: 96,
+            research_requests_per_operation: 8,
+        }
+    }
+}
+impl DiscoveryEvaluationPolicy {
+    pub fn valid(&self) -> bool {
+        self.version == 1
+            && (1..=4096).contains(&self.candidate_window)
+            && self.research_requests_per_operation <= 64
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DiscoveryResearchKind {
+    Factual,
+    Interpretive,
+}
 /// Planner-authored retrieval requirements; runtime supplies exact candidate identity.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DiscoveryResearchRecipe {
     pub version: u32,
+    /// Required for recipe v2; absent only on historical recipes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<DiscoveryResearchKind>,
     pub question: String,
     pub required_evidence: Vec<String>,
     pub scope: String,

@@ -114,6 +114,8 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
         choices: vec![
             DiscoveryChoice {
                 selection_rationale: Some(DiscoverySelectionRationale {
+        caveat: None,
+        basis: Vec::new(),
         evidence_handles: Vec::new(),
                     version: DISCOVERY_SELECTION_RATIONALE_VERSION,
                     text: "Its quieter search for a signal fits this reflective science-fiction evening.".into(),
@@ -235,6 +237,33 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
             .is_some()
     );
     assert_eq!(serde_json::to_vec(&proposal).unwrap(), retained_v4);
+    let mut recall = proposal.clone();
+    recall.selection_contract_version = Some(5);
+    recall.query_plan.as_mut().unwrap().version = 4;
+    let rationale = recall.choices[0].selection_rationale.as_mut().unwrap();
+    rationale.version = 2;
+    rationale.basis = vec![DiscoveryRationaleBasis::ModelKnowledge];
+    rationale.caveat =
+        Some("The fit is partly based on general film knowledge.".into());
+    let mut recall_rows = SearchService::discovery_results(&recall);
+    state.discovery = Some(recall.clone());
+    assert!(state.supports_discovery_explanations());
+    assert_eq!(
+        state.selection_caveat(&recall_rows[0]),
+        Some("The fit is partly based on general film knowledge.")
+    );
+    recall_rows[0]
+        .discovery_selection_rationale
+        .as_mut()
+        .unwrap()
+        .caveat = Some("Stale parent caveat".into());
+    assert!(state.selection_rationale(&recall_rows[0]).is_none());
+    recall.evaluation = None;
+    state.discovery = Some(recall);
+    assert!(
+        state.supports_discovery_explanations(),
+        "A new-contract checkpoint can show model annotations before evaluation finalization"
+    );
     proposal.evaluation.as_mut().unwrap().version = 1;
     state.discovery = Some(proposal.clone());
     assert!(!state.supports_discovery_explanations());
@@ -267,6 +296,8 @@ fn discovery_preserves_order_and_unhydrated_last_choice() {
     ] {
         proposal.choices[0].selection_rationale =
             Some(DiscoverySelectionRationale {
+                caveat: None,
+                basis: Vec::new(),
                 evidence_handles: Vec::new(),
                 version,
                 text,

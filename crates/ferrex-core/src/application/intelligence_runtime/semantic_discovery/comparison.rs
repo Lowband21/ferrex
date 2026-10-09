@@ -92,16 +92,15 @@ fn luna_messages(
                     selection::advisory_classifier_packet(judgment, Some(plan))
                 })
                 .unwrap_or(Value::Null);
-            candidate["uncertain"] = json!(row.uncertain);
+            candidate["classification_available"] =
+                json!(row.judgment.is_some());
             if let Some(details) = &row.evidence.details {
                 candidate["catalog_details"] = json!({
                     "credits":details.credits.iter().take(8).map(|s|bounded(s,160)).collect::<Vec<_>>(),
                     "keywords":details.keywords.iter().take(16).map(|s|bounded(s,120)).collect::<Vec<_>>(),
                     "context":details.context.iter().take(6).map(|s|bounded(s,240)).collect::<Vec<_>>(),
                     "missing_information":details.missing_information.iter().take(8).map(|s|bounded(s,160)).collect::<Vec<_>>(),
-                    "research_sources":details.research_sources.iter().take(3).map(|source|json!({
-                        "url":bounded(&source.url,512),"excerpt":bounded(&source.excerpt,600),
-                        "retrieved_at":source.retrieved_at})).collect::<Vec<_>>()
+                    "research_sources":details.research_sources.iter().take(3).collect::<Vec<_>>()
                 });
             }
         }
@@ -562,7 +561,22 @@ impl IntelligenceRunManager {
                     .ok_or_else(|| {
                         invalid("Luna choice is outside its copied evaluation")
                     })?;
-                choice.uncertain = Some(row.uncertain);
+                choice.uncertain = None;
+                let read_handles = row
+                    .evidence
+                    .details
+                    .iter()
+                    .flat_map(|d| d.research_sources.iter().take(3))
+                    .filter_map(|s| s.binding.as_ref())
+                    .map(|b| {
+                        (row.evidence.metadata.media_id, b.source_hash.clone())
+                    })
+                    .collect();
+                selection::validate_source_provenance(
+                    choice,
+                    &row.evidence,
+                    &read_handles,
+                );
             }
         }
         if let Some(order) = &context.retained_order {
@@ -649,7 +663,11 @@ impl IntelligenceRunManager {
         Ok(DiscoveryProposal {
             query_plan: evaluation.as_ref().and(parent.query_plan.clone()),
             selection_contract_version: Some(if evaluation.is_some() {
-                parent.selection_contract_version.unwrap_or(3)
+                if parent.query_plan.as_ref().is_some_and(|p| p.version >= 3) {
+                    5
+                } else {
+                    parent.selection_contract_version.unwrap_or(3)
+                }
             } else {
                 DISCOVERY_SELECTION_CONTRACT_VERSION
             }),

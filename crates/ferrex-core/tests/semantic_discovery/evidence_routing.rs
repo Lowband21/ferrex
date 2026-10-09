@@ -50,16 +50,16 @@ async fn continue_from(
     runtime.execute_discovery(run).await.unwrap()
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn progressive_32_continue_and_fork_reuse_root_evidence_without_new_allowance(
+async fn progressive_96_continue_and_fork_reuse_root_evidence_without_new_allowance(
     pool: PgPool,
 ) {
-    let mut f = fixture(&pool, 100).await;
+    let mut f = fixture(&pool, 220).await;
     f.request.pinned_media_ids.clear();
     f.request.filters.exclude_media_ids.clear();
     f.request.reference_media_ids.clear();
     f.request.prompt = "Character-focused dramas".into();
     f.request.target_count = 8;
-    f.request.pipeline.max_evaluated_candidates = 64;
+    f.request.pipeline.max_evaluated_candidates = 192;
     let provider = ScriptedProvider::new(vec![Step::Plan, Step::PickAll]);
     let runtime = manager(&pool, provider.clone(), Duration::from_secs(120));
     let run = runtime
@@ -74,10 +74,10 @@ async fn progressive_32_continue_and_fork_reuse_root_evidence_without_new_allowa
         .await
         .unwrap();
     let first = runtime.execute_discovery(run).await.unwrap();
-    assert_eq!(first.query_plan.as_ref().unwrap().version, 3);
-    assert_eq!(first.selection_contract_version, Some(4));
+    assert_eq!(first.query_plan.as_ref().unwrap().version, 4);
+    assert_eq!(first.selection_contract_version, Some(5));
     assert_eq!(first.evaluation.as_ref().unwrap().version, 2);
-    assert_eq!(first.coverage.scanned_works, 100);
+    assert_eq!(first.coverage.scanned_works, 220);
     assert!(
         f.repository
             .read_progress(first.id)
@@ -85,8 +85,8 @@ async fn progressive_32_continue_and_fork_reuse_root_evidence_without_new_allowa
             .unwrap()
             .retrieval_complete
     );
-    assert_eq!(first.evaluation.as_ref().unwrap().classified_count, 32);
-    assert_eq!(first.evaluation.as_ref().unwrap().evaluated_count, 32);
+    assert_eq!(first.evaluation.as_ref().unwrap().classified_count, 96);
+    assert_eq!(first.evaluation.as_ref().unwrap().evaluated_count, 96);
     assert!(!first.evaluation.as_ref().unwrap().complete);
     assert_eq!(
         provider
@@ -98,21 +98,21 @@ async fn progressive_32_continue_and_fork_reuse_root_evidence_without_new_allowa
     let next_provider = ScriptedProvider::new(vec![Step::PickAll]);
     let second = continue_from(&f, &first, next_provider.clone(), &pool).await;
     assert_eq!(
-        second.coverage.scanned_works, 100,
+        second.coverage.scanned_works, 220,
         "Continue must not rescan a complete frozen corpus"
     );
-    assert_eq!(second.evaluation.as_ref().unwrap().classified_count, 64);
+    assert_eq!(second.evaluation.as_ref().unwrap().classified_count, 192);
     assert_eq!(
         next_provider
             .classifications
             .load(std::sync::atomic::Ordering::Relaxed),
-        32
+        96
     );
     // A second Continue from the same reviewed parent sees sibling completed
-    // evidence, but cannot reset this plan's explicit 64-candidate allowance.
+    // evidence, but cannot reset this plan's explicit 192-candidate allowance.
     let fork_provider = ScriptedProvider::new(vec![Step::PickAll]);
     let fork = continue_from(&f, &first, fork_provider.clone(), &pool).await;
-    assert_eq!(fork.evaluation.as_ref().unwrap().classified_count, 64);
+    assert_eq!(fork.evaluation.as_ref().unwrap().classified_count, 192);
     assert_eq!(
         fork_provider
             .classifications
@@ -166,6 +166,10 @@ async fn durable_claims_preserve_unknown_and_empty_shared_results(
             .unwrap(),
         vec![id]
     );
+    f.repository
+        .allocate_research(run.proposal_id, &[(id, "quality".into())], false)
+        .await
+        .unwrap();
     assert!(
         f.repository
             .claim_progress_stage(run.proposal_id, id, "initial", true)
@@ -252,7 +256,7 @@ async fn durable_claims_preserve_unknown_and_empty_shared_results(
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn retrieval_cursor_recovery_appends_later_windows_without_reordering(
+async fn retrieval_cursor_recovery_reranks_pending_and_preserves_claimed_history(
     pool: PgPool,
 ) {
     let mut f = fixture(&pool, 300).await;
@@ -296,7 +300,12 @@ async fn retrieval_cursor_recovery_appends_later_windows_without_reordering(
     interrupted.retrieval_complete = false;
     interrupted.scanned_works = 256;
     interrupted.eligible_works = 256;
-    let prefix: Vec<_> = interrupted.queue.iter().map(|e| e.id).collect();
+    let prefix: Vec<_> = interrupted
+        .queue
+        .iter()
+        .filter(|e| e.operation.is_some())
+        .map(|e| e.id)
+        .collect();
     sqlx::query("UPDATE ferrex.semantic_discovery_progress SET state=$2 WHERE proposal_id=$1")
         .bind(first.id).bind(serde_json::to_value(&interrupted).unwrap()).execute(&pool).await.unwrap();
     let second = continue_from(

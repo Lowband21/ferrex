@@ -31,10 +31,10 @@ pub(super) fn plan_from_packet(
     let mut filters = serde_json::to_value(&original.filters).unwrap();
     filters["genres_all"] = json!(original.filters.genres_all);
     let plan = json!({
-        "version":3,"explicit_filters":filters,"hard_filters":filters,
+        "version":4,"explicit_filters":filters,"hard_filters":filters,
         "semantic_criteria":[{"id":"appeal","question":"Does available evidence support the requested dramatic appeal?",
             "scope":"the requested story and tone","positive_criteria":["character-focused dramatic appeal"],
-            "negative_criteria":[],"research_recipe":{"version":1,"question":"Does exact work evidence establish the requested criterion?","required_evidence":["Evidence of the requested quality in this work"],"scope":"this exact work","requires_external_evidence":false,"shared_targets":[],"obvious_gap_fields":[]},"required_fields":["description"]}],
+            "negative_criteria":[],"research_recipe":{"version":2,"kind":"interpretive","question":"Does exact work evidence establish the requested criterion?","required_evidence":["Evidence of the requested quality in this work"],"scope":"this exact work","requires_external_evidence":false,"shared_targets":[],"obvious_gap_fields":[]},"required_fields":["description"]}],
         "assumptions":[],"recognized_clauses":[],"conflicts":[],
         "logic":{"result_limit":original.target_count,"deterministic_filters":[],
             "expression":{"op":"criterion","id":"appeal"},
@@ -55,7 +55,7 @@ impl DiscoveryPipelineProvider for ScriptedProvider {
         request: DiscoveryChatTurnRequest,
         options: IntelligenceProviderRequestOptions,
     ) -> IntelligenceProviderResult<DiscoveryChatTurnResponse> {
-        assert_eq!(options.max_retries, Some(1));
+        assert_eq!(options.max_retries, None, "router configuration owns the bounded retry policy");
         if request.stage == DiscoveryGenerationStage::Planning {
             assert!(
                 serde_json::to_vec(&request.messages).unwrap().len()

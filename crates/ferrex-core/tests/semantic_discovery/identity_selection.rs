@@ -42,7 +42,7 @@ async fn invalid_corrected_selection_keeps_only_server_retained_identity(
     )
     .await;
     let proposal = result.unwrap();
-    assert_eq!(proposal.selection_contract_version, Some(4));
+    assert_eq!(proposal.selection_contract_version, Some(5));
     assert_eq!(proposal.choices.len(), 1);
     assert_eq!(proposal.choices[0].media_id, f.request.pinned_media_ids[0]);
     assert!(
@@ -74,7 +74,7 @@ async fn invalid_corrected_selection_keeps_only_server_retained_identity(
             .proposal
             .unwrap()
             .selection_contract_version,
-        Some(4)
+        Some(5)
     );
 }
 
@@ -143,7 +143,7 @@ async fn all_identity_mismatches_return_empty_but_cannot_drop_a_required_pin(
     .await;
     let proposal = result.unwrap();
     assert!(proposal.choices.is_empty());
-    assert_eq!(proposal.selection_contract_version, Some(4));
+    assert_eq!(proposal.selection_contract_version, Some(5));
     assert!(
         proposal
             .evaluation

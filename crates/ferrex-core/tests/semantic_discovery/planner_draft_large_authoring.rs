@@ -323,7 +323,7 @@ impl DiscoveryPipelineProvider for LargeProvider {
             )
             .await;
         }
-        assert_eq!(options.max_retries, Some(1));
+        assert_eq!(options.max_retries, None, "router configuration owns the bounded retry policy");
         assert_paired_transcript(&req);
         assert_no_evaluation(&self.base.pool, self.base.owner).await;
         assert_eq!(

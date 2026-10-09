@@ -120,7 +120,7 @@ impl DraftProvider {
     fn initial(&self, req: &DiscoveryChatTurnRequest) -> Value {
         let result = report(req, "initial");
         assert_eq!(result["revision"], 0);
-        assert_eq!(result["draft"]["version"], 3);
+        assert_eq!(result["draft"]["version"], 4);
         assert!(result["schema"].is_object());
         assert_eq!(
             result["schema"],
@@ -407,7 +407,7 @@ impl DiscoveryPipelineProvider for DraftProvider {
             )
             .await;
         }
-        assert_eq!(options.max_retries, Some(1));
+        assert_eq!(options.max_retries, None, "router configuration owns the bounded retry policy");
         for name in ["read_plan", "edit_plan", "submit_plan"] {
             assert!(
                 req.tools.iter().any(|t| t.name == name),

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO semantic_discovery_evaluations(proposal_id,version,query_plan,query_plan_revision) VALUES($1,CASE WHEN ($2::jsonb->>'version')::int>=3 THEN 2 ELSE 1 END,$2,$3)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "69cd5c684acd8f734ce5369de25a9bad0360260c4afd6cdf6cb37a4eaa39cdf9"
+}

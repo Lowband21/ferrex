@@ -286,12 +286,13 @@ impl<'de> Deserialize<'de> for DiscoveryFailure {
 mod tests {
     use super::*;
     #[test]
-    fn typed_provider_failure_survives_public_roundtrip_without_upstream_prose() {
+    fn typed_provider_failure_survives_public_roundtrip_without_upstream_prose()
+    {
         let raw = serde_json::json!({
             "kind":"provider_unavailable", "stage":"classification",
             "message":"private provider body", "retryable":false,
             "details":{"provider_failure":{
-                "provider":"open_router", "upstream_provider":"typesafe",
+                "provider":"openrouter", "upstream_provider":"typesafe",
                 "phase":"inference_dispatch", "stage":"classification",
                 "category":"context_limit", "http_status":400,
                 "effective_status":400, "error_code":400,
@@ -305,9 +306,13 @@ mod tests {
         let encoded = serde_json::to_value(failure.sanitized()).unwrap();
         assert!(encoded["message"].as_str().unwrap().contains("HTTP 400"));
         assert!(encoded["message"].as_str().unwrap().contains("2 attempts"));
-        assert_eq!(encoded["details"]["provider_failure"]["category"], "context_limit");
+        assert_eq!(
+            encoded["details"]["provider_failure"]["category"],
+            "context_limit"
+        );
         assert!(!encoded.to_string().contains("private"));
-        let decoded: DiscoveryFailure = serde_json::from_value(encoded).unwrap();
+        let decoded: DiscoveryFailure =
+            serde_json::from_value(encoded).unwrap();
         assert_eq!(decoded.message, decoded.to_string());
         assert!(!decoded.retryable);
     }

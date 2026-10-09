@@ -1119,6 +1119,8 @@ fn native_advisory_citation_compatibility() {
                 DISCOVERY_SELECTION_RATIONALE_MAX_CHARS
             );
             choice.selection_rationale = Some(DiscoverySelectionRationale {
+                caveat: None,
+                basis: Vec::new(),
                 evidence_handles: Vec::new(),
                 version: DISCOVERY_SELECTION_RATIONALE_VERSION,
                 text: text.into(),
@@ -1303,6 +1305,8 @@ fn native_discovery_contract_versions() {
     let generation = state.domains.search.state.generation;
     let size = Size::new(1620., 1080.);
     state.domains.search.state.discovery.as_mut().unwrap().choices[0].selection_rationale = Some(DiscoverySelectionRationale {
+        caveat: None,
+        basis: Vec::new(),
         evidence_handles: Vec::new(),
         version: DISCOVERY_SELECTION_RATIONALE_VERSION,
         text: "Its unresolved discoveries fit the mysterious side of this science-fiction evening.".into(),
@@ -2411,6 +2415,8 @@ fn native_reliability_reviewed_membership() {
     const CHILD_REASON: &str = "The expedition's unresolved discoveries fit your request for more mystery. This is the comparison's more unsettling pick.";
     proposal.choices[0].selection_rationale =
         Some(DiscoverySelectionRationale {
+            caveat: None,
+            basis: Vec::new(),
             evidence_handles: Vec::new(),
             version: DISCOVERY_SELECTION_RATIONALE_VERSION,
             text: PARENT_REASON.into(),
@@ -2806,6 +2812,8 @@ fn native_reliability_reviewed_membership() {
     child_proposal.request.request_id = child.request_id;
     child_proposal.choices[0].selection_rationale =
         Some(DiscoverySelectionRationale {
+            caveat: None,
+            basis: Vec::new(),
             evidence_handles: Vec::new(),
             version: DISCOVERY_SELECTION_RATIONALE_VERSION,
             text: CHILD_REASON.into(),

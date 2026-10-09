@@ -43,8 +43,10 @@ fn reviewable_operation(operation: &DiscoveryOperation) -> bool {
             .as_ref()
             .zip(proposal.evaluation.as_ref())
             .is_some_and(|(plan, snapshot)| {
-                matches!((plan.version, snapshot.version), (1 | 2, 1) | (3, 2))
-                    && !snapshot.complete
+                matches!(
+                    (plan.version, snapshot.version),
+                    (1 | 2, 1) | (3 | 4, 2)
+                ) && !snapshot.complete
             }),
         _ => false,
     }
@@ -295,7 +297,7 @@ impl ExplorationState {
     }
     fn primary_profile(&self) -> Option<DiscoveryPipelineProfile> {
         let caps = self.pipeline_capabilities.as_ref()?;
-        if !matches!(caps.version, 1 | 2) || !caps.enabled {
+        if !matches!(caps.version, 1 | 2 | 3) || !caps.enabled {
             return None;
         }
         if let Some(profile) = self
@@ -1294,7 +1296,7 @@ fn pipeline_supported(
     options: &DiscoveryPipelineOptions,
     caps: &DiscoveryPipelineCapabilities,
 ) -> bool {
-    matches!(caps.version, 1 | 2)
+    matches!(caps.version, 1 | 2 | 3)
         && caps.enabled
         && caps.profiles.contains(&options.planner_profile)
         && caps.profiles.contains(&options.selector_profile)

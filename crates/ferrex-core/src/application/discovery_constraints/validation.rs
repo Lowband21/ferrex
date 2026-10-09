@@ -42,7 +42,7 @@ pub fn validate_plan_detailed(
             ),
         ));
     }
-    if !matches!(plan.version, 1 | 2 | 3)
+    if !matches!(plan.version, 1 | 2 | 3 | 4)
         || plan.semantic_criteria.len() > 8
         || plan.assumptions.len() > 12
         || plan.semantic_criteria.iter().any(|c| {
@@ -71,10 +71,11 @@ pub fn validate_plan_detailed(
             invalid("Unsupported query plan or overlong semantic criteria"),
         ));
     }
-    if plan.version == 3
+    if plan.version >= 3
         && plan.semantic_criteria.iter().any(|c| {
             c.research_recipe.as_ref().is_none_or(|r| {
-                r.version != 1
+                r.version != if plan.version >= 4 { 2 } else { 1 }
+                    || (plan.version >= 4 && r.kind.is_none())
                     || r.question.trim().is_empty()
                     || r.question.len() > 1024
                     || r.scope.trim().is_empty()

@@ -251,7 +251,7 @@ pub fn interpretation(
     let plan = proposal
         .query_plan
         .as_ref()
-        .filter(|p| matches!(p.version, 1 | 2 | 3))?;
+        .filter(|p| matches!(p.version, 1 | 2 | 3 | 4))?;
     let mut content = column![
         row![
             text("Working interpretation")
@@ -515,9 +515,7 @@ pub fn considered_confidence(
     if probability.is_some() {
         label.push_str(" · model estimate");
     }
-    if item.is_some_and(|item| item.uncertain) {
-        label.push_str(" · evidence uncertain");
-    }
+
     container(text(label).size(13.0 * scale).color(FOCUS))
         .id(iced::widget::Id::from(format!(
             "considered-confidence:{id}"
@@ -968,7 +966,12 @@ pub fn card_actions(
     if e.displayed()
         .and_then(|op| op.record.proposal.as_ref())
         .and_then(|p| p.choices.iter().find(|c| c.media_id == id))
-        .is_some_and(|c| c.uncertain == Some(true))
+        .is_some_and(|c| {
+            c.uncertain == Some(true)
+                && e.displayed()
+                    .and_then(|op| op.record.proposal.as_ref())
+                    .is_some_and(|p| p.selection_contract_version != Some(5))
+        })
     {
         actions = actions
             .push(text("Uncertain fit").size(13.0 * scale).color(COPPER));

@@ -56,7 +56,9 @@ fn request() -> DiscoveryRequest {
 
 fn choice(evidence: &DiscoveryEvidence) -> ModelChoice {
     ModelChoice {
-        evidence_handles: Vec::new(),
+        caveat: Value::Null,
+        basis: Value::Null,
+        evidence_handles: Value::Null,
         rationale: Value::Null,
         reference: evidence.reference.clone(),
         identity: SelectionIdentity::for_evidence(evidence),
@@ -670,4 +672,62 @@ fn reliability_correction_report_preserves_a_complete_series_reference() {
         assessment.validation_report()["rejections"][0]["mismatched_identity_fields"],
         json!(["year"])
     );
+}
+
+#[test]
+fn model_caveat_and_knowledge_are_preserved_without_source_reads() {
+    let packet = evidence(1, "Spanglish", Some(2004));
+    let mut selected = choice(&packet);
+    selected.rationale = json!(
+        "Its family conflict and restrained performance make it a plausible fit."
+    );
+    selected.caveat = json!(
+        "This is partly a comedy; the fit is based on general film knowledge."
+    );
+    selected.basis = json!(["model_knowledge"]);
+    let mut result = validate_legacy_selection(
+        ModelSelection {
+            items: vec![selected],
+        },
+        &request(),
+        &[packet.clone()],
+    )
+    .unwrap()
+    .choices
+    .remove(0);
+    validate_source_provenance(&mut result, &packet, &HashSet::new());
+    let rationale = result.selection_rationale.unwrap();
+    assert_eq!(rationale.version, 2);
+    assert_eq!(rationale.basis, [DiscoveryRationaleBasis::ModelKnowledge]);
+    assert!(rationale.caveat.unwrap().contains("partly a comedy"));
+    assert_eq!(result.media_id, packet.metadata.media_id);
+    assert_eq!(result.uncertain, None);
+}
+
+#[test]
+fn invalid_source_reference_discards_annotation_not_selected_identity() {
+    let packet = evidence(1, "Exact Work", Some(2024));
+    for handles in [
+        json!(["unread-or-foreign"]),
+        json!([12]),
+        json!({"bad":"shape"}),
+    ] {
+        let mut selected = choice(&packet);
+        selected.rationale = json!("A plausible dramatic role.");
+        selected.basis = json!(["stored_sources"]);
+        selected.evidence_handles = handles;
+        let mut result = validate_legacy_selection(
+            ModelSelection {
+                items: vec![selected],
+            },
+            &request(),
+            &[packet.clone()],
+        )
+        .unwrap()
+        .choices
+        .remove(0);
+        validate_source_provenance(&mut result, &packet, &HashSet::new());
+        assert_eq!(result.media_id, packet.metadata.media_id);
+        assert!(result.selection_rationale.is_none());
+    }
 }
