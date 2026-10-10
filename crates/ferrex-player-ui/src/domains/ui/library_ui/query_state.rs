@@ -1,0 +1,183 @@
+//! Per-library filter editing and submitted query ownership.
+use super::LibraryUiMessage;
+use crate::{
+    common::messages::{ContentTaskAuthority, DomainMessage},
+    domains::ui::tabs::{TabId, TabState},
+    infra::api_types::LibraryType,
+    state::State,
+};
+use ferrex_core::{
+    api::types::FilterIndicesRequest,
+    player_prelude::{
+        LibraryId, MediaTypeFilter, SortBy, SortOrder, UiDecade, UiGenre,
+        UiResolution, UiWatchStatus,
+    },
+    query::filtering::{
+        FilterRequestParams, build_filter_indices_request, hash_filter_spec,
+    },
+};
+use iced::Task;
+
+#[derive(Debug, Clone)]
+pub(crate) struct FilterDraft {
+    pub genres: Vec<UiGenre>,
+    pub decade: Option<UiDecade>,
+    pub resolution: UiResolution,
+    pub watch_status: UiWatchStatus,
+}
+impl Default for FilterDraft {
+    fn default() -> Self {
+        Self {
+            genres: Vec::new(),
+            decade: None,
+            resolution: UiResolution::Any,
+            watch_status: UiWatchStatus::Any,
+        }
+    }
+}
+impl FilterDraft {
+    fn spec(
+        &self,
+        kind: LibraryType,
+        sort: SortBy,
+        order: SortOrder,
+    ) -> FilterIndicesRequest {
+        let genres = self
+            .genres
+            .iter()
+            .map(|g| g.api_name().to_owned())
+            .collect::<Vec<_>>();
+        build_filter_indices_request(FilterRequestParams {
+            media_type: Some(match kind {
+                LibraryType::Movies => MediaTypeFilter::Movie,
+                LibraryType::Series => MediaTypeFilter::Series,
+            }),
+            genres: &genres,
+            decade: self.decade,
+            explicit_year_range: None,
+            rating: None,
+            resolution: self.resolution,
+            watch_status: self.watch_status,
+            search: None,
+            sort,
+            order,
+        })
+    }
+}
+#[derive(Debug, Default)]
+pub(crate) struct LibraryQueryState {
+    pub draft: FilterDraft,
+    pub submitted: Option<FilterIndicesRequest>,
+    pub needs_reapply: bool,
+    pub authority: Option<ContentTaskAuthority>,
+    pub error: Option<String>,
+}
+
+pub(crate) fn capture(state: &mut State) {
+    let ui = &state.domains.ui.state;
+    let draft = FilterDraft {
+        genres: ui.selected_genres.clone(),
+        decade: ui.selected_decade,
+        resolution: ui.selected_resolution,
+        watch_status: ui.selected_watch_status,
+    };
+    if let TabState::Library(tab) = state.tab_manager.get_active_tab() {
+        tab.query.draft = draft;
+    }
+}
+pub(crate) fn project(state: &mut State) {
+    let ui = &mut state.domains.ui.state;
+    if ui
+        .error_message
+        .as_deref()
+        .is_some_and(|e| e.starts_with("Unable to apply sort/filter:"))
+    {
+        ui.error_message = None;
+    }
+    if let TabState::Library(tab) = state.tab_manager.active_tab() {
+        (ui.sort_by, ui.sort_order) = tab.sort();
+        ui.selected_genres = tab.query.draft.genres.clone();
+        ui.selected_decade = tab.query.draft.decade;
+        ui.selected_resolution = tab.query.draft.resolution;
+        ui.selected_watch_status = tab.query.draft.watch_status;
+        if let Some(error) = &tab.query.error {
+            ui.error_message =
+                Some(format!("Unable to apply sort/filter: {error}"));
+        }
+    }
+}
+/// Submit now, capturing the target before any queued task can change tabs.
+pub(crate) fn submit(
+    state: &mut State,
+    apply_draft: bool,
+) -> Task<DomainMessage> {
+    capture(state);
+    let TabState::Library(tab) = state.tab_manager.get_active_tab() else {
+        return Task::none();
+    };
+    let (sort, order) = tab.sort();
+    let mut spec = if apply_draft {
+        tab.query.draft.spec(tab.library_type, sort, order)
+    } else {
+        tab.query.submitted.clone().unwrap_or_else(|| {
+            FilterDraft::default().spec(tab.library_type, sort, order)
+        })
+    };
+    spec.sort = Some(sort);
+    spec.order = Some(order);
+    tab.query.submitted = Some(spec);
+    tab.query.needs_reapply = true;
+    let id = tab.library_id;
+    reapply(state, id)
+}
+pub(crate) fn response_current(state: &State, id: LibraryId) -> bool {
+    matches!(state.tab_manager.get_tab(TabId::Library(id)), Some(TabState::Library(tab)) if tab.query.authority.as_ref().is_some_and(|a| a.is_current(state)))
+}
+pub(crate) fn reapply(state: &mut State, id: LibraryId) -> Task<DomainMessage> {
+    let Some(authority) = ContentTaskAuthority::capture(state) else {
+        return Task::none();
+    };
+    if !authority.is_current(state)
+        || !authority
+            .snapshot
+            .as_ref()
+            .is_some_and(|s| s.permitted_library_ids.contains(&id))
+    {
+        return Task::none();
+    }
+    let Some(TabState::Library(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Library(id))
+    else {
+        return Task::none();
+    };
+    if !tab.query.needs_reapply {
+        return Task::none();
+    }
+    let Some(spec) = tab.query.submitted.clone() else {
+        return Task::none();
+    };
+    let request = tab.begin_filter_request();
+    tab.query.needs_reapply = false;
+    tab.query.authority = Some(authority.clone());
+    // Keep the previous failure visible until a successful retry replaces it.
+    let hash = hash_filter_spec(&spec);
+    let api = state.api_service.clone();
+    Task::perform(
+        async move {
+            match api.fetch_filtered_indices(id.to_uuid(), &spec).await {
+                Ok(positions) => LibraryUiMessage::ApplyFilteredPositions(
+                    id, hash, request, positions,
+                ),
+                Err(error) => LibraryUiMessage::SortedIndexFailed(
+                    id,
+                    request,
+                    error.to_string(),
+                ),
+            }
+        },
+        move |message| DomainMessage::ContentScoped {
+            authority: authority.clone(),
+            message: Box::new(DomainMessage::Ui(message.into())),
+        },
+    )
+}

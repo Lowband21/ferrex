@@ -834,3 +834,139 @@ fn production_save_fixture(short: bool) {
         "boundary":"No live-server, physical display, phone/TV or general Discovery journey acceptance."
     })).unwrap()).unwrap();
 }
+
+#[test]
+#[ignore = "native alignment/r4 specimen; explicit isolated capture directory"]
+fn native_alignment_and_poster_radius_preview() {
+    use crate::{
+        domains::ui::views::{
+            grid::cards::{PosterCardLayout, movie_reference_card_with_layout},
+            header::view_header,
+        },
+        infra::{
+            constants::layout::calculations::ScaledLayout,
+            shader_widgets::poster::{Poster, PosterFace},
+        },
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    iced_wgpu::graphics::text::font_system()
+        .write()
+        .unwrap()
+        .load_font(
+            include_bytes!("../../../../design/assets/fonts/Inter.ttf")
+                .as_slice()
+                .into(),
+        );
+    let mut renderer = executor::block_on(<Renderer as Headless>::new(
+        iced::Font::with_name("Inter"),
+        iced::Pixels(16.0),
+        None,
+    ))
+    .unwrap();
+    let source: ferrex_design::DesignBundle =
+        serde_json::from_str(include_str!("../../../../design/tokens.json"))
+            .unwrap();
+    iced_wgpu::graphics::text::font_system()
+        .write()
+        .unwrap()
+        .load_font(lucide_icons::lucide_font_bytes().into());
+    iced_wgpu::graphics::text::font_system()
+        .write()
+        .unwrap()
+        .load_font(iced_aw::ICED_AW_FONT_BYTES.into());
+    let handle = crate::infra::design_preview::atmosphere::fixture_image(
+        include_bytes!(
+            "../../../../design/assets/curated-cinema-001/stalker/poster.jpg"
+        ),
+        500,
+    )
+    .unwrap();
+    for scale in [1.0, 1.5] {
+        let mut design =
+            source.resolve(ferrex_design::Platform::Desktop).unwrap();
+        design
+            .dimensions
+            .insert("media.poster.cornerRadius".into(), 4.0);
+        design
+            .dimensions
+            .insert("preview.header.contentInset".into(), 48.0);
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::default().with_user_scale(scale))
+                .with_design(std::sync::Arc::new(design.clone()));
+        let header = view_header(&state).map(|_| Message::Action("header"));
+        let mut specimens = row![].spacing(24.0 * scale);
+        for (index, width) in [128.0, 192.0, 250.0].into_iter().enumerate() {
+            design.dimensions.insert("poster.width".into(), width);
+            design
+                .dimensions
+                .insert("poster.height".into(), width * 1.5);
+            let layout = ScaledLayout::with_design(scale, 24.0, Some(&design));
+            let front: Element<'_, crate::domains::ui::messages::UiMessage> =
+                Poster::new(handle.clone(), Some(100 + index as u64))
+                    .width(layout.poster_width)
+                    .height(layout.poster_height)
+                    .radius(layout.corner_radius)
+                    .hover_scale_enabled(false)
+                    .into();
+            let back: Element<'_, crate::domains::ui::messages::UiMessage> =
+                Poster::new(handle.clone(), Some(200 + index as u64))
+                    .width(layout.poster_width)
+                    .height(layout.poster_height)
+                    .radius(layout.corner_radius)
+                    .face(PosterFace::Back)
+                    .rotation_y(std::f32::consts::PI)
+                    .hover_scale_enabled(false)
+                    .into();
+            let fallback = movie_reference_card_with_layout(
+                &state,
+                ferrex_core::player_prelude::MovieID(uuid::Uuid::from_u128(
+                    1000 + index as u128,
+                )),
+                false,
+                false,
+                None,
+                None,
+                PosterCardLayout {
+                    geometry: layout,
+                    caption: false,
+                },
+            );
+            specimens = specimens.push(
+                column![
+                    text(format!("{width} · front / back / unavailable"))
+                        .size(14.0 * scale)
+                        .height(40.0 * scale),
+                    front.map(|_| Message::Action("front")),
+                    back.map(|_| Message::Action("back")),
+                    fallback.map(|_| Message::Action("fallback"))
+                ]
+                .spacing(16.0 * scale)
+                .width(layout.poster_width),
+            );
+        }
+        let bounds = Size::new(1440.0 * scale, 1500.0 * scale);
+        let element = column![
+            header,
+            container(specimens).padding([24.0 * scale, 48.0 * scale])
+        ];
+        let mut ui = UserInterface::build(
+            element,
+            bounds,
+            user_interface::Cache::default(),
+            &mut renderer,
+        );
+        capture(
+            &mut ui,
+            &mut renderer,
+            &evidence.join(format!("alignment-r4-{scale}.png")),
+            bounds,
+            1.0,
+            mouse::Cursor::Unavailable,
+        );
+    }
+}

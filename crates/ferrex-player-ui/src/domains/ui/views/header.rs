@@ -30,6 +30,29 @@ use lucide_icons::Icon;
     profiling::function
 )]
 pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
+    let content = view_header_content(state);
+    let sizes = &state.domains.ui.state.size_provider;
+    let inset = sizes
+        .design
+        .as_ref()
+        .filter(|d| {
+            d.platform == ferrex_design::Platform::Desktop
+                && !state.interface_mode.is_tenfoot()
+        })
+        .and_then(|d| d.dimension("preview.header.contentInset"));
+    if let Some(inset) = inset {
+        container(content)
+            .padding([0.0, inset * sizes.scale])
+            .height(64.0 * sizes.scale)
+            .align_y(iced::alignment::Vertical::Center)
+            .width(Length::Fill)
+            .into()
+    } else {
+        content
+    }
+}
+
+fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
     if state.interface_mode.is_tenfoot() {
         return view_tenfoot_primary_header(state);
     }

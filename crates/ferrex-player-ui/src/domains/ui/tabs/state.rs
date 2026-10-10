@@ -238,6 +238,7 @@ mod tests {
             cached_positions: Some(vec![0, 1]),
             cached_filter_positions: HashMap::new(),
             pending_filter_request: None,
+            query: Default::default(),
             filtered_indices: Some(vec![0, 1]),
             cached_media: super::CachedMedia::Movies(Vec::new()),
             needs_refresh: true,
@@ -274,6 +275,7 @@ mod tests {
             cached_positions: None,
             cached_filter_positions: HashMap::new(),
             pending_filter_request: None,
+            query: Default::default(),
             filtered_indices: None,
             cached_media: super::CachedMedia::Movies(Vec::new()),
             needs_refresh: true,
@@ -457,6 +459,40 @@ mod tests {
 
         assert_eq!(tab.cached_index_ids, vec![movie_b_uuid, movie_a_uuid]);
         assert_eq!(tab.grid_state.total_items, 2);
+
+        // A real repository refresh invalidates position indices, not the
+        // submitted query or a newer, unsubmitted editor draft.
+        tab.query.submitted =
+            Some(ferrex_core::api::types::FilterIndicesRequest {
+                media_type: Some(
+                    ferrex_core::player_prelude::MediaTypeFilter::Movie,
+                ),
+                genres: vec!["Drama".into()],
+                year_range: None,
+                rating_range: None,
+                resolution_range: None,
+                watch_status: None,
+                search: None,
+                sort: Some(SortBy::Title),
+                order: Some(SortOrder::Ascending),
+            });
+        tab.query.draft.decade =
+            Some(ferrex_core::player_prelude::UiDecade::Y1990s);
+        tab.mark_needs_refresh();
+        tab.refresh_from_repo();
+        assert!(tab.query.needs_reapply);
+        assert!(tab.cached_positions.is_none());
+        assert_eq!(tab.query.submitted.as_ref().unwrap().genres, vec!["Drama"]);
+        assert_eq!(
+            tab.query.draft.decade,
+            Some(ferrex_core::player_prelude::UiDecade::Y1990s)
+        );
+        tab.grid_state.columns = 1;
+        tab.grid_state.row_height = 100.0;
+        tab.grid_state.viewport_height = 100.0;
+        tab.grid_state.scroll_position = 100.0;
+        tab.apply_sorted_positions(&[0], Some(43));
+        assert_eq!(tab.grid_state.scroll_position, 0.0);
     }
     #[test]
     fn series_filter_positions_map_bundle_overlays_and_clear_restores_the_grid()
@@ -1328,6 +1364,7 @@ pub struct LibraryTabState {
     /// Cache of server-provided position sets keyed by filter specification hash
     cached_filter_positions: HashMap<u64, Vec<u32>>,
     pending_filter_request: Option<Uuid>,
+    pub(crate) query: super::super::library_ui::query_state::LibraryQueryState,
 
     /// Cached mapping of the currently active filtered/sorted positions into archived slice indices
     filtered_indices: Option<Vec<usize>>,
@@ -1406,6 +1443,7 @@ impl LibraryTabState {
             cached_positions: None,
             cached_filter_positions: HashMap::new(),
             pending_filter_request: None,
+            query: Default::default(),
             filtered_indices: None,
             cached_media,
             needs_refresh: true,
@@ -1583,6 +1621,26 @@ impl LibraryTabState {
             return;
         }
 
+        if self.query.submitted.is_some() {
+            // Keep the last filtered projection until a current response replaces
+            // it. Publishing the base index here would silently drop filters on
+            // a failed refresh. Drop vanished IDs, but never admit new members.
+            let available: HashSet<_> = ids.into_iter().collect();
+            self.cached_index_ids.retain(|id| available.contains(id));
+            self.cached_index_set =
+                self.cached_index_ids.iter().copied().collect();
+            self.grid_state.total_items = self.cached_index_ids.len();
+            self.constrain_scroll_after_update();
+            self.grid_state.calculate_visible_range();
+            self.cached_positions = None;
+            self.cached_filter_positions.clear();
+            self.pending_filter_request = None;
+            self.query.needs_reapply = true;
+            // This selects typed ID resolution rather than the unfiltered archive.
+            self.filtered_indices = Some(Vec::new());
+            self.needs_refresh = false;
+            return;
+        }
         // Refresh succeeded and is non-destructive: apply the new ordering.
         self.cached_index_set = ids.iter().copied().collect();
         self.cached_index_ids = ids;
@@ -1596,6 +1654,7 @@ impl LibraryTabState {
         self.cached_positions = None;
         self.cached_filter_positions.clear();
         self.pending_filter_request = None;
+        self.query.needs_reapply = self.query.submitted.is_some();
         self.filtered_indices = None;
 
         self.cached_media = match self.library_type {
@@ -1771,6 +1830,10 @@ impl LibraryTabState {
         )
     }
 
+    pub(crate) fn sort(&self) -> (SortBy, SortOrder) {
+        (self.sort_by, self.sort_order)
+    }
+
     pub fn set_sort(&mut self, sort_by: SortBy, sort_order: SortOrder) {
         if self.sort_by != sort_by || self.sort_order != sort_order {
             self.sort_by = sort_by;
@@ -1782,6 +1845,8 @@ impl LibraryTabState {
     /// Mark this tab as needing refresh
     pub fn mark_needs_refresh(&mut self) {
         self.needs_refresh = true;
+        self.pending_filter_request = None;
+        self.query.needs_reapply = self.query.submitted.is_some();
     }
 
     pub fn begin_filter_request(&mut self) -> Uuid {

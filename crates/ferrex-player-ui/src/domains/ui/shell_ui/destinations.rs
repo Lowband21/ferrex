@@ -164,6 +164,7 @@ pub(super) fn select(
         return DomainUpdateResult::task(Task::none());
     }
 
+    crate::domains::ui::library_ui::query_state::capture(state);
     state.domains.ui.state.scope = scope;
     state.domains.ui.state.current_library_id = scope.lib_id();
     state.domains.ui.state.view = ViewState::Library;
@@ -177,10 +178,7 @@ pub(super) fn select(
         state.window_size.width,
         scaled_layout,
     );
-    state.tab_manager.set_active_sort(
-        state.domains.ui.state.sort_by,
-        state.domains.ui.state.sort_order,
-    );
+    crate::domains::ui::library_ui::query_state::project(state);
 
     // 4. Scope-specific initialization
     let mut tasks = vec![];
@@ -352,6 +350,11 @@ pub(super) fn select(
 
     // 5. Refresh active tab content
     state.tab_manager.refresh_active_tab();
+    if let Some(id) = scope.lib_id() {
+        tasks.push(crate::domains::ui::library_ui::query_state::reapply(
+            state, id,
+        ));
+    }
 
     // 6. Trigger view model update for media-backed tabs.
     if !matches!(scope, Scope::Collections) {

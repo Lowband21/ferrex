@@ -30,13 +30,8 @@ pub fn init_all_tab_virtual_carousels(state: &mut State) {
         // Ensure a library tab exists for this library so we can use its cached sorted IDs
         let tab = state.tab_manager.get_or_create_tab(TabId::Library(*lib_id));
 
-        // Align the library tab's sort with current UI sort and refresh caches if needed
+        // Home reads each library's retained ordering; it does not own its sort.
         if let TabState::Library(lib_state) = tab {
-            // Ensure sort matches global UI sort settings
-            lib_state.set_sort(
-                state.domains.ui.state.sort_by,
-                state.domains.ui.state.sort_order,
-            );
             if lib_state.needs_refresh {
                 lib_state.refresh_from_repo();
             }

@@ -196,3 +196,136 @@ async fn channels_selection_fences_pending_playback_and_queued_terminals() {
         ));
     }
 }
+
+#[tokio::test]
+async fn library_query_drafts_submissions_and_scroll_survive_cross_library_return()
+ {
+    use crate::domains::ui::{
+        library_ui::{LibraryUiMessage as L, query_state, update_library_ui},
+        scroll_manager::ScrollState,
+        tabs::TabState,
+    };
+    use ferrex_core::player_prelude::{SortBy, UiDecade};
+    let mut state = fixture().await;
+    let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    state.api_service = api.clone();
+    let a = LibraryId::new();
+    let b = LibraryId::new();
+    let ferrex_player_auth::AuthenticationFlow::Authenticated { user, .. } =
+        &state.domains.auth.state.auth_flow
+    else {
+        panic!()
+    };
+    let now = chrono::Utc::now();
+    state.content_access =
+        Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+            account_id: user.id,
+            server_id: Uuid::new_v4(),
+            policy_revision: 1,
+            corpus_revision: 1,
+            permitted_library_ids: vec![a, b],
+            verified_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        });
+    state.tab_manager.register_library(a, LibraryType::Movies);
+    state.tab_manager.register_library(b, LibraryType::Series);
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Browse(a)),
+    );
+    let _ = update_library_ui(&mut state, L::ToggleSortOrder);
+    let _ = update_library_ui(&mut state, L::SetFilterDecade(UiDecade::Y1980s));
+    let a_task = update_library_ui(&mut state, L::ApplyFilters).task;
+    // Keep a different unsubmitted draft alongside the 1980s applied spec.
+    let _ = update_library_ui(&mut state, L::SetFilterDecade(UiDecade::Y1990s));
+    if let TabState::Library(tab) = state.tab_manager.get_active_tab() {
+        tab.grid_state.total_items = 100;
+        tab.grid_state.scroll_position = 315.0;
+    }
+    state
+        .domains
+        .ui
+        .state
+        .scroll_manager
+        .save_tab_scroll(&TabId::Library(a), ScrollState::from_position(315.0));
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Browse(b)),
+    );
+    assert!(state.domains.ui.state.selected_decade.is_none());
+    assert_eq!(
+        state.domains.ui.state.sort_order,
+        ferrex_core::player_prelude::SortOrder::Ascending
+    );
+    let _ = update_library_ui(&mut state, L::SetFilterDecade(UiDecade::Y2000s));
+    let b_task = update_library_ui(&mut state, L::ApplyFilters).task;
+    state.domains.search.state.query = "must not narrow Browse".into();
+    // Poll real API tasks after switching. Their responses and specs remain library-specific.
+    for task in [b_task, a_task] {
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(
+                DomainMessage::ContentScoped { authority, message },
+            ) = action
+            {
+                assert!(authority.is_current(&state));
+                if let DomainMessage::Ui(
+                    crate::domains::ui::messages::UiMessage::Library(message),
+                ) = *message
+                {
+                    let _ = update_library_ui(&mut state, message);
+                }
+            }
+        }
+    }
+    assert_eq!(
+        state.domains.ui.state.selected_decade,
+        Some(UiDecade::Y2000s)
+    );
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Home),
+    );
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Browse(a)),
+    );
+    assert_eq!(state.domains.ui.state.sort_by, SortBy::Title);
+    assert_eq!(
+        state.domains.ui.state.sort_order,
+        ferrex_core::player_prelude::SortOrder::Descending
+    );
+    assert_eq!(
+        state.domains.ui.state.selected_decade,
+        Some(UiDecade::Y1990s)
+    );
+    let TabState::Library(tab) = state.tab_manager.active_tab() else {
+        panic!()
+    };
+    assert_eq!(tab.grid_state.scroll_position, 315.0);
+    assert_eq!(
+        tab.query.submitted.as_ref().unwrap().year_range,
+        Some(ferrex_core::api::types::ScalarRange::new(1980, 1989))
+    );
+    let repeated = update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Browse(a)),
+    );
+    assert_eq!(repeated.task.units(), 0);
+    // Simulate the reapply flag raised by a successful repository refresh.
+    if let TabState::Library(tab) = state.tab_manager.get_active_tab() {
+        tab.query.needs_reapply = true;
+    }
+    let task = query_state::reapply(&mut state, a);
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    while stream.next().await.is_some() {}
+    let requests = api.filtered_indices_requests();
+    let (id, spec) = requests.last().unwrap();
+    assert_eq!(*id, a.to_uuid());
+    assert_eq!(
+        spec.year_range,
+        Some(ferrex_core::api::types::ScalarRange::new(1980, 1989))
+    );
+    assert!(requests.iter().all(|(_, spec)| spec.search.is_none()));
+    assert_eq!(state.domains.search.state.query, "must not narrow Browse");
+}

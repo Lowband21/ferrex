@@ -1,7 +1,9 @@
+#[cfg(test)]
+use crate::{common::messages::DomainMessage, infra::api_types::LibraryType};
 use iced::Task;
 
 use crate::{
-    common::messages::{DomainMessage, DomainUpdateResult},
+    common::messages::DomainUpdateResult,
     domains::{
         metadata::demand_planner::DemandSnapshot,
         ui::{
@@ -10,22 +12,18 @@ use crate::{
             utils::{bump_keep_alive, primary_poster_iid_for_library_media},
         },
     },
-    infra::{api_types::LibraryType, constants::layout},
+    infra::constants::layout,
     state::State,
 };
 
-use ferrex_core::{
-    player_prelude::{MediaTypeFilter, SortOrder, UiResolution, UiWatchStatus},
-    query::filtering::{
-        FilterRequestParams, build_filter_indices_request, hash_filter_spec,
-    },
-};
+use super::query_state;
+use ferrex_core::player_prelude::{SortOrder, UiResolution, UiWatchStatus};
 
 pub fn update_library_ui(
     state: &mut State,
     message: LibraryUiMessage,
 ) -> DomainUpdateResult {
-    match message {
+    let result = match message {
         LibraryUiMessage::SetSortBy(sort_by) => {
             bump_keep_alive(state);
             // Update UI sort state and immediately refresh the active tab
@@ -38,9 +36,7 @@ pub fn update_library_ui(
             // Ensure the grid reflects the new sort right away
             state.tab_manager.refresh_active_tab();
 
-            let fetch_task = Task::done(DomainMessage::Ui(
-                LibraryUiMessage::RequestFilteredPositions.into(),
-            ));
+            let fetch_task = query_state::submit(state, false);
             if let Some(handle) =
                 state.domains.metadata.state.planner_handle.as_ref()
                 && let TabState::Library(lib_state) =
@@ -123,9 +119,7 @@ pub fn update_library_ui(
             // Keep the current grid populated while we fetch filtered indices
             state.tab_manager.refresh_active_tab();
 
-            let fetch_task = Task::done(DomainMessage::Ui(
-                LibraryUiMessage::RequestFilteredPositions.into(),
-            ));
+            let fetch_task = query_state::submit(state, false);
             if let Some(handle) =
                 state.domains.metadata.state.planner_handle.as_ref()
                 && let TabState::Library(lib_state) =
@@ -202,6 +196,11 @@ pub fn update_library_ui(
             // Apply server-provided positions directly to the active library tab.
             // Do NOT call refresh_active_tab() here; it would clear the applied positions
             // and briefly reset the grid, causing it to appear empty.
+            if !query_state::response_current(state, library_id) {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let foreground =
+                state.tab_manager.active_tab_id() == TabId::Library(library_id);
             let mut applied = false;
             if let Some(tab) =
                 state.tab_manager.get_tab_mut(TabId::Library(library_id))
@@ -210,10 +209,32 @@ pub fn update_library_ui(
                 if !lib_state.finish_filter_request(request_id) {
                     return DomainUpdateResult::task(Task::none());
                 }
+                let old_error = lib_state.query.error.take();
+                if foreground
+                    && old_error.as_ref().is_some_and(|error| {
+                        state.domains.ui.state.error_message.as_deref()
+                            == Some(
+                                format!("Unable to apply sort/filter: {error}")
+                                    .as_str(),
+                            )
+                    })
+                {
+                    state.domains.ui.state.error_message = None;
+                }
                 lib_state.apply_sorted_positions(&positions, Some(cache_key));
+                let scroll = crate::domains::ui::scroll_manager::ScrollState::from_grid_state(&lib_state.grid_state);
+                state
+                    .domains
+                    .ui
+                    .state
+                    .scroll_manager
+                    .save_tab_scroll(&TabId::Library(library_id), scroll);
                 applied = true;
             }
-            if applied {
+            if applied
+                && state.tab_manager.active_tab_id()
+                    == TabId::Library(library_id)
+            {
                 if let Some(handle) =
                     state.domains.metadata.state.planner_handle.as_ref()
                     && let TabState::Library(lib_state) =
@@ -288,84 +309,7 @@ pub fn update_library_ui(
         }
         LibraryUiMessage::RequestFilteredPositions => {
             bump_keep_alive(state);
-            // Apply the same server-owned filter expression to either library kind.
-            let api = state.api_service.clone();
-            let active_lib = state.tab_manager.active_tab_id().library_id();
-            let active_type = state.tab_manager.active_tab_type().cloned();
-            if let (Some(lib_id), Some(lib_type)) = (active_lib, active_type) {
-                // Use core sort directly
-                let core_sort = state.domains.ui.state.sort_by;
-                let core_order = state.domains.ui.state.sort_order;
-                let genre_names: Vec<String> = state
-                    .domains
-                    .ui
-                    .state
-                    .selected_genres
-                    .iter()
-                    .map(|g| g.api_name().to_string())
-                    .collect();
-
-                let search = state.domains.search.state.query.as_str();
-                let trimmed = search.trim();
-                let search = if trimmed.is_empty() {
-                    None
-                } else {
-                    Some(trimmed)
-                };
-
-                let params = FilterRequestParams {
-                    media_type: Some(match lib_type {
-                        LibraryType::Movies => MediaTypeFilter::Movie,
-                        LibraryType::Series => MediaTypeFilter::Series,
-                    }),
-                    genres: &genre_names,
-                    decade: state.domains.ui.state.selected_decade,
-                    explicit_year_range: None,
-                    rating: None,
-                    resolution: state.domains.ui.state.selected_resolution,
-                    watch_status: state.domains.ui.state.selected_watch_status,
-                    search,
-                    sort: core_sort,
-                    order: core_order,
-                };
-                let spec = build_filter_indices_request(params);
-                let spec_hash = hash_filter_spec(&spec);
-                let spec_for_request = spec.clone();
-                let request_id = match state
-                    .tab_manager
-                    .get_tab_mut(TabId::Library(lib_id))
-                {
-                    Some(TabState::Library(tab)) => tab.begin_filter_request(),
-                    _ => return DomainUpdateResult::task(Task::none()),
-                };
-
-                let task = Task::perform(
-                    async move {
-                        match api
-                            .fetch_filtered_indices(
-                                lib_id.to_uuid(),
-                                &spec_for_request,
-                            )
-                            .await
-                        {
-                            Ok(positions) => {
-                                LibraryUiMessage::ApplyFilteredPositions(
-                                    lib_id, spec_hash, request_id, positions,
-                                )
-                            }
-                            Err(e) => LibraryUiMessage::SortedIndexFailed(
-                                lib_id,
-                                request_id,
-                                e.to_string(),
-                            ),
-                        }
-                    },
-                    |msg| DomainMessage::Ui(msg.into()),
-                );
-                DomainUpdateResult::task(task)
-            } else {
-                DomainUpdateResult::task(Task::none())
-            }
+            DomainUpdateResult::task(query_state::submit(state, true))
         }
         LibraryUiMessage::ToggleFilterPanel => {
             state.domains.ui.state.show_filter_panel =
@@ -406,9 +350,7 @@ pub fn update_library_ui(
         LibraryUiMessage::ApplyFilters => {
             bump_keep_alive(state);
             // Reuse RequestFilteredPositions path; it will read current UI fields
-            DomainUpdateResult::task(Task::done(DomainMessage::Ui(
-                LibraryUiMessage::RequestFilteredPositions.into(),
-            )))
+            DomainUpdateResult::task(query_state::submit(state, true))
         }
         LibraryUiMessage::ClearFilters => {
             bump_keep_alive(state);
@@ -416,9 +358,7 @@ pub fn update_library_ui(
             state.domains.ui.state.selected_decade = None;
             state.domains.ui.state.selected_resolution = UiResolution::Any;
             state.domains.ui.state.selected_watch_status = UiWatchStatus::Any;
-            DomainUpdateResult::task(Task::done(DomainMessage::Ui(
-                LibraryUiMessage::RequestFilteredPositions.into(),
-            )))
+            DomainUpdateResult::task(query_state::submit(state, true))
         }
         LibraryUiMessage::ApplySortedPositions(
             library_id,
@@ -447,6 +387,11 @@ pub fn update_library_ui(
             DomainUpdateResult::task(Task::none())
         }
         LibraryUiMessage::SortedIndexFailed(library_id, request_id, err) => {
+            if !query_state::response_current(state, library_id) {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let foreground =
+                state.tab_manager.active_tab_id() == TabId::Library(library_id);
             let Some(TabState::Library(tab)) =
                 state.tab_manager.get_tab_mut(TabId::Library(library_id))
             else {
@@ -456,171 +401,187 @@ pub fn update_library_ui(
                 return DomainUpdateResult::task(Task::none());
             }
             log::warn!("Sorted index fetch failed: {}", err);
-            state.domains.ui.state.error_message =
-                Some(format!("Unable to apply sort/filter: {}", err));
+            tab.query.error = Some(err.clone());
+            tab.query.needs_reapply = true;
+            if foreground {
+                state.domains.ui.state.error_message =
+                    Some(format!("Unable to apply sort/filter: {}", err));
+            }
             DomainUpdateResult::task(Task::none())
         }
-    }
+    };
+    query_state::capture(state);
+    result
 }
 
 #[cfg(test)]
 mod filter_contract_tests {
     use super::*;
-    use ferrex_model::LibraryId;
-    use ferrex_player_api::testing::TestApiService;
+    use crate::domains::ui::messages::UiMessage;
+    use ferrex_core::player_prelude::{LibraryId, MediaTypeFilter, UiDecade};
+    use ferrex_player_api::{
+        services::api::ApiService, testing::TestApiService,
+    };
     use futures::StreamExt;
     use std::sync::Arc;
 
-    async fn outputs(task: Task<DomainMessage>) -> Vec<DomainMessage> {
-        let mut messages = Vec::new();
-        if let Some(mut stream) = iced_runtime::task::into_stream(task) {
-            while let Some(action) = stream.next().await {
-                if let iced_runtime::Action::Output(message) = action {
-                    messages.push(message);
+    async fn fixture(
+        kind: LibraryType,
+    ) -> (State, Arc<TestApiService>, LibraryId) {
+        let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        let user = api.fetch_current_user().await.unwrap();
+        let account_id = user.id;
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.api_service = api.clone();
+        state.is_authenticated = true;
+        state.domains.auth.state.auth_flow =
+            ferrex_player_auth::AuthenticationFlow::Authenticated {
+                user,
+                mode: ferrex_player_auth::types::AuthenticationMode::Online,
+            };
+        let id = LibraryId::new();
+        let now = chrono::Utc::now();
+        state.content_access =
+            Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+                account_id,
+                server_id: uuid::Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![id],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            });
+        state.tab_manager.register_library(id, kind);
+        state.tab_manager.set_active_tab(TabId::Library(id));
+        (state, api, id)
+    }
+    async fn output(task: Task<DomainMessage>) -> LibraryUiMessage {
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(
+                DomainMessage::ContentScoped { message, .. },
+            ) = action
+            {
+                if let DomainMessage::Ui(UiMessage::Library(message)) = *message
+                {
+                    return message;
                 }
             }
         }
-        messages
+        panic!("no filter response")
     }
-
     #[tokio::test]
-    async fn apply_and_clear_reach_server_indices_for_movies_and_series() {
-        use crate::domains::ui::messages::UiMessage;
-        for library_type in [LibraryType::Movies, LibraryType::Series] {
-            let id = LibraryId::new();
-            let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    async fn apply_and_clear_target_library_without_global_search_text() {
+        for kind in [LibraryType::Movies, LibraryType::Series] {
+            let (mut state, api, id) = fixture(kind).await;
             api.set_filtered_indices_response(vec![4, 2]);
-            let mut state = State::new("http://127.0.0.1:9".into());
-            state.api_service = api.clone();
-            state.tab_manager.register_library(id, library_type);
-            assert!(state.tab_manager.set_active_tab(TabId::Library(id)));
-            state.domains.ui.state.selected_decade =
-                Some(ferrex_core::player_prelude::UiDecade::Y1980s);
-            let apply = outputs(
-                update_library_ui(&mut state, LibraryUiMessage::ApplyFilters)
-                    .task,
-            )
-            .await;
-            assert!(matches!(
-                apply.as_slice(),
-                [DomainMessage::Ui(UiMessage::Library(
-                    LibraryUiMessage::RequestFilteredPositions
-                ))]
-            ));
-            let filtered = outputs(
-                update_library_ui(
-                    &mut state,
-                    LibraryUiMessage::RequestFilteredPositions,
-                )
-                .task,
-            )
-            .await;
-            assert!(
-                matches!(filtered.as_slice(), [DomainMessage::Ui(UiMessage::Library(LibraryUiMessage::ApplyFilteredPositions(found, _, _, positions)))] if *found == id && positions == &[4,2])
+            state.domains.search.state.query = "unrelated Search editor".into();
+            let _ = update_library_ui(
+                &mut state,
+                LibraryUiMessage::SetFilterDecade(UiDecade::Y1980s),
             );
+            let task =
+                update_library_ui(&mut state, LibraryUiMessage::ApplyFilters)
+                    .task;
+            // Switch before the task is polled: it must retain the originating target/spec.
+            state.tab_manager.set_active_tab(TabId::Home);
+            let reply = output(task).await;
+            let _ = update_library_ui(&mut state, reply);
             let requests = api.filtered_indices_requests();
             assert_eq!(requests.len(), 1);
             assert_eq!(requests[0].0, id.to_uuid());
-            let expected_type = match library_type {
-                LibraryType::Movies => MediaTypeFilter::Movie,
-                LibraryType::Series => MediaTypeFilter::Series,
-            };
-            assert_eq!(requests[0].1.media_type, Some(expected_type));
+            assert!(requests[0].1.search.is_none());
             assert_eq!(
                 requests[0].1.year_range,
-                Some(ferrex_core::api::types::filters::ScalarRange::new(
-                    1980, 1989
-                ))
+                Some(ferrex_core::api::types::ScalarRange::new(1980, 1989))
             );
-            let clear = outputs(
+            assert_eq!(
+                requests[0].1.media_type,
+                Some(match kind {
+                    LibraryType::Movies => MediaTypeFilter::Movie,
+                    LibraryType::Series => MediaTypeFilter::Series,
+                })
+            );
+            state.tab_manager.set_active_tab(TabId::Library(id));
+            api.set_filtered_indices_response(vec![0, 1, 2, 3, 4]);
+            let reply = output(
                 update_library_ui(&mut state, LibraryUiMessage::ClearFilters)
                     .task,
             )
             .await;
-            assert!(matches!(
-                clear.as_slice(),
-                [DomainMessage::Ui(UiMessage::Library(
-                    LibraryUiMessage::RequestFilteredPositions
-                ))]
-            ));
-            api.set_filtered_indices_response(vec![0, 1, 2, 3, 4]);
-            let cleared = outputs(
-                update_library_ui(
-                    &mut state,
-                    LibraryUiMessage::RequestFilteredPositions,
-                )
-                .task,
-            )
-            .await;
-            assert!(
-                matches!(cleared.as_slice(), [DomainMessage::Ui(UiMessage::Library(LibraryUiMessage::ApplyFilteredPositions(found, _, _, positions)))] if *found == id && positions == &[0,1,2,3,4]),
-                "Clear must replace the old filtered result with current canonical positions"
-            );
-            let requests = api.filtered_indices_requests();
-            assert_eq!(requests.len(), 2);
-            assert!(requests[1].1.year_range.is_none());
-            assert!(requests[1].1.genres.is_empty());
-            assert_eq!(requests[1].1.media_type, Some(expected_type));
+            let _ = update_library_ui(&mut state, reply);
+            assert!(api.filtered_indices_requests()[1].1.year_range.is_none());
+            let TabState::Library(tab) = state.tab_manager.active_tab() else {
+                panic!()
+            };
+            assert_eq!(tab.cached_positions, Some(vec![0, 1, 2, 3, 4]));
         }
     }
     #[tokio::test]
-    async fn late_apply_reply_and_error_cannot_replace_a_newer_clear() {
-        use crate::domains::ui::messages::UiMessage;
-        let id = LibraryId::new();
-        let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
-        let mut state = State::new("http://127.0.0.1:9".into());
-        state.api_service = api.clone();
-        state.tab_manager.register_library(id, LibraryType::Series);
-        state.tab_manager.set_active_tab(TabId::Library(id));
+    async fn late_replies_authority_drift_and_background_errors_are_fenced() {
+        let (mut state, api, id) = fixture(LibraryType::Series).await;
         api.set_filtered_indices_response(vec![1]);
-        state.domains.ui.state.selected_decade =
-            Some(ferrex_core::player_prelude::UiDecade::Y1980s);
-        let mut older = outputs(
-            update_library_ui(
-                &mut state,
-                LibraryUiMessage::RequestFilteredPositions,
-            )
-            .task,
+        let older = output(
+            update_library_ui(&mut state, LibraryUiMessage::ApplyFilters).task,
         )
         .await;
-        api.set_filtered_indices_response(vec![0, 1, 2]);
-        let _ = update_library_ui(&mut state, LibraryUiMessage::ClearFilters);
-        let mut newer = outputs(
-            update_library_ui(
-                &mut state,
-                LibraryUiMessage::RequestFilteredPositions,
-            )
-            .task,
-        )
-        .await;
-        let DomainMessage::Ui(UiMessage::Library(older)) = older.remove(0)
-        else {
-            panic!()
-        };
-        let older_request = match &older {
+        let old_request = match older {
             LibraryUiMessage::ApplyFilteredPositions(_, _, request, _) => {
-                *request
+                request
             }
             _ => panic!(),
         };
-        let DomainMessage::Ui(UiMessage::Library(newer)) = newer.remove(0)
-        else {
-            panic!()
-        };
+        api.set_filtered_indices_response(vec![0, 1, 2]);
+        let newer = output(
+            update_library_ui(&mut state, LibraryUiMessage::ClearFilters).task,
+        )
+        .await;
         let _ = update_library_ui(&mut state, newer);
         let _ = update_library_ui(&mut state, older);
-        let TabState::Library(tab) = state.tab_manager.active_tab() else {
-            panic!()
-        };
-        assert_eq!(tab.cached_positions, Some(vec![0, 1, 2]));
         let _ = update_library_ui(
             &mut state,
             LibraryUiMessage::SortedIndexFailed(
                 id,
-                older_request,
-                "older request failed".into(),
+                old_request,
+                "old error".into(),
+            ),
+        );
+        let TabState::Library(tab) = state.tab_manager.active_tab() else {
+            panic!()
+        };
+        assert_eq!(tab.cached_positions, Some(vec![0, 1, 2]));
+        assert!(state.domains.ui.state.error_message.is_none());
+        let reply = output(
+            update_library_ui(&mut state, LibraryUiMessage::ApplyFilters).task,
+        )
+        .await;
+        let request = match reply {
+            LibraryUiMessage::ApplyFilteredPositions(_, _, request, _) => {
+                request
+            }
+            _ => panic!(),
+        };
+        state.tab_manager.set_active_tab(TabId::Home);
+        let _ = update_library_ui(
+            &mut state,
+            LibraryUiMessage::SortedIndexFailed(
+                id,
+                request,
+                "background error".into(),
             ),
         );
         assert!(state.domains.ui.state.error_message.is_none());
+        state.tab_manager.set_active_tab(TabId::Library(id));
+        api.set_filtered_indices_response(vec![2]);
+        let reply = output(
+            update_library_ui(&mut state, LibraryUiMessage::ApplyFilters).task,
+        )
+        .await;
+        state.content_access.as_mut().unwrap().policy_revision += 1;
+        let _ = update_library_ui(&mut state, reply);
+        let TabState::Library(tab) = state.tab_manager.active_tab() else {
+            panic!()
+        };
+        assert_eq!(tab.cached_positions, Some(vec![0, 1, 2]));
     }
 }

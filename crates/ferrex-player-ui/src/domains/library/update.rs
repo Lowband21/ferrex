@@ -304,8 +304,10 @@ pub fn update_library(
                 outcome.movies_replaced_from_runtime_overlay
             );
 
-            refresh_tabs_for_libraries(state, &HashSet::from([library_id]));
-            DomainUpdateResult::task(Task::none())
+            DomainUpdateResult::task(refresh_tabs_for_libraries(
+                state,
+                &HashSet::from([library_id]),
+            ))
         }
 
         LibraryMessage::SeriesBundleLoaded {
@@ -394,8 +396,10 @@ pub fn update_library(
                 outcome.items_replaced_from_runtime_overlay,
             );
 
-            refresh_tabs_for_libraries(state, &HashSet::from([library_id]));
-            DomainUpdateResult::task(Task::none())
+            DomainUpdateResult::task(refresh_tabs_for_libraries(
+                state,
+                &HashSet::from([library_id]),
+            ))
         }
 
         LibraryMessage::PauseScan {
@@ -898,7 +902,7 @@ pub fn update_library(
                 &outcome.inline_additions,
             );
 
-            mark_tabs_after_media_changes(
+            let filters = mark_tabs_after_media_changes(
                 state,
                 &outcome.touched_libraries,
                 &inline_updated,
@@ -910,7 +914,7 @@ pub fn update_library(
                 &outcome.affected_seasons,
             );
 
-            DomainUpdateResult::with_events(Task::none(), ui_events)
+            DomainUpdateResult::with_events(filters, ui_events)
         }
 
         LibraryMessage::MediaUpdated(media) => {
@@ -921,7 +925,8 @@ pub fn update_library(
             // Apply update to repo and collect affected parents
             let outcome = apply_media_updated(state, media);
 
-            refresh_tabs_for_libraries(state, &outcome.touched_libraries);
+            let filters =
+                refresh_tabs_for_libraries(state, &outcome.touched_libraries);
 
             // Build targeted UI events for series/season children
             let ui_events = build_children_changed_events(
@@ -929,7 +934,7 @@ pub fn update_library(
                 &outcome.affected_seasons,
             );
 
-            DomainUpdateResult::with_events(Task::none(), ui_events)
+            DomainUpdateResult::with_events(filters, ui_events)
         }
 
         LibraryMessage::MediaDeleted(id) => {
@@ -959,8 +964,10 @@ pub fn update_library(
                 }
             }
 
-            refresh_tabs_for_libraries(state, &touched_libraries);
-            DomainUpdateResult::task(Task::none())
+            DomainUpdateResult::task(refresh_tabs_for_libraries(
+                state,
+                &touched_libraries,
+            ))
         }
 
         // No-op
@@ -1021,13 +1028,12 @@ fn media_library_id(media: &Media) -> Option<LibraryId> {
 fn refresh_tabs_for_libraries(
     state: &mut State,
     libraries: &HashSet<LibraryId>,
-) -> bool {
+) -> Task<DomainMessage> {
     if libraries.is_empty() {
-        return false;
+        return Task::none();
     }
 
     let active_tab = state.tab_manager.active_tab_id();
-    let mut active_needs_refresh = false;
 
     for library_id in libraries {
         let tab_id = TabId::Library(*library_id);
@@ -1048,13 +1054,18 @@ fn refresh_tabs_for_libraries(
     if active_tab == TabId::Home {
         init_all_tab_view(state);
         emit_initial_all_tab_snapshots_combined(state);
-        active_needs_refresh = true;
     } else if libraries.iter().any(|id| TabId::Library(*id) == active_tab) {
-        active_needs_refresh = true;
         state.tab_manager.refresh_active_tab();
     }
 
-    active_needs_refresh
+    Task::batch(
+        libraries
+            .iter()
+            .map(|id| {
+                crate::domains::ui::library_ui::query_state::reapply(state, *id)
+            })
+            .collect::<Vec<_>>(),
+    )
 }
 
 #[cfg(feature = "demo")]
@@ -1122,6 +1133,11 @@ fn apply_discovered_media_to_tabs(
         if let TabState::Library(tab_state) =
             state.tab_manager.get_or_create_tab(tab_id)
         {
+            // Filtered membership must be decided by the submitted server spec,
+            // not by an unconditional inline insertion from a scan event.
+            if tab_state.query.submitted.is_some() {
+                continue;
+            }
             let mut inserted_any = false;
             let mut represented_on_home = false;
             for media in media_items {
@@ -1145,9 +1161,9 @@ fn mark_tabs_after_media_changes(
     state: &mut State,
     libraries: &HashSet<LibraryId>,
     inline_updated: &HashSet<LibraryId>,
-) -> bool {
+) -> Task<DomainMessage> {
     if libraries.is_empty() {
-        return false;
+        return Task::none();
     }
 
     let active_tab = state.tab_manager.active_tab_id();
@@ -1174,10 +1190,16 @@ fn mark_tabs_after_media_changes(
 
     if active_tab == TabId::Home && !inline_updated.is_empty() {
         sync_home_library_carousels(state, inline_updated);
-        active_needs_refresh = true;
     }
 
-    active_needs_refresh
+    Task::batch(
+        libraries
+            .iter()
+            .map(|id| {
+                crate::domains::ui::library_ui::query_state::reapply(state, *id)
+            })
+            .collect::<Vec<_>>(),
+    )
 }
 
 /// Keep the active Home view's per-library rails in sync with inline scan
@@ -1472,6 +1494,211 @@ mod tests {
             home_movie_item_count(&state, library_id),
             100,
             "a late duplicate MovieAdded must not duplicate a batch-backed Home item"
+        );
+    }
+
+    #[tokio::test]
+    async fn filtered_scan_and_batch_refresh_reapply_exact_spec_without_foreground_drift()
+     {
+        use crate::{
+            domains::ui::library_ui::{
+                LibraryUiMessage as L, query_state, update_library_ui,
+            },
+            infra::{
+                api_types::LibraryType, repository::media_repo::MediaRepo,
+            },
+        };
+        use ferrex_player_api::{
+            services::api::ApiService, testing::TestApiService,
+        };
+        use futures::StreamExt;
+        let api =
+            std::sync::Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        let user = api.fetch_current_user().await.unwrap();
+        let mut state = State::new("http://127.0.0.1:9".into());
+        let account_id = user.id;
+        state.api_service = api.clone();
+        state.is_authenticated = true;
+        state.domains.auth.state.auth_flow =
+            ferrex_player_auth::AuthenticationFlow::Authenticated {
+                user,
+                mode: ferrex_player_auth::types::AuthenticationMode::Online,
+            };
+        let a = LibraryId::new();
+        let b = LibraryId::new();
+        let now = chrono::Utc::now();
+        state.content_access =
+            Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+                account_id,
+                server_id: Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![a, b],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            });
+        *state.media_repo.write() = Some(MediaRepo::new_empty());
+        state.tab_manager.register_library(a, LibraryType::Movies);
+        state.tab_manager.register_library(b, LibraryType::Series);
+        state.tab_manager.set_active_tab(TabId::Library(a));
+        let _ = update_library_ui(
+            &mut state,
+            L::SetFilterDecade(ferrex_core::player_prelude::UiDecade::Y1980s),
+        );
+        let _ = update_library_ui(&mut state, L::ApplyFilters);
+        let _ = update_library_ui(
+            &mut state,
+            L::SetFilterDecade(ferrex_core::player_prelude::UiDecade::Y1990s),
+        );
+        state.tab_manager.set_active_tab(TabId::Library(b));
+        query_state::project(&mut state);
+        state.domains.search.state.query = "unrelated text".into();
+        let batch_id = MovieBatchId::new(1).unwrap();
+        let movie = movie_reference(a, batch_id, 1);
+        let scan = update_library(
+            &mut state,
+            LibraryMessage::MediaDiscovered(vec![
+                Media::Movie(Box::new(movie.clone())),
+                Media::Movie(Box::new(movie.clone())),
+            ]),
+        );
+        let batch = MovieReferenceBatchResponse {
+            library_id: a,
+            batch_id,
+            movies: vec![movie],
+        };
+        let loaded = update_library(
+            &mut state,
+            LibraryMessage::MovieBatchLoaded {
+                library_id: a,
+                batch_id,
+                result: Ok(
+                    rkyv::to_bytes::<rkyv::rancor::Error>(&batch).unwrap()
+                ),
+            },
+        );
+        for task in [loaded.task, scan.task] {
+            let mut stream = iced_runtime::task::into_stream(task).unwrap();
+            while let Some(action) = stream.next().await {
+                if let iced_runtime::Action::Output(
+                    DomainMessage::ContentScoped { authority, message },
+                ) = action
+                {
+                    assert!(authority.is_current(&state));
+                    if let DomainMessage::Ui(
+                        crate::domains::ui::messages::UiMessage::Library(
+                            message,
+                        ),
+                    ) = *message
+                    {
+                        let _ = update_library_ui(&mut state, message);
+                    }
+                }
+            }
+        }
+        let requests = api.filtered_indices_requests();
+        assert_eq!(
+            requests.len(),
+            2,
+            "one request per touched library per repository event"
+        );
+        assert!(requests.iter().all(|(id, spec)| *id == a.to_uuid()
+            && spec.search.is_none()
+            && spec.year_range
+                == Some(ferrex_core::api::types::ScalarRange::new(
+                    1980, 1989
+                ))));
+        assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(b));
+        assert!(state.domains.ui.state.selected_decade.is_none());
+        assert!(state.domains.ui.state.error_message.is_none());
+        let Some(TabState::Library(tab)) =
+            state.tab_manager.get_tab(TabId::Library(a))
+        else {
+            panic!()
+        };
+        assert_eq!(
+            tab.query.draft.decade,
+            Some(ferrex_core::player_prelude::UiDecade::Y1990s)
+        );
+
+        state.domains.ui.state.scope =
+            crate::domains::ui::shell_ui::Scope::Library(b);
+        state.domains.ui.state.current_library_id = Some(b);
+        let pending =
+            refresh_tabs_for_libraries(&mut state, &HashSet::from([a]));
+        let mut stream = iced_runtime::task::into_stream(pending).unwrap();
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(
+                DomainMessage::ContentScoped { message, .. },
+            ) = action
+            {
+                if let DomainMessage::Ui(
+                    crate::domains::ui::messages::UiMessage::Library(
+                        L::ApplyFilteredPositions(id, _, request, _),
+                    ),
+                ) = *message
+                {
+                    let _ = update_library_ui(
+                        &mut state,
+                        L::SortedIndexFailed(
+                            id,
+                            request,
+                            "offline during refresh".into(),
+                        ),
+                    );
+                }
+            }
+        }
+        assert_eq!(
+            library_item_count(&state, a),
+            0,
+            "failed refresh must not publish the full catalogue"
+        );
+        assert!(state.domains.ui.state.error_message.is_none());
+        let retry = crate::domains::ui::shell_ui::update_shell_ui(
+            &mut state,
+            crate::domains::ui::shell_ui::UiShellMessage::SelectDestination(
+                crate::domains::ui::shell_ui::Destination::Browse(a),
+            ),
+        );
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .error_message
+                .as_ref()
+                .unwrap()
+                .contains("offline during refresh")
+        );
+        let repeated = crate::domains::ui::shell_ui::update_shell_ui(
+            &mut state,
+            crate::domains::ui::shell_ui::UiShellMessage::SelectDestination(
+                crate::domains::ui::shell_ui::Destination::Browse(a),
+            ),
+        );
+        assert_eq!(repeated.task.units(), 0);
+        let mut stream = iced_runtime::task::into_stream(retry.task).unwrap();
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(
+                DomainMessage::ContentScoped { message, .. },
+            ) = action
+            {
+                if let DomainMessage::Ui(
+                    crate::domains::ui::messages::UiMessage::Library(message),
+                ) = *message
+                {
+                    let _ = update_library_ui(&mut state, message);
+                }
+            }
+        }
+        assert!(state.domains.ui.state.error_message.is_none());
+        assert_eq!(api.filtered_indices_requests().len(), 4);
+        assert_eq!(
+            update_library(&mut state, LibraryMessage::NoOp)
+                .task
+                .units(),
+            0
         );
     }
 }

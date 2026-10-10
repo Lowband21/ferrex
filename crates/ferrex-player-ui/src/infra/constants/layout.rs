@@ -369,9 +369,15 @@ pub mod calculations {
             let poster_height =
                 dimension("poster.height", poster::BASE_HEIGHT) * scale;
             let text_area_height = poster::TEXT_AREA_HEIGHT * scale;
-            let corner_radius =
-                dimension("poster.corner_radius", poster::CORNER_RADIUS)
-                    * scale;
+            // The approved semantic alias is desktop-preview-only. Existing
+            // internal tokens and runtime/non-desktop defaults stay compatible.
+            let corner_radius = design
+                .filter(|d| d.platform == ferrex_design::Platform::Desktop)
+                .and_then(|d| d.dimension("media.poster.cornerRadius"))
+                .unwrap_or_else(|| {
+                    dimension("poster.corner_radius", poster::CORNER_RADIUS)
+                })
+                * scale;
             let poster_gap = dimension("poster.gap", poster_gap) * scale;
 
             // Match the TOTAL_CARD_HEIGHT calculation: BASE_HEIGHT + TEXT_AREA_HEIGHT + 5.0

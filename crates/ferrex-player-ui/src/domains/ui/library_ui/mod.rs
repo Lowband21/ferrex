@@ -1,3 +1,4 @@
+pub(crate) mod query_state;
 pub mod update;
 
 use crate::domains::ui::messages::UiMessage;
