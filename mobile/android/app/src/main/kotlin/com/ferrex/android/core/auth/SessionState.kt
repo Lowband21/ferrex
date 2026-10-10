@@ -20,6 +20,7 @@ sealed interface SessionState {
     data class RecoverableFailure(
         val serverUrl: String,
         val reason: RecoverableFailureReason,
+        val storageError: String? = null,
     ) : SessionState
 
     data class Authenticated(
@@ -29,6 +30,7 @@ sealed interface SessionState {
         val connectionHealth: AuthConnectionHealth = AuthConnectionHealth.Online,
         val offlineReason: RecoverableFailureReason? = null,
         val sessionKey: String = java.util.UUID.randomUUID().toString(),
+        val loginGeneration: String? = null,
     ) : SessionState
 }
 

@@ -281,7 +281,7 @@ fun PhoneRecoverableScreen(
 ) {
     PhoneSurface {
         Text(
-            text = recoverableTitle(state.reason),
+            text = if (state.storageError != null) "Sign-in changes not saved" else recoverableTitle(state.reason),
             style = MaterialTheme.typography.headlineLarge,
             color = MaterialTheme.colorScheme.primary,
         )
@@ -292,7 +292,7 @@ fun PhoneRecoverableScreen(
         )
         Text(
             modifier = Modifier.padding(top = FerrexDesignTokens.Space.Lg),
-            text = recoverableCopy(state.reason),
+            text = state.storageError ?: recoverableCopy(state.reason),
             style = MaterialTheme.typography.bodyLarge,
         )
         RecoveryActions(

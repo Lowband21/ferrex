@@ -1,6 +1,10 @@
 package com.ferrex.android.core.api
 
 import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.async
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlin.coroutines.CoroutineContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
@@ -27,6 +31,7 @@ class FerrexApiClientAuthTest {
                 password = "password",
                 deviceInfo = deviceInfo(),
                 rememberDevice = false,
+                binding = AuthRequestBinding(server.url("/").toString().trimEnd('/'), 0L, 0L, null),
             )
 
             assertTrue(result is ApiResult.Success)
@@ -67,6 +72,69 @@ class FerrexApiClientAuthTest {
                 .jsonObject
             assertEquals("android", postedDeviceInfo.getValue("platform").jsonPrimitive.content)
         }
+    }
+
+    @Test
+    fun queuedAuthCallsNeverAcquireReplacementCredentialsOrOrigin() = runTest {
+        MockWebServer().use { oldServer -> MockWebServer().use { newServer ->
+            oldServer.start()
+            newServer.start()
+            oldServer.enqueue(MockResponse().setResponseCode(500))
+            newServer.enqueue(MockResponse().setResponseCode(500))
+            for (sameOrigin in listOf(false, true)) {
+                for (kind in listOf("user", "login", "refresh")) {
+                    val interceptor = AuthInterceptor()
+                    val oldUrl = oldServer.url("/").toString().trimEnd('/')
+                    val newUrl = if (sameOrigin) oldUrl else newServer.url("/").toString().trimEnd('/')
+                    interceptor.beginAuthOperation(oldUrl)
+                    interceptor.setAccessToken("old-bearer")
+                    val captured = interceptor.bindAuthRequest(oldUrl)
+                    val config = ServerConfig().apply { setUrl(oldUrl) }
+                    val queue = QueuedDispatcher()
+                    val client = FerrexApiClient(OkHttpClient.Builder().addInterceptor(interceptor).build(), config, ioDispatcher = queue)
+                    val request = async(Dispatchers.Unconfined) {
+                        when (kind) {
+                            "user" -> client.currentUser(captured)
+                            "login" -> client.devicePasswordLogin("name", "password", deviceInfo(), false, captured)
+                            else -> client.refreshToken("old-refresh", captured)
+                        }
+                    }
+                    assertEquals(1, queue.tasks.size)
+                    interceptor.clearAccessToken()
+                    config.setUrl(newUrl)
+                    interceptor.beginAuthOperation(newUrl)
+                    interceptor.setAccessToken("replacement-bearer")
+                    queue.tasks.removeFirst().run()
+                    assertTrue(request.await() is ApiResult.NetworkError)
+                    assertEquals(0, oldServer.requestCount)
+                    assertEquals(0, newServer.requestCount)
+                }
+            }
+        } }
+    }
+
+    @Test
+    fun boundCurrentUserSendsCapturedBearerAndDoesNotFollowRedirect() = runTest {
+        MockWebServer().use { origin -> MockWebServer().use { destination ->
+            origin.start()
+            destination.start()
+            origin.enqueue(MockResponse().setResponseCode(307).setHeader("Location", destination.url("/capture")))
+            val base = origin.url("/").toString().trimEnd('/')
+            val interceptor = AuthInterceptor()
+            interceptor.beginAuthOperation(base)
+            interceptor.setAccessToken("captured-bearer")
+            val config = ServerConfig().apply { setUrl(base) }
+            val client = FerrexApiClient(OkHttpClient.Builder().addInterceptor(interceptor).build(), config)
+            val response = client.currentUser(interceptor.bindAuthRequest(base))
+            assertTrue(response is ApiResult.HttpError && response.code == 307)
+            assertEquals("Bearer captured-bearer", origin.takeRequest().getHeader("Authorization"))
+            assertEquals(0, destination.requestCount)
+        } }
+    }
+
+    private class QueuedDispatcher : CoroutineDispatcher() {
+        val tasks = ArrayDeque<Runnable>()
+        override fun dispatch(context: CoroutineContext, block: Runnable) { tasks.addLast(block) }
     }
 
     private fun client(server: MockWebServer): FerrexApiClient {

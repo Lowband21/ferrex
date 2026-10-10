@@ -1,6 +1,7 @@
 package com.ferrex.android.core.diagnostics
 
 import com.ferrex.android.core.api.AuthTokens
+import com.ferrex.android.core.auth.AuthSessionRecord
 import com.ferrex.android.core.auth.AuthStorage
 import com.ferrex.android.core.image.ImageDiskCache
 import com.ferrex.android.core.image.ImageRequestKey
@@ -34,7 +35,8 @@ class DiagnosticsCoreTest {
         val raw = """
             Authorization: Bearer session-secret
             Proxy Authorization: Basic dXNlcjpwYXNz
-            Cookie: sid=cookie-secret; refresh_token=refresh-cookie
+            Cookie: sid=cookie-secret
+            refresh_token=refresh-cookie
             GET https://ferrex.local/stream?access_token=access-secret&ticket=playback-ticket&device_session_id=device-session
             {"refresh_token":"refresh-secret","password":"pw","pin":1234,"client_proof":"pin-proof","device_signature":"signature-secret","private_key":"-----BEGIN PRIVATE KEY-----abc-----END PRIVATE KEY-----"}
             local_device_id=local-device-secret session_id=session-secret-body api_key=api-secret
@@ -312,6 +314,25 @@ class DiagnosticsCoreTest {
 }
 
 private class FakeAuthStorage : AuthStorage {
+        override var loginGeneration: String? = null
+        var commitsSucceed = true
+        override fun commitSession(record: AuthSessionRecord): Boolean {
+            if (!commitsSucceed) return false
+            serverUrl = record.serverUrl
+            accessToken = record.accessToken
+            refreshToken = record.refreshToken
+            username = record.username
+            userId = record.userId
+            userDisplayName = record.userDisplayName
+            userAvatarUrl = record.userAvatarUrl
+            sessionId = record.sessionId
+            deviceSessionId = record.deviceSessionId
+            localDeviceId = record.localDeviceId
+            requiresPinSetup = record.requiresPinSetup
+            loginGeneration = record.loginGeneration
+            return true
+        }
+
     override var serverUrl: String? = null
     override var accessToken: String? = null
     override var refreshToken: String? = null
@@ -324,29 +345,5 @@ private class FakeAuthStorage : AuthStorage {
     override var localDeviceId: String? = null
     override var requiresPinSetup: Boolean = false
 
-    override fun storeTokens(tokens: AuthTokens, username: String?, userId: String?) {
-        accessToken = tokens.accessToken
-        refreshToken = tokens.refreshToken
-        this.username = username
-        this.userId = userId ?: tokens.userId
-        sessionId = tokens.sessionId
-        deviceSessionId = tokens.deviceSessionId
-        requiresPinSetup = tokens.requiresPinSetup
-    }
 
-    override fun clearTokens() {
-        accessToken = null
-        refreshToken = null
-        username = null
-        userId = null
-        sessionId = null
-        deviceSessionId = null
-        requiresPinSetup = false
-    }
-
-    override fun clearConnectionData() {
-        serverUrl = null
-        clearTokens()
-        localDeviceId = null
-    }
 }

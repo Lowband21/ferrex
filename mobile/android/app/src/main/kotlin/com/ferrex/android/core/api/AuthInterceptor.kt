@@ -12,6 +12,27 @@ class AuthInterceptor : Interceptor {
     private val epoch = java.util.concurrent.atomic.AtomicLong()
     val sessionEpoch: Long get() = epoch.get()
 
+    private var generation = 0L
+    private var origin = ""
+
+    @Synchronized
+    fun beginAuthOperation(baseUrl: String): Long {
+        generation++
+        epoch.incrementAndGet()
+        origin = ServerConfig.normalize(baseUrl)
+        return generation
+    }
+
+    @Synchronized
+    fun bindAuthRequest(baseUrl: String): AuthRequestBinding {
+        check(ServerConfig.normalize(baseUrl) == origin) { "Auth origin changed" }
+        return AuthRequestBinding(origin, generation, sessionEpoch, accessToken)
+    }
+
+    @Synchronized
+    fun isCurrent(binding: AuthRequestBinding): Boolean =
+        binding.generation == generation && binding.epoch == sessionEpoch && binding.baseUrl == origin
+
     @Synchronized
     fun setAccessToken(token: String?) {
         val next = token?.takeIf { it.isNotBlank() }
@@ -38,6 +59,14 @@ class AuthInterceptor : Interceptor {
 
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
+        val binding = request.tag(AuthRequestBinding::class.java)
+        if (binding != null) {
+            if (!isCurrent(binding) || !request.url.toString().startsWith(binding.baseUrl.trimEnd('/') + "/")) {
+                throw java.io.IOException("Auth request is no longer current")
+            }
+            // Bound requests already carry their captured bearer (or deliberately no bearer).
+            return chain.proceed(request)
+        }
         if (shouldSkip(request.url.encodedPath)) return chain.proceed(request)
         val captured = synchronized(this) { accessToken to sessionEpoch }
         val token = captured.first

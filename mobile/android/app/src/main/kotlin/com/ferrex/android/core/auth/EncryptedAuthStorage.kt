@@ -5,22 +5,9 @@ import android.content.SharedPreferences
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 
-class EncryptedAuthStorage(context: Context) : AuthStorage {
-    private val appContext = context.applicationContext
-
-    private val prefs: SharedPreferences by lazy {
-        val masterKey = MasterKey.Builder(appContext)
-            .setKeyScheme(MasterKey.KeyScheme.AES256_GCM)
-            .build()
-
-        EncryptedSharedPreferences.create(
-            appContext,
-            PREFS_NAME,
-            masterKey,
-            EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
-            EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM,
-        )
-    }
+class EncryptedAuthStorage internal constructor(private val preferences: () -> SharedPreferences) : AuthStorage {
+    constructor(context: Context) : this(encryptedPreferences(context.applicationContext))
+    private val prefs by lazy(preferences)
 
     override var serverUrl: String?
         get() = prefs.getString(KEY_SERVER_URL, null)
@@ -66,34 +53,26 @@ class EncryptedAuthStorage(context: Context) : AuthStorage {
         get() = prefs.getBoolean(KEY_REQUIRES_PIN_SETUP, false)
         set(value) = prefs.edit().putBoolean(KEY_REQUIRES_PIN_SETUP, value).apply()
 
-    override fun clearTokens() {
-        prefs.edit()
-            .remove(KEY_ACCESS_TOKEN)
-            .remove(KEY_REFRESH_TOKEN)
-            .remove(KEY_USERNAME)
-            .remove(KEY_USER_ID)
-            .remove(KEY_USER_DISPLAY_NAME)
-            .remove(KEY_USER_AVATAR_URL)
-            .remove(KEY_SESSION_ID)
-            .remove(KEY_DEVICE_SESSION_ID)
-            .remove(KEY_REQUIRES_PIN_SETUP)
-            .apply()
-    }
+    override val loginGeneration: String?
+        get() = prefs.getString(KEY_LOGIN_GENERATION, null)
 
-    override fun clearConnectionData() {
+    override fun commitSession(record: AuthSessionRecord): Boolean = try {
         prefs.edit()
-            .remove(KEY_SERVER_URL)
-            .remove(KEY_ACCESS_TOKEN)
-            .remove(KEY_REFRESH_TOKEN)
-            .remove(KEY_USERNAME)
-            .remove(KEY_USER_ID)
-            .remove(KEY_USER_DISPLAY_NAME)
-            .remove(KEY_USER_AVATAR_URL)
-            .remove(KEY_SESSION_ID)
-            .remove(KEY_DEVICE_SESSION_ID)
-            .remove(KEY_LOCAL_DEVICE_ID)
-            .remove(KEY_REQUIRES_PIN_SETUP)
-            .apply()
+            .putString(KEY_SERVER_URL, record.serverUrl)
+            .putString(KEY_ACCESS_TOKEN, record.accessToken)
+            .putString(KEY_REFRESH_TOKEN, record.refreshToken)
+            .putString(KEY_USERNAME, record.username)
+            .putString(KEY_USER_ID, record.userId)
+            .putString(KEY_USER_DISPLAY_NAME, record.userDisplayName)
+            .putString(KEY_USER_AVATAR_URL, record.userAvatarUrl)
+            .putString(KEY_SESSION_ID, record.sessionId)
+            .putString(KEY_DEVICE_SESSION_ID, record.deviceSessionId)
+            .putString(KEY_LOCAL_DEVICE_ID, record.localDeviceId)
+            .putBoolean(KEY_REQUIRES_PIN_SETUP, record.requiresPinSetup)
+            .putString(KEY_LOGIN_GENERATION, record.loginGeneration)
+            .commit()
+    } catch (_: Exception) {
+        false
     }
 
     private fun putNullable(key: String, value: String?) {
@@ -103,6 +82,14 @@ class EncryptedAuthStorage(context: Context) : AuthStorage {
     }
 
     companion object {
+        private fun encryptedPreferences(context: Context): () -> SharedPreferences = {
+            val masterKey = MasterKey.Builder(context).setKeyScheme(MasterKey.KeyScheme.AES256_GCM).build()
+            EncryptedSharedPreferences.create(context, PREFS_NAME, masterKey,
+                EncryptedSharedPreferences.PrefKeyEncryptionScheme.AES256_SIV,
+                EncryptedSharedPreferences.PrefValueEncryptionScheme.AES256_GCM)
+        }
+        private const val KEY_LOGIN_GENERATION = "login_generation"
+
         private const val PREFS_NAME = "ferrex_secure_auth"
         private const val KEY_SERVER_URL = "server_url"
         private const val KEY_ACCESS_TOKEN = "access_token"

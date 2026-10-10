@@ -8,6 +8,7 @@ import com.ferrex.android.core.api.AuthInterceptor
 import com.ferrex.android.core.api.FerrexApiClient
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.api.TokenRefreshAuthenticator
+import com.ferrex.android.core.auth.AuthDurabilityCoordinator
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.core.contentaccess.ContentAccessSessionMonitor
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
@@ -140,9 +141,12 @@ internal class AndroidAuthDependencies(
         libraryRepository = libraryRepository,
     )
 
+    private val authDurability = AuthDurabilityCoordinator(storage)
+
     val authManager = AuthManager(
         api = apiClient,
         storage = storage,
+        durability = authDurability,
         serverConfig = serverConfig,
         authInterceptor = authInterceptor,
         tokenRefreshAuthenticator = tokenRefreshAuthenticator,
@@ -224,6 +228,7 @@ internal class AndroidAuthDependencies(
                 connectivityManager?.unregisterNetworkCallback(reconnectNetworkCallback)
             }
         } finally {
+            authDurability.close()
             authScope.cancel()
             collectionScope.cancel()
         }

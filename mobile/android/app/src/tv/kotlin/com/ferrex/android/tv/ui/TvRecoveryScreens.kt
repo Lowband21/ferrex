@@ -303,8 +303,8 @@ fun TvRecoverableScreen(
     onOpenDiagnostics: () -> Unit,
 ) {
     TvScaffold {
-        TvTitle(recoverableTitle(state.reason), "Current server: ${state.serverUrl}")
-        Text(recoverableCopy(state.reason), style = MaterialTheme.typography.titleLarge)
+        TvTitle(if (state.storageError != null) "Sign-in changes not saved" else recoverableTitle(state.reason), "Current server: ${state.serverUrl}")
+        Text(state.storageError ?: recoverableCopy(state.reason), style = MaterialTheme.typography.titleLarge)
         TvRecoveryActions(
             screenKey = "recovery",
             includeRetry = true,
