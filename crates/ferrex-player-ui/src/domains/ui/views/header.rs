@@ -57,6 +57,15 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
         return view_tenfoot_primary_header(state);
     }
 
+    let sizes = &state.domains.ui.state.size_provider;
+    let height = if sizes.design.as_ref().is_some_and(|d| {
+        d.platform == ferrex_design::Platform::Desktop
+            && d.number("preview.controls.quietMarkers") == Some(1.0)
+    }) {
+        64.0 * sizes.scale
+    } else {
+        HEIGHT
+    };
     let fonts = &state.domains.ui.state.size_provider.font;
 
     match &state.domains.ui.state.view {
@@ -108,9 +117,9 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
             // Center section left empty to keep layout balanced
             let center_section =
-                container(Space::new().width(Length::Shrink).height(HEIGHT))
+                container(Space::new().width(Length::Shrink).height(height))
                     .width(Length::Shrink)
-                    .height(HEIGHT)
+                    .height(height)
                     .align_x(iced::alignment::Horizontal::Center)
                     .align_y(iced::alignment::Vertical::Center);
 
@@ -169,11 +178,11 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
             //         )
             //         .on_press(SettingsUiMessage::ShowLibraryManagement.into())
             //         .style(theme::Button::HeaderIcon.style())
-            //         .width(Length::Fixed(HEIGHT))
-            //         .height(HEIGHT)
+            //         .width(Length::Fixed(height))
+            //         .height(height)
             //         .into()
             //     } else {
-            //         Space::new().width(HEIGHT).into()
+            //         Space::new().width(height).into()
             //     };
             //     element
             // });
@@ -198,7 +207,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                     // Base layer: centered search
                     container(center_section)
                         .width(Length::Fill)
-                        .height(HEIGHT)
+                        .height(height)
                         .align_x(iced::alignment::Horizontal::Center)
                         .align_y(iced::alignment::Vertical::Center),
                 )
@@ -214,10 +223,15 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                             .align_y(iced::alignment::Vertical::Center),
                     ]
                     .width(Length::Fill)
-                    .height(HEIGHT),
+                    .height(height)
+                    .align_y(if height == HEIGHT {
+                        iced::Alignment::Start
+                    } else {
+                        iced::Alignment::Center
+                    }),
                 )
                 .width(Length::Fill)
-                .height(HEIGHT)
+                .height(height)
                 .into()
         }
         ViewState::MovieDetail { .. }
@@ -255,9 +269,9 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                 row(left_section_items).align_y(iced::Alignment::Center);
 
             let center_section =
-                container(Space::new().width(Length::Shrink).height(HEIGHT))
+                container(Space::new().width(Length::Shrink).height(height))
                     .width(Length::Shrink)
-                    .height(HEIGHT)
+                    .height(height)
                     .align_x(iced::alignment::Horizontal::Center)
                     .align_y(iced::alignment::Vertical::Center);
 
@@ -305,7 +319,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                         .height(HEIGHT)
                         .into()
                     } else {
-                        Space::new().width(HEIGHT).into()
+                        Space::new().width(height).into()
                     };
                     admin_element
                 },
@@ -327,7 +341,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                     // Base layer: centered search
                     container(center_section)
                         .width(Length::Fill)
-                        .height(HEIGHT)
+                        .height(height)
                         .align_x(iced::alignment::Horizontal::Center)
                         .align_y(iced::alignment::Vertical::Center),
                 )
@@ -343,10 +357,15 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                             .align_y(iced::alignment::Vertical::Center),
                     ]
                     .width(Length::Fill)
-                    .height(HEIGHT),
+                    .height(height)
+                    .align_y(if height == HEIGHT {
+                        iced::Alignment::Start
+                    } else {
+                        iced::Alignment::Center
+                    }),
                 )
                 .width(Length::Fill)
-                .height(HEIGHT)
+                .height(height)
                 .into()
         }
         ViewState::AdminDashboard => {
@@ -418,7 +437,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                     .height(HEIGHT)
                     .into()
                 } else {
-                    Space::new().width(HEIGHT).into()
+                    Space::new().width(height).into()
                 };
                 element
             });
@@ -438,7 +457,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                         .height(HEIGHT)
                         .into()
                     } else {
-                        Space::new().width(HEIGHT).into()
+                        Space::new().width(height).into()
                     };
                 element
             });
@@ -467,7 +486,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                             .color(theme::MediaServerTheme::TEXT_PRIMARY),
                     )
                     .width(Length::Fill)
-                    .height(HEIGHT)
+                    .height(height)
                     .align_x(iced::alignment::Horizontal::Center)
                     .align_y(iced::alignment::Vertical::Center),
                 )
@@ -483,10 +502,15 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                             .align_y(iced::alignment::Vertical::Center),
                     ]
                     .width(Length::Fill)
-                    .height(HEIGHT),
+                    .height(height)
+                    .align_y(if height == HEIGHT {
+                        iced::Alignment::Start
+                    } else {
+                        iced::Alignment::Center
+                    }),
                 )
                 .width(Length::Fill)
-                .height(HEIGHT)
+                .height(height)
                 .into()
         }
         ViewState::UserSettings => {
@@ -555,7 +579,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                             .color(theme::MediaServerTheme::TEXT_PRIMARY),
                     )
                     .width(Length::Fill)
-                    .height(HEIGHT)
+                    .height(height)
                     .align_x(iced::alignment::Horizontal::Center)
                     .align_y(iced::alignment::Vertical::Center),
                 )
@@ -570,10 +594,15 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                             .align_y(iced::alignment::Vertical::Center),
                     ]
                     .width(Length::Fill)
-                    .height(HEIGHT),
+                    .height(height)
+                    .align_y(if height == HEIGHT {
+                        iced::Alignment::Start
+                    } else {
+                        iced::Alignment::Center
+                    }),
                 )
                 .width(Length::Fill)
-                .height(HEIGHT)
+                .height(height)
                 .into()
         }
         ViewState::LibraryManagement => {
@@ -616,7 +645,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                             .color(theme::MediaServerTheme::TEXT_PRIMARY),
                     )
                     .width(Length::Fill)
-                    .height(HEIGHT)
+                    .height(height)
                     .align_x(iced::alignment::Horizontal::Center)
                     .align_y(iced::alignment::Vertical::Center),
                 )
@@ -632,10 +661,15 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                             .align_y(iced::alignment::Vertical::Center),
                     ]
                     .width(Length::Fill)
-                    .height(HEIGHT),
+                    .height(height)
+                    .align_y(if height == HEIGHT {
+                        iced::Alignment::Start
+                    } else {
+                        iced::Alignment::Center
+                    }),
                 )
                 .width(Length::Fill)
-                .height(HEIGHT)
+                .height(height)
                 .into()
         }
         // Note: Duplicate AdminDashboard branch removed (handled above)
@@ -679,7 +713,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                             .color(theme::MediaServerTheme::TEXT_PRIMARY),
                     )
                     .width(Length::Fill)
-                    .height(HEIGHT)
+                    .height(height)
                     .align_x(iced::alignment::Horizontal::Center)
                     .align_y(iced::alignment::Vertical::Center),
                 )
@@ -694,10 +728,15 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                             .align_y(iced::alignment::Vertical::Center),
                     ]
                     .width(Length::Fill)
-                    .height(HEIGHT),
+                    .height(height)
+                    .align_y(if height == HEIGHT {
+                        iced::Alignment::Start
+                    } else {
+                        iced::Alignment::Center
+                    }),
                 )
                 .width(Length::Fill)
-                .height(HEIGHT)
+                .height(height)
                 .into()
         }
         _ => {
@@ -869,6 +908,76 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let channels_active =
         crate::domains::ui::shell_ui::destinations::active(state)
             == Some(Destination::Channels);
+
+    let sizes = &state.domains.ui.state.size_provider;
+    if !state.interface_mode.is_tenfoot()
+        && sizes.design.as_ref().is_some_and(|d| {
+            d.platform == ferrex_design::Platform::Desktop
+                && d.number("preview.controls.quietMarkers") == Some(1.0)
+        })
+    {
+        use crate::domains::ui::views::components::primitives::{
+            ControlState, ControlStyle,
+        };
+        let accent = crate::infra::theme::accent::accent();
+        let mut items = Vec::new();
+        let mut add = |label: String,
+                       destination: Destination,
+                       selected: bool,
+                       id: String| {
+            items.push(ControlStyle::quiet_navigation(
+                label,
+                id,
+                Some(UiMessage::from(UiShellMessage::SelectDestination(
+                    destination,
+                ))),
+                ControlState {
+                    selected,
+                    focused: false,
+                },
+                sizes,
+                accent,
+            ));
+        };
+        add(
+            "Home".into(),
+            Destination::Home,
+            !search_active && !channels_active && active_tab_id == TabId::Home,
+            "quiet-home".into(),
+        );
+        add(
+            "Collections".into(),
+            Destination::Collections,
+            !search_active
+                && !channels_active
+                && active_tab_id == TabId::Collections,
+            "quiet-collections".into(),
+        );
+        add(
+            "Channels".into(),
+            Destination::Channels,
+            channels_active,
+            "quiet-channels".into(),
+        );
+        for library in state
+            .domains
+            .library
+            .state
+            .libraries
+            .iter()
+            .filter(|l| l.enabled)
+        {
+            add(
+                library.name.clone(),
+                Destination::Browse(library.id),
+                !search_active
+                    && !channels_active
+                    && active_tab_id == TabId::Library(library.id),
+                format!("quiet-library-{}", library.id),
+            );
+        }
+        return row(items).align_y(iced::Alignment::Center).into();
+    }
 
     // Home tab - curated collections across all libraries
     let home_style =

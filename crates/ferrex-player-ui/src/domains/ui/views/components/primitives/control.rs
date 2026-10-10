@@ -47,6 +47,34 @@ impl ControlStyle {
         self
     }
 
+    /// Quiet markers own selection decoration; the border belongs only to focus.
+    pub fn quiet_marker(
+        self,
+        state: ControlState,
+        accent: Color,
+    ) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
+        move |theme, status| {
+            let mut style = self.button(
+                ControlRole::Quiet,
+                ControlState {
+                    selected: false,
+                    ..state
+                },
+            )(theme, status);
+            if status != button::Status::Disabled {
+                style.background = matches!(
+                    status,
+                    button::Status::Hovered | button::Status::Pressed
+                )
+                .then_some(accent.scale_alpha(0.08).into());
+                if state.focused {
+                    style.border.color = accent;
+                }
+            }
+            style
+        }
+    }
+
     pub fn button(
         self,
         role: ControlRole,

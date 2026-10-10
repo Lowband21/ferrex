@@ -97,3 +97,100 @@ pub fn action_row<'a, Message: Clone + 'static>(
         })
         .into()
 }
+
+impl ControlStyle {
+    /// Opt-in selection check. Native button remains the sole input target.
+    pub fn quiet_choice<'a, Message: Clone + 'static>(
+        label: impl Into<String>,
+        id: impl Into<iced::advanced::widget::Id>,
+        message: Option<Message>,
+        state: ControlState,
+        sizes: &SizeProvider,
+        accent: iced::Color,
+    ) -> Element<'a, Message> {
+        quiet_marked_action(
+            label.into(),
+            id.into(),
+            message,
+            state,
+            sizes,
+            accent,
+            true,
+        )
+    }
+
+    /// Opt-in label-width destination underline, independent of focus.
+    pub fn quiet_navigation<'a, Message: Clone + 'static>(
+        label: impl Into<String>,
+        id: impl Into<iced::advanced::widget::Id>,
+        message: Option<Message>,
+        state: ControlState,
+        sizes: &SizeProvider,
+        accent: iced::Color,
+    ) -> Element<'a, Message> {
+        quiet_marked_action(
+            label.into(),
+            id.into(),
+            message,
+            state,
+            sizes,
+            accent,
+            false,
+        )
+    }
+}
+
+fn quiet_marked_action<'a, Message: Clone + 'static>(
+    label: String,
+    id: iced::advanced::widget::Id,
+    message: Option<Message>,
+    state: ControlState,
+    sizes: &SizeProvider,
+    accent: iced::Color,
+    check: bool,
+) -> Element<'a, Message> {
+    let scale = sizes.scale;
+    let marker = if state.selected && message.is_some() {
+        accent
+    } else {
+        iced::Color::TRANSPARENT
+    };
+    let label = text(label)
+        .font(iced::Font::with_name("Inter"))
+        .size(sizes.font.body);
+    let content: Element<'a, Message> = if check {
+        row![
+            container(icon_text_with_size(Icon::Check, 18.0 * scale))
+                .style(move |_| container::Style {
+                    text_color: Some(marker),
+                    ..Default::default()
+                })
+                .width(24.0 * scale),
+            label
+        ]
+        .align_y(Alignment::Center)
+        .spacing(4.0 * scale)
+        .into()
+    } else {
+        column![
+            label,
+            container(iced::widget::Space::new().height(2.0 * scale))
+                .width(Length::Fill)
+                .style(move |_| container::Style {
+                    background: Some(marker.into()),
+                    ..Default::default()
+                })
+        ]
+        .spacing(4.0 * scale)
+        .width(Length::Shrink)
+        .into()
+    };
+    container(
+        button(content)
+            .padding([12.0 * scale, 16.0 * scale])
+            .on_press_maybe(message)
+            .style(ControlStyle::new(sizes).quiet_marker(state, accent)),
+    )
+    .id(id)
+    .into()
+}
