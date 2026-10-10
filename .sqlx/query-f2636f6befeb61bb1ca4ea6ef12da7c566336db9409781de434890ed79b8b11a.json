@@ -1,0 +1,22 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_operation_sequences SET sequence=sequence+1 WHERE owner_id=$1 RETURNING sequence",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "sequence",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "f2636f6befeb61bb1ca4ea6ef12da7c566336db9409781de434890ed79b8b11a"
+}

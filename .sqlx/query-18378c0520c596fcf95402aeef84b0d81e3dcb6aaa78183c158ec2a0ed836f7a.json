@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT protocol_version,control_epoch FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "protocol_version",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "control_epoch",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "18378c0520c596fcf95402aeef84b0d81e3dcb6aaa78183c158ec2a0ed836f7a"
+}

@@ -299,3 +299,257 @@ async fn fresh_login_recovers_own_prior_incarnation_through_protected_route(
     assert_eq!(old_grant["data"]["allowed_actions"], json!([]));
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../../ferrex-core/fixtures", scripts("test_libraries"))
+)]
+async fn pause_routes_bind_receiver_and_only_observation_writes_watch(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::{channels::*, companion::operations::*},
+        database::repositories::channels::PostgresChannelRepository,
+    };
+    use ferrex_model::{LibraryId, MediaID, MovieID};
+    let (s, state, _temp) = server(pool.clone()).await?;
+    let user = owner(&pool).await?;
+    // The ordinary channel device repository joins the administered credentials row.
+    sqlx::query(
+        "INSERT INTO user_credentials(user_id,password_hash) VALUES($1,$2)",
+    )
+    .bind(user)
+    .bind(
+        state
+            .auth_crypto()
+            .hash_password("isolated-C2-fixture-only")?,
+    )
+    .execute(&pool)
+    .await?;
+
+    let (tv, _, device_session) = login(&pool, &state, user).await?;
+    let (phone, _, _) = login(&pool, &state, user).await?;
+    let device:Uuid=sqlx::query_scalar("SELECT (metadata->>'device_id')::uuid FROM auth_device_sessions WHERE id=$1").bind(device_session).fetch_one(&pool).await?;
+    s.get("/api/v1/companion/operations/capabilities")
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let cap = s
+        .get("/api/v1/companion/operations/capabilities")
+        .add_header("authorization", &phone)
+        .await;
+    cap.assert_status_ok();
+    let caps: PauseServiceCapabilities =
+        serde_json::from_value(cap.json::<Value>()["data"].clone())?;
+    assert!(caps.pause_lifecycle);
+    assert!(!caps.native_pause_verified);
+    let target_response = s
+        .post("/api/v1/companion/receivers")
+        .add_header("authorization", &tv)
+        .json(&register())
+        .await;
+    target_response.assert_status_ok();
+    let target: ReceiverPresence = serde_json::from_value(
+        target_response.json::<Value>()["data"].clone(),
+    )?;
+    let protocol_path = format!(
+        "/api/v1/companion/receivers/{}/protocol",
+        target.incarnation
+    );
+    s.post(&protocol_path)
+        .add_header("authorization", &phone)
+        .json(&json!({"version":2,"actions":["pause"]}))
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    s.post(&protocol_path)
+        .add_header("authorization", &tv)
+        .json(&json!({"version":2,"actions":["pause"]}))
+        .await
+        .assert_status_ok();
+    let selection=s.post("/api/v1/companion/grants").add_header("authorization",&phone).json(&json!({"request_id":Uuid::now_v7(),"issued_at":Utc::now()-Duration::seconds(1),"target_device_session_id":target.device_session_id,"expected_incarnation":target.incarnation})).await;
+    selection.assert_status_ok();
+    let selected: SelectionGrant =
+        serde_json::from_value(selection.json::<Value>()["data"].clone())?;
+    let grant = s
+        .post("/api/v1/companion/grants/pause")
+        .add_header("authorization", &phone)
+        .json(&PauseGrantRequest {
+            request_id: Uuid::now_v7(),
+            issued_at: Utc::now() - Duration::seconds(1),
+            selection_grant_id: selected.grant_id,
+            expected_revision: selected.revision,
+        })
+        .await;
+    grant.assert_status_ok();
+    let grant: SelectionGrant =
+        serde_json::from_value(grant.json::<Value>()["data"].clone())?;
+    let library =
+        LibraryId(Uuid::parse_str("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa")?);
+    let media = Uuid::now_v7();
+    let file = Uuid::now_v7();
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,$3,'movie',$4,'fixture.mkv',100)").bind(file).bind(library.to_uuid()).bind(media).bind(format!("/fixture/{media}.mkv")).execute(&pool).await?;
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id) VALUES($1,$2,$3,123,'Pause route fixture',1)").bind(media).bind(library.to_uuid()).bind(file).execute(&pool).await?;
+    let channels = PostgresChannelRepository::new(pool.clone());
+    let preview = channels
+        .preview(
+            user,
+            ChannelPreviewRequest {
+                title: "Pause fixture".into(),
+                library_id: library,
+                additional_library_ids: vec![],
+                source: ChannelSource::Manual {
+                    media_ids: vec![MediaID::Movie(MovieID(media))],
+                },
+                policy: Default::default(),
+            },
+        )
+        .await?;
+    let definition = channels
+        .save(
+            user,
+            SaveChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+        )
+        .await?;
+    let start = ChannelCommandRequest {
+        command_id: Uuid::now_v7(),
+        expected_mode_revision: channels.mode(user).await?.mode.revision,
+        expected_session_revision: Some(
+            channels.session(user, definition.id).await?.revision,
+        ),
+        expected_definition_revision: None,
+        device_id: device,
+        command: ChannelCommand::Start {
+            channel_id: definition.id,
+        },
+    };
+    s.post("/api/v1/channel-mode/commands")
+        .add_header("authorization", &phone)
+        .json(&start)
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    s.post("/api/v1/channel-mode/commands")
+        .add_header("authorization", &tv)
+        .json(&start)
+        .await
+        .assert_status_ok();
+    let context = s
+        .get(&format!(
+            "/api/v1/companion/grants/{}/channel-context",
+            grant.grant_id
+        ))
+        .add_header("authorization", &phone)
+        .await;
+    context.assert_status_ok();
+    let context: PauseContext =
+        serde_json::from_value(context.json::<Value>()["data"].clone())?;
+    let now = Utc::now() - Duration::milliseconds(10);
+    let id = Uuid::now_v7();
+    let request = SubmitPause {
+        operation_id: id,
+        issued_at: now,
+        expires_at: now + Duration::seconds(15),
+        grant_id: grant.grant_id,
+        grant_revision: grant.revision,
+        incarnation: target.incarnation,
+        context: context.clone(),
+        intent: PauseIntent::Pause,
+    };
+    s.post("/api/v1/companion/operations")
+        .add_header("authorization", &phone)
+        .json(&request)
+        .await
+        .assert_status_ok();
+    let events = s
+        .get(&format!(
+            "/api/v1/companion/receivers/{}/operations",
+            target.incarnation
+        ))
+        .add_header("authorization", &tv)
+        .await;
+    events.assert_status_ok();
+    let events: PauseEventPage =
+        serde_json::from_value(events.json::<Value>()["data"].clone())?;
+    let path = format!("/api/v1/companion/operations/{id}");
+    s.post(&format!("{path}/delivered"))
+        .add_header("authorization", &tv)
+        .json(&DeliveryAck {
+            payload_digest: events.events[0].payload_digest.clone(),
+        })
+        .await
+        .assert_status_ok();
+    let observation = ChannelPlaybackObservation {
+        ticket: context.ticket,
+        local_engine_generation: 1,
+        event_sequence: 1,
+        position_ms: 1000,
+        duration_ms: Some(600000),
+    };
+    s.post(&format!("{path}/authorize"))
+        .add_header("authorization", &phone)
+        .json(&AuthorizePause {
+            observation: observation.clone(),
+        })
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    let auth = s
+        .post(&format!("{path}/authorize"))
+        .add_header("authorization", &tv)
+        .json(&AuthorizePause {
+            observation: observation.clone(),
+        })
+        .await;
+    auth.assert_status_ok();
+    let auth: PauseAuthorization =
+        serde_json::from_value(auth.json::<Value>()["data"].clone())?;
+    s.post(&format!("{path}/authorize"))
+        .add_header("authorization", &tv)
+        .json(&AuthorizePause {
+            observation: observation.clone(),
+        })
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM user_watch_progress WHERE user_id=$1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count, 0);
+    let report = ObservedPause {
+        execution_id: auth.execution_id,
+        observed_at: Utc::now(),
+        observation: ChannelPlaybackObservation {
+            event_sequence: 2,
+            position_ms: 1200,
+            ..observation
+        },
+    };
+    let observed = s
+        .post(&format!("{path}/observations"))
+        .add_header("authorization", &tv)
+        .json(&report)
+        .await;
+    observed.assert_status_ok();
+    let receipt: PauseReceipt =
+        serde_json::from_value(observed.json::<Value>()["data"].clone())?;
+    assert_eq!(receipt.execution, Execution::Observed);
+    s.post(&format!("{path}/observations"))
+        .add_header("authorization", &tv)
+        .json(&report)
+        .await
+        .assert_status_ok();
+    let count: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM user_watch_progress WHERE user_id=$1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(count, 1);
+    assert_eq!(
+        channels.session(user, definition.id).await?.status,
+        ChannelSessionStatus::Paused
+    );
+    Ok(())
+}

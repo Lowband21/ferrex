@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM companion_operations WHERE owner_id=$1 AND id IN (SELECT id FROM companion_operations WHERE owner_id=$1 AND retained_until<$2 AND NOT (authorization_record IS NOT NULL AND receipt->>'execution' IN ('authorized','unknown') AND EXISTS(SELECT 1 FROM companion_receivers r WHERE r.owner_id=$1 AND r.incarnation=companion_operations.incarnation AND r.is_current)) LIMIT 128)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "667bdafd8148c74c84e804d49655285a44b4995ba4f22cc867548775d10d7df1"
+}

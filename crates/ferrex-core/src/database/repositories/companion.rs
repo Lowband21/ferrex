@@ -27,6 +27,8 @@ pub enum CompanionError {
     Capacity,
     #[error("companion_storage_unavailable")]
     Storage(#[from] sqlx::Error),
+    #[error("channel_storage_unavailable")]
+    Channel(#[from] crate::error::MediaError),
     #[error("companion_storage_invalid")]
     Encoding(#[from] serde_json::Error),
 }
@@ -58,6 +60,7 @@ struct GrantRow {
     revision: i64,
     expires_at: DateTime<Utc>,
     revoked: bool,
+    scope: String,
 }
 
 #[derive(Debug, Clone)]
@@ -189,7 +192,7 @@ impl PostgresCompanionRepository {
             .fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?)
     }
     async fn grant(tx: &mut Tx<'_>, owner: Uuid, id: Uuid) -> Result<GrantRow> {
-        Ok(sqlx::query_as!(GrantRow, "SELECT id,controller_session_id,controller_device_session_id,controller_client_device_id,target_incarnation,revision,expires_at,revoked FROM companion_grants WHERE owner_id=$1 AND id=$2",owner,id)
+        Ok(sqlx::query_as!(GrantRow, "SELECT id,controller_session_id,controller_device_session_id,controller_client_device_id,target_incarnation,revision,expires_at,revoked,scope FROM companion_grants WHERE owner_id=$1 AND id=$2",owner,id)
             .fetch_optional(&mut **tx).await?.ok_or(CompanionError::NotFound)?)
     }
     async fn presence(
@@ -256,7 +259,11 @@ impl PostgresCompanionRepository {
             SelectionState::Active
         };
         let allowed_actions = if state == SelectionState::Active {
-            vec!["read_target".to_string()]
+            if row.scope == "pause" {
+                vec!["read_target".to_string(), "pause".to_string()]
+            } else {
+                vec!["read_target".to_string()]
+            }
         } else {
             vec![]
         };
@@ -675,3 +682,5 @@ impl PostgresCompanionRepository {
         Ok(())
     }
 }
+
+pub mod operations;

@@ -514,10 +514,24 @@ impl PostgresChannelRepository {
         request: ChannelCommandRequest,
     ) -> Result<ChannelCommandResponse> {
         let mut tx = self.pool.begin().await?;
-        let mut mode = self.lock_mode(owner, &mut tx).await?;
+        let result =
+            self.command_in_transaction(&mut tx, owner, request).await?;
+        tx.commit().await?;
+        Ok(result)
+    }
+
+    /// Trusted server composition only. Caller owns the transaction; the same
+    /// owner-before-mode lock and channel validation apply to both entrypoints.
+    pub(crate) async fn command_in_transaction(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        request: ChannelCommandRequest,
+    ) -> Result<ChannelCommandResponse> {
+        let mut mode = self.lock_mode(owner, tx).await?;
         let request_value = json!({"command":request});
         if let Some(response) =
-            receipt(owner, request.command_id, &request_value, &mut tx).await?
+            receipt(owner, request.command_id, &request_value, tx).await?
         {
             let response: ChannelCommandResponse =
                 serde_json::from_value(response)?;
@@ -528,7 +542,7 @@ impl PostgresChannelRepository {
             }
             return Ok(response);
         }
-        let mut stored = self.load_all(owner, Some(&mut tx)).await?;
+        let mut stored = self.load_all(owner, Some(tx)).await?;
         let target = match &request.command {
             ChannelCommand::Start { channel_id }
             | ChannelCommand::Resume { channel_id }
@@ -617,7 +631,7 @@ impl PostgresChannelRepository {
                 };
                 PostgresWatchStatusRepository::new(self.pool.clone())
                     .update_watch_progress_in_transaction(
-                        &mut tx,
+                        tx,
                         owner,
                         &UpdateProgressRequest {
                             media_id: *observation.ticket.media_id.as_uuid(),
@@ -634,20 +648,35 @@ impl PostgresChannelRepository {
         for (item, session) in stored.iter_mut().zip(sessions) {
             if item.session != session {
                 item.session = session;
-                self.store(owner, item, &mut tx).await?;
+                self.store(owner, item, tx).await?;
             }
         }
-        sqlx::query!("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1" , owner, serde_json::to_value(&mode)?).execute(&mut *tx).await?;
+        sqlx::query!("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1" , owner, serde_json::to_value(&mode)?).execute(&mut **tx).await?;
         write_receipt(
             owner,
             request.command_id,
             request_value,
             serde_json::to_value(&transition.response)?,
-            &mut tx,
+            tx,
         )
         .await?;
-        tx.commit().await?;
         Ok(transition.response)
+    }
+
+    /// Locked, permission-filtered context for companion server composition.
+    pub(crate) async fn companion_context(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+    ) -> Result<(ChannelMode, ChannelSession)> {
+        let mode = self.lock_mode(owner, tx).await?;
+        let stored = self.load_all(owner, Some(tx)).await?;
+        let session = stored
+            .into_iter()
+            .find(|item| Some(item.definition.id) == mode.active_channel_id)
+            .map(|item| item.session)
+            .ok_or_else(not_found)?;
+        Ok((mode, session))
     }
 
     /// Logout fences queued commands, including Start authorized before first mode entry.

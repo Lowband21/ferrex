@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO companion_grants(id,owner_id,controller_session_id,controller_device_session_id,controller_client_device_id,target_incarnation,expires_at,scope) VALUES($1,$2,$3,$4,$5,$6,$7,'pause')",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "778c40c1fb4208c38a7b2f41b96c747bc5c4aea7c7646924e43ed16dcc20e26b"
+}

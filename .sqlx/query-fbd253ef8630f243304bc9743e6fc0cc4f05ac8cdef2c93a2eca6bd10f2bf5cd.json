@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_receivers SET protocol_version=2 WHERE owner_id=$1 AND incarnation=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fbd253ef8630f243304bc9743e6fc0cc4f05ac8cdef2c93a2eca6bd10f2bf5cd"
+}

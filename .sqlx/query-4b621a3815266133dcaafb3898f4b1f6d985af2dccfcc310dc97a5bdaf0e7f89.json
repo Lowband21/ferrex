@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"total!\",count(*) FILTER(WHERE receipt->>'execution' IN ('authorized','unknown') OR (expires_at>$2 AND receipt->>'execution'='not_authorized')) AS \"pending!\" FROM companion_operations WHERE owner_id=$1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "total!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "pending!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null,
+      null
+    ]
+  },
+  "hash": "4b621a3815266133dcaafb3898f4b1f6d985af2dccfcc310dc97a5bdaf0e7f89"
+}

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_receivers SET control_epoch=control_epoch+1,local_sequence=$3 WHERE owner_id=$1 AND incarnation=$2 RETURNING control_epoch",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "control_epoch",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "73627bf1b1d5f85820106288090626fea75d24abe6a4622c6b7bc7f8282ce6ab"
+}

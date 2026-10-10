@@ -1,4 +1,4 @@
-//! C1 authority identities and bounds. A selection grant cannot control playback.
+//! C1 authority identities and bounds. Read-target grants cannot control playback.
 use uuid::Uuid;
 
 pub const PROTOCOL_VERSION: u16 = 1;
@@ -18,3 +18,5 @@ pub struct CompanionActor {
     pub owner_id: Uuid,
     pub auth_session_id: Uuid,
 }
+
+pub mod operations;

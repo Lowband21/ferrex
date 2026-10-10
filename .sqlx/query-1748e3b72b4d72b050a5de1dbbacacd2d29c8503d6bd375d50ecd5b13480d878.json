@@ -1,0 +1,59 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT request,digest,controller_session_id,receiver_session_id,receipt,authorization_record,observed_report FROM companion_operations WHERE owner_id=$1 AND id=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "request",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 1,
+        "name": "digest",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "controller_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "receiver_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "receipt",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "authorization_record",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "observed_report",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "1748e3b72b4d72b050a5de1dbbacacd2d29c8503d6bd375d50ecd5b13480d878"
+}
