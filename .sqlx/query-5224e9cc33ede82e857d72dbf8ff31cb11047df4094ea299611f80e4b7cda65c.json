@@ -1,0 +1,30 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT payload_hash,collection_id FROM native_home_copy_requests WHERE server_id=$1 AND account_id=$2 AND request_id=$3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "payload_hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "collection_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "5224e9cc33ede82e857d72dbf8ff31cb11047df4094ea299611f80e4b7cda65c"
+}

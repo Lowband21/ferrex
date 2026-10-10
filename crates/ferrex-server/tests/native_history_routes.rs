@@ -42,7 +42,7 @@ async fn mounted_history_lifecycle_is_private_bounded_and_does_not_run_discovery
     caps.assert_status_ok();
     let caps: Value = caps.json();
     assert_eq!(caps["data"]["history"]["version"], 1);
-    assert!(caps["data"]["home"].is_null());
+    assert_eq!(caps["data"]["home"]["version"], 1);
     assert!(caps["data"]["discovery_progress"].is_null());
     let id = Uuid::now_v7();
     let path = format!("/api/v1/history/{id}");

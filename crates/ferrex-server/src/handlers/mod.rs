@@ -35,3 +35,4 @@ pub mod semantic_discovery;
 pub mod history;
 pub mod native_capabilities;
 pub mod companion;
+pub mod home;

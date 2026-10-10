@@ -392,7 +392,9 @@ async fn manual_add_atomic_concurrent_writers(pool: PgPool) -> Result<()> {
                     .iter()
                     .map(|(media_id, _)| *media_id)
                     .collect::<std::collections::HashSet<_>>(),
-                [first, second].into_iter().collect()
+                [first, second]
+                    .into_iter()
+                    .collect::<std::collections::HashSet<_>>()
             );
             assert_eq!(revision, 2);
         }

@@ -173,11 +173,22 @@ pub(super) struct DynamicCollectionEvaluation {
 
 pub(super) struct DynamicCollectionEvaluator<'a> {
     pool: &'a PgPool,
+    corpus: Option<&'a crate::domain::content_access::AuthorizedCorpus>,
 }
 
 impl<'a> DynamicCollectionEvaluator<'a> {
     pub(super) fn new(pool: &'a PgPool) -> Self {
-        Self { pool }
+        Self { pool, corpus: None }
+    }
+
+    pub(super) fn for_home(
+        pool: &'a PgPool,
+        corpus: &'a crate::domain::content_access::AuthorizedCorpus,
+    ) -> Self {
+        Self {
+            pool,
+            corpus: Some(corpus),
+        }
     }
 
     pub(super) async fn preview(
@@ -204,6 +215,15 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         }
         ensure_evaluator_support(&normalized)?;
 
+        if let Some(corpus) = self.corpus {
+            if report
+                .watch_user_ids
+                .iter()
+                .any(|id| *id != corpus.account_id())
+            {
+                return Err(MediaError::NotFound("Home rule".into()));
+            }
+        }
         let watch_user_id = report.watch_user_ids.first().copied();
         let candidates = self.load_candidates(watch_user_id).await?;
         let mut matched = candidates
@@ -282,6 +302,9 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         &self,
         watch_user_id: Option<Uuid>,
     ) -> Result<Vec<DynamicCollectionCandidate>> {
+        if self.corpus.is_some_and(|c| c.library_ids().is_empty()) {
+            return Ok(Vec::new());
+        }
         let mut candidates = Vec::new();
         candidates.extend(self.load_movie_candidates(watch_user_id).await?);
         candidates.extend(self.load_series_candidates(watch_user_id).await?);
@@ -293,6 +316,9 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         &self,
         watch_user_id: Option<Uuid>,
     ) -> Result<Vec<DynamicCollectionCandidate>> {
+        let libraries = self
+            .corpus
+            .map(|c| c.library_ids().iter().map(|id| id.0).collect::<Vec<_>>());
         let movie_media_type = CollectionMediaKind::Movie.media_type_code();
         let rows = sqlx::query_as!(
             MovieCandidateRow,
@@ -372,10 +398,12 @@ impl<'a> DynamicCollectionEvaluator<'a> {
              AND ucm.user_id = $1
              AND ucm.media_uuid = mr.id
              AND ucm.media_type = $2
+            WHERE ($3::uuid[] IS NULL OR mr.library_id = ANY($3))
             ORDER BY mr.id
             "#,
             watch_user_id,
             movie_media_type,
+            libraries.as_deref(),
         )
         .fetch_all(self.pool)
         .await
@@ -392,6 +420,9 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         &self,
         watch_user_id: Option<Uuid>,
     ) -> Result<Vec<DynamicCollectionCandidate>> {
+        let libraries = self
+            .corpus
+            .map(|c| c.library_ids().iter().map(|id| id.0).collect::<Vec<_>>());
         let episode_media_type = CollectionMediaKind::Episode.media_type_code();
         let rows = sqlx::query_as!(
             SeriesCandidateRow,
@@ -517,10 +548,12 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 ORDER BY uwp.last_watched DESC, er.id
                 LIMIT 1
             ) progress ON TRUE
+            WHERE ($3::uuid[] IS NULL OR s.library_id = ANY($3))
             ORDER BY s.id
             "#,
             watch_user_id,
             episode_media_type,
+            libraries.as_deref(),
         )
         .fetch_all(self.pool)
         .await
@@ -537,6 +570,9 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         &self,
         watch_user_id: Option<Uuid>,
     ) -> Result<Vec<DynamicCollectionCandidate>> {
+        let libraries = self
+            .corpus
+            .map(|c| c.library_ids().iter().map(|id| id.0).collect::<Vec<_>>());
         let episode_media_type = CollectionMediaKind::Episode.media_type_code();
         let rows = sqlx::query_as!(
             EpisodeCandidateRow,
@@ -632,10 +668,12 @@ impl<'a> DynamicCollectionEvaluator<'a> {
              AND ucm.user_id = $1
              AND ucm.media_uuid = er.id
              AND ucm.media_type = $2
+            WHERE ($3::uuid[] IS NULL OR mf.library_id = ANY($3))
             ORDER BY er.id
             "#,
             watch_user_id,
             episode_media_type,
+            libraries.as_deref(),
         )
         .fetch_all(self.pool)
         .await

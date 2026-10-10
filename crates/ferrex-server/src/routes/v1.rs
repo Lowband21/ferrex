@@ -416,6 +416,7 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
             v1::intelligence::PROVIDER_STATUS,
             get(intelligence_handlers::provider_status_handler),
         )
+        .merge(crate::handlers::home::routes(std::sync::Arc::new(ferrex_core::domain::home::HomeCatalog::production())))
         // Account-scoped portable history; shares the authenticated corpus layer.
         .route(v1::native::CAPABILITIES, get(crate::handlers::native_capabilities::get))
         .route(v1::native::HISTORY, get(crate::handlers::history::list))

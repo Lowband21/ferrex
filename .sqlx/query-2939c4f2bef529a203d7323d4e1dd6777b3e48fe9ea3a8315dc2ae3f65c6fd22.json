@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO native_home_copy_requests(server_id,account_id,request_id,payload_hash,row_key,catalog_revision,definition_revision,collection_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Text",
+        "Text",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2939c4f2bef529a203d7323d4e1dd6777b3e48fe9ea3a8315dc2ae3f65c6fd22"
+}

@@ -403,7 +403,7 @@ pub fn system_library_discovery_collections(
     }
 }
 
-fn system_recently_added_movies_collection(
+pub fn system_recently_added_movies_collection(
     user_id: Uuid,
     library_id: Option<LibraryId>,
 ) -> SystemCollectionDefinition {
@@ -432,7 +432,7 @@ fn system_recently_added_movies_collection(
     )
 }
 
-fn system_recently_released_movies_collection(
+pub fn system_recently_released_movies_collection(
     user_id: Uuid,
     library_id: Option<LibraryId>,
 ) -> SystemCollectionDefinition {
@@ -567,18 +567,27 @@ fn system_recently_added_series_collection(
     user_id: Uuid,
     library_id: LibraryId,
 ) -> SystemCollectionDefinition {
+    system_recently_added_series_for_scope(user_id, Some(library_id))
+}
+
+pub fn system_recently_added_series_for_scope(
+    user_id: Uuid,
+    library_id: Option<LibraryId>,
+) -> SystemCollectionDefinition {
+    let mut predicates =
+        vec![media_type_predicate(CollectionMediaKind::Series)];
+    if let Some(id) = library_id {
+        predicates.push(library_predicate(id));
+    }
+    predicates.push(availability_available_predicate());
     system_definition(
         user_id,
-        Some(library_id),
+        library_id,
         SystemDiscoveryShelf::RecentlyAddedSeries,
-        CollectionScope::Library,
-        scoped_media_scope(Some(library_id), CollectionMediaKind::Series),
+        scope_for_library(library_id),
+        scoped_media_scope(library_id, CollectionMediaKind::Series),
         all_rule(
-            vec![
-                media_type_predicate(CollectionMediaKind::Series),
-                library_predicate(library_id),
-                availability_available_predicate(),
-            ],
+            predicates,
             vec![
                 sort_key(
                     CollectionSortField::RecentlyAdded,

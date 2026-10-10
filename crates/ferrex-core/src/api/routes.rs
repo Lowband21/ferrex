@@ -6,6 +6,11 @@ macro_rules! v1_path {
 
 /// Versioned API route definitions shared across Ferrex services
 pub mod v1 {
+    pub mod home {
+        pub const ROOT: &str = v1_path!("/home");
+        pub const LAYOUT: &str = v1_path!("/home/layout");
+        pub const COPY: &str = v1_path!("/home/rows/{row_key}:copy");
+    }
     pub mod native {
         pub const CAPABILITIES: &str = v1_path!("/native-capabilities");
         pub const HISTORY: &str = v1_path!("/history");

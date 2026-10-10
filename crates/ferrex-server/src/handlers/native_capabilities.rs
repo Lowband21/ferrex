@@ -9,7 +9,7 @@ pub async fn get(
     Json(ApiResponse::success(NativeCapabilities {
         schema_version: 1,
         server_id: c.server_id(),
-        home: None,
+        home: Some(NativeServiceVersion { version: 1 }),
         history: Some(HistoryCapability {
             version: 1,
             import_version: 1,

@@ -1,0 +1,288 @@
+//! Home routes use one explicit server-owned catalog; tests may inject fixtures.
+use crate::infra::{
+    app_state::AppState,
+    errors::{AppError, AppResult},
+};
+use axum::{
+    Extension, Json, Router,
+    extract::{DefaultBodyLimit, Path, Query, State},
+    http::StatusCode,
+    routing::{get, post, put},
+};
+use ferrex_core::{
+    api::{
+        ApiResponse,
+        routes::v1,
+        types::{
+            collections::CollectionMember,
+            discovery::{
+                DiscoveryItem, DiscoveryRatingSummary,
+                discovery_item_from_continue_watching, release_year_from_date,
+            },
+            home::*,
+        },
+    },
+    database::repositories::home::{HomeError, HomeRepository},
+    domain::{
+        content_access::AuthorizedCorpus,
+        home::{CONTINUE_WATCHING, HomeCatalog},
+    },
+    types::Media,
+};
+use std::{sync::Arc, time::Duration};
+
+pub fn routes(catalog: Arc<HomeCatalog>) -> Router<AppState> {
+    Router::new()
+        .route(v1::home::ROOT, get(read))
+        .route(v1::home::LAYOUT, put(layout))
+        // matchit rejects a parameter followed by a colon suffix; capture the
+        // segment and admit only the exact public :copy action below.
+        .route("/api/v1/home/rows/{row_action}", post(copy))
+        .layer(DefaultBodyLimit::max(32 * 1024))
+        .layer(Extension(catalog))
+}
+fn error(e: HomeError) -> AppError {
+    let status = match e {
+        HomeError::Invalid(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        HomeError::Conflict(_) => StatusCode::CONFLICT,
+        HomeError::NotFound => StatusCode::NOT_FOUND,
+        _ => StatusCode::INTERNAL_SERVER_ERROR,
+    };
+    AppError::new(status, e.to_string())
+}
+async fn project(
+    state: &AppState,
+    c: &AuthorizedCorpus,
+    members: Vec<CollectionMember>,
+    reason: &str,
+) -> AppResult<Vec<DiscoveryItem>> {
+    let uow = state.unit_of_work();
+    let mut items = vec![];
+    for member in members {
+        if !uow
+            .content_access
+            .ensure_media_access(c, member.media_id)
+            .await?
+        {
+            return Err(AppError::conflict("home_authority_changed"));
+        }
+        let media =
+            uow.media_refs.get_media_reference(&member.media_id).await?;
+        let mut item = DiscoveryItem::new(member.media_id, member.title);
+        item.subtitle = member.subtitle;
+        item.reason = Some(reason.into());
+        let library = match media {
+            Media::Movie(m) => {
+                item.title = m.title.to_string();
+                item.poster_iid = m.details.primary_poster_iid;
+                item.backdrop_iid = m.details.primary_backdrop_iid;
+                item.release_date = m.details.release_date;
+                item.runtime_minutes = m.details.runtime;
+                item.ratings = DiscoveryRatingSummary {
+                    audience: m.details.vote_average,
+                    critic: None,
+                };
+                m.library_id
+            }
+            Media::Series(s) => {
+                item.title = s.title.to_string();
+                item.poster_iid = s.details.primary_poster_iid;
+                item.backdrop_iid = s.details.primary_backdrop_iid;
+                item.release_date = s.details.first_air_date;
+                item.ratings = DiscoveryRatingSummary {
+                    audience: s.details.vote_average,
+                    critic: None,
+                };
+                s.library_id
+            }
+            _ => return Err(AppError::internal("home_unsupported_projection")),
+        };
+        if !c.permits_library(library) {
+            return Err(AppError::conflict("home_authority_changed"));
+        }
+        item.release_year = item
+            .release_date
+            .as_deref()
+            .and_then(release_year_from_date);
+        for art in [&mut item.poster_iid, &mut item.backdrop_iid] {
+            if let Some(id) = *art {
+                if !uow.content_access.ensure_image_access(c, id).await? {
+                    *art = None;
+                }
+            }
+        }
+        items.push(item);
+    }
+    Ok(items)
+}
+pub async fn read(
+    State(state): State<AppState>,
+    Extension(c): Extension<AuthorizedCorpus>,
+    Extension(catalog): Extension<Arc<HomeCatalog>>,
+    Query(q): Query<HomeQuery>,
+) -> AppResult<Json<ApiResponse<HomeResponse>>> {
+    let limit = q.limit.unwrap_or(20);
+    if !(1..=40).contains(&limit) {
+        return Err(AppError::new(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            "home_invalid_limit",
+        ));
+    }
+    let repo =
+        HomeRepository::new(state.postgres().pool().clone(), catalog.clone());
+    let (layout_revision, prefs) = repo.preferences(&c).await.map_err(error)?;
+    // One budget across all rows; never reset a per-row timer into an unbounded GET.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+    let mut rows = vec![];
+    for pref in prefs {
+        if pref.hidden && !q.include_hidden {
+            continue;
+        }
+        let resume = pref.row_key == CONTINUE_WATCHING;
+        let definition = catalog.definition(&pref.row_key);
+        let mut row = HomeRow {
+            row_key: pref.row_key.clone(),
+            kind: if resume {
+                HomeRowKind::ContinueWatching
+            } else {
+                HomeRowKind::Collection
+            },
+            title: definition
+                .map(|d| d.title.clone())
+                .unwrap_or_else(|| "Continue watching".into()),
+            reason: definition.map(|d| d.reason.clone()),
+            collection_id: None,
+            definition_revision: None,
+            position: pref.position,
+            pinned: pref.pinned,
+            hidden: pref.hidden,
+            state: if pref.hidden {
+                HomeRowState::Hidden
+            } else {
+                HomeRowState::Empty
+            },
+            items: vec![],
+            evaluated_at: None,
+            can_copy: !resume,
+            unavailable_reason: None,
+        };
+        if !pref.hidden {
+            let result = tokio::time::timeout_at(deadline, async {
+                if resume {
+                    let watch = state
+                        .unit_of_work()
+                        .watch_status
+                        .get_continue_watching_authorized(&c, limit as usize)
+                        .await?;
+                    row.items = watch
+                        .iter()
+                        .map(discovery_item_from_continue_watching)
+                        .collect();
+                } else {
+                    let (id, hash, members) = repo
+                        .evaluate(&c, &pref.row_key, limit)
+                        .await
+                        .map_err(error)?;
+                    row.collection_id = Some(id);
+                    row.definition_revision = Some(hash);
+                    row.items = project(
+                        &state,
+                        &c,
+                        members,
+                        row.reason.as_deref().unwrap_or(""),
+                    )
+                    .await?;
+                }
+                Ok::<(), AppError>(())
+            })
+            .await;
+            match result {
+                Ok(Ok(())) => {
+                    row.state = if row.items.is_empty() {
+                        HomeRowState::Empty
+                    } else {
+                        HomeRowState::Ready
+                    };
+                    row.evaluated_at = Some(chrono::Utc::now());
+                }
+                Ok(Err(e)) if e.status == StatusCode::CONFLICT => {
+                    return Err(e);
+                }
+                failure => {
+                    row.items.clear();
+                    row.state = HomeRowState::Unavailable;
+                    row.unavailable_reason = Some(
+                        if failure.is_err() {
+                            "home_evaluation_timeout"
+                        } else {
+                            "home_evaluation_unavailable"
+                        }
+                        .into(),
+                    );
+                }
+            }
+        }
+        rows.push(row);
+    }
+    let current = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(c.account_id())
+        .await?;
+    if current.server_id() != c.server_id()
+        || current.policy_revision() != c.policy_revision()
+        || current.corpus_revision() != c.corpus_revision()
+    {
+        return Err(AppError::conflict("home_authority_changed"));
+    }
+    Ok(Json(ApiResponse::success(HomeResponse {
+        schema_version: 1,
+        server_id: c.server_id(),
+        authority: HomeAuthority {
+            policy_revision: c.policy_revision(),
+            corpus_revision: c.corpus_revision(),
+        },
+        catalog_status: if catalog.definitions().next().is_some() {
+            HomeCatalogStatus::Ready
+        } else {
+            HomeCatalogStatus::Unconfigured
+        },
+        catalog_revision: catalog.revision().into(),
+        layout_revision,
+        taste: HomeTaste {
+            supported: false,
+            enabled: false,
+        },
+        rows,
+    })))
+}
+pub async fn layout(
+    State(state): State<AppState>,
+    Extension(c): Extension<AuthorizedCorpus>,
+    Extension(catalog): Extension<Arc<HomeCatalog>>,
+    Json(r): Json<HomeLayoutRequest>,
+) -> AppResult<Json<ApiResponse<HomeLayoutResponse>>> {
+    Ok(Json(ApiResponse::success(
+        HomeRepository::new(state.postgres().pool().clone(), catalog)
+            .layout(&c, r)
+            .await
+            .map_err(error)?,
+    )))
+}
+pub async fn copy(
+    State(state): State<AppState>,
+    Extension(c): Extension<AuthorizedCorpus>,
+    Extension(catalog): Extension<Arc<HomeCatalog>>,
+    Path(key): Path<String>,
+    Json(r): Json<HomeCopyRequest>,
+) -> AppResult<Json<ApiResponse<HomeCopyResponse>>> {
+    let key = key
+        .strip_suffix(":copy")
+        .ok_or_else(|| AppError::not_found("home_not_found"))?;
+    Ok(Json(ApiResponse::success(
+        HomeRepository::new(state.postgres().pool().clone(), catalog)
+            .copy(&c, key, r)
+            .await
+            .map_err(error)?,
+    )))
+}

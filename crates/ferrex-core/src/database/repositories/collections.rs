@@ -1206,6 +1206,16 @@ impl PostgresCollectionRepository {
         collection_id: CollectionId,
         rule: &DynamicCollectionRule,
     ) -> Result<()> {
+        let mut connection = self.pool().acquire().await?;
+        Self::upsert_rule_in_connection(&mut connection, collection_id, rule)
+            .await
+    }
+
+    pub(super) async fn upsert_rule_in_connection(
+        connection: &mut sqlx::PgConnection,
+        collection_id: CollectionId,
+        rule: &DynamicCollectionRule,
+    ) -> Result<()> {
         let rule_json = Self::to_json(rule, "collection rule")?;
         let rule_hash = Self::rule_hash(rule)?;
         let schema_version = i32::from(rule.schema_version);
@@ -1234,7 +1244,7 @@ impl PostgresCollectionRepository {
             schema_version,
             rule_hash,
         )
-        .execute(self.pool())
+        .execute(&mut *connection)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
@@ -1257,7 +1267,7 @@ impl PostgresCollectionRepository {
             collection_id.to_uuid(),
             rule_hash,
         )
-        .execute(self.pool())
+        .execute(&mut *connection)
         .await
         .map_err(|e| {
             MediaError::Internal(format!(
