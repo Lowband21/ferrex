@@ -40,7 +40,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -132,10 +131,8 @@ import com.ferrex.android.ui.components.MobileMediaCardState
 import com.ferrex.android.ui.components.MobileMediaWatchState
 import com.ferrex.android.ui.components.TheaterPlateDensityRole
 import com.ferrex.android.ui.components.TheaterPlateText
-import com.ferrex.android.navigation.MediaRouteArgsSaver
-import com.ferrex.android.navigation.PlaybackRouteContractSaver
-import com.ferrex.android.navigation.enumNameSaver
 import com.ferrex.android.ui.components.TheaterPlateTypographyRole
+import com.ferrex.android.navigation.rememberPhoneRouteState
 import com.ferrex.android.ui.detail.PhoneDetailScreen
 import com.ferrex.android.ui.player.PlayerScreen
 import com.ferrex.android.ui.qa.FerrexQaTags
@@ -198,31 +195,16 @@ fun PhoneHomeScreen(
     val routePersistenceScope = remember(state.serverUrl, state.user.id, state.sessionKey) {
         PlaybackRoutePersistence.scopeKey(state.serverUrl, state.user.id) + ":" + state.sessionKey
     }
-    var selectedDestination by rememberSaveable(
-        routePersistenceScope,
-        stateSaver = enumNameSaver(PhoneShellDestination.entries, PhoneShellDestination.Home),
-    ) { mutableStateOf(PhoneShellDestination.Home) }
-    var selectedTab by rememberSaveable(
-        routePersistenceScope,
-        stateSaver = enumNameSaver(HomeLibraryTab.entries, HomeLibraryTab.Movies),
-    ) { mutableStateOf(HomeLibraryTab.Movies) }
-    var selectedMovieLibraryId by rememberSaveable(routePersistenceScope) { mutableStateOf<String?>(null) }
-    var selectedSeriesLibraryId by rememberSaveable(routePersistenceScope) { mutableStateOf<String?>(null) }
-    var movieSort by rememberSaveable(
-        routePersistenceScope,
-        stateSaver = enumNameSaver(MovieSortMode.entries, MovieSortMode.TitleAsc),
-    ) { mutableStateOf(MovieSortMode.TitleAsc) }
-    var movieFilter by rememberSaveable(
-        routePersistenceScope,
-        stateSaver = enumNameSaver(MovieFilterMode.entries, MovieFilterMode.All),
-    ) { mutableStateOf(MovieFilterMode.All) }
+    val routes = rememberPhoneRouteState(routePersistenceScope)
+    val selectedDestination by routes::selectedDestination
+    val selectedTab by routes::selectedTab
+    val selectedMovieLibraryId by routes::selectedMovieLibraryId
+    val selectedSeriesLibraryId by routes::selectedSeriesLibraryId
+    val movieSort by routes::movieSort
+    val movieFilter by routes::movieFilter
+    val selectedDetailRoute by routes::selectedDetailRoute
+    val activePlaybackContract by routes::activePlaybackContract
     var movieIndexState by remember { mutableStateOf<MovieIndexUiState>(MovieIndexUiState.Idle) }
-    var selectedDetailRoute by rememberSaveable(routePersistenceScope, stateSaver = MediaRouteArgsSaver) {
-        mutableStateOf<MediaRouteArgs?>(null)
-    }
-    var activePlaybackContract by rememberSaveable(routePersistenceScope, stateSaver = PlaybackRouteContractSaver) {
-        mutableStateOf<PlaybackRouteContract?>(null)
-    }
     var playbackNotice by remember { mutableStateOf<String?>(null) }
     val homeConnectionUi = state.connectionRecoveryUi(AuthenticatedConnectionSurface.Home)
     val detailConnectionUi = state.connectionRecoveryUi(AuthenticatedConnectionSurface.Detail)
@@ -245,7 +227,7 @@ fun PhoneHomeScreen(
     LaunchedEffect(activePlaybackContract, selectedDetailRoute) {
         val playbackRoute = activePlaybackContract ?: return@LaunchedEffect
         if (selectedDetailRoute == null) {
-            selectedDetailRoute = MediaRoutePersistence.decodeRouteString(playbackRoute.sourceDetailRoute)
+            routes.selectDetail(MediaRoutePersistence.decodeRouteString(playbackRoute.sourceDetailRoute))
         }
     }
 
@@ -257,12 +239,12 @@ fun PhoneHomeScreen(
     LaunchedEffect(movieLibraries, movieLibraryInfos) {
         val selectedStillExists = movieLibraries.any { it.library.id == selectedMovieLibraryId } ||
             movieLibraryInfos.any { it.id == selectedMovieLibraryId }
-        if (!selectedStillExists) selectedMovieLibraryId = movieLibraries.firstOrNull()?.library?.id ?: movieLibraryInfos.firstOrNull()?.id
+        if (!selectedStillExists) routes.selectMovieLibrary(movieLibraries.firstOrNull()?.library?.id ?: movieLibraryInfos.firstOrNull()?.id)
     }
     LaunchedEffect(seriesLibraries, seriesLibraryInfos) {
         val selectedStillExists = seriesLibraries.any { it.library.id == selectedSeriesLibraryId } ||
             seriesLibraryInfos.any { it.id == selectedSeriesLibraryId }
-        if (!selectedStillExists) selectedSeriesLibraryId = seriesLibraries.firstOrNull()?.library?.id ?: seriesLibraryInfos.firstOrNull()?.id
+        if (!selectedStillExists) routes.selectSeriesLibrary(seriesLibraries.firstOrNull()?.library?.id ?: seriesLibraryInfos.firstOrNull()?.id)
     }
 
     val selectedMovieLibrary = movieLibraries.firstOrNull { it.library.id == selectedMovieLibraryId }
@@ -491,7 +473,7 @@ fun PhoneHomeScreen(
         ) {
             is PlaybackLaunchDecision.Launch -> {
                 playbackNotice = null
-                activePlaybackContract = decision.route
+                routes.selectPlayback(decision.route)
             }
             is PlaybackLaunchDecision.Blocked -> playbackNotice = decision.message
         }
@@ -529,15 +511,15 @@ fun PhoneHomeScreen(
     }
 
     fun openSearchResult(target: SearchDetailTarget) {
-        target.toMediaRouteArgs()?.let { selectedDetailRoute = it }
+        target.toMediaRouteArgs()?.let { routes.selectDetail(it) }
     }
 
     fun closeCollection() {
-        collectionSaveController?.closeInspection()?.let { caller -> selectedDetailRoute = caller.route }
+        collectionSaveController?.closeInspection()?.let { caller -> routes.selectDetail(caller.route) }
     }
     fun inspectCollection(id: String, title: String) {
         collectionSaveController?.inspect(id, title, CollectionCaller(selectedDetailRoute, selectedDestination.name))
-        selectedDetailRoute = null
+        routes.selectDetail(null)
     }
     fun saveCurrentDetail(expectedRoute: MediaRouteArgs) {
         if (selectedDetailRoute != expectedRoute) return
@@ -555,13 +537,13 @@ fun PhoneHomeScreen(
             collectionSaveController?.dismiss(); return
         }
         if (activePlaybackContract == null && collectionState.inspection != null) {
-            if (selectedDetailRoute != null) selectedDetailRoute = null else closeCollection()
+            if (selectedDetailRoute != null) routes.selectDetail(null) else closeCollection()
             return
         }
         when (AuthenticatedHomeBackPolicy.phoneExplicitBackAction(activePlaybackContract != null, selectedDetailRoute != null)) {
             PhoneExplicitBackAction.CloseDiagnostics -> Unit
-            PhoneExplicitBackAction.ClosePlayback -> activePlaybackContract = null
-            PhoneExplicitBackAction.CloseDetail -> selectedDetailRoute = null
+            PhoneExplicitBackAction.ClosePlayback -> routes.selectPlayback(null)
+            PhoneExplicitBackAction.CloseDetail -> routes.selectDetail(null)
             PhoneExplicitBackAction.StayOnSurface -> Unit
         }
     }
@@ -573,12 +555,12 @@ fun PhoneHomeScreen(
     )
     BackHandler(enabled = phoneBackAction != PhoneSystemBackAction.ExitApp || collectionState.inspection != null) {
         if (collectionState.inspection != null && activePlaybackContract == null) {
-            if (selectedDetailRoute != null) selectedDetailRoute = null else closeCollection()
+            if (selectedDetailRoute != null) routes.selectDetail(null) else closeCollection()
         } else when (phoneBackAction) {
             PhoneSystemBackAction.CloseDiagnostics -> Unit
-            PhoneSystemBackAction.ClosePlayback -> activePlaybackContract = null
-            PhoneSystemBackAction.CloseDetail -> selectedDetailRoute = null
-            PhoneSystemBackAction.ReturnHome -> selectedDestination = PhoneShellDestination.Home
+            PhoneSystemBackAction.ClosePlayback -> routes.selectPlayback(null)
+            PhoneSystemBackAction.CloseDetail -> routes.selectDetail(null)
+            PhoneSystemBackAction.ReturnHome -> routes.selectDestination(PhoneShellDestination.Home)
             PhoneSystemBackAction.ExitApp -> Unit
         }
     }
@@ -606,18 +588,18 @@ fun PhoneHomeScreen(
                 streamingHttpClient = streamingHttpClient,
                 onBack = { handleExplicitBack() },
                 onSessionInvalidated = {
-                    activePlaybackContract = null
+                    routes.selectPlayback(null)
                     onPlaybackSessionInvalidated()
                 },
                 onProgressCommitted = { refreshPlaybackProgress(playbackContract) },
                 onChangeServer = {
-                    activePlaybackContract = null
-                    selectedDetailRoute = null
+                    routes.selectPlayback(null)
+                    routes.selectDetail(null)
                     onChangeServer()
                 },
                 onSignOut = {
-                    activePlaybackContract = null
-                    selectedDetailRoute = null
+                    routes.selectPlayback(null)
+                    routes.selectDetail(null)
                     onSignOut()
                 },
                 onOpenDiagnostics = onOpenDiagnostics,
@@ -650,7 +632,7 @@ fun PhoneHomeScreen(
                 onPlaybackContract = { launchPlayback(it) },
                 onOpenDiagnostics = onOpenDiagnostics,
                 libraryFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedDetailRoute?.libraryId }?.freshness,
-                onOpenDetail = { selectedDetailRoute = it },
+                onOpenDetail = { routes.selectDetail(it) },
                 callerLabel = collectionState.inspection?.title ?: selectedDestination.name,
                 onSave = if (collectionSaveController != null && (detailResult is DetailLoadResult.Movie || detailResult is DetailLoadResult.Series)) ({ saveCurrentDetail(detailResult.route) }) else null,
             )
@@ -658,12 +640,12 @@ fun PhoneHomeScreen(
         } else if (collectionState.inspection != null && collectionSaveController != null) {
             PhoneCollectionsScreen(collectionState, collectionSaveController, collectionCards, imageResolutions, imageLoader,
                 scope.canonicalServerUrl, collectionGridState, ::inspectCollection,
-                onMember = { selectedDetailRoute = it.route }, onBack = ::closeCollection)
+                onMember = { routes.selectDetail(it.route) }, onBack = ::closeCollection)
         } else {
             callerStateHolder.SaveableStateProvider(routePersistenceScope + ":" + selectedDestination.name) {
             AuthenticatedPhoneShell(
                 selectedDestination = selectedDestination,
-                onDestinationSelected = { selectedDestination = it; if (it == PhoneShellDestination.Collections) collectionSaveController?.loadDirectory() },
+                onDestinationSelected = { routes.selectDestination(it); if (it == PhoneShellDestination.Collections) collectionSaveController?.loadDirectory() },
             ) { contentPadding ->
                 when (selectedDestination) {
                     PhoneShellDestination.Home -> HomeDestinationContent(
@@ -679,11 +661,11 @@ fun PhoneHomeScreen(
                         scope = scope,
                         shelves = shelves,
                         onRetryContinue = { coroutineScope.launch { continueWatchingRepository?.refresh() } },
-                        onSelectContinue = { selectedDetailRoute = it.route },
-                        onSelectShelf = { selectedDetailRoute = it.route },
-                        onOpenLibraries = { selectedDestination = PhoneShellDestination.Libraries },
-                        onOpenSearch = { selectedDestination = PhoneShellDestination.Search },
-                        onOpenAccountServer = { selectedDestination = PhoneShellDestination.AccountServer },
+                        onSelectContinue = { routes.selectDetail(it.route) },
+                        onSelectShelf = { routes.selectDetail(it.route) },
+                        onOpenLibraries = { routes.selectDestination(PhoneShellDestination.Libraries) },
+                        onOpenSearch = { routes.selectDestination(PhoneShellDestination.Search) },
+                        onOpenAccountServer = { routes.selectDestination(PhoneShellDestination.AccountServer) },
                         onRetryConnection = onRetryConnection,
                         onOpenDiagnostics = onOpenDiagnostics,
                     )
@@ -691,21 +673,21 @@ fun PhoneHomeScreen(
                         contentPadding = contentPadding,
                         connectionStatus = homeConnectionUi,
                         selectedTab = selectedTab,
-                        onSelectedTab = { selectedTab = it },
+                        onSelectedTab = { routes.selectTab(it) },
                         movieLibraries = movieLibraries,
                         seriesLibraries = seriesLibraries,
                         movieLibraryInfos = movieLibraryInfos,
                         seriesLibraryInfos = seriesLibraryInfos,
                         selectedMovieLibraryId = selectedMovieLibraryId,
                         selectedSeriesLibraryId = selectedSeriesLibraryId,
-                        onSelectedMovieLibrary = { selectedMovieLibraryId = it },
-                        onSelectedSeriesLibrary = { selectedSeriesLibraryId = it },
+                        onSelectedMovieLibrary = { routes.selectMovieLibrary(it) },
+                        onSelectedSeriesLibrary = { routes.selectSeriesLibrary(it) },
                         selectedMovieInfo = selectedMovieInfo,
                         selectedSeriesInfo = selectedSeriesInfo,
                         movieSort = movieSort,
                         movieFilter = movieFilter,
-                        onMovieSort = { movieSort = it },
-                        onMovieFilter = { movieFilter = it },
+                        onMovieSort = { routes.selectMovieSort(it) },
+                        onMovieFilter = { routes.selectMovieFilter(it) },
                         movieIndexState = movieIndexState,
                         indexedMovieCards = indexedMovieCards,
                         selectedSeriesCards = selectedSeriesCards,
@@ -719,7 +701,7 @@ fun PhoneHomeScreen(
                             HomeLibraryTab.Series -> selectedSeriesFreshness
                         },
                         selectedLibraryId = selectedBrowseLibraryId,
-                        onSelect = { selectedDetailRoute = it.route },
+                        onSelect = { routes.selectDetail(it.route) },
                         onSyncSelected = { syncSelectedLibrary() },
                         onClearSelected = { clearSelectedLibraryCache() },
                         onChangeServer = onChangeServer,
@@ -740,14 +722,14 @@ fun PhoneHomeScreen(
                         onClearAll = { libraryRepository?.clearAllCache(scope) },
                         onChangeServer = onChangeServer,
                         onResetConnection = onResetConnection,
-                        onOpenAccountServer = { selectedDestination = PhoneShellDestination.AccountServer },
+                        onOpenAccountServer = { routes.selectDestination(PhoneShellDestination.AccountServer) },
                         onOpenDiagnostics = onOpenDiagnostics,
                     )
                     PhoneShellDestination.Collections -> if (collectionSaveController != null) {
                         LaunchedEffect(collectionSaveController, state.sessionKey) { collectionSaveController.loadDirectory() }
                         PhoneCollectionsScreen(collectionState, collectionSaveController, collectionCards, imageResolutions, imageLoader,
                             scope.canonicalServerUrl, collectionGridState, ::inspectCollection,
-                            onMember = { selectedDetailRoute = it.route }, onBack = ::closeCollection,
+                            onMember = { routes.selectDetail(it.route) }, onBack = ::closeCollection,
                             modifier = Modifier.padding(contentPadding))
                     } else { Text("Collections unavailable", modifier = Modifier.padding(contentPadding)) }
                     PhoneShellDestination.AccountServer -> AccountServerDestinationContent(
