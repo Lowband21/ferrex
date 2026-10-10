@@ -377,6 +377,24 @@ impl ApiClientAdapter {
 
 #[async_trait]
 impl ApiService for ApiClientAdapter {
+    fn history_session(
+        &self,
+        account_id: Uuid,
+        server_id: Uuid,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        crate::history::HistorySession,
+                        crate::history::HistoryError,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        Box::pin(self.client.history_session(account_id, server_id))
+    }
+
     fn supports_private_discovery_capture(&self) -> bool {
         cfg!(feature = "discovery-diagnostics")
     }

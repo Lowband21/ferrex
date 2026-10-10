@@ -44,6 +44,29 @@ pub enum ImageFetchResult {
 /// Generic API service trait for server communication
 #[async_trait]
 pub trait ApiService: Send + Sync + Debug {
+    /// Must capture login synchronously, before the returned future is queued.
+    fn history_session(
+        &self,
+        _account_id: Uuid,
+        _server_id: Uuid,
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        crate::history::HistorySession,
+                        crate::history::HistoryError,
+                    >,
+                > + Send
+                + 'static,
+        >,
+    > {
+        Box::pin(std::future::ready(Err(
+            crate::history::HistoryError::local(
+                crate::history::HistoryFailure::Unsupported,
+            ),
+        )))
+    }
+
     /// Only the real shared authenticated adapter permits the opt-in capture driver.
     fn supports_private_discovery_capture(&self) -> bool {
         false

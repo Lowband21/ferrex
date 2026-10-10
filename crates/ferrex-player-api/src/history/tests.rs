@@ -864,3 +864,132 @@ async fn stale_cursor_and_wrong_server_page_are_not_merged_into_history() {
         HistoryFailure::Protocol
     );
 }
+
+#[tokio::test]
+async fn durable_commands_rebind_and_replay_exact_bytes_after_new_login() {
+    let http = Http::history(|r| {
+        response(
+            r,
+            if r.method == "DELETE" {
+                HistoryOutcome::Deleted
+            } else if r.target.ends_with(":clear") {
+                HistoryOutcome::Cleared
+            } else if r.target.ends_with(":import") {
+                HistoryOutcome::Imported
+            } else {
+                HistoryOutcome::Saved
+            },
+        )
+    });
+    let (client, first) = http.session().await;
+    let commands = vec![
+        first.prepare_put(put()).unwrap(),
+        first
+            .prepare_delete(
+                ENTRY,
+                HistoryDelete {
+                    schema_version: 1,
+                    mutation_id: Uuid::new_v4(),
+                    epoch: 1,
+                },
+            )
+            .unwrap(),
+        first
+            .prepare_clear(HistoryClear {
+                schema_version: 1,
+                mutation_id: Uuid::new_v4(),
+                expected_epoch: 1,
+                expected_revision: 0,
+                confirmed: true,
+            })
+            .unwrap(),
+        first
+            .prepare_import(HistoryImport {
+                schema_version: 1,
+                mutation_id: Uuid::new_v4(),
+                epoch: 1,
+                source_id: Uuid::new_v4(),
+                entries: vec![HistoryImportEntry {
+                    source_entry_id: ENTRY,
+                    record: Some(record()),
+                }],
+            })
+            .unwrap(),
+    ];
+    let durable = commands
+        .iter()
+        .map(|c| {
+            serde_json::to_vec(&first.durable_command(c).unwrap()).unwrap()
+        })
+        .collect::<Vec<_>>();
+    for c in &commands {
+        first.execute(c).await.unwrap();
+    }
+    client.set_token(None).await;
+    client.set_token(Some(token("initial"))).await;
+    let rebound = client.history_session(ACCOUNT, SERVER).await.unwrap();
+    assert!(rebound.execute(&commands[0]).await.is_err());
+    for bytes in &durable {
+        let d: DurableHistoryCommand = serde_json::from_slice(bytes).unwrap();
+        let c = rebound.restore_command(&d).unwrap();
+        let result = rebound.execute(&c).await.unwrap();
+        d.validate_response(&result).unwrap();
+    }
+    let writes = http
+        .seen()
+        .into_iter()
+        .filter(|r| r.method != "GET")
+        .collect::<Vec<_>>();
+    assert_eq!(writes.len(), 8);
+    for i in 0..4 {
+        assert_eq!(writes[i].body, writes[i + 4].body);
+        assert_eq!(writes[i].target, writes[i + 4].target);
+    }
+}
+
+#[tokio::test]
+async fn durable_restore_rejects_scope_schema_and_byte_reencoding_without_http()
+{
+    let http = Http::history(|_| panic!("invalid durable command dispatched"));
+    let (_, s) = http.session().await;
+    let d = s.durable_command(&s.prepare_put(put()).unwrap()).unwrap();
+    assert!(!format!("{d:?}").contains("portable query"));
+    for defect in ["origin", "account_id", "server_id", "version", "body"] {
+        let mut value = serde_json::to_value(&d).unwrap();
+        match defect {
+            "origin" => value[defect] = json!("http://another-origin"),
+            "account_id" | "server_id" => value[defect] = json!(Uuid::new_v4()),
+            "version" => value[defect] = json!(2),
+            _ => {
+                value[defect] =
+                    json!(format!("{} ", value[defect].as_str().unwrap()))
+            }
+        }
+        let changed: DurableHistoryCommand =
+            serde_json::from_value(value).unwrap();
+        assert!(s.restore_command(&changed).is_err(), "{defect}");
+    }
+    assert_eq!(http.seen().len(), 2);
+}
+
+#[tokio::test]
+async fn service_adapter_captures_before_future_poll_and_default_stub_is_unsupported()
+ {
+    use crate::services::api::ApiService;
+    let http = Http::history(|_| panic!("stale adapter request"));
+    let client = Arc::new(ApiClient::new(http.url.clone()));
+    client.set_token(Some(token("initial"))).await;
+    let adapter = crate::ApiClientAdapter::new(client.clone());
+    let queued = adapter.history_session(ACCOUNT, SERVER);
+    client.set_token(Some(token("replacement"))).await;
+    assert_eq!(queued.await.unwrap_err().delivery, Delivery::NotDispatched);
+    assert!(http.seen().is_empty());
+    let stub = crate::testing::stubs::TestApiService::default();
+    assert_eq!(
+        stub.history_session(ACCOUNT, SERVER)
+            .await
+            .unwrap_err()
+            .failure,
+        HistoryFailure::Unsupported
+    );
+}

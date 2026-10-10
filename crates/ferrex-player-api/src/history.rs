@@ -170,6 +170,202 @@ impl PreparedHistoryMutation {
         self.id
     }
 }
+/// Versioned private persistence envelope. Deserialization never grants authority.
+/// Restore validates scope, DTOs and exact bytes against a newly verified session.
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DurableHistoryCommand {
+    version: u32,
+    origin: String,
+    server_id: Uuid,
+    account_id: Uuid,
+    kind: HistoryCommandKind,
+    entry_id: Option<Uuid>,
+    body: String,
+}
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum HistoryCommandKind {
+    Put,
+    Delete,
+    Clear,
+    Import,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryCommandMetadata {
+    pub mutation_id: Uuid,
+    pub epoch: i64,
+    pub kind: HistoryCommandKind,
+    pub entry_ids: Vec<Uuid>,
+}
+impl std::fmt::Debug for DurableHistoryCommand {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("DurableHistoryCommand")
+            .field("version", &self.version)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+struct CommandShape {
+    id: Uuid,
+    epoch: i64,
+    minimum_revision: i64,
+    kind: MutationKind,
+}
+impl DurableHistoryCommand {
+    pub fn scope(&self) -> HistoryScope {
+        HistoryScope {
+            origin: self.origin.clone(),
+            server_id: self.server_id,
+            account_id: self.account_id,
+        }
+    }
+    pub fn byte_len(&self) -> usize {
+        self.body.len()
+    }
+    pub fn metadata(&self) -> Result<HistoryCommandMetadata, HistoryError> {
+        let shape = self.shape()?;
+        let entry_ids = match &shape.kind {
+            MutationKind::Import(ids) => {
+                ids.iter().map(|(id, _)| *id).collect()
+            }
+            _ => self.entry_id.into_iter().collect(),
+        };
+        Ok(HistoryCommandMetadata {
+            mutation_id: shape.id,
+            epoch: shape.epoch,
+            kind: self.kind,
+            entry_ids,
+        })
+    }
+    pub fn validate_response(
+        &self,
+        response: &HistoryMutationResponse,
+    ) -> Result<(), HistoryError> {
+        let shape = self.shape()?;
+        validate_receipt(
+            shape.id,
+            shape.epoch,
+            shape.minimum_revision,
+            self.entry_id,
+            &shape.kind,
+            response,
+        )
+    }
+    fn decode<T: serde::de::DeserializeOwned + serde::Serialize>(
+        &self,
+    ) -> Result<T, HistoryError> {
+        let value: T =
+            serde_json::from_str(&self.body).map_err(|_| invalid())?;
+        if serde_json::to_vec(&value).map_err(|_| invalid())?
+            != self.body.as_bytes()
+        {
+            return Err(invalid());
+        }
+        Ok(value)
+    }
+    fn shape(&self) -> Result<CommandShape, HistoryError> {
+        if self.version != 1
+            || self.origin.is_empty()
+            || self.origin.len() > 4096
+            || self.server_id.is_nil()
+            || self.account_id.is_nil()
+            || self.body.len() > 1024 * 1024
+        {
+            return Err(invalid());
+        }
+        let shape = match self.kind {
+            HistoryCommandKind::Put => {
+                let r: HistoryPut = self.decode()?;
+                if r.schema_version != 1
+                    || !valid_record(&r.record)
+                    || self.entry_id != Some(r.record.id)
+                    || r.expected_revision.is_some_and(|n| n <= 0)
+                {
+                    return Err(invalid());
+                }
+                CommandShape {
+                    id: r.mutation_id,
+                    epoch: r.epoch,
+                    minimum_revision: r.expected_revision.unwrap_or(0),
+                    kind: MutationKind::Put(
+                        serde_json::to_value(r.record)
+                            .map_err(|_| invalid())?,
+                    ),
+                }
+            }
+            HistoryCommandKind::Delete => {
+                let r: HistoryDelete = self.decode()?;
+                if r.schema_version != 1
+                    || self.entry_id.is_none_or(|id| id.is_nil())
+                {
+                    return Err(invalid());
+                }
+                CommandShape {
+                    id: r.mutation_id,
+                    epoch: r.epoch,
+                    minimum_revision: 0,
+                    kind: MutationKind::Delete,
+                }
+            }
+            HistoryCommandKind::Clear => {
+                let r: HistoryClear = self.decode()?;
+                if r.schema_version != 1
+                    || !r.confirmed
+                    || self.entry_id.is_some()
+                    || r.expected_revision < 0
+                    || r.expected_epoch == i64::MAX
+                {
+                    return Err(invalid());
+                }
+                CommandShape {
+                    id: r.mutation_id,
+                    epoch: r.expected_epoch,
+                    minimum_revision: r.expected_revision,
+                    kind: MutationKind::Clear,
+                }
+            }
+            HistoryCommandKind::Import => {
+                let r: HistoryImport = self.decode()?;
+                let mut ids = HashSet::new();
+                if r.schema_version != 1
+                    || self.entry_id.is_some()
+                    || r.source_id.is_nil()
+                    || r.entries.is_empty()
+                    || r.entries.len() > 50
+                    || r.entries.iter().any(|e| {
+                        e.source_entry_id.is_nil()
+                            || !ids.insert(e.source_entry_id)
+                            || e.record.as_ref().is_some_and(|record| {
+                                record.id != e.source_entry_id
+                                    || !valid_record(record)
+                            })
+                    })
+                {
+                    return Err(invalid());
+                }
+                CommandShape {
+                    id: r.mutation_id,
+                    epoch: r.epoch,
+                    minimum_revision: 0,
+                    kind: MutationKind::Import(
+                        r.entries
+                            .iter()
+                            .map(|e| (e.source_entry_id, e.record.is_some()))
+                            .collect(),
+                    ),
+                }
+            }
+        };
+        if shape.id.is_nil() || shape.epoch <= 0 {
+            return Err(invalid());
+        }
+        Ok(shape)
+    }
+}
+
 fn invalid() -> HistoryError {
     HistoryError::local(HistoryFailure::InvalidRequest)
 }
@@ -418,6 +614,74 @@ impl HistorySession {
             kind,
         })
     }
+    pub fn durable_command(
+        &self,
+        command: &PreparedHistoryMutation,
+    ) -> Result<DurableHistoryCommand, HistoryError> {
+        self.check_current()?;
+        if !same_lineage(&self.lineage, &command.lineage) {
+            return Err(HistoryError::local(HistoryFailure::IdentityChanged));
+        }
+        let durable = DurableHistoryCommand {
+            version: 1,
+            origin: self.scope.origin.clone(),
+            server_id: self.scope.server_id,
+            account_id: self.scope.account_id,
+            kind: match command.kind {
+                MutationKind::Put(_) => HistoryCommandKind::Put,
+                MutationKind::Delete => HistoryCommandKind::Delete,
+                MutationKind::Clear => HistoryCommandKind::Clear,
+                MutationKind::Import(_) => HistoryCommandKind::Import,
+            },
+            entry_id: command.entry_id,
+            body: String::from_utf8(command.body.clone())
+                .map_err(|_| invalid())?,
+        };
+        durable.metadata()?;
+        Ok(durable)
+    }
+    /// Explicit reconciliation only; does not dispatch or silently update CAS.
+    pub fn restore_command(
+        &self,
+        durable: &DurableHistoryCommand,
+    ) -> Result<PreparedHistoryMutation, HistoryError> {
+        self.check_current()?;
+        if durable.scope() != self.scope {
+            return Err(HistoryError::local(HistoryFailure::IdentityChanged));
+        }
+        let shape = durable.shape()?;
+        if durable.kind == HistoryCommandKind::Import && !self.import_supported
+        {
+            return Err(HistoryError::local(HistoryFailure::Unsupported));
+        }
+        let (method, path) = match durable.kind {
+            HistoryCommandKind::Put => (
+                Method::PUT,
+                item_path(durable.entry_id.ok_or_else(invalid)?),
+            ),
+            HistoryCommandKind::Delete => (
+                Method::DELETE,
+                item_path(durable.entry_id.ok_or_else(invalid)?),
+            ),
+            HistoryCommandKind::Clear => {
+                (Method::POST, v1::native::HISTORY_CLEAR.into())
+            }
+            HistoryCommandKind::Import => {
+                (Method::POST, v1::native::HISTORY_IMPORT.into())
+            }
+        };
+        Ok(PreparedHistoryMutation {
+            lineage: self.lineage.clone(),
+            method,
+            path,
+            body: durable.body.as_bytes().to_vec(),
+            id: shape.id,
+            epoch: shape.epoch,
+            minimum_revision: shape.minimum_revision,
+            entry_id: durable.entry_id,
+            kind: shape.kind,
+        })
+    }
     pub async fn execute(
         &self,
         command: &PreparedHistoryMutation,
@@ -436,90 +700,101 @@ impl HistorySession {
                 true,
             )
             .await?;
-        let receipt = &response.receipt;
-        if receipt.schema_version != 1
-            || receipt.mutation_id != command.id
-            || receipt.entry_id != command.entry_id
-            || receipt.revision <= command.minimum_revision
-        {
-            return Err(protocol(true));
-        }
-        let superseded = receipt.outcome == HistoryOutcome::Superseded;
-        let expected_epoch = command.epoch
-            + i64::from(matches!(command.kind, MutationKind::Clear));
-        if receipt.epoch != expected_epoch {
-            return Err(protocol(true));
-        }
-        let valid_outcome = superseded
-            || match &command.kind {
-                MutationKind::Put(_) => {
-                    receipt.outcome == HistoryOutcome::Saved
-                }
-                MutationKind::Delete => {
-                    receipt.outcome == HistoryOutcome::Deleted
-                }
-                MutationKind::Clear => {
-                    receipt.outcome == HistoryOutcome::Cleared
-                }
-                MutationKind::Import(_) => {
-                    receipt.outcome == HistoryOutcome::Imported
-                }
-            };
-        if !valid_outcome {
-            return Err(protocol(true));
-        }
-        if let MutationKind::Import(ids) = &command.kind {
-            let mut seen = HashSet::new();
-            if receipt.imports.len() != ids.len()
-                || receipt.imports.iter().any(|i| {
-                    let has_record = ids
-                        .iter()
-                        .find(|(id, _)| *id == i.source_entry_id)
-                        .is_some_and(|(_, portable)| *portable);
-                    let incompatible = match i.outcome {
-                        HistoryOutcome::Imported
-                        | HistoryOutcome::AlreadyImported => !has_record,
-                        HistoryOutcome::LocalOnly => has_record,
-                        _ => false,
-                    };
-                    incompatible
-                        || !ids.iter().any(|(id, _)| *id == i.source_entry_id)
-                        || !seen.insert(i.source_entry_id)
-                        || if superseded {
-                            i.outcome != HistoryOutcome::Superseded
-                        } else {
-                            !matches!(
-                                i.outcome,
-                                HistoryOutcome::Imported
-                                    | HistoryOutcome::AlreadyImported
-                                    | HistoryOutcome::LocalOnly
-                                    | HistoryOutcome::Deleted
-                                    | HistoryOutcome::Superseded
-                            )
-                        }
-                })
-            {
-                return Err(protocol(true));
-            }
-        } else if !receipt.imports.is_empty() {
-            return Err(protocol(true));
-        }
-        match &response.entry {
-            Some(e)
-                if !superseded
-                    && matches!(command.kind, MutationKind::Put(_))
-                    && Some(e.record.id) == command.entry_id
-                    && e.revision == receipt.revision
-                    && valid_record(&e.record)
-                    && matches!(&command.kind, MutationKind::Put(expected) if serde_json::to_value(&e.record).ok().as_ref() == Some(expected)) =>
-                {}
-            None if superseded
-                || !matches!(command.kind, MutationKind::Put(_)) => {}
-            _ => return Err(protocol(true)),
-        }
+        validate_receipt(
+            command.id,
+            command.epoch,
+            command.minimum_revision,
+            command.entry_id,
+            &command.kind,
+            &response,
+        )?;
         Ok(response)
     }
 }
+fn validate_receipt(
+    id: Uuid,
+    epoch: i64,
+    minimum_revision: i64,
+    entry_id: Option<Uuid>,
+    kind: &MutationKind,
+    response: &HistoryMutationResponse,
+) -> Result<(), HistoryError> {
+    let receipt = &response.receipt;
+    if receipt.schema_version != 1
+        || receipt.mutation_id != id
+        || receipt.entry_id != entry_id
+        || receipt.revision <= minimum_revision
+    {
+        return Err(protocol(true));
+    }
+    let superseded = receipt.outcome == HistoryOutcome::Superseded;
+    let expected_epoch = epoch + i64::from(matches!(kind, MutationKind::Clear));
+    if receipt.epoch != expected_epoch {
+        return Err(protocol(true));
+    }
+    let valid_outcome = superseded
+        || match kind {
+            MutationKind::Put(_) => receipt.outcome == HistoryOutcome::Saved,
+            MutationKind::Delete => receipt.outcome == HistoryOutcome::Deleted,
+            MutationKind::Clear => receipt.outcome == HistoryOutcome::Cleared,
+            MutationKind::Import(_) => {
+                receipt.outcome == HistoryOutcome::Imported
+            }
+        };
+    if !valid_outcome {
+        return Err(protocol(true));
+    }
+    if let MutationKind::Import(ids) = kind {
+        let mut seen = HashSet::new();
+        if receipt.imports.len() != ids.len()
+            || receipt.imports.iter().any(|i| {
+                let has_record = ids
+                    .iter()
+                    .find(|(id, _)| *id == i.source_entry_id)
+                    .is_some_and(|(_, portable)| *portable);
+                let incompatible = match i.outcome {
+                    HistoryOutcome::Imported
+                    | HistoryOutcome::AlreadyImported => !has_record,
+                    HistoryOutcome::LocalOnly => has_record,
+                    _ => false,
+                };
+                incompatible
+                    || !ids.iter().any(|(id, _)| *id == i.source_entry_id)
+                    || !seen.insert(i.source_entry_id)
+                    || if superseded {
+                        i.outcome != HistoryOutcome::Superseded
+                    } else {
+                        !matches!(
+                            i.outcome,
+                            HistoryOutcome::Imported
+                                | HistoryOutcome::AlreadyImported
+                                | HistoryOutcome::LocalOnly
+                                | HistoryOutcome::Deleted
+                                | HistoryOutcome::Superseded
+                        )
+                    }
+            })
+        {
+            return Err(protocol(true));
+        }
+    } else if !receipt.imports.is_empty() {
+        return Err(protocol(true));
+    }
+    match &response.entry {
+        Some(e)
+            if !superseded
+                && matches!(kind, MutationKind::Put(_))
+                && Some(e.record.id) == entry_id
+                && e.revision == receipt.revision
+                && valid_record(&e.record)
+                && matches!(kind, MutationKind::Put(expected) if serde_json::to_value(&e.record).ok().as_ref() == Some(expected)) =>
+            {}
+        None if superseded || !matches!(kind, MutationKind::Put(_)) => {}
+        _ => return Err(protocol(true)),
+    }
+    Ok(())
+}
+
 fn item_path(id: Uuid) -> String {
     v1::native::HISTORY_ITEM.replace("{entry_id}", &id.to_string())
 }
