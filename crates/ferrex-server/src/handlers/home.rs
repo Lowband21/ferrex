@@ -130,7 +130,8 @@ pub async fn read(
     }
     let repo =
         HomeRepository::new(state.postgres().pool().clone(), catalog.clone());
-    let (layout_revision, prefs) = repo.preferences(&c).await.map_err(error)?;
+    let (layout_revision, prefs, enrollment) =
+        repo.snapshot(&c).await.map_err(error)?;
     // One budget across all rows; never reset a per-row timer into an unbounded GET.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut rows = vec![];
@@ -254,6 +255,10 @@ pub async fn read(
             enabled: false,
         },
         rows,
+        suggestions: Some(HomeSuggestions::new(
+            enrollment,
+            catalog.recommendations(),
+        )),
     })))
 }
 pub async fn layout(

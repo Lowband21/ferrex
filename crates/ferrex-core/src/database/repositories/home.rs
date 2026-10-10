@@ -72,7 +72,7 @@ impl HomeRepository {
     async fn scope(
         tx: &mut PgConnection,
         c: &AuthorizedCorpus,
-    ) -> Result<(i64, Vec<HomePreference>)> {
+    ) -> Result<(i64, Vec<HomePreference>, HomeSuggestionEnrollment)> {
         sqlx::query!(
             "INSERT INTO native_home_preferences(server_id,account_id) VALUES($1,$2) ON CONFLICT DO NOTHING",
             c.server_id(),
@@ -81,22 +81,35 @@ impl HomeRepository {
         .execute(&mut *tx)
         .await?;
         let row = sqlx::query!(
-            "SELECT revision,rows FROM native_home_preferences WHERE server_id=$1 AND account_id=$2 FOR UPDATE",
+            "SELECT revision,rows,suggestion_enrollment FROM native_home_preferences WHERE server_id=$1 AND account_id=$2 FOR UPDATE",
             c.server_id(),
             c.account_id(),
         )
         .fetch_one(tx)
         .await?;
-        Ok((row.revision, serde_json::from_value(row.rows)?))
+        Ok((
+            row.revision,
+            serde_json::from_value(row.rows)?,
+            serde_json::from_value(serde_json::Value::String(
+                row.suggestion_enrollment,
+            ))?,
+        ))
     }
     pub async fn preferences(
         &self,
         c: &AuthorizedCorpus,
     ) -> Result<(i64, Vec<HomePreference>)> {
+        let (revision, rows, _) = self.snapshot(c).await?;
+        Ok((revision, rows))
+    }
+    pub async fn snapshot(
+        &self,
+        c: &AuthorizedCorpus,
+    ) -> Result<(i64, Vec<HomePreference>, HomeSuggestionEnrollment)> {
         let mut tx = self.begin(c).await?;
-        let (revision, rows) = Self::scope(&mut tx, c).await?;
+        let (revision, rows, enrollment) = Self::scope(&mut tx, c).await?;
         tx.commit().await?;
-        Ok((revision, self.catalog.preferences(&rows)))
+        Ok((revision, self.catalog.preferences(&rows), enrollment))
     }
     pub async fn layout(
         &self,
@@ -109,7 +122,7 @@ impl HomeRepository {
         }
         let hash = canonical_hash(&r)?;
         let mut tx = self.begin(c).await?;
-        let (revision, stored) = Self::scope(&mut tx, c).await?;
+        let (revision, stored, enrollment) = Self::scope(&mut tx, c).await?;
         if let Some(old) = sqlx::query!(
             "SELECT payload_hash,receipt FROM native_home_layout_mutations WHERE server_id=$1 AND account_id=$2 AND mutation_id=$3",
             c.server_id(),
@@ -129,6 +142,7 @@ impl HomeRepository {
                 rows: self.catalog.preferences(&stored),
                 receipt: serde_json::from_value(old.receipt)?,
                 replayed: true,
+                suggestion_enrollment: Some(enrollment),
             });
         }
         if r.expected_catalog_revision != self.catalog.revision() {
@@ -140,6 +154,50 @@ impl HomeRepository {
         self.catalog
             .validate_layout(&r.rows)
             .map_err(|_| HomeError::Invalid("home_invalid_layout"))?;
+        let any_selected = r
+            .rows
+            .iter()
+            .any(|row| row.row_key != CONTINUE_WATCHING && !row.hidden);
+        let next_enrollment = match r.suggestion_action {
+            Some(HomeSuggestionAction::SaveChoices) => {
+                HomeSuggestionEnrollment::Configured
+            }
+            Some(HomeSuggestionAction::Skip) => {
+                if enrollment == HomeSuggestionEnrollment::Configured {
+                    return Err(HomeError::Conflict(
+                        "home_suggestions_already_configured",
+                    ));
+                }
+                if any_selected {
+                    return Err(HomeError::Invalid(
+                        "home_skip_requires_hidden_suggestions",
+                    ));
+                }
+                // Skip cannot overwrite the independently configured operational row.
+                let current = self.catalog.preferences(&stored);
+                let operational = |rows: &[HomePreference]| {
+                    rows.iter()
+                        .find(|p| p.row_key == CONTINUE_WATCHING)
+                        .cloned()
+                };
+                if operational(&current) != operational(&r.rows) {
+                    return Err(HomeError::Invalid(
+                        "home_skip_preserves_continue_watching",
+                    ));
+                }
+                HomeSuggestionEnrollment::Skipped
+            }
+            None => {
+                if enrollment != HomeSuggestionEnrollment::Configured
+                    && any_selected
+                {
+                    return Err(HomeError::Invalid(
+                        "home_suggestions_need_choices",
+                    ));
+                }
+                enrollment
+            }
+        };
         let next = revision
             .checked_add(1)
             .ok_or(HomeError::Conflict("home_revision_exhausted"))?;
@@ -156,11 +214,12 @@ impl HomeRepository {
         }
         let value = serde_json::to_value(&merged)?;
         sqlx::query!(
-            "UPDATE native_home_preferences SET revision=$3,rows=$4,updated_at=now() WHERE server_id=$1 AND account_id=$2",
+            "UPDATE native_home_preferences SET revision=$3,rows=$4,suggestion_enrollment=$5,updated_at=now() WHERE server_id=$1 AND account_id=$2",
             c.server_id(),
             c.account_id(),
             next,
             value,
+            next_enrollment.as_str(),
         )
         .execute(&mut *tx)
         .await?;
@@ -188,6 +247,7 @@ impl HomeRepository {
             rows: self.catalog.preferences(&merged),
             receipt,
             replayed: false,
+            suggestion_enrollment: Some(next_enrollment),
         })
     }
     pub async fn evaluate(

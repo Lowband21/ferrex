@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE native_home_preferences SET revision=$3,rows=$4,suggestion_enrollment=$5,updated_at=now() WHERE server_id=$1 AND account_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Jsonb",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "82b46a0954ef551e008c8353e0dfd5db3a877703f27051ec4163a0d7df377e36"
+}

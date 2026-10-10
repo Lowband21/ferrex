@@ -50,10 +50,7 @@ async fn home_production_empty_fixture_reads_layout_copy_and_existing_edit_route
         .await;
     response.assert_status_ok();
     let response = response.json::<ApiResponse<HomeResponse>>().data.unwrap();
-    assert!(matches!(
-        response.catalog_status,
-        HomeCatalogStatus::Unconfigured
-    ));
+    assert!(matches!(response.catalog_status, HomeCatalogStatus::Ready));
     assert_eq!(response.rows.len(), 1);
     assert_eq!(response.rows[0].kind, HomeRowKind::ContinueWatching);
     assert!(!response.rows[0].can_copy);
@@ -84,12 +81,12 @@ async fn home_production_empty_fixture_reads_layout_copy_and_existing_edit_route
             .with_state(state.clone()),
     )?;
     let response = fixture
-        .get(v1::home::ROOT)
+        .get("/api/v1/home?include_hidden=true")
         .add_header("authorization", bearer.as_str())
         .await;
     response.assert_status_ok();
     let response = response.json::<ApiResponse<HomeResponse>>().data.unwrap();
-    assert_eq!(response.rows[1].state, HomeRowState::Empty);
+    assert_eq!(response.rows[1].state, HomeRowState::Hidden);
     let rows: Vec<_> = response
         .rows
         .iter()
@@ -106,6 +103,7 @@ async fn home_production_empty_fixture_reads_layout_copy_and_existing_edit_route
         expected_revision: response.layout_revision,
         expected_catalog_revision: response.catalog_revision.clone(),
         rows,
+        suggestion_action: Some(HomeSuggestionAction::SaveChoices),
     };
     let saved = fixture
         .put(v1::home::LAYOUT)
@@ -144,7 +142,7 @@ async fn home_production_empty_fixture_reads_layout_copy_and_existing_edit_route
     assert!(hidden.rows[1].items.is_empty());
     assert_eq!(
         fixture
-            .get(v1::home::ROOT)
+            .get("/api/v1/home?include_hidden=true")
             .add_header("authorization", other.as_str())
             .await
             .json::<ApiResponse<HomeResponse>>()
@@ -209,6 +207,16 @@ async fn home_production_empty_fixture_reads_layout_copy_and_existing_edit_route
         .json(&invalid)
         .await
         .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    let mut selected = layout.clone();
+    selected.mutation_id = Uuid::now_v7();
+    selected.expected_revision = 0;
+    selected.rows[1].hidden = false;
+    fixture
+        .put(v1::home::LAYOUT)
+        .add_header("authorization", other.as_str())
+        .json(&selected)
+        .await
+        .assert_status_ok();
     // A blocked backing-row write must return a truthful unavailable row within
     // the shared evaluation budget, not fabricate an empty-success result.
     let mut blocked = pool.begin().await?;
@@ -290,6 +298,36 @@ async fn home_http_does_not_expose_foreign_library_metadata_or_art(
             ))
             .with_state(state),
     )?;
+    let offered = fixture
+        .get("/api/v1/home?include_hidden=true")
+        .add_header("authorization", bearer.as_str())
+        .await
+        .json::<ApiResponse<HomeResponse>>()
+        .data
+        .unwrap();
+    let selected = HomeLayoutRequest {
+        schema_version: 1,
+        mutation_id: Uuid::now_v7(),
+        expected_revision: offered.layout_revision,
+        expected_catalog_revision: offered.catalog_revision,
+        rows: offered
+            .rows
+            .iter()
+            .map(|r| HomePreference {
+                row_key: r.row_key.clone(),
+                hidden: false,
+                pinned: r.pinned,
+                position: r.position,
+            })
+            .collect(),
+        suggestion_action: Some(HomeSuggestionAction::SaveChoices),
+    };
+    fixture
+        .put(v1::home::LAYOUT)
+        .add_header("authorization", bearer.as_str())
+        .json(&selected)
+        .await
+        .assert_status_ok();
     let response = fixture
         .get("/api/v1/home?limit=1")
         .add_header("authorization", bearer.as_str())
@@ -305,5 +343,145 @@ async fn home_http_does_not_expose_foreign_library_metadata_or_art(
     assert_eq!(typed.rows[1].items.len(), 1);
     assert_eq!(typed.rows[1].items[0].title, "Allowed title");
     assert_eq!(typed.rows[1].items[0].poster_iid, Some(allowed_art));
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn production_suggestions_require_explicit_save_and_skip_stays_continue_only(
+    pool: PgPool,
+) -> Result<()> {
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let server = server(router.with_state(state.clone()))?;
+    let (_, token) =
+        common::create_test_account(&server, &state, "suggestions-owner")
+            .await?;
+    let bearer = format!("Bearer {token}");
+    let offered = server
+        .get("/api/v1/home?include_hidden=true")
+        .add_header("authorization", bearer.as_str())
+        .await;
+    offered.assert_status_ok();
+    let offered = offered.json::<ApiResponse<HomeResponse>>().data.unwrap();
+    let support = offered.suggestions.as_ref().unwrap().v1().unwrap();
+    assert_eq!(support.enrollment, HomeSuggestionEnrollment::Pending);
+    assert_eq!(support.recommended_row_keys.len(), 4);
+    assert_eq!(offered.rows.len(), 9);
+    assert!(
+        offered
+            .rows
+            .iter()
+            .skip(1)
+            .all(|row| row.state == HomeRowState::Hidden
+                && row.items.is_empty()
+                && row.collection_id.is_none())
+    );
+    // Reading picker defaults never seeds or selects any source collection.
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT count(*) FROM collection_definitions WHERE stable_key LIKE 'system:native-home:%'").fetch_one(&pool).await?,0);
+    let mut request = HomeLayoutRequest {
+        schema_version: 1,
+        mutation_id: Uuid::now_v7(),
+        expected_revision: offered.layout_revision,
+        expected_catalog_revision: offered.catalog_revision.clone(),
+        suggestion_action: Some(HomeSuggestionAction::Skip),
+        rows: offered
+            .rows
+            .iter()
+            .map(|r| HomePreference {
+                row_key: r.row_key.clone(),
+                hidden: r.hidden,
+                pinned: r.pinned,
+                position: r.position,
+            })
+            .collect(),
+    };
+    let skipped = server
+        .put(v1::home::LAYOUT)
+        .add_header("authorization", bearer.as_str())
+        .json(&request)
+        .await;
+    skipped.assert_status_ok();
+    let skipped = skipped
+        .json::<ApiResponse<HomeLayoutResponse>>()
+        .data
+        .unwrap();
+    assert_eq!(
+        skipped.suggestion_enrollment,
+        Some(HomeSuggestionEnrollment::Skipped)
+    );
+    let read = server
+        .get(v1::home::ROOT)
+        .add_header("authorization", bearer.as_str())
+        .await
+        .json::<ApiResponse<HomeResponse>>()
+        .data
+        .unwrap();
+    assert_eq!(read.rows.len(), 1);
+    assert_eq!(read.rows[0].kind, HomeRowKind::ContinueWatching);
+    request.mutation_id = Uuid::now_v7();
+    request.expected_revision = skipped.layout_revision;
+    request.suggestion_action = Some(HomeSuggestionAction::SaveChoices);
+    for row in &mut request.rows {
+        if support.recommended_row_keys.contains(&row.row_key) {
+            row.hidden = false;
+        }
+    }
+    let saved = server
+        .put(v1::home::LAYOUT)
+        .add_header("authorization", bearer.as_str())
+        .json(&request)
+        .await;
+    saved.assert_status_ok();
+    let saved = saved
+        .json::<ApiResponse<HomeLayoutResponse>>()
+        .data
+        .unwrap();
+    let read = server
+        .get(v1::home::ROOT)
+        .add_header("authorization", bearer.as_str())
+        .await
+        .json::<ApiResponse<HomeResponse>>()
+        .data
+        .unwrap();
+    assert_eq!(
+        read.suggestions.as_ref().unwrap().v1().unwrap().enrollment,
+        HomeSuggestionEnrollment::Configured
+    );
+    assert_eq!(read.rows.len(), 5);
+    assert!(
+        read.rows
+            .iter()
+            .skip(1)
+            .all(|r| support.recommended_row_keys.contains(&r.row_key)
+                && r.state == HomeRowState::Empty)
+    );
+    // Explicit saved zero remains configured and never reselects the four.
+    request.mutation_id = Uuid::now_v7();
+    request.expected_revision = saved.layout_revision;
+    for row in &mut request.rows {
+        if row.row_key != "continue_watching" {
+            row.hidden = true;
+        }
+    }
+    server
+        .put(v1::home::LAYOUT)
+        .add_header("authorization", bearer.as_str())
+        .json(&request)
+        .await
+        .assert_status_ok();
+    let read = server
+        .get(v1::home::ROOT)
+        .add_header("authorization", bearer.as_str())
+        .await
+        .json::<ApiResponse<HomeResponse>>()
+        .data
+        .unwrap();
+    assert_eq!(read.rows.len(), 1);
+    assert_eq!(
+        read.suggestions.unwrap().v1().unwrap().enrollment,
+        HomeSuggestionEnrollment::Configured
+    );
     Ok(())
 }

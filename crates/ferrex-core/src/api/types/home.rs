@@ -60,6 +60,8 @@ pub struct HomeResponse {
     pub layout_revision: i64,
     pub taste: HomeTaste,
     pub rows: Vec<HomeRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestions: Option<HomeSuggestions>,
 }
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -84,6 +86,8 @@ pub struct HomeLayoutRequest {
     pub expected_revision: i64,
     pub expected_catalog_revision: String,
     pub rows: Vec<HomePreference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion_action: Option<HomeSuggestionAction>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HomeLayoutReceipt {
@@ -99,6 +103,8 @@ pub struct HomeLayoutResponse {
     pub rows: Vec<HomePreference>,
     pub receipt: HomeLayoutReceipt,
     pub replayed: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub suggestion_enrollment: Option<HomeSuggestionEnrollment>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -122,4 +128,82 @@ pub struct HomeCopyResponse {
     pub outcome: HomeCopyOutcome,
     pub collection_id: Option<CollectionId>,
     pub collection_revision: Option<i64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeSuggestionEnrollment {
+    Pending,
+    Skipped,
+    Configured,
+}
+impl HomeSuggestionEnrollment {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Pending => "pending",
+            Self::Skipped => "skipped",
+            Self::Configured => "configured",
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum HomeSuggestionAction {
+    SaveChoices,
+    Skip,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HomeSuggestionsV1 {
+    pub version: u32,
+    pub enrollment: HomeSuggestionEnrollment,
+    pub recommended_row_keys: Vec<String>,
+}
+/// Unknown versions decode without interpreting their enrollment payload.
+/// Only `v1()` grants support for sending a suggestion_action; absence does not.
+#[derive(Debug, Clone, Serialize)]
+#[serde(untagged)]
+pub enum HomeSuggestions {
+    V1(HomeSuggestionsV1),
+    Unsupported { version: u32 },
+}
+impl HomeSuggestions {
+    pub fn new(
+        enrollment: HomeSuggestionEnrollment,
+        recommended_row_keys: Vec<String>,
+    ) -> Self {
+        Self::V1(HomeSuggestionsV1 {
+            version: 1,
+            enrollment,
+            recommended_row_keys,
+        })
+    }
+    pub fn v1(&self) -> Option<&HomeSuggestionsV1> {
+        match self {
+            Self::V1(value) if value.version == 1 => Some(value),
+            _ => None,
+        }
+    }
+}
+impl<'de> Deserialize<'de> for HomeSuggestions {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let version = value
+            .get("version")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| {
+                serde::de::Error::custom(
+                    "missing or invalid Home suggestions version",
+                )
+            })?;
+        if version == 1 {
+            serde_json::from_value(value)
+                .map(Self::V1)
+                .map_err(serde::de::Error::custom)
+        } else {
+            Ok(Self::Unsupported { version })
+        }
+    }
 }

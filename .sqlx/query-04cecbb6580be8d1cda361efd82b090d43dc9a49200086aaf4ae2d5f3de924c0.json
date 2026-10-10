@@ -1,0 +1,35 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT revision,rows,suggestion_enrollment FROM native_home_preferences WHERE server_id=$1 AND account_id=$2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "rows",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 2,
+        "name": "suggestion_enrollment",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "04cecbb6580be8d1cda361efd82b090d43dc9a49200086aaf4ae2d5f3de924c0"
+}
