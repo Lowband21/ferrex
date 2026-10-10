@@ -1,0 +1,18 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO native_history_entries(server_id,account_id,id,revision,record) VALUES($1,$2,$3,$4,$5) ON CONFLICT(server_id,account_id,id) DO UPDATE SET revision=EXCLUDED.revision,record=EXCLUDED.record,updated_at=now()",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "2a614f53f72d06d94a0606380c674a7339ab1ec77cc8e61e8ca5dfd824098914"
+}

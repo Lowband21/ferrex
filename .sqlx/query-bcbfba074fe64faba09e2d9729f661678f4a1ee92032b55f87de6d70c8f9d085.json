@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE native_history_scopes SET epoch=$3,revision=$4 WHERE server_id=$1 AND account_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bcbfba074fe64faba09e2d9729f661678f4a1ee92032b55f87de6d70c8f9d085"
+}

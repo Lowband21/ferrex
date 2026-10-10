@@ -31,3 +31,6 @@ pub mod live_collections;
 
 /// Explicit, server-grounded semantic discovery proposals.
 pub mod semantic_discovery;
+
+pub mod history;
+pub mod native_capabilities;

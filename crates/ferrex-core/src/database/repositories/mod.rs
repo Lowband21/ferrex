@@ -30,3 +30,5 @@ pub mod watch_status;
 pub mod content_access;
 
 pub mod live_collections;
+
+pub mod history;

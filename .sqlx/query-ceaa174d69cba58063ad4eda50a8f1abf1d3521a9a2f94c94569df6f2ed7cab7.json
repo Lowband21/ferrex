@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM native_history_entries WHERE server_id=$1 AND account_id=$2 AND id=$3",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ceaa174d69cba58063ad4eda50a8f1abf1d3521a9a2f94c94569df6f2ed7cab7"
+}

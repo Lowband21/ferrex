@@ -415,6 +415,12 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
             v1::intelligence::PROVIDER_STATUS,
             get(intelligence_handlers::provider_status_handler),
         )
+        // Account-scoped portable history; shares the authenticated corpus layer.
+        .route(v1::native::CAPABILITIES, get(crate::handlers::native_capabilities::get))
+        .route(v1::native::HISTORY, get(crate::handlers::history::list))
+        .route(v1::native::HISTORY_ITEM, get(crate::handlers::history::reopen).put(crate::handlers::history::put).delete(crate::handlers::history::delete))
+        .route(v1::native::HISTORY_CLEAR, post(crate::handlers::history::clear))
+        .route(v1::native::HISTORY_IMPORT, post(crate::handlers::history::import).layer(axum::extract::DefaultBodyLimit::max(1024 * 1024)))
         // Query system
         .route(v1::media::QUERY, post(query_media_handler))
         .route(v1::media::SEARCH, post(global_search_handler))

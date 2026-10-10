@@ -6,6 +6,14 @@ macro_rules! v1_path {
 
 /// Versioned API route definitions shared across Ferrex services
 pub mod v1 {
+    pub mod native {
+        pub const CAPABILITIES: &str = v1_path!("/native-capabilities");
+        pub const HISTORY: &str = v1_path!("/history");
+        pub const HISTORY_ITEM: &str = v1_path!("/history/{entry_id}");
+        pub const HISTORY_CLEAR: &str = v1_path!("/history:clear");
+        pub const HISTORY_IMPORT: &str = v1_path!("/history:import");
+    }
+
     pub const ROOT: &str = "/api/v1";
     pub const VERSION: &str = "v1";
 

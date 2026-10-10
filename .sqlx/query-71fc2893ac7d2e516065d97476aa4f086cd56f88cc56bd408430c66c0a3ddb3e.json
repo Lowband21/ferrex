@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO native_history_tombstones(server_id,account_id,id,revision) SELECT server_id,account_id,id,$3 FROM native_history_entries WHERE server_id=$1 AND account_id=$2 ON CONFLICT DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "71fc2893ac7d2e516065d97476aa4f086cd56f88cc56bd408430c66c0a3ddb3e"
+}

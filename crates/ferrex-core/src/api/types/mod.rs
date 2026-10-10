@@ -138,3 +138,6 @@ pub mod content_access;
 
 pub mod live_collections;
 pub mod semantic_discovery;
+
+pub mod history;
+pub mod native_capabilities;

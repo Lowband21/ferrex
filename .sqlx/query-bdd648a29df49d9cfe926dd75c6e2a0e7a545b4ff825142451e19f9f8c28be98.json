@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE native_history_scopes SET legacy_import_allowed=false WHERE server_id=$1 AND account_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "bdd648a29df49d9cfe926dd75c6e2a0e7a545b4ff825142451e19f9f8c28be98"
+}
