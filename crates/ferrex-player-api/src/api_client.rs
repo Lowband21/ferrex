@@ -108,6 +108,20 @@ pub struct ApiClient {
     session_generation: Arc<AtomicU64>,
 }
 
+/// Process-local login capture. No credentials or caller-supplied identity.
+#[derive(Clone)]
+pub(crate) struct NativeLineage {
+    generation: u64,
+    owner: Arc<AtomicU64>,
+    client: Client,
+}
+impl NativeLineage {
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.generation == other.generation
+            && Arc::ptr_eq(&self.owner, &other.owner)
+    }
+}
+
 impl std::fmt::Debug for ApiClient {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ApiClient")
@@ -189,6 +203,186 @@ impl ApiClient {
             refresh_gate: Arc::new(Mutex::new(())),
             session_generation: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    // Capture outside an async body: polling later must never recapture login.
+    pub(crate) fn capture_native_lineage(
+        &self,
+    ) -> std::result::Result<NativeLineage, crate::history::HistoryError> {
+        let generation = self.session_generation.load(Ordering::SeqCst);
+        let client = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .danger_accept_invalid_certs(cfg!(debug_assertions))
+            .build()
+            .map_err(|_| {
+                crate::history::HistoryError::local(
+                    crate::history::HistoryFailure::Unavailable,
+                )
+            })?;
+        Ok(NativeLineage {
+            generation,
+            owner: self.session_generation.clone(),
+            client,
+        })
+    }
+
+    pub(crate) fn check_native_lineage(
+        &self,
+        lineage: &NativeLineage,
+        delivery: crate::history::Delivery,
+    ) -> std::result::Result<(), crate::history::HistoryError> {
+        if !Arc::ptr_eq(&self.session_generation, &lineage.owner)
+            || self.session_generation.load(Ordering::SeqCst)
+                != lineage.generation
+        {
+            return Err(crate::history::HistoryError::new(
+                crate::history::HistoryFailure::IdentityChanged,
+                delivery,
+            ));
+        }
+        Ok(())
+    }
+
+    /// Isolated no-redirect JSON transport; unrelated endpoint semantics stay intact.
+    pub(crate) async fn native_request<T: DeserializeOwned>(
+        &self,
+        lineage: &NativeLineage,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&[u8]>,
+        mutation: bool,
+    ) -> std::result::Result<T, crate::history::HistoryError> {
+        use crate::history::{Delivery, HistoryError, HistoryFailure};
+        let after_dispatch = if mutation {
+            Delivery::Uncertain
+        } else {
+            Delivery::ReadOnly
+        };
+        for attempt in 0..2 {
+            // Token and generation publication share this lock. The request owns
+            // this bearer afterward, even if logout occurs before execute polls.
+            let store = self.token_store.read().await;
+            let before_dispatch = if attempt == 0 {
+                Delivery::NotDispatched
+            } else if mutation {
+                Delivery::Rejected
+            } else {
+                Delivery::ReadOnly
+            };
+            self.check_native_lineage(lineage, before_dispatch)?;
+            let token = store.as_ref().ok_or_else(|| {
+                HistoryError::new(
+                    HistoryFailure::Reauthentication,
+                    before_dispatch,
+                )
+            })?;
+            let access = token.access_token.clone();
+            let mut builder = lineage
+                .client
+                .request(method.clone(), self.build_url(path))
+                .bearer_auth(&access)
+                .header("Accept", "application/json")
+                .query(query);
+            if let Some(body) = body {
+                builder = builder
+                    .header("Content-Type", "application/json")
+                    .body(body.to_vec());
+            }
+            let request = builder.build().map_err(|_| {
+                HistoryError::local(HistoryFailure::InvalidRequest)
+            })?;
+            drop(store);
+            let mut response =
+                lineage.client.execute(request).await.map_err(|_| {
+                    HistoryError::new(
+                        HistoryFailure::Unavailable,
+                        after_dispatch,
+                    )
+                })?;
+            self.check_native_lineage(lineage, after_dispatch)?;
+            if response.status() == StatusCode::UNAUTHORIZED && attempt == 0 {
+                let _gate = self.refresh_gate.lock().await;
+                self.check_native_lineage(
+                    lineage,
+                    if mutation {
+                        Delivery::Rejected
+                    } else {
+                        Delivery::ReadOnly
+                    },
+                )?;
+                let store = self.token_store.read().await;
+                self.check_native_lineage(
+                    lineage,
+                    if mutation {
+                        Delivery::Rejected
+                    } else {
+                        Delivery::ReadOnly
+                    },
+                )?;
+                let unchanged =
+                    store.as_ref().is_some_and(|t| t.access_token == access);
+                drop(store);
+                if unchanged {
+                    let callback = self.refresh_callback.read().clone();
+                    if let Some(callback) = callback {
+                        let refreshed = callback(access).await;
+                        self.check_native_lineage(
+                            lineage,
+                            if mutation {
+                                Delivery::Rejected
+                            } else {
+                                Delivery::ReadOnly
+                            },
+                        )?;
+                        if refreshed.is_err() {
+                            return Err(HistoryError::http(401, mutation, &[]));
+                        }
+                    } else {
+                        return Err(HistoryError::http(401, mutation, &[]));
+                    }
+                }
+                // Callback owns token publication. Never publish its return here.
+                continue;
+            }
+            let status = response.status();
+            let limit = if status.is_success() {
+                1024 * 1024
+            } else {
+                8192
+            };
+            let mut bytes = Vec::new();
+            while let Some(chunk) = response.chunk().await.map_err(|_| {
+                HistoryError::new(HistoryFailure::Unavailable, after_dispatch)
+            })? {
+                if bytes.len() + chunk.len() > limit {
+                    return Err(HistoryError::new(
+                        HistoryFailure::Protocol,
+                        after_dispatch,
+                    ));
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            self.check_native_lineage(lineage, after_dispatch)?;
+            if !status.is_success() {
+                return Err(HistoryError::http(
+                    status.as_u16(),
+                    mutation,
+                    &bytes,
+                ));
+            }
+            let envelope: ApiResponse<T> = serde_json::from_slice(&bytes)
+                .map_err(|_| {
+                    HistoryError::new(HistoryFailure::Protocol, after_dispatch)
+                })?;
+            let result = decode_api_response(envelope).map_err(|_| {
+                HistoryError::new(HistoryFailure::Protocol, after_dispatch)
+            })?;
+            self.check_native_lineage(lineage, after_dispatch)?;
+            return Ok(result);
+        }
+        unreachable!("second response is terminal")
     }
 
     fn rkyv_timeout_for_url(url: &str) -> Duration {

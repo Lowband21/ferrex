@@ -28,3 +28,8 @@ pub use auth::SetupStatus;
 
 pub mod channels;
 pub mod discovery_events;
+
+/// Login-scoped portable history transport.
+pub mod history;
+/// Verified native-service capability negotiation.
+pub mod native_capabilities;
