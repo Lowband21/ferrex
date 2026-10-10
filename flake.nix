@@ -389,6 +389,7 @@
               playerDesignSourceFilter = path: _type: builtins.elem (toString path) (
                 map (name: "${sourceRoot}/design/${name}") [
                   "tokens.json"
+                  "assets/atmosphere-001/teal.png"
                   "fixtures/channel-acceptance-001.json"
                   "fixtures/collection-continuation-catalog-001.json"
                   "fixtures/pair-agency-001.json"
