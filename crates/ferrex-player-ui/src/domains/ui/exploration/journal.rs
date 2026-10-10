@@ -342,6 +342,27 @@ impl Store {
                 .join(name),
         ))
     }
+    pub fn for_session(
+        server_url: &str,
+        authority: &DiscoveryAuthority,
+        id: Uuid,
+    ) -> Result<Self, String> {
+        let dirs =
+            directories::ProjectDirs::from("", "ferrex", "ferrex-player")
+                .ok_or("Could not locate device storage.")?;
+        let endpoint = format!("{:x}", Sha256::digest(server_url.as_bytes()));
+        Ok(Self::at(
+            dirs.state_dir()
+                .unwrap_or(dirs.data_local_dir())
+                .join("explorations")
+                .join(format!(
+                    "{}-{}-{}-{id}.json",
+                    &endpoint[..16],
+                    authority.server_id,
+                    authority.owner_id
+                )),
+        ))
+    }
     pub(super) fn at(path: PathBuf) -> Self {
         let epoch = Uuid::new_v4();
         let clock = {

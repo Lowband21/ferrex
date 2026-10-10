@@ -88,6 +88,7 @@ pub struct UIDomainState {
     pub channels: channels::ChannelsState,
     pub collection_save: collection_save::CollectionSaveState,
     pub exploration: exploration::ExplorationState,
+    pub search_sessions: search_sessions::Sessions,
     pub(crate) search_detail_return: Option<search_surface::SearchDetailReturn>,
     pub view: ViewState,
 
@@ -305,3 +306,5 @@ impl UIDomain {
         }
     }
 }
+
+pub mod search_sessions;

@@ -104,6 +104,7 @@ pub trait ViewIdentifier {
 impl ViewIdentifier for ViewState {
     fn scroll_key(&self, library_id: Option<Uuid>) -> String {
         match self {
+            ViewState::Search(route) => format!("search:{route:?}"),
             ViewState::Library => {
                 ScrollPositionManager::generate_key("library", library_id, None)
             }

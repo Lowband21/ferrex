@@ -55,7 +55,11 @@ pub fn main(target: impl Into<Id>) -> Task<DomainMessage> {
 }
 
 pub fn search_window(state: &State) -> WindowKind {
-    if state.domains.search.state.presentation.is_overlay() {
+    if matches!(
+        state.domains.search.state.presentation,
+        crate::domains::search::types::SearchPresentation::Overlay
+            | crate::domains::search::types::SearchPresentation::Page
+    ) {
         WindowKind::Main
     } else {
         WindowKind::Search
@@ -76,6 +80,7 @@ pub fn synchronize(state: &mut State) {
     use crate::domains::ui::types::ViewState;
     use ferrex_player_auth::types::AuthenticationFlow;
     let view = match &state.domains.ui.state.view {
+        ViewState::Search(route) => format!("search:{:?}", route.session()),
         ViewState::MovieDetail { movie_id, .. } => {
             format!("movie:{movie_id:?}")
         }

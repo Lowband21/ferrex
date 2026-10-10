@@ -732,7 +732,8 @@ async fn interrupted_authorized_partial_proposals_remain_reviewable_after_restar
         let mut partial = operation(&state, request, &ids()[..2]);
         let proposal = partial.record.proposal.as_mut().unwrap();
         let plan = proposal.query_plan.as_mut().unwrap();
-        plan.version = 3;
+        // Continue requires the current persisted plan contract.
+        plan.version = 4;
         plan.logic = Some(ferrex_core::query::discovery_logic::DiscoveryPlanLogic {
             result_limit: None,
             deterministic_filters: vec![],

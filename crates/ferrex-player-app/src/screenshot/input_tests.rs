@@ -178,3 +178,67 @@ fn native_input_edits_survive_tasks_and_error_layout_changes() {
     ], &output.join("input-settings-pin-status.png"), size);
     assert_eq!(state.domains.settings.security.pin_new.as_str(), "891234");
 }
+
+#[test]
+#[ignore = "native fresh-entry and results focus across real tasks"]
+fn native_search_route_preserves_draft_caret_and_submit_focus() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let output =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    std::fs::create_dir_all(&output).unwrap();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let size = Size::new(924.0, 700.0);
+    let mut state = fixture(&config);
+    let _ = crate::domains::ui::search_sessions::fresh(
+        &mut state,
+        Some("abcd".into()),
+    );
+    let click = start_click(
+        &state,
+        iced::widget::Id::from(
+            crate::domains::ui::windows::focus::SEARCH_WINDOW_INPUT_ID,
+        ),
+        size,
+    );
+    let state = stage(
+        state,
+        &[
+            Step::Input(&click),
+            Step::Input("type \"X\""),
+            Step::Message(DomainMessage::Ui(
+                UiShellMessage::MainWindowFocused.into(),
+            )),
+            Step::Input("type \"Y\""),
+            Step::Input("type backspace"),
+            Step::Input("type \"Z\""),
+        ],
+        &output.join("entry-caret.png"),
+        size,
+    );
+    assert_eq!(state.domains.search.state.query, "XZabcd");
+    assert!(matches!(
+        state.domains.ui.state.view,
+        crate::domains::ui::types::ViewState::Search(
+            crate::domains::ui::search_sessions::Route::Entry(_)
+        )
+    ));
+    let state = stage(
+        state,
+        &[
+            Step::Message(DomainMessage::Search(
+                crate::domains::search::SearchMessage::ExecuteSearch,
+            )),
+            Step::Input("type \"!\""),
+        ],
+        &output.join("submitted-search-focus.png"),
+        size,
+    );
+    assert_eq!(state.domains.search.state.query, "XZabcd!");
+    assert!(matches!(
+        state.domains.ui.state.view,
+        crate::domains::ui::types::ViewState::Search(
+            crate::domains::ui::search_sessions::Route::Results(_)
+        )
+    ));
+}

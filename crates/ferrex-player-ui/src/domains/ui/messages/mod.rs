@@ -41,6 +41,7 @@ pub enum UiMessage {
     Collections(CollectionsMessage),
     CollectionSave(CollectionSaveMessage),
     Exploration(super::exploration::Message),
+    SearchSession(super::search_sessions::Message),
     Channels(super::channels::ChannelsMessage),
 
     // Virtual carousel events (new module)
@@ -81,6 +82,7 @@ impl UiMessage {
             Self::Collections(msg) => msg.name(),
             Self::CollectionSave(_) => "UI::CollectionSave",
             Self::Exploration(_) => "UI::Exploration",
+            Self::SearchSession(_) => "UI::SearchSession",
             Self::Channels(_) => "UI::Channels",
 
             Self::VirtualCarousel(_) => "UI::VirtualCarousel",
@@ -113,6 +115,7 @@ impl std::fmt::Debug for UiMessage {
             Self::Feedback(msg) => write!(f, "UI::Feedback({:?})", msg),
             Self::Channels(msg) => write!(f, "UI::Channels({:?})", msg),
             Self::Exploration(msg) => write!(f, "UI::{:?}", msg),
+            Self::SearchSession(msg) => write!(f, "UI::{:?}", msg),
             Self::CollectionSave(msg) => {
                 write!(f, "UI::CollectionSave({:?})", msg)
             }

@@ -51,7 +51,7 @@ pub fn view_search_overlay(state: &State) -> Option<Element<'_, Message>> {
     ))
 }
 
-fn desktop_scope<'a>(
+pub(crate) fn desktop_scope<'a>(
     state: &'a State,
     content: Element<'a, Message>,
 ) -> Element<'a, Message> {

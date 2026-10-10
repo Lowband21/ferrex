@@ -105,17 +105,19 @@ pub fn inspect_result(
     });
     // Retain a detached window and its geometry while detail owns the main
     // window. Back reveals the same native surface, with its original caller.
+    let retained = super::search_sessions::remember(state);
     let suspended = suspend_for_child(state);
-    DomainUpdateResult::task(suspended.chain(Task::done(
-        DomainMessage::ContentScoped {
+    DomainUpdateResult::task(Task::batch([
+        retained,
+        suspended.chain(Task::done(DomainMessage::ContentScoped {
             authority,
             message: Box::new(DomainMessage::Event(
                 crate::common::messages::CrossDomainEvent::NavigateToMedia(
                     media,
                 ),
             )),
-        },
-    )))
+        })),
+    ]))
 }
 
 pub fn return_from_detail(state: &mut State) -> Option<DomainUpdateResult> {
@@ -181,6 +183,9 @@ pub fn open_overlay(
     state: &mut State,
     seed: Option<String>,
 ) -> DomainUpdateResult {
+    if !state.interface_mode.is_tenfoot() {
+        return super::search_sessions::fresh(state, seed);
+    }
     // Opening Search is an explicit editing gesture. Keep the query, results,
     // selection and scroll position, but leave result/Save keyboard mode.
     state.domains.search.state.escape_pending = false;
@@ -227,7 +232,20 @@ pub fn pop_out(state: &mut State) -> DomainUpdateResult {
 }
 
 pub fn close(state: &mut State) -> DomainUpdateResult {
-    let retained = super::exploration::remember_view(state);
+    if matches!(
+        state.domains.ui.state.view,
+        super::types::ViewState::Search(_)
+    ) {
+        if state.domains.search.state.presentation
+            == SearchPresentation::DetachedWindow
+        {
+            let closed = super::windows::controller::close_search(state).task;
+            state.domains.search.state.presentation = SearchPresentation::Page;
+            return DomainUpdateResult::task(closed);
+        }
+        return super::search_sessions::back(state);
+    }
+    let retained = super::search_sessions::remember(state);
     state.domains.ui.state.search_detail_return = None;
     state.domains.search.state.presentation = SearchPresentation::Hidden;
     state.domains.search.state.escape_pending = false;

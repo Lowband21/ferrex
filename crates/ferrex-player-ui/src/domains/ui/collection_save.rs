@@ -1273,6 +1273,7 @@ fn media_uuid(media: MediaID) -> Uuid {
 
 fn same_route(a: &ViewState, b: &ViewState) -> bool {
     match (a, b) {
+        (ViewState::Search(a), ViewState::Search(b)) => a == b,
         (
             ViewState::MovieDetail { movie_id: a, .. },
             ViewState::MovieDetail { movie_id: b, .. },

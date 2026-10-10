@@ -3189,3 +3189,88 @@ fn native_reliability_reviewed_membership() {
         "bulk add retains the existing manual addition and includes unclassified deterministic matches"
     );
 }
+
+/// Exercise the new primary Search route through the real root update/tasks.
+#[test]
+#[ignore = "requires native WGPU renderer and isolated XDG directories"]
+fn native_search_route_detail_back() {
+    use crate::domains::ui::search_sessions::{self, Route};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    let mut state = fixture();
+    let results = state.domains.search.state.clone();
+    let _ = search_sessions::fresh(&mut state, None);
+    let session = state.domains.ui.state.search_sessions.active;
+    state.domains.search.state = results;
+    state.domains.search.state.presentation = SearchPresentation::Page;
+    state.domains.ui.state.view = ViewState::Search(Route::Results(session));
+    let depth = state.domains.ui.state.navigation_history.len();
+    let size = Size::new(1280., 900.);
+    let media = state.domains.search.state.results[0]
+        .media_ref
+        .clone()
+        .unwrap();
+    let query = state.domains.search.state.query.clone();
+    let groups = state
+        .domains
+        .search
+        .state
+        .results
+        .iter()
+        .map(|r| r.group_id.clone())
+        .collect::<Vec<_>>();
+    state = stage(
+        state,
+        &[
+            Step::Message(DomainMessage::Search(SearchMessage::SelectResult(
+                media,
+            ))),
+            Step::Frames(4),
+        ],
+        &evidence.join("detail.png"),
+        size,
+    );
+    assert!(matches!(
+        state.domains.ui.state.view,
+        ViewState::MovieDetail { .. }
+    ));
+    assert_eq!(
+        state.domains.search.state.presentation,
+        SearchPresentation::Hidden
+    );
+    state = stage(
+        state,
+        &[
+            Step::Message(DomainMessage::Ui(
+                UiShellMessage::NavigateBack.into(),
+            )),
+            Step::Frames(4),
+        ],
+        &evidence.join("search-return.png"),
+        size,
+    );
+    assert!(
+        matches!(state.domains.ui.state.view, ViewState::Search(Route::Results(id)) if id == session)
+    );
+    assert_eq!(
+        state.domains.search.state.presentation,
+        SearchPresentation::Page
+    );
+    assert_eq!(state.domains.ui.state.navigation_history.len(), depth);
+    assert_eq!(state.domains.search.state.query, query);
+    assert_eq!(state.domains.search.state.selected_index, Some(0));
+    assert_eq!(
+        state
+            .domains
+            .search
+            .state
+            .results
+            .iter()
+            .map(|r| r.group_id.clone())
+            .collect::<Vec<_>>(),
+        groups
+    );
+}

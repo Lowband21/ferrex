@@ -35,6 +35,9 @@ pub fn update_ui(state: &mut State, message: UiMessage) -> DomainUpdateResult {
         }
         UiMessage::Channels(msg) => super::channels::update(state, msg),
         UiMessage::Exploration(msg) => super::exploration::update(state, msg),
+        UiMessage::SearchSession(msg) => {
+            super::search_sessions::update(state, msg)
+        }
         UiMessage::CollectionSave(msg) => {
             super::collection_save::update(state, msg)
         }

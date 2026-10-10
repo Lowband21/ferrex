@@ -338,7 +338,14 @@ pub fn update(
     }
 
     if !state.interface_mode.is_tenfoot() && state.design_preview.is_none() {
-        tasks.push(crate::domains::ui::exploration::initialize(state));
+        use crate::domains::ui::{exploration, search_sessions};
+        tasks.push(search_sessions::initialize(state));
+        tasks.push(search_sessions::reconcile(state));
+        let id = state.domains.ui.state.search_sessions.active;
+        tasks.push(
+            exploration::initialize(state)
+                .map(move |m| search_sessions::bind(id, m)),
+        );
     }
 
     // Bind content results through reducer application, including responses

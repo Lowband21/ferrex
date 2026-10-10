@@ -99,7 +99,7 @@ fn workspace_input_style(
     }
 }
 
-pub(super) fn view(state: &State, detached: bool) -> Element<'_, Message> {
+pub(crate) fn view(state: &State, detached: bool) -> Element<'_, Message> {
     responsive(move |bounds| workspace(state, detached, bounds)).into()
 }
 

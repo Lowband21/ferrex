@@ -105,6 +105,47 @@ impl SearchUpdateContext for State {
 }
 
 pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
+    use crate::domains::ui::search_sessions;
+    // The fresh-entry editor records explicit searches, not debounced drafts.
+    if matches!(&message, SearchMessage::SearchDebounced(_))
+        && matches!(state.domains.ui.state.view,crate::domains::ui::types::ViewState::Search(search_sessions::Route::Entry(id)) if id==state.domains.ui.state.search_sessions.active)
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    let requested = matches!(&message, SearchMessage::ExecuteSearch);
+    let saved = if let SearchMessage::UpdateQuery(query) = &message {
+        let saved = search_sessions::remember(state);
+        search_sessions::before_query_edit(state, query);
+        saved
+    } else {
+        Task::none()
+    };
+    let received = matches!(&message, SearchMessage::ResultsReceived { .. });
+    // Navigation checkpoints retain view cursors; wheel events must not add a
+    // second fsync stream alongside the existing recovery journal.
+    let save = received;
+    let id = state.domains.ui.state.search_sessions.active;
+    let mut result = update_inner(state, message);
+    if received {
+        search_sessions::restore_cursor(state);
+    }
+    let focus = search_sessions::result_route(state, requested);
+    result.task = Task::batch([
+        saved,
+        focus.map(move |m| search_sessions::bind(id, m)),
+        result.task.map(move |m| search_sessions::bind(id, m)),
+        if save {
+            search_sessions::persist(state)
+        } else {
+            Task::none()
+        },
+    ]);
+    result
+}
+fn update_inner(
+    state: &mut State,
+    message: SearchMessage,
+) -> DomainUpdateResult {
     #[cfg(any(
         feature = "profile-with-puffin",
         feature = "profile-with-tracy",

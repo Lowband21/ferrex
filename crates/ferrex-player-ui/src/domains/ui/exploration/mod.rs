@@ -2,7 +2,7 @@
 //! restart recovery performs readback only, and all responses carry authority.
 #[cfg(feature = "discovery-diagnostics")]
 pub mod diagnostics;
-mod journal;
+pub(super) mod journal;
 mod network;
 #[cfg(test)]
 mod tests;
@@ -183,6 +183,11 @@ impl Default for ExplorationState {
     }
 }
 impl ExplorationState {
+    pub(super) fn invalidate_store(&self) {
+        if let Some(store) = &self.store {
+            store.invalidate();
+        }
+    }
     fn failed_attempt(&self) -> Option<&FailedAttempt> {
         self.journal.as_ref()?.failed_attempt.as_ref()
     }
@@ -754,6 +759,10 @@ pub enum Message {
         epoch: Uuid,
         result: Result<Box<Restored>, String>,
     },
+    HistoryPrepared {
+        epoch: Uuid,
+        result: Result<(), String>,
+    },
     Persisted {
         epoch: Uuid,
         result: Result<bool, String>,
@@ -908,7 +917,12 @@ pub fn initialize(state: &mut State) -> Task<DomainMessage> {
         return Task::none();
     }
     clear(state);
-    let store = match Store::for_account(&state.server_url, &grant) {
+    let sessions = &state.domains.ui.state.search_sessions;
+    let store = match if sessions.legacy {
+        Store::for_account(&state.server_url, &grant)
+    } else {
+        Store::for_session(&state.server_url, &grant, sessions.active)
+    } {
         Ok(store) => store,
         Err(error) => {
             state.domains.ui.state.exploration.error = Some(error);
@@ -919,6 +933,54 @@ pub fn initialize(state: &mut State) -> Task<DomainMessage> {
     restore_from_store(state, scope, grant, store)
 }
 
+pub(super) fn restore_history(
+    state: &mut State,
+    journal: Journal,
+) -> Task<DomainMessage> {
+    let Some((scope, grant)) = authority(state) else {
+        return Task::none();
+    };
+    clear(state);
+    let sessions = &state.domains.ui.state.search_sessions;
+    let store = if sessions.legacy {
+        Store::for_account(&state.server_url, &grant)
+    } else {
+        Store::for_session(&state.server_url, &grant, sessions.active)
+    };
+    let store = match store {
+        Ok(s) => s,
+        Err(error) => {
+            state.domains.ui.state.exploration.error = Some(error);
+            return Task::none();
+        }
+    };
+    let id = sessions.active;
+    let e = &mut state.domains.ui.state.exploration;
+    e.store = Some(store.clone());
+    e.loading = true;
+    let epoch = e.epoch;
+    Task::perform(
+        async move {
+            // Recovery takes precedence over a potentially older history snapshot.
+            if store.load().await?.is_none() {
+                let ticket = store.ticket();
+                if !store.write(ticket, journal).await? {
+                    return Err("History restoration was superseded.".into());
+                }
+            }
+            Ok(())
+        },
+        move |result| {
+            super::search_sessions::bind(
+                id,
+                scoped(
+                    scope.clone(),
+                    Message::HistoryPrepared { epoch, result },
+                ),
+            )
+        },
+    )
+}
 fn restore_from_store(
     state: &mut State,
     scope: ContentTaskAuthority,
@@ -1841,7 +1903,22 @@ fn toggle(ids: &mut Vec<MediaID>, id: MediaID) {
 }
 
 pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
-    DomainUpdateResult::task(update_task(state, msg))
+    use super::search_sessions;
+    let save = !matches!(&msg, Message::Persisted { .. });
+    let id = state.domains.ui.state.search_sessions.active;
+    let task =
+        update_task(state, msg).map(move |m| search_sessions::bind(id, m));
+    let focus = search_sessions::result_route(state, false)
+        .map(move |m| search_sessions::bind(id, m));
+    DomainUpdateResult::task(Task::batch([
+        task,
+        focus,
+        if save {
+            search_sessions::persist(state)
+        } else {
+            Task::none()
+        },
+    ]))
 }
 fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
     #[cfg(feature = "discovery-diagnostics")]
@@ -2429,6 +2506,26 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 run_pending(state, false, false),
                 ensure_considered(state),
             ])
+        }
+        Message::HistoryPrepared { epoch, result } => {
+            if epoch != state.domains.ui.state.exploration.epoch {
+                return Task::none();
+            }
+            if let Err(error) = result {
+                let e = &mut state.domains.ui.state.exploration;
+                e.loading = false;
+                e.blocked = true;
+                e.error = Some(error);
+                return Task::none();
+            }
+            let Some((scope, grant)) = authority(state) else {
+                return Task::none();
+            };
+            let Some(store) = state.domains.ui.state.exploration.store.clone()
+            else {
+                return Task::none();
+            };
+            restore_from_store(state, scope, grant, store)
         }
         Message::Persisted { epoch, result } => {
             let e = &mut state.domains.ui.state.exploration;

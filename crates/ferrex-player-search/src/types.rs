@@ -16,6 +16,8 @@ pub const SEARCH_RESULTS_SCROLL_ID: &str = "search-window-results";
 pub enum SearchPresentation {
     /// Search UI is hidden
     Hidden,
+    /// Search is a primary application route.
+    Page,
     /// Search UI is shown as an in-app overlay
     Overlay,
     /// Search UI is shown in a detached window

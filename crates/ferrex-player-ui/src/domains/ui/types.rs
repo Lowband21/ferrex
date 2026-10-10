@@ -11,6 +11,7 @@ pub enum ViewState {
     #[default]
     Library,
     Channels,
+    Search(super::search_sessions::Route),
     LibraryManagement, // New view for library management
     AdminDashboard,    // New comprehensive admin dashboard
     AdminUsers,        // Admin user management page
@@ -59,6 +60,7 @@ impl ViewState {
             self,
             ViewState::Library
                 | ViewState::Channels
+                | ViewState::Search(_)
                 | ViewState::LibraryManagement
                 | ViewState::AdminDashboard
                 | ViewState::AdminUsers
@@ -80,7 +82,9 @@ impl ViewState {
     pub fn header_height(&self) -> Option<f32> {
         if self.has_header() {
             match self {
-                ViewState::Library | ViewState::Channels => {
+                ViewState::Library
+                | ViewState::Channels
+                | ViewState::Search(_) => {
                     Some(crate::infra::constants::layout::header::HEIGHT)
                 } // Main library header
                 ViewState::MovieDetail { .. }

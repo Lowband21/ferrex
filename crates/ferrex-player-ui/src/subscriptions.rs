@@ -28,6 +28,10 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         crate::domains::ui::messages::subscriptions::subscription(state),
         // Global focus traversal
         if state.domains.ui.state.collection_save.visible
+            || matches!(
+                state.domains.ui.state.view,
+                crate::domains::ui::types::ViewState::Search(_)
+            )
             || (state.domains.search.state.presentation.is_overlay()
                 && !state.interface_mode.is_tenfoot()
                 && !state.domains.search.state.results.is_empty())

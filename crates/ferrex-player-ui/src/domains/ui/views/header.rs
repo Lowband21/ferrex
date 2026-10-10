@@ -37,7 +37,7 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let fonts = &state.domains.ui.state.size_provider.font;
 
     match &state.domains.ui.state.view {
-        ViewState::Library | ViewState::Channels => {
+        ViewState::Library | ViewState::Channels | ViewState::Search(_) => {
             // New header layout: Left (Home, Back if history exists, Library tabs), Center (Search), Right (Controls)
             let mut left_section_items = vec![];
 
@@ -841,23 +841,26 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let mut tabs_vec: Vec<Element<UiMessage>> = Vec::new();
 
     let active_tab_id = state.tab_manager.active_tab_id();
+    let search_active =
+        matches!(state.domains.ui.state.view, ViewState::Search(_));
     let channels_active =
         matches!(state.domains.ui.state.view, ViewState::Channels);
 
     // Home tab - curated collections across all libraries
-    let home_style = if !channels_active && active_tab_id == TabId::Home {
-        if state
-            .design_preview
-            .as_ref()
-            .is_some_and(|p| p.atmosphere.is_some())
-        {
-            atmosphere_home_tab_style
+    let home_style =
+        if !search_active && !channels_active && active_tab_id == TabId::Home {
+            if state
+                .design_preview
+                .as_ref()
+                .is_some_and(|p| p.atmosphere.is_some())
+            {
+                atmosphere_home_tab_style
+            } else {
+                theme::Button::HeaderTabActive.style()
+            }
         } else {
-            theme::Button::HeaderTabActive.style()
-        }
-    } else {
-        theme::Button::HeaderIcon.style()
-    };
+            theme::Button::HeaderIcon.style()
+        };
     tabs_vec.push(
         button(
             container(text("Home").size(fonts.caption)).center_y(Length::Fill),
@@ -869,12 +872,14 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
         .into(),
     );
 
-    let collections_style =
-        if !channels_active && active_tab_id == TabId::Collections {
-            theme::Button::HeaderTabActive.style()
-        } else {
-            theme::Button::HeaderIcon.style()
-        };
+    let collections_style = if !search_active
+        && !channels_active
+        && active_tab_id == TabId::Collections
+    {
+        theme::Button::HeaderTabActive.style()
+    } else {
+        theme::Button::HeaderIcon.style()
+    };
     tabs_vec.push(
         button(
             container(text("Collections").size(fonts.caption))
@@ -913,11 +918,12 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
         .filter(|l| l.enabled)
     {
         let tab_id = TabId::Library(library.id);
-        let button_style = if !channels_active && active_tab_id == tab_id {
-            theme::Button::HeaderTabActive.style()
-        } else {
-            theme::Button::HeaderIcon.style()
-        };
+        let button_style =
+            if !search_active && !channels_active && active_tab_id == tab_id {
+                theme::Button::HeaderTabActive.style()
+            } else {
+                theme::Button::HeaderIcon.style()
+            };
 
         tabs_vec.push(
             button(

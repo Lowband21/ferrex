@@ -156,6 +156,9 @@ fn view_content(
     } else {
         match &state.domains.ui.state.view {
             ViewState::Library => view_library(state).map(DomainMessage::from),
+            ViewState::Search(_) => {
+                crate::domains::ui::search_sessions::view::view(state)
+            }
             ViewState::LibraryManagement => {
                 view_library_management(state).map(DomainMessage::from)
             }

@@ -231,6 +231,7 @@ impl State {
             channels: Default::default(),
             collection_save: Default::default(),
             exploration: Default::default(),
+            search_sessions: Default::default(),
             search_detail_return: None,
             view: crate::domains::ui::types::ViewState::Library,
             repo_accessor: ui_accessor.clone(),

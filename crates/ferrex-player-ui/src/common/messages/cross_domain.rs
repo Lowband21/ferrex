@@ -785,6 +785,7 @@ pub fn emit_event(event: CrossDomainEvent) -> Task<DomainMessage> {
 
 /// Drop every resident catalog projection synchronously when authority is lost.
 fn clear_cached_content(state: &mut State) {
+    crate::domains::ui::search_sessions::clear(state);
     crate::domains::ui::exploration::clear(state);
     if let Some(cache) = state.disk_media_repo_cache.as_ref() {
         cache.revoke();
