@@ -5,7 +5,7 @@ use crate::{
         ui::{
             messages::UiMessage,
             settings_ui::SettingsUiMessage,
-            shell_ui::{Scope, UiShellMessage},
+            shell_ui::{Destination, UiShellMessage},
             theme,
             types::ViewState,
         },
@@ -844,7 +844,8 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let search_active =
         matches!(state.domains.ui.state.view, ViewState::Search(_));
     let channels_active =
-        matches!(state.domains.ui.state.view, ViewState::Channels);
+        crate::domains::ui::shell_ui::destinations::active(state)
+            == Some(Destination::Channels);
 
     // Home tab - curated collections across all libraries
     let home_style =
@@ -865,7 +866,7 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
         button(
             container(text("Home").size(fonts.caption)).center_y(Length::Fill),
         )
-        .on_press(UiShellMessage::SelectScope(Scope::Home).into())
+        .on_press(UiShellMessage::SelectDestination(Destination::Home).into())
         .style(home_style)
         .padding([0, 16])
         .height(HEIGHT)
@@ -885,7 +886,9 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
             container(text("Collections").size(fonts.caption))
                 .center_y(Length::Fill),
         )
-        .on_press(UiShellMessage::SelectScope(Scope::Collections).into())
+        .on_press(
+            UiShellMessage::SelectDestination(Destination::Collections).into(),
+        )
         .style(collections_style)
         .padding([0, 16])
         .height(HEIGHT)
@@ -897,7 +900,9 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
             container(text("Channels").size(fonts.caption))
                 .center_y(Length::Fill),
         )
-        .on_press(crate::domains::ui::channels::ChannelsMessage::Open.into())
+        .on_press(
+            UiShellMessage::SelectDestination(Destination::Channels).into(),
+        )
         .style(if channels_active {
             theme::Button::HeaderTabActive.style()
         } else {
@@ -931,7 +936,10 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
                     .center_y(Length::Fill),
             )
             .on_press(
-                UiShellMessage::SelectScope(Scope::Library(library.id)).into(),
+                UiShellMessage::SelectDestination(Destination::Browse(
+                    library.id,
+                ))
+                .into(),
             )
             .style(button_style)
             .padding([0, 16])

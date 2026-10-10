@@ -474,6 +474,12 @@ fn verify_save_task(
         },
     )
 }
+/// Activate data for a route already committed by the shell, preserving the
+/// existing account/epoch checks and busy-authoring refresh guard.
+pub(crate) fn activate(state: &mut State) -> DomainUpdateResult {
+    update(state, ChannelsMessage::Refresh)
+}
+
 pub fn update(
     state: &mut State,
     message: ChannelsMessage,
@@ -502,6 +508,14 @@ pub fn update(
             return DomainUpdateResult::task(Task::none());
         }
         return update(state, *message);
+    }
+    if matches!(message, ChannelsMessage::Open) {
+        return super::shell_ui::update_shell_ui(
+            state,
+            super::shell_ui::UiShellMessage::SelectDestination(
+                super::shell_ui::Destination::Channels,
+            ),
+        );
     }
     let runtime_failure = matches!(&message, ChannelsMessage::CommandCompleted(id, Err(_))
         if state.domains.ui.state.channels.commands.pending.as_ref().is_some_and(|request|
@@ -561,8 +575,7 @@ pub fn update(
         | ChannelsMessage::PlayAcknowledged(_)
         | ChannelsMessage::OrdinaryReconciled(_) => unreachable!(),
         ChannelsMessage::Open => {
-            state.domains.ui.state.view = ViewState::Channels;
-            work = refresh(state);
+            unreachable!("Open is routed through the shell")
         }
         ChannelsMessage::Refresh => work = refresh(state),
         ChannelsMessage::Loaded(id, result) => {

@@ -1,3 +1,6 @@
+#[cfg(test)]
+mod destination_tests;
+pub(crate) mod destinations;
 pub(crate) mod return_point;
 pub mod update;
 
@@ -9,6 +12,25 @@ use ferrex_core::{
 use iced::window;
 
 pub use update::update_shell_ui;
+
+/// Primary navigation intent. Browse currently selects one retained library.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Destination {
+    Home,
+    Browse(LibraryId),
+    Collections,
+    Channels,
+}
+
+impl From<Scope> for Destination {
+    fn from(scope: Scope) -> Self {
+        match scope {
+            Scope::Home => Self::Home,
+            Scope::Collections => Self::Collections,
+            Scope::Library(id) => Self::Browse(id),
+        }
+    }
+}
 
 /// Represents the current scope of content being displayed
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -42,7 +64,8 @@ impl Scope {
 
 #[derive(Clone)]
 pub enum UiShellMessage {
-    // Unified scope selection
+    // Unified destination selection
+    SelectDestination(Destination),
     SelectScope(Scope),
 
     // View navigation
@@ -100,7 +123,8 @@ impl From<UiShellMessage> for UiMessage {
 impl UiShellMessage {
     pub fn name(&self) -> &'static str {
         match self {
-            // Unified scope selection
+            // Unified destination selection
+            Self::SelectDestination(_) => "UI::SelectDestination",
             Self::SelectScope(_) => "UI::SelectScope",
 
             // View navigation
@@ -149,6 +173,9 @@ impl UiShellMessage {
 impl std::fmt::Debug for UiShellMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            UiShellMessage::SelectDestination(destination) => {
+                write!(f, "UI::SelectDestination({destination:?})")
+            }
             UiShellMessage::SelectScope(scope) => {
                 write!(f, "UI::SelectScope({:?})", scope)
             }
