@@ -2,7 +2,6 @@ package com.ferrex.android.tv.navigation
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
@@ -38,6 +37,7 @@ import com.ferrex.android.tv.ui.TvServerConnectScreen
 import kotlinx.coroutines.launch
 import okhttp3.OkHttpClient
 
+/** Auth startup belongs to the application session runtime, not graph composition. */
 @Composable
 fun TvFerrexNavGraph(
     authManager: AuthManager,
@@ -61,9 +61,6 @@ fun TvFerrexNavGraph(
     val contentAuthority by ContentAccessAuthority.state.collectAsState()
     val retryScope = rememberCoroutineScope()
     var diagnosticsOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        authManager.initialize()
-    }
 
     if (diagnosticsOpen) {
         TvDiagnosticsScreen(

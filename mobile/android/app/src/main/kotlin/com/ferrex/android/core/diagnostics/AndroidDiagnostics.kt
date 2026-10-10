@@ -8,6 +8,8 @@ import android.os.Build
 import android.os.Process
 import android.view.Display
 import android.view.Window
+import com.ferrex.android.core.di.AndroidAuthDependencies
+import com.ferrex.android.core.di.AndroidSessionRuntime
 import com.ferrex.android.BuildConfig
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.auth.AuthStorage
@@ -202,6 +204,12 @@ object AndroidDisplayDiagnostics {
 }
 
 class FerrexDiagnosticsApplication : Application() {
+    internal val sessionRuntime by lazy {
+        AndroidSessionRuntime(createServices = { deviceName ->
+            AndroidAuthDependencies(applicationContext, deviceName)
+        })
+    }
+
     override fun onCreate() {
         super.onCreate()
         DiagnosticsCrashHandler.install(this)

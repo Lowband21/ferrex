@@ -440,8 +440,7 @@ fun TvHomeScreen(
         coroutineScope.launch { watchRepository?.refreshMediaProgress(contract.logicalMediaId) }
     }
 
-    if (
-        TvHomePlaybackHost(
+    val showingPlayback = TvHomePlaybackHost(
             playbackContract = activePlaybackContract,
             playbackTicketTransport = playbackTicketTransport,
             playbackStreamUrlFactory = playbackStreamUrlFactory,
@@ -464,10 +463,9 @@ fun TvHomeScreen(
             },
             onOpenDiagnostics = onOpenDiagnostics,
         )
-    ) {
-        return@key
-    }
-
+    // Keep the remaining composition conditional; an early return from key can
+    // leave a NON_LOCAL_RETURN compiler marker that D8 cannot encode.
+    if (!showingPlayback) {
     fun inspectCollection(id: String, title: String) {
         val controller = collectionSaveController ?: return
         if (controller.state.value.authority != collectionState.authority) return
@@ -649,6 +647,7 @@ fun TvHomeScreen(
     }
     collectionSaveController?.let { controller ->
         TvCollectionSaveOverlay(collectionState,controller,collectionCards,imageResolutions,imageLoader,scope,onInspect={inspectCollection(it.destination.identity.id,it.destination.title)},onDismissed={},onFocusObserved={modalFocus=it})
+    }
     }
     }
 }

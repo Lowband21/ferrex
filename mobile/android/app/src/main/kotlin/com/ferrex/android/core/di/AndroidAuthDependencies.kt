@@ -43,21 +43,24 @@ import com.ferrex.android.core.watch.WatchStateInvalidationBus
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import okhttp3.OkHttpClient
 import java.util.concurrent.TimeUnit
 
-class AndroidAuthDependencies(
-    context: Context,
+internal class AndroidAuthDependencies(
+    applicationContext: Context,
     deviceName: String,
-) {
+) : AndroidSessionServices {
+    private val context = applicationContext.applicationContext
     val serverConfig = ServerConfig()
     val authInterceptor = AuthInterceptor()
     val tokenRefreshAuthenticator = TokenRefreshAuthenticator(serverConfig, authInterceptor)
 
     private val authScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    private val collectionScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(10, TimeUnit.SECONDS)
@@ -169,7 +172,7 @@ class AndroidAuthDependencies(
         }
     })
     val collectionSaveController = CollectionSaveController(
-        collectionTransport, CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate),
+        collectionTransport, collectionScope,
         authorityStillCurrent = { collectionAuthority() == it },
     )
 
@@ -180,7 +183,17 @@ class AndroidAuthDependencies(
         }
     }
 
-    init {
+    private var started = false
+    private var closed = false
+    private var networkCallbackRegistered = false
+
+    @Synchronized
+    override fun start() {
+        check(!closed) { "Android dependencies are closed" }
+        if (started) return
+        connectivityManager?.registerDefaultNetworkCallback(reconnectNetworkCallback)
+        networkCallbackRegistered = connectivityManager != null
+        started = true
         ContentAccessSessionMonitor(authManager, authInterceptor, httpClient) { scope ->
             libraryRepository.clearResidentAuthority()
             continueWatchingRepository.clearResidentAuthority()
@@ -195,6 +208,24 @@ class AndroidAuthDependencies(
                 collectionAuthority()
             }.distinctUntilChanged().collect { collectionSaveController.bind(it) }
         }
-        connectivityManager?.registerDefaultNetworkCallback(reconnectNetworkCallback)
+    }
+
+    override suspend fun initializeAuthentication() {
+        authManager.initialize()
+    }
+
+    @Synchronized
+    override fun close() {
+        if (closed) return
+        closed = true
+        try {
+            if (networkCallbackRegistered) {
+                networkCallbackRegistered = false
+                connectivityManager?.unregisterNetworkCallback(reconnectNetworkCallback)
+            }
+        } finally {
+            authScope.cancel()
+            collectionScope.cancel()
+        }
     }
 }

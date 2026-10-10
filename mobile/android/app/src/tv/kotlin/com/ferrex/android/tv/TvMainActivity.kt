@@ -3,21 +3,19 @@ package com.ferrex.android.tv
 import android.os.Bundle
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
-import com.ferrex.android.core.di.AndroidAuthDependencies
+import com.ferrex.android.core.diagnostics.FerrexDiagnosticsApplication
 import com.ferrex.android.core.diagnostics.AndroidDisplayDiagnostics
 import com.ferrex.android.tv.navigation.TvFerrexNavGraph
 import com.ferrex.android.ui.theme.FerrexTheme
 
 class TvMainActivity : ComponentActivity() {
     private val dependencies by lazy {
-        AndroidAuthDependencies(
-            context = applicationContext,
-            deviceName = "Ferrex Android TV",
-        )
+        (application as FerrexDiagnosticsApplication).sessionRuntime.getOrStart("Ferrex Android TV")
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val dependencies = this.dependencies
         AndroidDisplayDiagnostics.logCurrentDisplay(this, window)
         setContent {
             FerrexTheme(tv = true) {

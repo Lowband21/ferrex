@@ -48,6 +48,7 @@ object FerrexRoutes {
     const val HOME = "home"
 }
 
+/** Auth startup belongs to the application session runtime, not graph composition. */
 @Composable
 fun FerrexNavGraph(
     authManager: AuthManager,
@@ -72,9 +73,6 @@ fun FerrexNavGraph(
     val contentAuthority by ContentAccessAuthority.state.collectAsState()
     val retryScope = rememberCoroutineScope()
     var diagnosticsOpen by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        authManager.initialize()
-    }
 
     if (diagnosticsOpen) {
         PhoneDiagnosticsScreen(
