@@ -10,12 +10,15 @@ use crate::{
         },
         messages::UiMessage,
         theme,
+        views::components::primitives::{
+            ControlRole, ControlState, ControlStyle, PinnedPanel,
+        },
     },
     infra::design_tokens::SurfaceTokens,
     state::State,
 };
 use iced::{
-    Element, Event, Length, Point, Rectangle, Renderer, Size, Theme, Vector,
+    Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector,
     advanced::{
         Clipboard, Layout, Shell, Widget, input_method, layout, overlay,
         renderer,
@@ -34,9 +37,10 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     let sizes = &state.domains.ui.state.size_provider;
     let surfaces = SurfaceTokens::from_sizes(sizes);
+    let controls = ControlStyle::new(sizes);
     let fonts = &sizes.font;
     let gap = sizes.spacing.sm;
-    let mut body = column![
+    let header = column![
         text("Save to collection")
             .size(fonts.title)
             .color(surfaces.primary(theme::MediaServerTheme::TEXT_PRIMARY)),
@@ -45,6 +49,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
             .color(surfaces.primary(theme::MediaServerTheme::TEXT_PRIMARY)),
     ]
     .spacing(gap);
+    let mut body = column![].spacing(gap);
 
     if let Some(destination) = save
         .selected_title()
@@ -88,7 +93,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
                     label.push_str(" · Needs membership check");
                 }
                 destinations = destinations.push(action(
-                    surfaces,
+                    controls,
                     label,
                     CollectionSaveMessage::Choose(id),
                     CollectionSaveFocus::Destination(id),
@@ -103,7 +108,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
                 let mut pages = row![].spacing(gap);
                 if save.can_previous_page() {
                     pages = pages.push(action(
-                        surfaces,
+                        controls,
                         "Previous destinations",
                         CollectionSaveMessage::PreviousPage,
                         CollectionSaveFocus::PreviousPage,
@@ -115,7 +120,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
                 }
                 if save.can_next_page() {
                     pages = pages.push(action(
-                        surfaces,
+                        controls,
                         "More destinations",
                         CollectionSaveMessage::NextPage,
                         CollectionSaveFocus::NextPage,
@@ -214,7 +219,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     if save.phase == CollectionSavePhase::NewCollection {
         if save.can_create_and_save() {
             actions = actions.push(action(
-                surfaces,
+                controls,
                 "Create collection and save",
                 CollectionSaveMessage::CreateAndSave,
                 CollectionSaveFocus::CreateAndSave,
@@ -225,7 +230,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
             ));
         }
         actions = actions.push(action(
-            surfaces,
+            controls,
             "Back to collections",
             CollectionSaveMessage::CancelNewCollection,
             CollectionSaveFocus::CancelNewCollection,
@@ -237,7 +242,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     if save.can_continue_creation() {
         actions = actions.push(action(
-            surfaces,
+            controls,
             "Continue creating this collection",
             CollectionSaveMessage::ContinueCreation,
             CollectionSaveFocus::ContinueCreation,
@@ -253,7 +258,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
         let destination =
             save.selected_title().unwrap_or("selected collection");
         actions = actions.push(action(
-            surfaces,
+            controls,
             format!("Save {} → {destination}", save.title),
             CollectionSaveMessage::Submit,
             CollectionSaveFocus::Submit,
@@ -265,7 +270,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     if save.can_new_collection() {
         actions = actions.push(action(
-            surfaces,
+            controls,
             "New collection",
             CollectionSaveMessage::NewCollection,
             CollectionSaveFocus::NewCollection,
@@ -277,7 +282,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     if save.can_retry() {
         actions = actions.push(action(
-            surfaces,
+            controls,
             if save.can_check_membership() {
                 "Check membership"
             } else {
@@ -293,7 +298,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     if save.can_undo() {
         actions = actions.push(action(
-            surfaces,
+            controls,
             format!("Undo saving {}", save.title),
             CollectionSaveMessage::Undo,
             CollectionSaveFocus::Undo,
@@ -315,7 +320,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     if save.can_view_collection() {
         actions = actions.push(action(
-            surfaces,
+            controls,
             format!("View {}", save.selected_title().unwrap_or("collection")),
             CollectionSaveMessage::ViewCollection,
             CollectionSaveFocus::ViewCollection,
@@ -327,7 +332,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     if save.can_change_destination() {
         actions = actions.push(action(
-            surfaces,
+            controls,
             "Choose another collection",
             CollectionSaveMessage::ChangeDestination,
             CollectionSaveFocus::ChangeDestination,
@@ -349,7 +354,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
     }
     body = body.push(Space::new().height(gap)).push(actions);
     let close = action(
-        surfaces,
+        controls,
         "Close",
         CollectionSaveMessage::Dismiss,
         CollectionSaveFocus::Dismiss,
@@ -358,17 +363,17 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
         fonts.body,
         sizes.scale(10.0),
     );
-    let dialog = container(Element::new(PinnedFooter {
-        children: vec![
+    let dialog = container(
+        PinnedPanel::new(
             scrollable(body)
                 .id(scroll_id())
                 .spacing(gap)
-                .height(Length::Shrink)
-                .into(),
+                .height(Length::Shrink),
             close,
-        ],
-        gap: sizes.spacing.md,
-    }))
+        )
+        .header(header)
+        .spacing(sizes.spacing.md),
+    )
     .id("collection-save-dialog")
     .padding(sizes.spacing.lg)
     .width(Length::Fixed(sizes.scale(570.0).min(
@@ -390,7 +395,7 @@ pub fn view_collection_save(state: &State) -> Option<Element<'_, UiMessage>> {
 }
 
 fn action<'a>(
-    surfaces: SurfaceTokens,
+    controls: ControlStyle,
     label: impl Into<String>,
     message: CollectionSaveMessage,
     target: CollectionSaveFocus,
@@ -399,31 +404,23 @@ fn action<'a>(
     font_size: f32,
     padding: f32,
 ) -> Element<'a, UiMessage> {
-    let focused = state.is_focused(&target);
+    let appearance = ControlState {
+        focused: state.is_focused(&target),
+        selected: matches!(&target, CollectionSaveFocus::Destination(id) if state.selected == Some(*id)),
+    };
     container(
         button(text(label.into()).size(font_size))
             .on_press(message.into())
             .width(Length::Fill)
             .padding(padding)
-            .style(move |theme, status| {
-                let mut style = if primary {
-                    theme::resolved_button_style(
-                        surfaces,
-                        theme::Button::Primary,
-                    )(theme, status)
+            .style(controls.button(
+                if primary {
+                    ControlRole::Primary
                 } else {
-                    theme::resolved_button_style(
-                        surfaces,
-                        theme::Button::Secondary,
-                    )(theme, status)
-                };
-                if focused {
-                    style.border.color =
-                        surfaces.focus(theme::MediaServerTheme::TEXT_PRIMARY);
-                    style.border.width = 3.0;
-                }
-                style
-            }),
+                    ControlRole::Secondary
+                },
+                appearance,
+            )),
     )
     .id(focus_id(&target))
     .into()
@@ -470,165 +467,6 @@ fn status_copy(state: &CollectionSaveState) -> Option<&'static str> {
             }
             None => None,
         },
-    }
-}
-
-/// Lay out the measured footer first, then give only the remaining height to
-/// the shrink-sized scrolling body. A plain shrink Column lets its first child
-/// consume the entire maximum height before it measures Close.
-struct PinnedFooter<'a> {
-    children: Vec<Element<'a, UiMessage>>,
-    gap: f32,
-}
-impl Widget<UiMessage, Theme, Renderer> for PinnedFooter<'_> {
-    fn size(&self) -> Size<Length> {
-        Size::new(Length::Fill, Length::Shrink)
-    }
-    fn children(&self) -> Vec<Tree> {
-        self.children
-            .iter()
-            .map(|child| Tree::new(child.as_widget()))
-            .collect()
-    }
-    fn diff(&self, tree: &mut Tree) {
-        tree.diff_children(&self.children);
-    }
-    fn layout(
-        &mut self,
-        tree: &mut Tree,
-        renderer: &Renderer,
-        limits: &layout::Limits,
-    ) -> layout::Node {
-        let footer = self.children[1].as_widget_mut().layout(
-            &mut tree.children[1],
-            renderer,
-            &limits.loose(),
-        );
-        let gap = self
-            .gap
-            .min((limits.max().height - footer.size().height).max(0.0));
-        let available =
-            (limits.max().height - footer.size().height - gap).max(0.0);
-        let body = self.children[0].as_widget_mut().layout(
-            &mut tree.children[0],
-            renderer,
-            &limits.loose().max_height(available),
-        );
-        let height = body.size().height + gap + footer.size().height;
-        let size = limits.resolve(
-            Length::Fill,
-            Length::Shrink,
-            Size::new(body.size().width.max(footer.size().width), height),
-        );
-        let footer_y = body.size().height + gap;
-        layout::Node::with_children(
-            size,
-            vec![body, footer.move_to(Point::new(0.0, footer_y))],
-        )
-    }
-    fn operate(
-        &mut self,
-        tree: &mut Tree,
-        layout: Layout<'_>,
-        renderer: &Renderer,
-        operation: &mut dyn Operation,
-    ) {
-        operation.traverse(&mut |operation| {
-            for ((child, state), layout) in self
-                .children
-                .iter_mut()
-                .zip(&mut tree.children)
-                .zip(layout.children())
-            {
-                child
-                    .as_widget_mut()
-                    .operate(state, layout, renderer, operation);
-            }
-        });
-    }
-    fn update(
-        &mut self,
-        tree: &mut Tree,
-        event: &Event,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        renderer: &Renderer,
-        clipboard: &mut dyn Clipboard,
-        shell: &mut Shell<'_, UiMessage>,
-        viewport: &Rectangle,
-    ) {
-        for ((child, state), layout) in self
-            .children
-            .iter_mut()
-            .zip(&mut tree.children)
-            .zip(layout.children())
-        {
-            child.as_widget_mut().update(
-                state, event, layout, cursor, renderer, clipboard, shell,
-                viewport,
-            );
-            if shell.is_event_captured() {
-                break;
-            }
-        }
-    }
-    fn draw(
-        &self,
-        tree: &Tree,
-        renderer: &mut Renderer,
-        theme: &Theme,
-        style: &renderer::Style,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-    ) {
-        for ((child, state), layout) in self
-            .children
-            .iter()
-            .zip(&tree.children)
-            .zip(layout.children())
-        {
-            child
-                .as_widget()
-                .draw(state, renderer, theme, style, layout, cursor, viewport);
-        }
-    }
-    fn mouse_interaction(
-        &self,
-        tree: &Tree,
-        layout: Layout<'_>,
-        cursor: mouse::Cursor,
-        viewport: &Rectangle,
-        renderer: &Renderer,
-    ) -> mouse::Interaction {
-        self.children
-            .iter()
-            .zip(&tree.children)
-            .zip(layout.children())
-            .map(|((child, state), layout)| {
-                child.as_widget().mouse_interaction(
-                    state, layout, cursor, viewport, renderer,
-                )
-            })
-            .max()
-            .unwrap_or_default()
-    }
-    fn overlay<'a>(
-        &'a mut self,
-        tree: &'a mut Tree,
-        layout: Layout<'a>,
-        renderer: &Renderer,
-        viewport: &Rectangle,
-        translation: Vector,
-    ) -> Option<overlay::Element<'a, UiMessage, Theme, Renderer>> {
-        overlay::from_children(
-            &mut self.children,
-            tree,
-            layout,
-            renderer,
-            viewport,
-            translation,
-        )
     }
 }
 

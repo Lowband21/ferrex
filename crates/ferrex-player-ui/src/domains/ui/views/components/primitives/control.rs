@@ -1,0 +1,221 @@
+//! Independent focus and selection for existing native buttons.
+use crate::{
+    domains::ui::theme::{self, Button, MediaServerTheme},
+    infra::design_tokens::{SizeProvider, SurfaceTokens},
+};
+use iced::{Background, Border, Color, Shadow, Theme, widget::button};
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct ControlState {
+    /// Caller-managed keyboard or directional focus, independent of selection.
+    pub focused: bool,
+    /// An explicit retained choice, never inferred from hover or focus.
+    pub selected: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum ControlRole {
+    Primary,
+    Secondary,
+    /// Transparent rest state for controls over a material surface.
+    Quiet,
+}
+
+/// Opt-in presentation adapter. Native Button still owns pointer/press state;
+/// pass no `on_press` message to disable it. This adds no keyboard handling,
+/// global theme mutation, animation, or domain selection behavior.
+#[derive(Debug, Clone, Copy)]
+pub struct ControlStyle {
+    surfaces: SurfaceTokens,
+    scale: f32,
+    contextual: bool,
+}
+
+impl ControlStyle {
+    pub fn new(sizes: &SizeProvider) -> Self {
+        Self {
+            surfaces: SurfaceTokens::from_sizes(sizes),
+            scale: sizes.scale,
+            contextual: false,
+        }
+    }
+
+    /// Approved 003/005 copper actions and quiet teal/plum contextual controls.
+    /// Local to the consuming surface; does not promote study tokens globally.
+    pub fn contextual(mut self) -> Self {
+        self.contextual = true;
+        self
+    }
+
+    pub fn button(
+        self,
+        role: ControlRole,
+        state: ControlState,
+    ) -> impl Fn(&Theme, button::Status) -> button::Style + Copy {
+        move |theme, status| {
+            let primary = matches!(role, ControlRole::Primary);
+            if matches!(role, ControlRole::Quiet) {
+                let disabled = status == button::Status::Disabled;
+                let hot = matches!(
+                    status,
+                    button::Status::Hovered | button::Status::Pressed
+                );
+                return button::Style {
+                    background: (!disabled && (hot || state.selected))
+                        .then_some(
+                            self.surfaces
+                                .focus(FOCUS)
+                                .scale_alpha(if state.selected {
+                                    0.18
+                                } else {
+                                    0.08
+                                })
+                                .into(),
+                        ),
+                    text_color: if disabled {
+                        self.surfaces.secondary(MUTED).scale_alpha(0.45)
+                    } else {
+                        self.surfaces.primary(WHITE)
+                    },
+                    border: Border {
+                        color: if state.focused && !disabled {
+                            self.surfaces.focus(FOCUS)
+                        } else {
+                            Color::TRANSPARENT
+                        },
+                        width: if state.focused && !disabled {
+                            2.0 * self.scale
+                        } else {
+                            0.0
+                        },
+                        radius: self
+                            .surfaces
+                            .control_radius(2.0 * self.scale)
+                            .into(),
+                    },
+                    ..Default::default()
+                };
+            }
+
+            let mut style = if self.contextual {
+                let emphasized = primary || state.selected;
+                button::Style {
+                    background: Some(Background::Color(if emphasized {
+                        COPPER
+                    } else {
+                        self.surfaces.surface(PLANE)
+                    })),
+                    text_color: if emphasized {
+                        INK
+                    } else {
+                        self.surfaces.primary(WHITE)
+                    },
+                    border: Border {
+                        color: if emphasized {
+                            COPPER
+                        } else {
+                            self.surfaces.border(LINE)
+                        },
+                        width: self.scale,
+                        radius: self
+                            .surfaces
+                            .control_radius(6.0 * self.scale)
+                            .into(),
+                    },
+                    ..Default::default()
+                }
+            } else {
+                let mut style = theme::resolved_button_style(
+                    self.surfaces,
+                    if primary {
+                        Button::Primary
+                    } else {
+                        Button::Secondary
+                    },
+                )(theme, status);
+                style.border.radius =
+                    self.surfaces.control_radius(8.0 * self.scale).into();
+                if state.selected && !primary {
+                    let base = match style.background {
+                        Some(Background::Color(color)) => color,
+                        _ => self.surfaces.surface(MediaServerTheme::CARD_BG),
+                    };
+                    // Tint the resolved surface so selection keeps the current
+                    // theme and its hover/press tone. HSL darkening can clamp
+                    // saturated accents to black and erase that distinction.
+                    style.background = Some(Background::Color(mix(
+                        base,
+                        self.surfaces.focus(crate::infra::theme::accent()),
+                        0.22,
+                    )));
+                }
+                style
+            };
+
+            // Disabled always wins, including over stale caller focus. Dim the
+            // surface as well as copy so a disabled primary never looks ready.
+            if status == button::Status::Disabled {
+                let neutral = self.surfaces.surface(if self.contextual {
+                    PLANE
+                } else {
+                    MediaServerTheme::CARD_BG
+                });
+                if let Some(Background::Color(color)) = style.background {
+                    style.background =
+                        Some(Background::Color(mix(neutral, color, 0.2)));
+                }
+                style.text_color =
+                    self.surfaces.secondary(if self.contextual {
+                        MUTED
+                    } else {
+                        MediaServerTheme::TEXT_SECONDARY
+                    });
+                style.border.color = self.surfaces.border(if self.contextual {
+                    LINE
+                } else {
+                    MediaServerTheme::BORDER_COLOR
+                });
+                style.border.width = self.scale;
+                style.shadow = Shadow::default();
+                return style;
+            }
+
+            if self.contextual {
+                if let Some(Background::Color(color)) = style.background {
+                    style.background = Some(Background::Color(match status {
+                        button::Status::Hovered => mix(color, WHITE, 0.08),
+                        button::Status::Pressed => mix(color, INK, 0.16),
+                        _ => color,
+                    }));
+                }
+            }
+            if state.focused {
+                style.border.color = self.surfaces.focus(if self.contextual {
+                    FOCUS
+                } else {
+                    MediaServerTheme::TEXT_PRIMARY
+                });
+                style.border.width = 3.0 * self.scale;
+            }
+            style
+        }
+    }
+}
+
+// Matches the existing production Search workspace's approved material roles.
+const INK: Color = Color::from_rgb8(10, 17, 23);
+const PLANE: Color = Color::from_rgb8(38, 40, 51);
+const WHITE: Color = Color::from_rgb8(242, 242, 235);
+const MUTED: Color = Color::from_rgb8(179, 192, 194);
+const FOCUS: Color = Color::from_rgb8(133, 198, 200);
+const LINE: Color = Color::from_rgb8(56, 80, 90);
+const COPPER: Color = Color::from_rgb8(183, 122, 83);
+
+fn mix(base: Color, target: Color, amount: f32) -> Color {
+    Color::from_rgba(
+        base.r + (target.r - base.r) * amount,
+        base.g + (target.g - base.g) * amount,
+        base.b + (target.b - base.b) * amount,
+        base.a,
+    )
+}

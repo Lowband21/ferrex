@@ -1,0 +1,12 @@
+//! Small adapters shared by production contextual surfaces.
+//! Selection belongs to the domain; focus belongs to the caller's input scope.
+mod control;
+mod panel;
+
+pub use control::{ControlRole, ControlState, ControlStyle};
+pub use panel::PinnedPanel;
+
+mod action;
+mod material;
+pub use action::{action_row, icon_action};
+pub use material::material_surface;

@@ -1,0 +1,836 @@
+//! Native component fixture, distinct from a completed Discover journey.
+//! Uses production panel/control primitives and the pinned Iced input renderer.
+use super::*;
+use crate::{
+    domains::ui::views::components::primitives::{
+        ControlRole, ControlState, ControlStyle, PinnedPanel,
+    },
+    infra::design_tokens::{ScalingContext, SizeProvider},
+};
+use iced::{
+    Color, Element, Event as InputEvent, Length, Point, Rectangle, Renderer,
+    Vector,
+    advanced::{
+        mouse,
+        renderer::Headless,
+        widget::{Id, Operation, operation},
+    },
+    widget::{button, column, container, row, scrollable, text, text_input},
+};
+use iced_test::{
+    core::{clipboard, renderer},
+    runtime::{UserInterface, user_interface},
+};
+
+#[derive(Debug, Clone, PartialEq)]
+enum Message {
+    Action(&'static str),
+    Note(String),
+}
+
+const NOTE: &str =
+    "Keep the sense of wonder. Less threat; room for stranger connections.";
+const TARGET: &str = "Spirited Away — the journey through an unfamiliar world and the people who help us find our way home";
+
+fn fixture(
+    sizes: &SizeProvider,
+    control_focus: bool,
+) -> Element<'static, Message> {
+    let controls = ControlStyle::new(sizes).contextual();
+    let control = |label, selected, focused| {
+        button(text(label).size(sizes.font.body))
+            .on_press(Message::Action(label))
+            .padding([sizes.spacing.sm, sizes.spacing.md])
+            .width(Length::Fill)
+            .style(controls.button(
+                ControlRole::Secondary,
+                ControlState { selected, focused },
+            ))
+    };
+    let header = container(
+        column![
+            text("Refine").size(sizes.font.title),
+            text(TARGET)
+                .size(sizes.font.body)
+                .color(Color::from_rgb8(179, 192, 194)),
+        ]
+        .spacing(sizes.spacing.sm),
+    )
+    .id("primitive-header");
+    let body = column![
+        text("Apply to").size(sizes.font.caption),
+        row![control("This title", false, false), control("Remaining", true, false)].spacing(sizes.spacing.xs),
+        text("Atmosphere").size(sizes.font.body),
+        row![control("Less", false, false), control("Keep", true, false), control("More", false, control_focus)].spacing(sizes.spacing.xs),
+        text("Note").size(sizes.font.caption),
+        text_input("Optional note", NOTE).id("primitive-note").size(sizes.font.body).padding(sizes.spacing.sm).on_input(Message::Note),
+        text("Connection").size(sizes.font.body_lg),
+        text("A world reached through a child's unfamiliar journey. Preserve the unexpected encounters and the feeling that ordinary places might open into something extraordinary.").size(sizes.font.body),
+        text("The characters can be uncertain without losing their warmth. Let quieter discoveries sit beside the more spectacular moments, and leave room for a surprising alternative.").size(sizes.font.body),
+        control("Reconsider this direction", false, false),
+    ].spacing(sizes.spacing.md);
+    let footer = container(
+        row![
+            container(control("Cancel", false, false))
+                .id("primitive-cancel")
+                .width(Length::Fill),
+            container(
+                button(text("Apply").size(sizes.font.body))
+                    .width(Length::Fill)
+                    .padding([sizes.spacing.sm, sizes.spacing.md])
+                    // Intentionally no handler: verify real disabled input, even with
+                    // stale domain focus and selection supplied to presentation.
+                    .style(controls.button(
+                        ControlRole::Primary,
+                        ControlState {
+                            focused: true,
+                            selected: true
+                        }
+                    ))
+            )
+            .id("primitive-disabled")
+            .width(Length::Fill),
+        ]
+        .spacing(sizes.spacing.sm),
+    )
+    .id("primitive-footer");
+    container(
+        container(
+            PinnedPanel::new(
+                scrollable(body)
+                    .id("primitive-body")
+                    .spacing(sizes.spacing.sm)
+                    .height(Length::Shrink),
+                footer,
+            )
+            .header(header)
+            .spacing(sizes.spacing.md),
+        )
+        .padding(sizes.spacing.lg)
+        .width(sizes.scale(430.0))
+        .style(|_| container::Style {
+            background: Some(Color::from_rgb8(47, 42, 55).into()),
+            text_color: Some(Color::from_rgb8(242, 242, 235)),
+            border: iced::Border {
+                color: Color::from_rgb8(104, 87, 106),
+                width: 1.0,
+                radius: 6.0.into(),
+            },
+            ..Default::default()
+        }),
+    )
+    .padding(sizes.spacing.md)
+    .center_x(Length::Fill)
+    .center_y(Length::Fill)
+    .style(|_| container::Style {
+        background: Some(Color::from_rgb8(10, 17, 23).into()),
+        ..Default::default()
+    })
+    .into()
+}
+
+#[derive(Default)]
+struct Probe {
+    header: Option<Rectangle>,
+    footer: Option<Rectangle>,
+    cancel: Option<Rectangle>,
+    disabled: Option<Rectangle>,
+    note: Option<Rectangle>,
+    focused: bool,
+    body: Option<Rectangle>,
+    scroll_y: f32,
+}
+impl Operation for Probe {
+    fn traverse(&mut self, children: &mut dyn FnMut(&mut dyn Operation)) {
+        children(self);
+    }
+    fn container(&mut self, id: Option<&Id>, bounds: Rectangle) {
+        for (name, target) in [
+            ("primitive-header", &mut self.header),
+            ("primitive-footer", &mut self.footer),
+            ("primitive-cancel", &mut self.cancel),
+            ("primitive-disabled", &mut self.disabled),
+        ] {
+            if id == Some(&Id::new(name)) {
+                *target = Some(bounds);
+            }
+        }
+    }
+    fn focusable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        state: &mut dyn operation::Focusable,
+    ) {
+        if id == Some(&Id::new("primitive-note")) {
+            self.note = Some(bounds);
+            self.focused = state.is_focused();
+        }
+    }
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        _: Rectangle,
+        translation: Vector,
+        _: &mut dyn operation::Scrollable,
+    ) {
+        if id == Some(&Id::new("primitive-body")) {
+            self.body = Some(bounds);
+            self.scroll_y = translation.y;
+        }
+    }
+}
+fn probe(
+    ui: &mut UserInterface<'_, Message, Theme, Renderer>,
+    renderer: &Renderer,
+) -> Probe {
+    let mut probe = Probe::default();
+    ui.operate(renderer, &mut probe);
+    probe
+}
+fn send(
+    ui: &mut UserInterface<'_, Message, Theme, Renderer>,
+    renderer: &mut Renderer,
+    events: Vec<InputEvent>,
+    cursor: Point,
+) -> Vec<Message> {
+    let mut messages = vec![];
+    ui.update(
+        &events,
+        mouse::Cursor::Available(cursor),
+        renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    messages
+}
+fn click(
+    ui: &mut UserInterface<'_, Message, Theme, Renderer>,
+    renderer: &mut Renderer,
+    at: Point,
+) -> Vec<Message> {
+    send(ui, renderer, iced_test::simulator::click().collect(), at)
+}
+fn capture(
+    ui: &mut UserInterface<'_, Message, Theme, Renderer>,
+    renderer: &mut Renderer,
+    path: &Path,
+    bounds: Size,
+    density: f32,
+    cursor: mouse::Cursor,
+) {
+    let background = Color::from_rgb8(10, 17, 23);
+    let mut rgba = vec![];
+    let physical = iced::Size::new(
+        (bounds.width * density) as u32,
+        (bounds.height * density) as u32,
+    );
+    for _ in 0..3 {
+        ui.update(
+            &[InputEvent::Window(window::Event::RedrawRequested(
+                Instant::now(),
+            ))],
+            cursor,
+            renderer,
+            &mut clipboard::Null,
+            &mut vec![],
+        );
+        ui.draw(
+            renderer,
+            &Theme::Dark,
+            &renderer::Style {
+                text_color: Color::from_rgb8(242, 242, 235),
+            },
+            cursor,
+        );
+        rgba = <Renderer as Headless>::screenshot(
+            renderer, physical, density, background,
+        );
+    }
+    write_png(path, &window::Screenshot::new(rgba, physical, density)).unwrap();
+}
+
+#[test]
+#[ignore = "requires native WGPU renderer; captures real component input and resize"]
+fn native_panel_control_resize_and_disabled_input() {
+    let evidence = PathBuf::from(
+        std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+            .expect("explicit isolated capture directory"),
+    );
+    fs::create_dir_all(&evidence).unwrap();
+    iced_wgpu::graphics::text::font_system()
+        .write()
+        .unwrap()
+        .load_font(
+            include_bytes!("../../../../design/assets/fonts/Inter.ttf")
+                .as_slice()
+                .into(),
+        );
+    let mut renderer = executor::block_on(<Renderer as Headless>::new(
+        iced::Font::with_name("Inter"),
+        iced::Pixels(16.0),
+        None,
+    ))
+    .expect("native renderer required");
+    let mut receipts = vec![];
+    for (name, scale) in [("desktop", 1.0), ("large", 1.5)] {
+        let sizes =
+            SizeProvider::new(ScalingContext::default().with_user_scale(scale));
+        let mut ui = UserInterface::build(
+            fixture(&sizes, false),
+            Size::new(1280.0, 1000.0),
+            user_interface::Cache::default(),
+            &mut renderer,
+        );
+        let p = probe(&mut ui, &renderer);
+        assert!(
+            click(&mut ui, &mut renderer, p.note.unwrap().center()).is_empty()
+        );
+        assert!(probe(&mut ui, &renderer).focused);
+        // Same widget tree, renderer and focused text input across all bounds.
+        for (layout, bounds, density) in [
+            ("balanced", Size::new(1280.0, 1000.0), 1.0),
+            ("short", Size::new(740.0, 540.0), 1.0),
+            ("expansive", Size::new(2560.0, 1440.0), 1.0),
+            ("density-2", Size::new(1280.0, 900.0), 2.0),
+        ] {
+            ui = ui.relayout(bounds, &mut renderer);
+            let p = probe(&mut ui, &renderer);
+            assert!(p.focused, "note focus lost at {name}/{layout}");
+            let header = p.header.unwrap();
+            let footer = p.footer.unwrap();
+            let body = p.body.unwrap();
+            assert!(
+                header.y >= 0.0 && header.y + header.height <= body.y + 0.5
+            );
+            assert!(body.y + body.height <= footer.y + 0.5);
+            assert!(
+                footer.y + footer.height <= bounds.height,
+                "footer unreachable at {name}/{layout}"
+            );
+            let path = evidence.join(format!("{name}-{layout}.png"));
+            capture(
+                &mut ui,
+                &mut renderer,
+                &path,
+                bounds,
+                density,
+                mouse::Cursor::Unavailable,
+            );
+            receipts.push(serde_json::json!({"capture":path,"logical":[bounds.width,bounds.height],"raster_scale":density,"user_scale":scale,"footer":[footer.x,footer.y,footer.width,footer.height],"note_focus_before_pointer":true}));
+            assert!(
+                click(&mut ui, &mut renderer, p.disabled.unwrap().center())
+                    .is_empty(),
+                "disabled Apply emitted a message"
+            );
+            // Disabled click can legitimately blur the note. Focus it through
+            // Iced's normal operation before the next resize.
+            ui.operate(
+                &renderer,
+                &mut operation::focusable::focus::<()>(Id::new(
+                    "primitive-note",
+                )),
+            );
+        }
+        ui = ui.relayout(Size::new(740.0, 540.0), &mut renderer);
+        let p = probe(&mut ui, &renderer);
+        let at = p.body.unwrap().center();
+        send(
+            &mut ui,
+            &mut renderer,
+            vec![InputEvent::Mouse(mouse::Event::WheelScrolled {
+                delta: mouse::ScrollDelta::Pixels { x: 0.0, y: -1000.0 },
+            })],
+            at,
+        );
+        let scrolled = probe(&mut ui, &renderer);
+        assert!(
+            scrolled.scroll_y > 0.0,
+            "body must scroll while footer remains pinned"
+        );
+        ui = ui.relayout(Size::new(800.0, 580.0), &mut renderer);
+        let resized = probe(&mut ui, &renderer);
+        assert!(
+            resized.scroll_y > 0.0,
+            "resize discarded the body scroll state"
+        );
+        let messages = send(
+            &mut ui,
+            &mut renderer,
+            iced_test::simulator::typewrite("!").collect(),
+            Point::ORIGIN,
+        );
+        assert!(
+            messages.iter().any(
+                |m| matches!(m, Message::Note(value) if value.replace('!', "") == NOTE && value.len() == NOTE.len() + 1)
+            ),
+            "focused text input stopped receiving keyboard events after resize"
+        );
+        let cancel = resized.cancel.unwrap().center();
+        capture(
+            &mut ui,
+            &mut renderer,
+            &evidence.join(format!("{name}-scrolled-hover.png")),
+            Size::new(800.0, 580.0),
+            1.0,
+            mouse::Cursor::Available(cancel),
+        );
+        assert_eq!(
+            click(&mut ui, &mut renderer, cancel),
+            vec![Message::Action("Cancel")]
+        );
+        drop(ui);
+        // Separate appearance sample: one caller-focused control, no focused
+        // text input. Do not depict two competing keyboard focus owners.
+        let bounds = Size::new(1280.0, 1000.0);
+        let mut appearance = UserInterface::build(
+            fixture(&sizes, true),
+            bounds,
+            user_interface::Cache::default(),
+            &mut renderer,
+        );
+        capture(
+            &mut appearance,
+            &mut renderer,
+            &evidence.join(format!("{name}-control-states.png")),
+            bounds,
+            1.0,
+            mouse::Cursor::Unavailable,
+        );
+    }
+    fs::write(evidence.join("primitive-input-proof.json"), serde_json::to_vec_pretty(&serde_json::json!({
+        "captures":receipts,
+        "verified":["measured header/body/footer stay disjoint", "footer pointer action remains reachable", "disabled primary emits no action even with stale selected/focus flags", "same native widget tree retains input focus and nonzero body scroll across resize", "keyboard note input still delivered after resize", "hover, selection and explicit control focus rendered independently"],
+        "boundary":"Authored primitive fixture; control focus is caller-provided. Production keyboard routing is checked separately through the Save adoption journey. Raster density is offscreen WGPU, not physical monitor/device acceptance. No artwork cache or service is constructed. Primitives have no motion."
+    })).unwrap()).unwrap();
+}
+
+// Observe the unchanged production controller while keeping one input renderer
+// and widget cache for every step in a journey. The stock screenshot method
+// consumes Emulator's cache, so captures use a separate, persistent renderer.
+struct SaveProgram<P> {
+    inner: P,
+    observed: std::cell::RefCell<
+        crate::domains::ui::collection_save::CollectionSaveState,
+    >,
+}
+impl<P> Program for SaveProgram<P>
+where
+    P: Program<State = State, Message = DomainMessage, Theme = Theme>,
+{
+    type State = State;
+    type Message = DomainMessage;
+    type Theme = Theme;
+    type Renderer = P::Renderer;
+    type Executor = P::Executor;
+    fn name() -> &'static str {
+        "native_save_primitive_adoption"
+    }
+    fn settings(&self) -> iced::Settings {
+        self.inner.settings()
+    }
+    fn window(&self) -> Option<window::Settings> {
+        self.inner.window()
+    }
+    fn boot(&self) -> (State, iced::Task<DomainMessage>) {
+        self.inner.boot()
+    }
+    fn presets(&self) -> &[Preset<State, DomainMessage>] {
+        self.inner.presets()
+    }
+    fn subscription(&self, state: &State) -> iced::Subscription<DomainMessage> {
+        self.inner.subscription(state)
+    }
+    fn theme(&self, state: &State, window: window::Id) -> Option<Theme> {
+        self.inner.theme(state, window)
+    }
+    fn style(
+        &self,
+        state: &State,
+        theme: &Theme,
+    ) -> iced_test::core::theme::Style {
+        self.inner.style(state, theme)
+    }
+    fn scale_factor(&self, state: &State, window: window::Id) -> f32 {
+        self.inner.scale_factor(state, window)
+    }
+    fn view<'a>(
+        &self,
+        state: &'a State,
+        window: window::Id,
+    ) -> Element<'a, DomainMessage, Theme, Self::Renderer> {
+        self.inner.view(state, window)
+    }
+    fn update(
+        &self,
+        state: &mut State,
+        message: DomainMessage,
+    ) -> iced::Task<DomainMessage> {
+        let task = self.inner.update(state, message);
+        *self.observed.borrow_mut() =
+            state.domains.ui.state.collection_save.clone();
+        task
+    }
+}
+
+/// Bound both ready waits and settling. No mutation is intercepted or fabricated.
+fn pump<P: Program + 'static>(
+    emulator: &mut Emulator<P>,
+    program: &P,
+    receiver: &mut mpsc::Receiver<Event<P>>,
+    ready_required: bool,
+) {
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut ready = !ready_required;
+    let mut quiet_until = Instant::now() + Duration::from_millis(150);
+    loop {
+        assert!(
+            Instant::now() < deadline,
+            "native fixture event pump timed out"
+        );
+        match receiver.try_recv() {
+            Ok(Event::Action(action)) => {
+                emulator.perform(program, action);
+                quiet_until = Instant::now() + Duration::from_millis(150);
+            }
+            Ok(Event::Failed(instruction)) => {
+                panic!("native input failed: {instruction}")
+            }
+            Ok(Event::Ready) => ready = true,
+            Err(_) if ready && Instant::now() >= quiet_until => break,
+            Err(_) => thread::sleep(Duration::from_millis(2)),
+        }
+    }
+}
+
+fn save_input<P: Program + 'static>(
+    emulator: &mut Emulator<P>,
+    program: &P,
+    receiver: &mut mpsc::Receiver<Event<P>>,
+    instruction: &str,
+) {
+    eprintln!("[native-primitives] input {instruction}");
+    emulator.run(program, iced_test::Instruction::parse(instruction).unwrap());
+    pump(emulator, program, receiver, true);
+}
+
+fn capture_renderer<P: Program>(program: &P) -> P::Renderer {
+    let settings = program.settings();
+    executor::block_on(P::Renderer::new(
+        settings.default_font,
+        settings.default_text_size,
+        None,
+    ))
+    .unwrap()
+}
+
+fn save_capture<P>(
+    emulator: &Emulator<P>,
+    program: &P,
+    renderer: &mut P::Renderer,
+    output: &Path,
+    size: Size,
+) where
+    P: Program<Theme = Theme> + 'static,
+{
+    eprintln!("[native-primitives] capture {}", output.display());
+    let theme = emulator.theme(program).unwrap();
+    // application_with_presets uses the theme's default appearance.
+    let style = iced_test::core::theme::Base::base(&theme);
+    let mut ui = UserInterface::build(
+        emulator.view(program),
+        size,
+        user_interface::Cache::default(),
+        renderer,
+    );
+    let mut rgba = vec![];
+    let physical = Size::new(size.width as u32, size.height as u32);
+    for frame in 0..4 {
+        ui.update(
+            &[InputEvent::Window(window::Event::RedrawRequested(
+                Instant::now(),
+            ))],
+            mouse::Cursor::Unavailable,
+            renderer,
+            &mut clipboard::Null,
+            &mut vec![],
+        );
+        ui.draw(
+            renderer,
+            &theme,
+            &renderer::Style {
+                text_color: style.text_color,
+            },
+            mouse::Cursor::Unavailable,
+        );
+        rgba = renderer.screenshot(physical, 1.0, style.background_color);
+        if frame < 3 {
+            thread::sleep(Duration::from_millis(200));
+        }
+    }
+    write_png(output, &window::Screenshot::new(rgba, physical, 1.0)).unwrap();
+}
+
+fn save_journey(
+    mut state: State,
+    api: &crate::infra::testing::stubs::TestApiService,
+    size: Size,
+    evidence: &Path,
+    short: bool,
+) -> State {
+    use crate::domains::ui::collection_save::{
+        CollectionSaveFocus, CollectionSaveOutcome, CollectionSavePhase,
+    };
+    let target = match state.domains.ui.state.view {
+        crate::domains::ui::types::ViewState::MovieDetail {
+            movie_id, ..
+        } => ferrex_model::MediaID::Movie(movie_id),
+        _ => panic!("the adoption fixture must retain its detail caller"),
+    };
+    state.windows = crate::domains::ui::windows::WindowManager::default();
+    let observed =
+        std::cell::RefCell::new(state.domains.ui.state.collection_save.clone());
+    let retained = std::cell::RefCell::new(Some(state));
+    let preset = iced::Preset::new("NativeSavePrimitives", move || {
+        (retained.borrow_mut().take().unwrap(), iced::Task::none())
+    });
+    let program = SaveProgram {
+        inner: app::application_with_presets(
+            AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+            vec![preset],
+        ),
+        observed,
+    };
+    let settings = program.settings();
+    {
+        let mut fonts =
+            iced_wgpu::graphics::text::font_system().write().unwrap();
+        for font in settings.fonts {
+            fonts.load_font(font);
+        }
+    }
+    let (sender, mut receiver) = mpsc::channel(100);
+    eprintln!(
+        "[native-primitives] create {} session",
+        if short { "short" } else { "balanced" }
+    );
+    let mut emulator = create_emulator(
+        sender,
+        &program,
+        Mode::Immediate,
+        size,
+        program.presets().first(),
+    )
+    .unwrap();
+    pump(&mut emulator, &program, &mut receiver, true);
+    emulator.update(
+        &program,
+        DomainMessage::Ui(
+            UiShellMessage::MainWindowOpened(window::Id::unique()).into(),
+        ),
+    );
+    emulator.update(
+        &program,
+        DomainMessage::Ui(WindowUiMessage::WindowResized(size).into()),
+    );
+    pump(&mut emulator, &program, &mut receiver, false);
+    let mut renderer = capture_renderer(&program);
+    macro_rules! input {
+        ($text:expr) => {
+            save_input(&mut emulator, &program, &mut receiver, $text)
+        };
+    }
+    macro_rules! shot {
+        ($name:expr) => {
+            save_capture(
+                &emulator,
+                &program,
+                &mut renderer,
+                &evidence.join($name),
+                size,
+            )
+        };
+    }
+    if short {
+        // Isolate modal small-window behavior from the detail entry layout.
+        // Route its real Open message; loading, grant checks and all subsequent
+        // keyboard/pointer input remain production behavior.
+        emulator.update(&program, DomainMessage::Ui(crate::domains::ui::collection_save::CollectionSaveMessage::Open(target).into()));
+        pump(&mut emulator, &program, &mut receiver, false);
+        assert_eq!(
+            program.observed.borrow().phase,
+            CollectionSavePhase::Choosing
+        );
+        shot!("07-production-short-long-destinations.png");
+        input!("type enter");
+        for _ in 0..5 {
+            input!("type tab");
+        }
+        assert_eq!(
+            program.observed.borrow().focus,
+            Some(CollectionSaveFocus::Submit)
+        );
+        assert_eq!(api.collection_add_attempts(), 0);
+        shot!("08-production-short-focus.png");
+        input!("click \"Close\"");
+        assert!(!program.observed.borrow().visible);
+        shot!("09-production-short-close.png");
+    } else {
+        shot!("00-detail-entry.png");
+        input!("click \"Save to collection\"");
+        assert_eq!(
+            program.observed.borrow().phase,
+            CollectionSavePhase::Choosing
+        );
+        assert_eq!(api.collection_add_attempts(), 0);
+        shot!("01-production-chooser.png");
+        input!("type enter");
+        shot!("01b-production-selected.png");
+        input!("type tab");
+        shot!("01c-production-submit-focus.png");
+        input!("type enter");
+        assert_eq!(
+            program.observed.borrow().outcome,
+            Some(CollectionSaveOutcome::Added)
+        );
+        assert_eq!(api.collection_add_attempts(), 1);
+        shot!("02-production-saved.png");
+        let undo = format!(
+            "click \"Undo saving {}\"",
+            program.observed.borrow().title
+        );
+        input!(&undo);
+        assert_eq!(
+            program.observed.borrow().outcome,
+            Some(CollectionSaveOutcome::Removed)
+        );
+        shot!("03-production-undo.png");
+        input!("click \"Close\"");
+        assert!(!program.observed.borrow().visible);
+        shot!("04-production-close.png");
+        api.lose_next_collection_add_response();
+        input!("click \"Save to collection\"");
+        // Reopening retains the Removed receipt and its destination; choose
+        // the visible Save action rather than assuming a fresh chooser.
+        let submit = {
+            let save = program.observed.borrow();
+            format!(
+                "click \"Save {} → {}\"",
+                save.title,
+                save.selected_title().unwrap()
+            )
+        };
+        input!(&submit);
+        assert_eq!(
+            program.observed.borrow().outcome,
+            Some(CollectionSaveOutcome::PresentAfterUncertain)
+        );
+        assert_eq!(
+            api.collection_add_attempts(),
+            2,
+            "uncertain acknowledgement must not resubmit"
+        );
+        assert!(!program.observed.borrow().can_undo());
+        shot!("05-production-readback.png");
+        input!("type escape");
+        assert!(!program.observed.borrow().visible);
+        shot!("06-production-escape.png");
+    }
+    emulator.into_state().0
+}
+
+#[test]
+#[ignore = "requires native WGPU renderer and isolated XDG directories"]
+fn native_production_save_panel_journey() {
+    production_save_fixture(false);
+}
+
+#[test]
+#[ignore = "requires native WGPU renderer and isolated XDG directories"]
+fn native_production_save_panel_short() {
+    production_save_fixture(true);
+}
+
+fn production_save_fixture(short: bool) {
+    use crate::infra::{
+        services::api::ApiService, testing::stubs::TestApiService,
+    };
+    use ferrex_core::api::types::collections::{
+        GetCollectionDetailRequest, ListCollectionsRequest,
+    };
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&evidence).unwrap();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let mut state = PlayerScenario::DesktopMovieDetail.build(&config);
+    let api = std::sync::Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    // Align the final isolated service actor and grant, never bypass authority.
+    let current = executor::block_on(api.fetch_current_user()).unwrap();
+    if let crate::domains::auth::types::AuthenticationFlow::Authenticated {
+        user,
+        ..
+    } = &mut state.domains.auth.state.auth_flow
+    {
+        *user = current.clone();
+    }
+    state
+        .domains
+        .auth
+        .state
+        .user_permissions
+        .as_mut()
+        .unwrap()
+        .user_id = current.id;
+    state.content_access.as_mut().unwrap().account_id = current.id;
+    api.set_content_access_snapshot(state.content_access.clone());
+    state.api_service = api.clone();
+    let origin = format!("{:?}", state.domains.ui.state.view);
+    let history = state.domains.ui.state.navigation_history.len();
+    if short {
+        let list = executor::block_on(
+            api.list_collections(ListCollectionsRequest::default()),
+        )
+        .unwrap();
+        let original = executor::block_on(api.get_collection_detail(
+            list.collections[0].identity.id,
+            GetCollectionDetailRequest::default(),
+        ))
+        .unwrap();
+        for index in 0..6 {
+            let mut detail = original.collection.clone();
+            detail.summary.identity =
+            ferrex_core::api::types::collections::CollectionIdentity::for_id(
+                ferrex_core::api::types::collections::CollectionId::new(),
+            );
+            detail.summary.title = format!(
+                "{index} · Quietly unsettling journeys across unfamiliar places with people who do not quite belong"
+            );
+            api.upsert_collection(detail, vec![]);
+        }
+        state.domains.ui.state.size_provider =
+            SizeProvider::new(ScalingContext::default().with_user_scale(1.5));
+    }
+    let size = if short {
+        Size::new(740.0, 540.0)
+    } else {
+        Size::new(1280.0, 900.0)
+    };
+    state = save_journey(state, &api, size, &evidence, short);
+
+    assert_eq!(format!("{:?}", state.domains.ui.state.view), origin);
+    assert_eq!(state.domains.ui.state.navigation_history.len(), history);
+    fs::write(evidence.join("production-save-proof.json"), serde_json::to_vec_pretty(&serde_json::json!({
+        "verified": if short {
+            vec!["long destinations at 150 percent and 740x540", "native Tab reveals measured Submit without submitting", "pointer Close remains reachable and preserves detail caller/history"]
+        } else {
+            vec!["production root detail pointer entry", "Tab/Enter selection and acknowledged Save", "pointer Undo and Close", "same-operation uncertain readback without resubmission or Undo claim", "Escape preserves detail caller/history"]
+        },
+        "entry": if short { "production Open message; this case does not claim short-window detail-entry usability" } else { "actual detail button pointer input" },
+        "services":"isolated in-memory TestApiService with aligned final actor and content grant; no production account or model",
+        "renderer":"separate processes for balanced and short cases, one native input renderer and retained widget cache per case; a separate persistent WGPU capture renderer draws the same production root. Continuous widget-tree resize is proved separately by primitive fixture",
+        "boundary":"No live-server, physical display, phone/TV or general Discovery journey acceptance."
+    })).unwrap()).unwrap();
+}

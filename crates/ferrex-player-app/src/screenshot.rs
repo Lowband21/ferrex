@@ -1656,3 +1656,9 @@ mod tests {
         assert_eq!(windows.get(WindowKind::Main), Some(id));
     }
 }
+
+#[cfg(test)]
+mod design_primitives_tests;
+
+#[cfg(test)]
+mod discovery_material_tests;
