@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT incarnation FROM companion_receivers WHERE owner_id=$1 AND device_session_id=$2 AND is_current",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "incarnation",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "35bc625804da35c37afb4fbc1613fbc5d604fb6b862dffa86445994cd190c7df"
+}

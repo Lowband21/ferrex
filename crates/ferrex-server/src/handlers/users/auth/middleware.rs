@@ -17,6 +17,12 @@ use ferrex_core::{
 
 use crate::infra::app_state::AppState;
 
+/// Identity of the already validated login; never supplied by request payloads.
+#[derive(Clone, Copy, Debug)]
+pub struct ValidatedAuthSessionContext {
+    pub session_id: uuid::Uuid,
+}
+
 pub async fn auth_middleware(
     State(state): State<AppState>,
     mut request: Request,
@@ -124,6 +130,9 @@ pub async fn auth_middleware(
         }
     }
 
+    request.extensions_mut().insert(ValidatedAuthSessionContext {
+        session_id: session.session_id,
+    });
     request.extensions_mut().insert(corpus);
     request.extensions_mut().insert(user);
     request.extensions_mut().insert(permissions);

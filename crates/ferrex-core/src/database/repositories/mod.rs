@@ -32,3 +32,4 @@ pub mod content_access;
 pub mod live_collections;
 
 pub mod history;
+pub mod companion;

@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT count(*) AS \"count!\" FROM companion_receivers WHERE owner_id=$1 AND device_session_id<>$2 AND is_current AND NOT withdrawn AND expires_at>$3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "count!",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d8bef7be3fc5c3efd7cbd0a3848f420ef5e91004a5e51a88c53c5909b6ddef91"
+}

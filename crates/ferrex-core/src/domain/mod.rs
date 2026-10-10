@@ -20,3 +20,5 @@ pub mod users;
 pub mod watch;
 
 pub mod content_access;
+
+pub mod companion;

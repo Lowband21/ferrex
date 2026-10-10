@@ -1,0 +1,77 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT incarnation,device_session_id,auth_session_id,client_device_id,device_name,platform,sequence,expires_at,withdrawn,is_current FROM companion_receivers WHERE owner_id=$1 AND incarnation=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "incarnation",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "device_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "auth_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "client_device_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 4,
+        "name": "device_name",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "platform",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "sequence",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 8,
+        "name": "withdrawn",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 9,
+        "name": "is_current",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "0932e46b59aeba6eafe757ba8c12bada233f7a87bd900f56415e3f6be7f8c1dd"
+}

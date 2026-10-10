@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_receivers SET withdrawn=true WHERE incarnation=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f6fafe3f21fcf3d7c1e76cef66aea0b4bab81cf2f2215e9519d9f1476954e8c6"
+}

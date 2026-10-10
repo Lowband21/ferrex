@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_grants SET revision=revision+1,expires_at=$2 WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "d49fdcfdbaffff06b2a09efc0950ca1da041d8b6c63ca74d5b596c86587dff4a"
+}

@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE companion_grants SET revoked=true,revision=revision+1 WHERE id=$1 AND NOT revoked",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4202a7f70cd7164090256bd66ffa70dd4b8c69ac0b72fe26fdcb30127e8baae2"
+}

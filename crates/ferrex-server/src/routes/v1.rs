@@ -118,6 +118,7 @@ pub fn create_v1_router(state: AppState) -> Router<AppState> {
 /// Create protected routes that require authentication
 fn create_protected_routes(state: AppState) -> Router<AppState> {
     Router::new()
+        .merge(crate::handlers::companion::routes())
         // Auth endpoints
         .route(v1::auth::LOGOUT, post(auth::handlers::logout))
         // Device authentication management

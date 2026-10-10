@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM companion_grants WHERE id IN (SELECT id FROM companion_grants WHERE owner_id=$1 AND expires_at < $2 LIMIT 128)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "727c453675877ff6b9a6d31e4fd6c62e79a0120f95aae3bb8373c7f6aa4d0df1"
+}

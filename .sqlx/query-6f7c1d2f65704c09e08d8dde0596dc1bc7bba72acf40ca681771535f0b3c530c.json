@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM companion_receivers WHERE incarnation IN (SELECT incarnation FROM companion_receivers WHERE owner_id=$1 AND expires_at < $2 LIMIT 128)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "6f7c1d2f65704c09e08d8dde0596dc1bc7bba72acf40ca681771535f0b3c530c"
+}
