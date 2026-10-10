@@ -4,10 +4,7 @@ use crate::{
     common::messages::{DomainMessage, DomainUpdateResult},
     domains::{
         search::types::{SearchMode, SearchPresentation},
-        ui::{
-            update_handlers::search_updates,
-            windows::{WindowKind, focus::focus_active_search_input},
-        },
+        ui::windows::WindowKind,
     },
     state::State,
 };
@@ -179,52 +176,40 @@ pub(crate) fn resume_current(state: &mut State) -> Task<DomainMessage> {
     Task::none()
 }
 
+/// Global Search is a new editor; presentation changes below never create a session.
 pub fn open_overlay(
     state: &mut State,
     seed: Option<String>,
 ) -> DomainUpdateResult {
-    if !state.interface_mode.is_tenfoot() {
-        return super::search_sessions::fresh(state, seed);
-    }
-    // Opening Search is an explicit editing gesture. Keep the query, results,
-    // selection and scroll position, but leave result/Save keyboard mode.
-    state.domains.search.state.escape_pending = false;
-    state.domains.search.state.save_focused = false;
+    super::search_sessions::fresh(state, seed)
+}
+
+/// Present the active ten-foot session over its existing caller. The session
+/// controller owns creation/retention; this only owns the current surface.
+pub(crate) fn present_tenfoot(
+    state: &mut State,
+    fresh_editor: bool,
+) -> Task<DomainMessage> {
     if state.search_window_id.is_some() {
         state.domains.search.state.presentation =
             SearchPresentation::DetachedWindow;
         state.domains.search.state.tenfoot_keyboard.close();
-        return crate::domains::ui::windows::controller::focus_search(state);
+        return super::windows::controller::focus_search(state).task;
     }
-
     state.domains.search.state.presentation = SearchPresentation::Overlay;
-
-    if state.interface_mode.is_tenfoot() {
-        state.domains.search.state.set_mode(SearchMode::FullScreen);
+    state.domains.search.state.set_mode(SearchMode::FullScreen);
+    if fresh_editor {
         state.domains.search.state.tenfoot_keyboard.open();
-        if state.domains.search.state.selected_index.is_none()
-            && !state.domains.search.state.results.is_empty()
-        {
-            state.domains.search.state.selected_index = Some(0);
-        }
     }
-
-    let mut tasks: Vec<Task<DomainMessage>> = Vec::new();
-    let mut events = Vec::new();
-
-    if let Some(seed) = seed {
-        let update = search_updates::update_search_query(state, seed);
-        tasks.push(update.task);
-        events.extend(update.events);
-    }
-
-    if let Some(main_id) = state.windows.get(WindowKind::Main) {
-        tasks.push(window::gain_focus(main_id));
-    }
-
-    tasks.push(focus_active_search_input(state));
-
-    DomainUpdateResult::with_events(Task::batch(tasks), events)
+    let window_focus = state
+        .windows
+        .get(WindowKind::Main)
+        .map(window::gain_focus)
+        .unwrap_or_else(Task::none);
+    Task::batch([
+        window_focus,
+        super::windows::controller::focus_search_input(state).task,
+    ])
 }
 
 pub fn pop_out(state: &mut State) -> DomainUpdateResult {

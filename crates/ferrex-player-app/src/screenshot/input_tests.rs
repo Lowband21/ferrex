@@ -242,3 +242,92 @@ fn native_search_route_preserves_draft_caret_and_submit_focus() {
         )
     ));
 }
+
+#[test]
+#[ignore = "native ten-foot fresh/resume and delayed focus scope"]
+fn native_tenfoot_fresh_search_rejects_old_focus_and_resumes_session() {
+    use crate::domains::ui::{
+        search_sessions::{Message as Session, Route},
+        types::ViewState,
+        windows::{WindowKind, focus::SEARCH_WINDOW_INPUT_ID},
+    };
+    use ferrex_player_ui::common::{focus::FocusMessage, input_focus};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let output =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    std::fs::create_dir_all(&output).unwrap();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let size = Size::new(1280.0, 900.0);
+    let mut state = fixture(&config);
+    state.interface_mode = crate::state::InterfaceMode::TenFoot;
+    let state = stage(
+        state,
+        &[Step::Message(DomainMessage::Ui(
+            UiShellMessage::OpenSearchOverlayWithSeed("retained draft".into())
+                .into(),
+        ))],
+        &output.join("tenfoot-search-first.png"),
+        size,
+    );
+    let old_session = state.domains.ui.state.search_sessions.active;
+    let old_scope = input_focus::scope_id(
+        state.windows.get(WindowKind::Main).unwrap(),
+        state.focus.input_generation(),
+    );
+    let state = stage(
+        state,
+        &[
+            Step::Message(DomainMessage::Ui(
+                UiShellMessage::OpenSearchOverlay.into(),
+            )),
+            Step::Message(DomainMessage::Focus(FocusMessage::Apply {
+                scope: old_scope,
+                action: input_focus::Action::Release {
+                    target: iced::widget::Id::from(SEARCH_WINDOW_INPUT_ID),
+                },
+            })),
+            Step::Input("type \"X\""),
+        ],
+        &output.join("tenfoot-search-fresh.png"),
+        size,
+    );
+    let fresh_session = state.domains.ui.state.search_sessions.active;
+    assert_ne!(fresh_session, old_session);
+    assert_eq!(state.domains.search.state.query, "X");
+    assert_eq!(
+        state.domains.search.state.presentation,
+        SearchPresentation::Overlay
+    );
+    assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+    let state = stage(
+        state,
+        &[Step::Message(DomainMessage::Ui(
+            crate::domains::ui::messages::UiMessage::SearchSession(
+                Session::Resume(old_session),
+            ),
+        ))],
+        &output.join("tenfoot-search-resumed.png"),
+        size,
+    );
+    assert_eq!(state.domains.ui.state.search_sessions.active, old_session);
+    assert_eq!(state.domains.search.state.query, "retained draft");
+    assert!(!matches!(
+        state.domains.ui.state.view,
+        ViewState::Search(Route::Entry(_))
+    ));
+    let state = stage(
+        state,
+        &[Step::Message(DomainMessage::Ui(
+            UiShellMessage::CloseSearch.into(),
+        ))],
+        &output.join("tenfoot-search-return.png"),
+        size,
+    );
+    assert_eq!(state.domains.ui.state.search_sessions.active, old_session);
+    assert_eq!(
+        state.domains.search.state.presentation,
+        SearchPresentation::Hidden
+    );
+    assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+}

@@ -359,7 +359,16 @@ fn activate_memory(state: &mut State, id: Uuid) -> bool {
     state.domains.ui.state.search_sessions.cursor = retained.cursor;
     true
 }
-fn enter(state: &mut State, route: Route) {
+fn enter(state: &mut State, route: Route) -> Task<DomainMessage> {
+    if state.interface_mode.is_tenfoot() && route.session().is_some() {
+        // A new/resumed overlay session has a new input lifetime even though
+        // its underlying caller route and physical window can be unchanged.
+        state.focus.clear();
+        return super::search_surface::present_tenfoot(
+            state,
+            matches!(route, Route::Entry(_)),
+        );
+    }
     let same = matches!(state.domains.ui.state.view,ViewState::Search(old) if old==route || (old.session().is_some() && old.session()==route.session()));
     if !same {
         state
@@ -372,12 +381,17 @@ fn enter(state: &mut State, route: Route) {
     state.domains.ui.state.view = ViewState::Search(route);
     state.domains.search.state.presentation =
         crate::domains::search::types::SearchPresentation::Page;
+    Task::none()
 }
 /// Start a fresh editor without dropping a running operation or its identity.
 pub fn fresh(state: &mut State, seed: Option<String>) -> DomainUpdateResult {
     cancel_restore(state);
     let saved = remember(state);
-    let detached = super::windows::controller::close_search(state).task;
+    let detached = if state.interface_mode.is_tenfoot() {
+        Task::none()
+    } else {
+        super::windows::controller::close_search(state).task
+    };
     retain_active(state);
     let id = Uuid::new_v4();
     let s = &mut state.domains.ui.state.search_sessions;
@@ -390,8 +404,9 @@ pub fn fresh(state: &mut State, seed: Option<String>) -> DomainUpdateResult {
     state.domains.search.state.generation = s.generation;
     state.domains.search.state.query = seed.unwrap_or_default();
     state.domains.ui.state.search_detail_return = None;
-    enter(state, Route::Entry(id));
+    let presented = enter(state, Route::Entry(id));
     DomainUpdateResult::task(Task::batch([
+        presented,
         saved,
         detached,
         crate::domains::ui::windows::focus::focus_active_search_input(state),
@@ -491,8 +506,8 @@ fn resume(state: &mut State, id: Uuid) -> DomainUpdateResult {
     if id == state.domains.ui.state.search_sessions.active
         || activate_memory(state, id)
     {
-        enter(state, Route::Results(id));
-        return DomainUpdateResult::task(saved);
+        let presented = enter(state, Route::Results(id));
+        return DomainUpdateResult::task(Task::batch([saved, presented]));
     }
     let Some(store) = state.domains.ui.state.search_sessions.store.clone()
     else {
@@ -519,6 +534,11 @@ fn resume(state: &mut State, id: Uuid) -> DomainUpdateResult {
     ]))
 }
 pub fn back(state: &mut State) -> DomainUpdateResult {
+    if state.interface_mode.is_tenfoot()
+        && !matches!(state.domains.ui.state.view, ViewState::Search(_))
+    {
+        return super::search_surface::close(state);
+    }
     cancel_restore(state);
     let saved = remember(state);
     state.domains.ui.state.view = state
@@ -572,9 +592,9 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
         Message::History => {
             cancel_restore(state);
             let task = remember(state);
-            enter(state, Route::History);
+            let presented = enter(state, Route::History);
             state.domains.ui.state.search_sessions.focused = Some(Focus::Back);
-            DomainUpdateResult::task(task)
+            DomainUpdateResult::task(Task::batch([task, presented]))
         }
         Message::Resume(id) => resume(state, id),
         Message::AskClear => {
@@ -698,7 +718,7 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             state.domains.search.state = record.search.restore(generation);
             state.domains.ui.state.search_sessions.active = id;
             state.domains.ui.state.search_sessions.legacy = record.legacy;
-            enter(state, Route::Results(id));
+            let presented = enter(state, Route::Results(id));
             let task = if let Some(journal) = record.journal {
                 exploration::restore_history(state, journal)
             } else {
@@ -710,7 +730,7 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
                 )
                 .task
             };
-            DomainUpdateResult::task(task)
+            DomainUpdateResult::task(Task::batch([presented, task]))
         }
         Message::Forward { id, message: inner } => forward(state, id, *inner),
     }
@@ -830,5 +850,223 @@ fn cancel_restore(state: &mut State) {
     if s.pending_restore.take().is_some() {
         s.generation = s.generation.wrapping_add(1);
         s.loading = false;
+    }
+}
+
+#[cfg(test)]
+mod tenfoot_session_tests {
+    use super::*;
+    use crate::domains::search::{
+        SearchMessage,
+        types::{SearchPresentation, SearchRequestIdentity, SearchStrategy},
+    };
+    use crate::domains::ui::{
+        shell_ui::{UiShellMessage, update_shell_ui},
+        windows::{self, WindowKind},
+    };
+    use ferrex_player_api::{
+        services::api::ApiService, testing::TestApiService,
+    };
+    use ferrex_player_search::update::SearchUpdateContext;
+    use std::sync::Arc;
+
+    async fn fixture() -> State {
+        let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        let user = api.fetch_current_user().await.unwrap();
+        let account_id = user.id;
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.api_service = api;
+        state.interface_mode = crate::state::InterfaceMode::TenFoot;
+        state.is_authenticated = true;
+        state.domains.auth.state.is_authenticated = true;
+        state.domains.auth.state.auth_flow =
+            ferrex_player_auth::AuthenticationFlow::Authenticated {
+                user,
+                mode: ferrex_player_auth::types::AuthenticationMode::Online,
+            };
+        let now = chrono::Utc::now();
+        state.content_access =
+            Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+                account_id,
+                server_id: Uuid::new_v4(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: vec![],
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            });
+        state
+    }
+
+    #[tokio::test]
+    async fn fresh_global_search_retains_background_request_and_resumes_exact_session()
+     {
+        use exploration::journal::{Command, Pending};
+        use ferrex_core::api::types::semantic_discovery::DiscoveryRequest;
+        let mut state = fixture().await;
+        let _ = update_shell_ui(
+            &mut state,
+            UiShellMessage::OpenSearchOverlayWithSeed("older query".into()),
+        );
+        let old = state.domains.ui.state.search_sessions.active;
+        state.domains.search.state.window_scroll_offset = 315.0;
+        state.domains.search.state.is_searching = true;
+        state.domains.search.state.current_strategy =
+            Some(SearchStrategy::Server);
+        let search = &state.domains.search.state;
+        let identity = SearchRequestIdentity {
+            generation: search.generation,
+            scope: state.search_scope(),
+            query: search.query.clone(),
+            fields: search.search_fields.clone(),
+            library_id: search.library_id,
+            fuzzy: search.fuzzy_matching,
+            filters_identity: format!("{:?}", search.filters),
+        };
+        let request_id = Uuid::new_v4();
+        let (_, grant) = authority(&state).unwrap();
+        let mut journal = Journal::new(state.server_url.clone(), grant);
+        journal.current_request = Some(request_id);
+        journal.pending = Some(Pending {
+            command: Command::Discover(DiscoveryRequest {
+                request_id,
+                pipeline: Default::default(),
+                prompt: "retained operation".into(),
+                library_ids: vec![],
+                filters: Default::default(),
+                reference_media_ids: vec![],
+                pinned_media_ids: vec![],
+                target_count: 12,
+                use_watch_history: false,
+                language: None,
+            }),
+            cancel_requested: false,
+            rejection: None,
+        });
+        state.domains.ui.state.exploration.journal = Some(journal);
+        let _ = update_shell_ui(&mut state, UiShellMessage::OpenSearchOverlay);
+        let fresh_id = state.domains.ui.state.search_sessions.active;
+        assert_ne!(fresh_id, old);
+        assert!(state.domains.search.state.query.is_empty());
+        assert!(state.domains.ui.state.exploration.pending().is_none());
+        assert_eq!(
+            state.domains.search.state.presentation,
+            SearchPresentation::Overlay
+        );
+        assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+        let _ = update(&mut state, Message::Resume(old));
+        assert_eq!(state.domains.search.state.query, "older query");
+        assert_eq!(state.domains.search.state.window_scroll_offset, 315.0);
+        assert!(state.domains.search.state.is_searching);
+        let _ = update(&mut state, Message::Resume(fresh_id));
+        assert!(state.domains.search.state.query.is_empty());
+        // A real result reducer completes the retained request without touching the new editor.
+        let _ = update(
+            &mut state,
+            Message::Forward {
+                id: old,
+                message: Box::new(DomainMessage::Search(
+                    SearchMessage::ResultsReceived {
+                        identity,
+                        results: vec![],
+                        total_count: 0,
+                        next_cursor: None,
+                        append: false,
+                        group_count: 0,
+                    },
+                )),
+            },
+        );
+        assert_eq!(state.domains.ui.state.search_sessions.active, fresh_id);
+        assert!(state.domains.search.state.query.is_empty());
+        let _ = update(&mut state, Message::Resume(old));
+        assert_eq!(state.domains.ui.state.search_sessions.active, old);
+        assert_eq!(state.domains.search.state.query, "older query");
+        assert!(!state.domains.search.state.is_searching);
+        assert_eq!(state.domains.search.state.window_scroll_offset, 0.0);
+        let journal =
+            state.domains.ui.state.exploration.journal.as_ref().unwrap();
+        assert_eq!(journal.current_request, Some(request_id));
+        assert_eq!(journal.pending.as_ref().unwrap().command.id(), request_id);
+        assert!(!journal.pending.as_ref().unwrap().cancel_requested);
+        let _ = update(&mut state, Message::Back);
+        assert_eq!(state.domains.ui.state.search_sessions.active, old);
+        assert_eq!(
+            state.domains.search.state.presentation,
+            SearchPresentation::Hidden
+        );
+        assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+    }
+
+    #[tokio::test]
+    async fn detached_fresh_reuses_surface_but_popout_and_focus_preserve_session()
+     {
+        let mut state = fixture().await;
+        let _ = update_shell_ui(&mut state, UiShellMessage::OpenSearchOverlay);
+        let first = state.domains.ui.state.search_sessions.active;
+        let _ = update_shell_ui(&mut state, UiShellMessage::PopOutSearch);
+        let window = state.search_window_id.unwrap();
+        let _ = windows::controller::focus_search(&state);
+        assert_eq!(state.domains.ui.state.search_sessions.active, first);
+        let _ = update_shell_ui(
+            &mut state,
+            UiShellMessage::OpenSearchOverlayWithSeed("new draft".into()),
+        );
+        let fresh_id = state.domains.ui.state.search_sessions.active;
+        assert_ne!(fresh_id, first);
+        assert_eq!(state.search_window_id, Some(window));
+        assert_eq!(state.domains.search.state.query, "new draft");
+        assert_eq!(
+            state.domains.search.state.presentation,
+            SearchPresentation::DetachedWindow
+        );
+        let _ = windows::controller::close_search(&mut state);
+        assert!(state.windows.get(WindowKind::Search).is_none());
+        let _ = update_shell_ui(&mut state, UiShellMessage::PopOutSearch);
+        let replacement = state.search_window_id.unwrap();
+        assert_ne!(replacement, window);
+        assert_eq!(state.domains.ui.state.search_sessions.active, fresh_id);
+        assert_eq!(
+            windows::controller::on_search_opened(&mut state, window)
+                .task
+                .units(),
+            0
+        );
+        let _ = windows::controller::on_raw_window_closed(&mut state, window);
+        assert_eq!(state.search_window_id, Some(replacement));
+        assert_eq!(
+            state.domains.search.state.presentation,
+            SearchPresentation::DetachedWindow
+        );
+    }
+
+    #[tokio::test]
+    async fn fresh_rebinds_focus_and_changed_authority_cannot_resume_retained_session()
+     {
+        let mut state = fixture().await;
+        let _ = update_shell_ui(&mut state, UiShellMessage::OpenSearchOverlay);
+        crate::common::input_focus::synchronize(&mut state);
+        let input_generation = state.focus.input_generation();
+        let old = state.domains.ui.state.search_sessions.active;
+        state.domains.search.state.query = "private old query".into();
+        let _ = update_shell_ui(&mut state, UiShellMessage::OpenSearchOverlay);
+        crate::common::input_focus::synchronize(&mut state);
+        assert_ne!(state.focus.input_generation(), input_generation);
+        let fresh_id = state.domains.ui.state.search_sessions.active;
+        state.content_access.as_mut().unwrap().policy_revision += 1;
+        let _ = update(&mut state, Message::Resume(old));
+        assert_eq!(state.domains.ui.state.search_sessions.active, fresh_id);
+        assert!(state.domains.search.state.query.is_empty());
+        clear(&mut state);
+        let _ = update(
+            &mut state,
+            Message::Forward {
+                id: old,
+                message: Box::new(DomainMessage::Search(
+                    SearchMessage::UpdateQuery("late private query".into()),
+                )),
+            },
+        );
+        assert!(state.domains.search.state.query.is_empty());
     }
 }

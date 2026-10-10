@@ -345,6 +345,9 @@ pub fn focus_search_input(state: &State) -> DomainUpdateResult {
 
 pub fn close_search(state: &mut State) -> DomainUpdateResult {
     if let Some(id) = state.search_window_id.take() {
+        // Retire the identity before queuing close: a rapid pop-out must not
+        // reuse a closing window, and its late callback must not hide a new one.
+        state.windows.remove_by_id(id);
         let mut tasks: Vec<Task<DomainMessage>> = Vec::new();
         tasks.push(window::close(id));
         push_main_focus(&mut tasks, state);
