@@ -1,3 +1,4 @@
+pub(crate) mod return_point;
 pub mod update;
 
 use crate::domains::ui::{messages::UiMessage, tabs::TabId};

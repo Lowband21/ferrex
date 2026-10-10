@@ -9,8 +9,8 @@ use iced::{
 use uuid::Uuid;
 
 use super::super::{
-    shell_ui::Scope,
-    tabs::{TabId, TabState},
+    shell_ui::return_point::NavigationReturnPoint,
+    tabs::TabState,
     types::ViewState,
     views::{
         tenfoot::{detail::TenFootDetailState, home::TenFootHomeState},
@@ -33,10 +33,7 @@ struct Account {
 #[derive(Debug, Clone)]
 pub(crate) struct PlaybackOrigin {
     account: Account,
-    view: ViewState,
-    history: Vec<ViewState>,
-    scope: Scope,
-    tab: TabId,
+    navigation: NavigationReturnPoint,
     background: BackgroundShaderState,
     carousel_focus: CarouselFocus,
     detail: TenFootDetailState,
@@ -120,10 +117,7 @@ pub(crate) fn capture(state: &mut State) {
     };
     let origin = PlaybackOrigin {
         account,
-        view: ui.view.clone(),
-        history: ui.navigation_history.clone(),
-        scope: ui.scope,
-        tab: state.tab_manager.active_tab_id(),
+        navigation: NavigationReturnPoint::capture(ui, &state.tab_manager),
         background: ui.background_shader_state.clone(),
         carousel_focus: ui.carousel_focus.clone(),
         detail: ui.tenfoot_detail.clone(),
@@ -141,11 +135,8 @@ pub(crate) fn restore(state: &mut State) -> Task<DomainMessage> {
     if account(state).as_ref() != Some(&origin.account) {
         return Task::none();
     }
-    state.tab_manager.set_active_tab(origin.tab);
     let ui = &mut state.domains.ui.state;
-    ui.view = origin.view;
-    ui.scope = origin.scope;
-    ui.navigation_history = origin.history;
+    origin.navigation.restore(ui, &mut state.tab_manager);
     ui.background_shader_state = origin.background;
     ui.carousel_focus = origin.carousel_focus;
     ui.carousel_focus.clear_hover();
