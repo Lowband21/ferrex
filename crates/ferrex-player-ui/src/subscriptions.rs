@@ -27,7 +27,10 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         // UI domain subscriptions
         crate::domains::ui::messages::subscriptions::subscription(state),
         // Global focus traversal
-        if state.domains.ui.state.collection_save.visible
+        if (state.domains.ui.state.collection_save.visible
+            || crate::domains::ui::collections::authoring::browse_save_visible(
+                state,
+            ))
             || matches!(
                 state.domains.ui.state.view,
                 crate::domains::ui::types::ViewState::Search(_)

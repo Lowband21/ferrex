@@ -8,6 +8,8 @@ use ferrex_core::api::types::collections::{
 #[derive(Debug, Clone)]
 pub enum CollectionWorkspaceCommand {
     BeginEdit,
+    Title(String),
+    ClearOverlay(ferrex_model::MediaID),
     CancelEdit,
     Query(String),
     Order(CollectionViewOrder),
@@ -33,6 +35,10 @@ impl CollectionWorkspace {
         command: CollectionWorkspaceCommand,
     ) -> Result<(), &'static str> {
         match command {
+            CollectionWorkspaceCommand::Title(title) => self.stage_title(title),
+            CollectionWorkspaceCommand::ClearOverlay(media) => {
+                self.stage_clear_overlay(media)
+            }
             CollectionWorkspaceCommand::Select { key, selected } => {
                 self.select(key, selected)
             }

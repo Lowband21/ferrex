@@ -11,7 +11,11 @@ use iced::keyboard::{self, Key};
 
 /// Open Search only through an explicit shortcut on a content-browsing route.
 pub fn subscription(state: &State) -> Subscription<DomainMessage> {
-    if state.domains.ui.state.collection_save.visible {
+    if state.domains.ui.state.collection_save.visible
+        || crate::domains::ui::collections::authoring::browse_save_visible(
+            state,
+        )
+    {
         return Subscription::none();
     }
     // Only enable search keyboard listening after libraries have successfully loaded

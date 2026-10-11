@@ -144,6 +144,10 @@ pub fn synchronize(state: &mut State) {
             .is_some_and(|f| f.edited_prompt.is_some()),
         e.preview.is_some(),
     );
+    let signature = format!(
+        "{signature}:{}",
+        crate::domains::ui::collections::authoring::browse_save_visible(state)
+    );
     state.focus.synchronize_input_scene(signature);
 }
 

@@ -13,7 +13,7 @@ use ferrex_core::api::types::collections::{
     CollectionManualAddItem, CollectionMediaScope, ListCollectionsRequest,
     ManualAddCollectionItemsRequest, UpdateCollectionRequest,
 };
-use ferrex_core::player_prelude::{MediaID, SeriesID, SeriesLike};
+use ferrex_core::player_prelude::{MediaID, MovieLike, SeriesID, SeriesLike};
 use std::sync::Arc;
 
 fn message(value: CollectionsMessage) -> Step<'static> {
@@ -90,7 +90,7 @@ fn native_collection_shared_library_read_and_return() {
     fs::create_dir_all(&evidence).unwrap();
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
-    let mut state = PlayerScenario::DesktopMovieDetail.build(&config);
+    let mut state = PlayerScenario::DesktopAtmosphereLibrary.build(&config);
     let grant = state.content_access.clone().unwrap();
     let receipts = state
         .domains
@@ -122,10 +122,24 @@ fn native_collection_shared_library_read_and_return() {
     );
     api.set_content_access_snapshot(state.content_access.clone());
     state.api_service = api.clone();
-    let movie = match state.domains.ui.state.view {
-        ViewState::MovieDetail { movie_id, .. } => movie_id,
-        _ => panic!("movie fixture"),
-    };
+    let movie = crate::domains::ui::views::library::catalogue_cards(&state)
+        .unwrap()
+        .iter()
+        .find_map(|card| match card.media?.media_id {
+            MediaID::Movie(id) => Some(id),
+            _ => None,
+        })
+        .expect("curated movie fixture");
+    let movie_title = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get_movie_yoke(&MediaID::Movie(movie))
+        .unwrap()
+        .get()
+        .title()
+        .to_string();
     let collection = executor::block_on(
         api.list_collections(ListCollectionsRequest::default()),
     )
@@ -138,7 +152,7 @@ fn native_collection_shared_library_read_and_return() {
         ManualAddCollectionItemsRequest {
             items: vec![CollectionManualAddItem {
                 media_id: MediaID::Movie(movie),
-                title_override: None,
+                title_override: Some(movie_title),
                 position: None,
             }],
             duplicate_policy: None,
@@ -281,18 +295,8 @@ fn native_collection_shared_library_read_and_return() {
     );
     state = stage(
         state,
-        &[message(CollectionsMessage::MemberAction {
-            collection_id: collection,
-            item_key: original
-                .members
-                .iter()
-                .find(|member| member.media_id == MediaID::Series(series))
-                .unwrap()
-                .item_key
-                .clone(),
-            play: false,
-        })],
-        &evidence.join("05-series-detail.png"),
+        &[I("click \"Details\"")],
+        &evidence.join("05-movie-detail.png"),
         size,
     );
     state = stage(
@@ -322,6 +326,43 @@ fn native_collection_shared_library_read_and_return() {
         !collections::collections_tab(&state).unwrap().workspaces[&collection]
             .is_editing()
     );
+    assert_details_return_focus(&state, collection, size);
+    // Keep Back and Enter in the same native widget cache. Enter must reopen
+    // Details; a Play target would leave this view (and emit a playback intent).
+    state = stage(
+        state,
+        &[
+            message(CollectionsMessage::MemberAction {
+                collection_id: collection,
+                item_key: original
+                    .members
+                    .iter()
+                    .find(|member| member.media_id == MediaID::Movie(movie))
+                    .unwrap()
+                    .item_key
+                    .clone(),
+                play: false,
+            }),
+            Step::Message(DomainMessage::Ui(
+                UiShellMessage::NavigateBack.into(),
+            )),
+            I("press Enter"),
+        ],
+        &evidence.join("06b-keyboard-details-return.png"),
+        size,
+    );
+    assert!(
+        matches!(state.domains.ui.state.view, ViewState::MovieDetail { .. }),
+        "Enter after Back must reopen Details"
+    );
+    state = stage(
+        state,
+        &[Step::Message(DomainMessage::Ui(
+            UiShellMessage::NavigateBack.into(),
+        ))],
+        &evidence.join("06c-return-after-keyboard.png"),
+        size,
+    );
     state = stage(
         state,
         &[Step::Message(DomainMessage::Ui(
@@ -336,4 +377,105 @@ fn native_collection_shared_library_read_and_return() {
         "verified":["visible Collections tab and collection card open", "shared Wide and shader Posters", "filter/reset preserve published identity and order", "short window", "series detail Back restores collection", "Back restores original caller", "view actions add no create/add calls", "legacy pages remain read-only"],
         "not_established":["atomic server Save", "coherent editable read", "live service", "physical input", "phone/TV"]
     })).unwrap()).unwrap();
+}
+
+/// Inspect the production widget tree and exact production return operation.
+/// This also asserts the emitted Enter intent, before any playback dispatcher.
+fn assert_details_return_focus(
+    state: &State,
+    collection: ferrex_core::api::types::collections::CollectionId,
+    size: Size,
+) {
+    let program = app::application_with_presets(
+        AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+        vec![],
+    );
+    inspect_details_return_focus(&program, state, collection, size);
+}
+fn inspect_details_return_focus<
+    P: Program<State = State, Message = DomainMessage, Theme = Theme>,
+>(
+    program: &P,
+    state: &State,
+    collection: ferrex_core::api::types::collections::CollectionId,
+    size: Size,
+) {
+    use iced::advanced::{
+        renderer::Headless,
+        widget::{Operation, operation::Focusable},
+    };
+    use iced_test::{
+        core::{clipboard, mouse},
+        runtime::{UserInterface, user_interface},
+    };
+    #[derive(Default)]
+    struct Count(usize);
+    impl Operation for Count {
+        fn traverse(&mut self, children: &mut dyn FnMut(&mut dyn Operation)) {
+            children(self);
+        }
+        fn focusable(
+            &mut self,
+            _: Option<&iced::widget::Id>,
+            _: iced::Rectangle,
+            state: &mut dyn Focusable,
+        ) {
+            self.0 += usize::from(state.is_focused());
+        }
+    }
+    let mut renderer = executor::block_on(<P::Renderer as Headless>::new(
+        iced::Font::with_name("Inter"),
+        iced::Pixels(16.0),
+        None,
+    ))
+    .unwrap();
+    let mut ui = UserInterface::build(
+        program.view(
+            state,
+            state
+                .windows
+                .get(crate::domains::ui::windows::WindowKind::Main)
+                .unwrap(),
+        ),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    let task = collections::restore_collection_member_focus(state, collection);
+    let mut stream = iced_test::runtime::task::into_stream(task).unwrap();
+    executor::block_on(async {
+        while let Some(action) = stream.next().await {
+            if let iced_test::runtime::Action::Widget(mut operation) = action {
+                ui.operate(&renderer, operation.as_mut());
+            }
+        }
+    });
+    let mut count = Count::default();
+    ui.operate(&renderer, &mut count);
+    assert_eq!(count.0, 1, "Back must focus exactly one control");
+    let key = iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter);
+    let event = iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: iced::keyboard::key::Physical::Unidentified(
+            iced::keyboard::key::NativeCode::Unidentified,
+        ),
+        location: iced::keyboard::Location::Standard,
+        modifiers: iced::keyboard::Modifiers::empty(),
+        text: None,
+        repeat: false,
+    });
+    let mut messages = vec![];
+    let _ = ui.update(
+        &[event],
+        mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    assert_eq!(messages.len(), 1, "Enter must emit exactly one intent");
+    assert!(
+        matches!(&messages[0], DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::MemberAction { collection_id, play: false, .. })) if *collection_id == collection),
+        "Enter must emit Details, never Play: {messages:?}"
+    );
 }

@@ -64,10 +64,58 @@ impl FilterDraft {
         })
     }
 }
+/// Immutable request provenance; promotion to applied occurs only after the
+/// matching response installs a grid projection.
+#[derive(Debug, Clone)]
+pub(crate) struct AcceptedQuery {
+    pub request: uuid::Uuid,
+    pub filters: FilterIndicesRequest,
+    pub authority: ContentTaskAuthority,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct BrowseSaveCapture {
+    pub input: ferrex_player_api::collection_authoring::BrowseCollectionInput,
+    pub origin: crate::domains::ui::collection_save::OriginContext,
+    pub authority: ContentTaskAuthority,
+    pub request: uuid::Uuid,
+}
+
+/// A local caller/query capture, never membership or write authority.
+pub(crate) fn capture_browse_save(state: &State) -> Option<BrowseSaveCapture> {
+    use crate::domains::ui::{shell_ui::Scope, types::ViewState};
+    let Scope::Library(id) = state.domains.ui.state.scope else {
+        return None;
+    };
+    if !matches!(state.domains.ui.state.view, ViewState::Library)
+        || state.domains.search.state.presentation.is_open()
+        || state.domains.ui.state.collection_save.visible
+    {
+        return None;
+    }
+    let TabState::Library(tab) = state.tab_manager.active_tab() else {
+        return None;
+    };
+    let accepted = tab.query.applied.as_ref()?;
+    if tab.library_id != id || !accepted.authority.is_current(state) {
+        return None;
+    }
+    Some(BrowseSaveCapture {
+        input: ferrex_player_api::collection_authoring::BrowseCollectionInput::LibraryControls {
+            library_id: id, filters: accepted.filters.clone(),
+        },
+        origin: crate::domains::ui::collection_save::capture_origin(state, None)?,
+        authority: accepted.authority.clone(),
+        request: accepted.request,
+    })
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct LibraryQueryState {
     pub draft: FilterDraft,
     pub submitted: Option<FilterIndicesRequest>,
+    pub in_flight: Option<AcceptedQuery>,
+    pub applied: Option<AcceptedQuery>,
     pub needs_reapply: bool,
     pub authority: Option<ContentTaskAuthority>,
     pub error: Option<String>,
@@ -159,6 +207,11 @@ pub(crate) fn reapply(state: &mut State, id: LibraryId) -> Task<DomainMessage> {
     let request = tab.begin_filter_request();
     tab.query.needs_reapply = false;
     tab.query.authority = Some(authority.clone());
+    tab.query.in_flight = Some(AcceptedQuery {
+        request,
+        filters: spec.clone(),
+        authority: authority.clone(),
+    });
     // Keep the previous failure visible until a successful retry replaces it.
     let hash = hash_filter_spec(&spec);
     let api = state.api_service.clone();

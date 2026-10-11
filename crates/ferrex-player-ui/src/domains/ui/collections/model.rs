@@ -10,9 +10,10 @@ use ferrex_core::api::types::collections::{
 pub struct PublishedCollection {
     /// Keep the entire server definition, including unexposed rule fields.
     pub detail: CollectionDetail,
-    /// Server-published order, including unavailable/hidden members.
+    /// Disclosed server members in published order. Opaque restricted keys stay
+    /// in the workspace complete edit snapshot, never in fabricated media rows.
     pub members: Vec<CollectionMember>,
-    /// False for a preview or paginated prefix. Editing needs a complete base.
+    /// A complete source is retained by the workspace; never true for a prefix.
     pub complete: bool,
 }
 

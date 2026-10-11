@@ -146,3 +146,38 @@ pub(crate) fn return_from_collection(
         restored, scroll,
     ])))
 }
+
+/// Restore the original occurrence/action only after nested detail has returned
+/// to the same shell-owned collection child under its captured authority.
+pub(super) fn restore_collection_child(
+    state: &mut crate::state::State,
+) -> Option<crate::common::messages::DomainUpdateResult> {
+    use crate::{
+        common::messages::DomainUpdateResult, domains::ui::collections,
+    };
+    let ViewState::CollectionDetail { collection_id } =
+        state.domains.ui.state.view
+    else {
+        return None;
+    };
+    let context = state.domains.ui.state.collection_return.as_ref()?;
+    if context.collection != collection_id
+        || !context.authority.is_current(state)
+        || context.search_generation != state.domains.search.state.generation
+        || state.domains.ui.state.navigation_history.len() != context.depth
+        || !context.origin.is_collection_child(state)
+    {
+        state.domains.ui.state.collection_return = None;
+        return Some(super::destinations::select(
+            state,
+            super::Destination::Collections,
+        ));
+    }
+    Some(DomainUpdateResult::task(
+        collections::restore_collection_detail_scroll(state, collection_id)
+            .chain(collections::restore_collection_member_focus(
+                state,
+                collection_id,
+            )),
+    ))
+}

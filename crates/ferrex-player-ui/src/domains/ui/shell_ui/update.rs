@@ -349,6 +349,11 @@ pub fn update_shell_ui(
                             library_id,
                         );
 
+                    if let Some(restored) =
+                        super::return_point::restore_collection_child(state)
+                    {
+                        return restored;
+                    }
                     DomainUpdateResult::task(Task::none())
                 }
                 _ => {

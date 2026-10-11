@@ -1470,7 +1470,7 @@ impl LibraryTabState {
         &mut self,
         positions: &[u32],
         cache_key: Option<u64>,
-    ) {
+    ) -> bool {
         self.cached_positions = Some(positions.to_vec());
         if let Some(hash) = cache_key {
             self.cached_filter_positions
@@ -1484,7 +1484,7 @@ impl LibraryTabState {
                 "Skipping ApplyFilteredPositions for library {}: repo not initialized",
                 self.library_id
             );
-            return;
+            return false;
         }
 
         // Server positions are indices into the canonical top-level title ordering
@@ -1503,7 +1503,7 @@ impl LibraryTabState {
                     self.library_id,
                     err
                 );
-                return;
+                return false;
             }
         };
 
@@ -1525,9 +1525,10 @@ impl LibraryTabState {
                 title_index.len(),
                 self.cached_index_ids.len()
             );
-            return;
+            return false;
         }
 
+        self.query.applied = None;
         self.filtered_indices = Some(filtered_indices);
         self.cached_index_set = ids.iter().copied().collect();
         self.cached_index_ids = ids;
@@ -1535,6 +1536,7 @@ impl LibraryTabState {
         self.constrain_scroll_after_update();
         self.grid_state.calculate_visible_range();
         self.needs_refresh = false;
+        true
     }
 
     fn constrain_scroll_after_update(&mut self) {
@@ -1639,6 +1641,8 @@ impl LibraryTabState {
             self.grid_state.total_items = self.cached_index_ids.len();
             self.constrain_scroll_after_update();
             self.grid_state.calculate_visible_range();
+            self.query.applied = None;
+            self.query.in_flight = None;
             self.cached_positions = None;
             self.cached_filter_positions.clear();
             self.pending_filter_request = None;
@@ -1658,6 +1662,8 @@ impl LibraryTabState {
         // Invalidate server-provided filtered positions; they're keyed to the
         // previous cached index ordering and must be re-fetched/re-applied after
         // the base ordering changes.
+        self.query.applied = None;
+        self.query.in_flight = None;
         self.cached_positions = None;
         self.cached_filter_positions.clear();
         self.pending_filter_request = None;
@@ -1820,6 +1826,8 @@ impl LibraryTabState {
             return false;
         };
 
+        // A local catalogue insertion is not an accepted filter projection.
+        self.query.applied = None;
         self.cached_index_ids.insert(position, media_uuid);
         self.cached_index_set.insert(media_uuid);
 

@@ -33,14 +33,18 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
             .state
             .presentation
             .is_open()
-            || state.domains.ui.state.collection_save.visible,
+            || (state.domains.ui.state.collection_save.visible
+            || crate::domains::ui::collections::authoring::browse_save_visible(state)),
     };
 
     let mut subscriptions =
         vec![playback_subscription(snapshot).map(DomainMessage::Player)];
 
     if state.interface_mode.is_tenfoot()
-        && !state.domains.ui.state.collection_save.visible
+        && !(state.domains.ui.state.collection_save.visible
+            || crate::domains::ui::collections::authoring::browse_save_visible(
+                state,
+            ))
     {
         subscriptions.push(
             crate::domains::ui::views::tenfoot::player_overlay::keyboard_subscription(

@@ -1,6 +1,8 @@
+pub mod authoring;
 pub mod commands;
 pub mod editor;
 pub mod model;
+pub mod recovery;
 pub mod state;
 pub mod view;
 
@@ -210,8 +212,21 @@ fn collection_mutation_pending(state: &State, id: CollectionId) -> bool {
 
 #[derive(Debug, Clone)]
 pub enum CollectionsMessage {
+    SubmitEdits(CollectionId),
+    CheckEditsResult(CollectionId),
+    StagePickerItem { collection_id: CollectionId, item: CollectionPickerItem },
+    EditsCompleted {collection_id:CollectionId,generation:Uuid,operation:Uuid,result:Result<authoring::WriteOutcome,authoring::SubmitFailure>},
+    BeginBrowseSave(ferrex_player_api::collection_authoring::BrowseCollectionInput),
+    BrowseSaveTitleChanged(String),
+    CancelBrowseSave,
+    SubmitBrowseSave,
+    CheckBrowseSaveResult,
+    OpenBrowseSaved,
+    BrowseSaveFocusNext(bool),
+    BrowseSaveLoaded { generation: Uuid, result: Result<authoring::BrowseReady, String> },
+    BrowseSaveCompleted { generation: Uuid, operation: Uuid, result: Result<authoring::WriteOutcome, authoring::SubmitFailure> },
     LoadEditSnapshot(CollectionId),
-    EditSnapshotLoaded { collection_id: CollectionId, result: Result<(ferrex_player_api::collection_authoring::CollectionAuthoringSession, ferrex_player_api::collection_authoring::CollectionEditableSnapshot), String> },
+    EditSnapshotLoaded { collection_id: CollectionId, result: Result<(ferrex_player_api::collection_authoring::CollectionAuthoringSession, ferrex_player_api::collection_authoring::CollectionEditableSnapshot, Option<ferrex_player_api::collection_authoring::StoredAuthoringWrite>), String> },
     ChangeViewMode {
         collection_id: CollectionId,
         mode: crate::domains::ui::views::library_surface::ViewMode,
@@ -313,6 +328,19 @@ impl From<CollectionsMessage> for UiMessage {
 impl CollectionsMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::SubmitEdits(_)
+            | Self::CheckEditsResult(_)
+            | Self::EditsCompleted { .. }
+            | Self::StagePickerItem { .. } => "UI::CollectionStagedSave",
+            Self::BeginBrowseSave(_)
+            | Self::BrowseSaveTitleChanged(_)
+            | Self::CancelBrowseSave
+            | Self::SubmitBrowseSave
+            | Self::CheckBrowseSaveResult
+            | Self::OpenBrowseSaved
+            | Self::BrowseSaveFocusNext(_)
+            | Self::BrowseSaveLoaded { .. }
+            | Self::BrowseSaveCompleted { .. } => "UI::BrowseCollectionSave",
             Self::LoadEditSnapshot(_) => "UI::CollectionEditSnapshot",
             Self::EditSnapshotLoaded { .. } => {
                 "UI::CollectionEditSnapshotLoaded"
@@ -575,6 +603,46 @@ pub fn update_collections_ui(
 ) -> DomainUpdateResult {
     sync_collection_account(state);
     match message {
+        message @ (CollectionsMessage::SubmitEdits(_)
+        | CollectionsMessage::CheckEditsResult(_)
+        | CollectionsMessage::EditsCompleted { .. }) => {
+            authoring::update_edits(state, message)
+        }
+        CollectionsMessage::StagePickerItem {
+            collection_id,
+            item,
+        } => {
+            let valid = collections_tab(state)
+                .and_then(|tab| tab.picker_states.get(&collection_id))
+                .is_some_and(|picker| {
+                    picker.results.iter().any(|candidate| candidate == &item)
+                });
+            if !valid {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let mut member =
+                CollectionMember::new(item.media_id, item.title, 0);
+            member.item_key =
+                CollectionMemberKey::new(format!("added:{}", Uuid::new_v4()));
+            update_collections_ui(
+                state,
+                CollectionsMessage::Workspace {
+                    collection_id,
+                    command: commands::CollectionWorkspaceCommand::Add(member),
+                },
+            )
+        }
+        message @ (CollectionsMessage::BeginBrowseSave(_)
+        | CollectionsMessage::BrowseSaveTitleChanged(_)
+        | CollectionsMessage::CancelBrowseSave
+        | CollectionsMessage::SubmitBrowseSave
+        | CollectionsMessage::CheckBrowseSaveResult
+        | CollectionsMessage::OpenBrowseSaved
+        | CollectionsMessage::BrowseSaveFocusNext(_)
+        | CollectionsMessage::BrowseSaveLoaded { .. }
+        | CollectionsMessage::BrowseSaveCompleted { .. }) => {
+            authoring::update_browse(state, message)
+        }
         CollectionsMessage::LoadEditSnapshot(collection_id) => {
             let allowed = collections_tab(state)
                 .and_then(|tab| collection_summary_for(tab, collection_id))
@@ -611,7 +679,25 @@ pub fn update_collections_ui(
                         .snapshot(collection_id)
                         .await
                         .map_err(commands::authoring_error_message)?;
-                    Ok((session, snapshot))
+                    let scope = recovery::Scope {
+                        origin: session
+                            .storage_origin()
+                            .map_err(commands::authoring_error_message)?,
+                        server: session.authority().server_id,
+                        account: session.account_id(),
+                    };
+                    let pending = authoring::pending(scope)
+                        .await?
+                        .into_iter()
+                        .find(|record| {
+                            record.intent.collection_id() == Some(collection_id)
+                                && matches!(
+                                    record.phase,
+                                    recovery::Phase::Dispatching
+                                )
+                        })
+                        .map(|record| record.intent);
+                    Ok((session, snapshot, pending))
                 },
                 move |result| {
                     DomainMessage::Ui(
@@ -637,13 +723,28 @@ pub fn update_collections_ui(
             let presentation = crate::domains::ui::views::library_surface::retained(state).surfaces
                 .get(&crate::domains::ui::views::library_surface::SurfaceId::Collection(collection_id))
                 .map(|surface| self::state::CollectionPresentationReturn { scroll_y:surface.scroll_y, anchor:surface.anchor.as_ref().map(|key| key.0.clone()), focused:surface.focused.as_ref().map(|key| key.0.clone()) });
+            let edit_authority =
+                crate::common::messages::ContentTaskAuthority::capture(state);
             if let Some(workspace) = collections_tab_mut(state)
                 .workspaces
                 .get_mut(&collection_id)
             {
                 workspace.edit_loading = false;
                 workspace.error = match result {
-                    Ok((session, snapshot)) => {
+                    Ok((session, snapshot, pending)) => {
+                        if let (Some(intent), Some(authority)) =
+                            (pending, edit_authority)
+                        {
+                            workspace.write = Some(
+                                authoring::CollectionWrite {
+                                    generation: Uuid::new_v4(),
+                                    authority,
+                                    intent,
+                                    phase:
+                                        authoring::CollectionWritePhase::Unknown,
+                                },
+                            );
+                        }
                         let result = workspace
                             .install_edit_snapshot(snapshot, session)
                             .and_then(|_| workspace.begin_edit());
@@ -739,6 +840,12 @@ pub fn update_collections_ui(
                 .surface_mut(SurfaceId::Collection(collection_id))
                 .focused =
                 Some(ItemKey(format!("collection:{collection_id}:{item_key}")));
+            if let Some(workspace) = collections_tab_mut(state)
+                .workspaces
+                .get_mut(&collection_id)
+            {
+                workspace.return_action = Some((item_key, play));
+            }
             let action: UiMessage = match (media, play) {
                 (MediaID::Movie(_), true) => {
                     PlaybackMessage::PlayMediaWithId(media).into()
@@ -766,6 +873,8 @@ pub fn update_collections_ui(
             let edits = matches!(
                 &command,
                 commands::CollectionWorkspaceCommand::BeginEdit
+                    | commands::CollectionWorkspaceCommand::Title(_)
+                    | commands::CollectionWorkspaceCommand::ClearOverlay(_)
                     | commands::CollectionWorkspaceCommand::Add(_)
                     | commands::CollectionWorkspaceCommand::Remove(_)
                     | commands::CollectionWorkspaceCommand::RemoveSelected
@@ -775,6 +884,24 @@ pub fn update_collections_ui(
                 && !collections_tab(state)
                     .and_then(|tab| collection_summary_for(tab, collection_id))
                     .is_some_and(|summary| can_edit_collection(state, summary))
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            if (edits
+                || matches!(
+                    &command,
+                    commands::CollectionWorkspaceCommand::CancelEdit
+                ))
+                && collections_tab(state)
+                    .and_then(|t| t.workspaces.get(&collection_id))
+                    .and_then(|w| w.write.as_ref())
+                    .is_some_and(|w| {
+                        matches!(
+                            w.phase,
+                            authoring::CollectionWritePhase::Submitting
+                                | authoring::CollectionWritePhase::Unknown
+                        )
+                    })
             {
                 return DomainUpdateResult::task(Task::none());
             }
@@ -2946,6 +3073,16 @@ pub fn collection_occurrence_focus_id(
 ) -> iced::widget::Id {
     iced::widget::Id::from(format!("collection-focus-collection:{id}:{key}"))
 }
+pub fn collection_action_focus_id(
+    id: CollectionId,
+    key: &CollectionMemberKey,
+    play: bool,
+) -> iced::widget::Id {
+    iced::widget::Id::from(format!(
+        "collection-action-{id}:{key}:{}",
+        if play { "play" } else { "details" }
+    ))
+}
 pub fn collection_member_focus_id(
     id: CollectionId,
     media: ferrex_model::MediaID,
@@ -2963,6 +3100,18 @@ pub fn restore_collection_member_focus(
     state: &State,
     id: CollectionId,
 ) -> Task<DomainMessage> {
+    if let Some((key, play)) = collections_tab(state)
+        .and_then(|tab| tab.workspaces.get(&id))
+        .and_then(|workspace| workspace.return_action.as_ref())
+    {
+        return iced::advanced::widget::operate(FocusCollectionMember {
+            target: collection_action_focus_id(id, key, *play),
+            entering: false,
+            inside: false,
+            focused: false,
+        })
+        .map(|_| DomainMessage::NoOp);
+    }
     let occurrence = crate::domains::ui::views::library_surface::retained(
         state,
     )
@@ -2977,6 +3126,7 @@ pub fn restore_collection_member_focus(
             )),
             entering: false,
             inside: false,
+            focused: false,
         })
         .map(|_| DomainMessage::NoOp);
     }
@@ -2987,6 +3137,7 @@ pub fn restore_collection_member_focus(
                 target: collection_member_focus_id(id, *media),
                 entering: false,
                 inside: false,
+                focused: false,
             })
             .map(|_| DomainMessage::NoOp)
         })
@@ -2998,6 +3149,7 @@ struct FocusCollectionMember {
     target: iced::widget::Id,
     entering: bool,
     inside: bool,
+    focused: bool,
 }
 impl iced::advanced::widget::Operation for FocusCollectionMember {
     fn container(&mut self, id: Option<&iced::widget::Id>, _: iced::Rectangle) {
@@ -3018,7 +3170,8 @@ impl iced::advanced::widget::Operation for FocusCollectionMember {
         _: iced::Rectangle,
         state: &mut dyn iced::advanced::widget::operation::Focusable,
     ) {
-        if self.inside {
+        if self.inside && !self.focused {
+            self.focused = true;
             state.focus()
         } else {
             state.unfocus()

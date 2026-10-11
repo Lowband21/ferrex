@@ -468,6 +468,9 @@ fn view_content(
             with_maintenance_confirmation
         };
 
+    let with_collection_save =
+        browse_save_modal::compose(state, with_collection_save);
+
     // Overlay toast notifications if any are active
     if state.domains.ui.state.toast_manager.has_toasts() {
         let toast_overlay =
@@ -943,4 +946,230 @@ fn view_player(
 /// Get the lucide font
 pub fn lucide_font() -> Font {
     Font::with_name("lucide")
+}
+
+/// The shell owns modal input isolation; curation owns content and decisions.
+mod browse_save_modal {
+    use super::*;
+    use iced::advanced::{
+        Clipboard, Layout, Shell, Widget, input_method, layout, overlay,
+        renderer,
+        widget::{Operation, Tree, tree},
+    };
+    use iced::{Event, Rectangle, Renderer, Size, Vector, keyboard, mouse};
+
+    pub(super) fn compose<'a>(
+        state: &'a State,
+        background: Element<'a, DomainMessage>,
+    ) -> Element<'a, DomainMessage> {
+        let Some(content) = ui::collections::view::browse_save_view(state)
+        else {
+            return background;
+        };
+        let surfaces = crate::infra::design_tokens::SurfaceTokens::from_sizes(
+            &state.domains.ui.state.size_provider,
+        );
+        let panel = container(content.map(DomainMessage::from))
+            .style(theme::resolved_modal_style(surfaces));
+        let content = container(panel)
+            .center_x(Length::Fill)
+            .center_y(Length::Fill)
+            .padding(state.domains.ui.state.size_provider.spacing.md)
+            .style(theme::resolved_modal_backdrop(surfaces))
+            .into();
+        Element::new(Scope {
+            state,
+            background,
+            content,
+        })
+    }
+
+    struct Scope<'a> {
+        state: &'a State,
+        background: Element<'a, DomainMessage>,
+        content: Element<'a, DomainMessage>,
+    }
+    #[derive(Default)]
+    struct Local {
+        composing: bool,
+    }
+    impl Widget<DomainMessage, Theme, Renderer> for Scope<'_> {
+        fn size(&self) -> Size<Length> {
+            Size::new(Length::Fill, Length::Fill)
+        }
+        fn tag(&self) -> tree::Tag {
+            tree::Tag::of::<Local>()
+        }
+        fn state(&self) -> tree::State {
+            tree::State::new(Local::default())
+        }
+        fn children(&self) -> Vec<Tree> {
+            vec![Tree::new(&self.background), Tree::new(&self.content)]
+        }
+        fn diff(&self, tree: &mut Tree) {
+            tree.diff_children(&[&self.background, &self.content]);
+        }
+        fn layout(
+            &mut self,
+            tree: &mut Tree,
+            renderer: &Renderer,
+            limits: &layout::Limits,
+        ) -> layout::Node {
+            let background = self.background.as_widget_mut().layout(
+                &mut tree.children[0],
+                renderer,
+                limits,
+            );
+            let content = self.content.as_widget_mut().layout(
+                &mut tree.children[1],
+                renderer,
+                limits,
+            );
+            layout::Node::with_children(
+                background.size(),
+                vec![background, content],
+            )
+        }
+        fn operate(
+            &mut self,
+            tree: &mut Tree,
+            layout: Layout<'_>,
+            renderer: &Renderer,
+            operation: &mut dyn Operation,
+        ) {
+            // Traversal and text-input probing see only the active modal.
+            self.content.as_widget_mut().operate(
+                &mut tree.children[1],
+                layout.children().nth(1).unwrap(),
+                renderer,
+                operation,
+            );
+        }
+        fn update(
+            &mut self,
+            tree: &mut Tree,
+            event: &Event,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            renderer: &Renderer,
+            clipboard: &mut dyn Clipboard,
+            shell: &mut Shell<'_, DomainMessage>,
+            viewport: &Rectangle,
+        ) {
+            if let Event::InputMethod(event) = event {
+                tree.state.downcast_mut::<Local>().composing = matches!(event, input_method::Event::Preedit(text, _) if !text.is_empty());
+            }
+            if let Event::Keyboard(keyboard::Event::KeyPressed {
+                key,
+                modifiers,
+                repeat,
+                ..
+            }) = event
+            {
+                if let Some(message) = ui::collections::view::browse_save_key(
+                    self.state,
+                    key,
+                    *modifiers,
+                    *repeat,
+                    tree.state.downcast_ref::<Local>().composing,
+                ) {
+                    shell.publish(DomainMessage::Ui(message.into()));
+                    shell.capture_event();
+                    return;
+                }
+            }
+            self.content.as_widget_mut().update(
+                &mut tree.children[1],
+                event,
+                layout.children().nth(1).unwrap(),
+                cursor,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+            if matches!(
+                event,
+                Event::Mouse(_)
+                    | Event::Touch(_)
+                    | Event::Keyboard(_)
+                    | Event::InputMethod(_)
+            ) {
+                shell.capture_event();
+            } else {
+                self.background.as_widget_mut().update(
+                    &mut tree.children[0],
+                    event,
+                    layout.children().next().unwrap(),
+                    mouse::Cursor::Unavailable,
+                    renderer,
+                    clipboard,
+                    shell,
+                    viewport,
+                );
+            }
+        }
+        fn draw(
+            &self,
+            tree: &Tree,
+            renderer: &mut Renderer,
+            theme: &Theme,
+            style: &renderer::Style,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            viewport: &Rectangle,
+        ) {
+            self.background.as_widget().draw(
+                &tree.children[0],
+                renderer,
+                theme,
+                style,
+                layout.children().next().unwrap(),
+                mouse::Cursor::Unavailable,
+                viewport,
+            );
+            self.content.as_widget().draw(
+                &tree.children[1],
+                renderer,
+                theme,
+                style,
+                layout.children().nth(1).unwrap(),
+                cursor,
+                viewport,
+            );
+        }
+        fn mouse_interaction(
+            &self,
+            tree: &Tree,
+            layout: Layout<'_>,
+            cursor: mouse::Cursor,
+            viewport: &Rectangle,
+            renderer: &Renderer,
+        ) -> mouse::Interaction {
+            self.content.as_widget().mouse_interaction(
+                &tree.children[1],
+                layout.children().nth(1).unwrap(),
+                cursor,
+                viewport,
+                renderer,
+            )
+        }
+        fn overlay<'a>(
+            &'a mut self,
+            tree: &'a mut Tree,
+            layout: Layout<'a>,
+            renderer: &Renderer,
+            viewport: &Rectangle,
+            translation: Vector,
+        ) -> Option<overlay::Element<'a, DomainMessage, Theme, Renderer>>
+        {
+            self.content.as_widget_mut().overlay(
+                &mut tree.children[1],
+                layout.children().nth(1).unwrap(),
+                renderer,
+                viewport,
+                translation,
+            )
+        }
+    }
 }

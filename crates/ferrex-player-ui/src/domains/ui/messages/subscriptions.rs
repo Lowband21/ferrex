@@ -66,8 +66,11 @@ pub fn subscription_with_keyboard(
     keyboard_enabled: bool,
 ) -> Subscription<DomainMessage> {
     // The modal widget owns input while preserving window/animation events.
-    let keyboard_enabled =
-        keyboard_enabled && !state.domains.ui.state.collection_save.visible;
+    let keyboard_enabled = keyboard_enabled
+        && !(state.domains.ui.state.collection_save.visible
+            || crate::domains::ui::collections::authoring::browse_save_visible(
+                state,
+            ));
     let mut subscriptions = vec![];
     let mut needs_frame_tick = false;
     let search_open = state.domains.search.state.presentation.is_open();
@@ -88,10 +91,7 @@ pub fn subscription_with_keyboard(
     );
 
     // Search surface keyboard interactions (overlay or detached window)
-    if keyboard_enabled
-        && search_open
-        && state.interface_mode.is_tenfoot()
-    {
+    if keyboard_enabled && search_open && state.interface_mode.is_tenfoot() {
         let tenfoot_search_overlay = state.interface_mode.is_tenfoot()
             && state.domains.search.state.presentation.is_overlay();
         let tenfoot_keyboard_open = tenfoot_search_overlay

@@ -16,6 +16,12 @@ pub struct CollectionDraft {
     pub(crate) definition: CollectionDetail,
     pub(crate) members: Vec<CollectionMember>,
     pub(crate) restore_view: CollectionViewState,
+    pub(crate) edits:
+        Vec<ferrex_player_api::collection_authoring::CollectionEdit>,
+    pub(crate) ordered_keys:
+        Vec<ferrex_player_api::collection_authoring::CollectionEditKey>,
+    pub(crate) order_changed: bool,
+    pub(crate) restricted_count: usize,
 }
 
 /// Owned by CollectionsTabState; never by a renderer or navigation route.
@@ -27,6 +33,8 @@ pub struct CollectionWorkspace {
     pub view: CollectionViewState,
     pub error: Option<String>,
     pub edit_loading: bool,
+    pub(crate) write: Option<super::authoring::CollectionWrite>,
+    pub(crate) return_action: Option<(CollectionMemberKey, bool)>,
     pub(crate) presentation_return: Option<CollectionPresentationReturn>,
     pub(crate) edit_source: Option<CollectionEditableSnapshot>,
     pub(crate) authoring_session: Option<CollectionAuthoringSession>,
@@ -68,7 +76,7 @@ impl CollectionWorkspace {
         if matches!(snapshot.state.definition, ferrex_player_api::collection_authoring::CollectionAuthoringDefinition::ReadOnly { .. }) {
             return Err("This collection is read-only");
         }
-        let members: Option<Vec<_>> = snapshot.items.iter().map(|member| {
+        let members: Vec<_> = snapshot.items.iter().filter_map(|member| {
             let mut row = CollectionMember::new(member.media_id?, member.title.clone()?, member.position);
             row.item_key = member.item_key.clone();
             row.availability.status = if member.availability == ferrex_player_api::collection_authoring::CollectionEditableAvailability::Available {
@@ -76,20 +84,13 @@ impl CollectionWorkspace {
             } else { ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Unavailable };
             Some(row)
         }).collect();
+        // Restricted keys remain in the complete raw edit base. They are never
+        // decoded into media identities or substituted with a fabricated ID.
+        published.members = members;
+        published.complete = true;
         self.edit_source = Some(snapshot);
         self.authoring_session = Some(session);
-        if let Some(members) = members {
-            published.members = members;
-            published.complete = true;
-            Ok(())
-        } else {
-            // Keep every opaque occurrence in edit_source. The current staged row
-            // adapter cannot represent it, so it must not claim a complete base.
-            published.complete = false;
-            Err(
-                "This collection includes restricted members; viewing remains available",
-            )
-        }
+        Ok(())
     }
 
     pub fn published(&self) -> Option<&PublishedCollection> {
@@ -129,9 +130,13 @@ impl CollectionWorkspace {
 /// Feature-owned minimal name/preview state; the shell retains the exact Browse caller.
 #[derive(Debug, Clone)]
 pub struct BrowseSaveDraft {
+    pub visible: bool,
+    pub(crate) authority: crate::common::messages::ContentTaskAuthority,
+    pub(crate) origin: crate::domains::ui::collection_save::OriginContext,
     pub generation: uuid::Uuid,
     pub input: ferrex_player_api::collection_authoring::BrowseCollectionInput,
     pub title: String,
+    pub error: Option<String>,
     pub phase: BrowseSavePhase,
 }
 #[derive(Debug, Clone)]
@@ -143,12 +148,17 @@ pub enum BrowseSavePhase {
             ferrex_player_api::collection_authoring::BrowseCollectionPreview,
     },
     Submitting {
+        preview: Option<
+            ferrex_player_api::collection_authoring::BrowseCollectionPreview,
+        >,
         session: CollectionAuthoringSession,
         operation_id: uuid::Uuid,
+        intent: ferrex_player_api::collection_authoring::StoredAuthoringWrite,
     },
     Unknown {
         session: CollectionAuthoringSession,
         operation_id: uuid::Uuid,
+        intent: ferrex_player_api::collection_authoring::StoredAuthoringWrite,
     },
     Saved(ferrex_player_api::collection_authoring::CollectionAuthoringReceipt),
     Failed(String),

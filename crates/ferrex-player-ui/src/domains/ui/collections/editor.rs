@@ -30,6 +30,10 @@ impl CollectionWorkspace {
             definition: base.detail.clone(),
             members: base.members.clone(),
             restore_view: self.view.clone(),
+            edits: vec![],
+            ordered_keys: self.edit_source.as_ref().map(|source|source.items.iter().map(|m|ferrex_player_api::collection_authoring::CollectionEditKey::Existing {item_key:m.item_key.clone()}).collect()).unwrap_or_else(||base.members.iter().map(|m|ferrex_player_api::collection_authoring::CollectionEditKey::Existing {item_key:m.item_key.clone()}).collect()),
+            order_changed: false,
+            restricted_count: self.edit_source.as_ref().map_or(0,|source|source.items.len().saturating_sub(base.members.len())),
         });
         Ok(())
     }
@@ -82,9 +86,9 @@ impl CollectionWorkspace {
                     .map(|member| member.item_key.clone())
                     .collect()
             });
-        self.manual_draft()?
-            .members
-            .retain(|member| !keys.contains(&member.item_key));
+        for key in &keys {
+            self.stage_remove(key)?;
+        }
         self.selected.retain(|key| !keys.contains(key));
         Ok(())
     }
@@ -124,6 +128,16 @@ impl CollectionWorkspace {
             .position(|member| &member.item_key == key)
             .ok_or("Member is no longer in the draft")?;
         draft.members.remove(index);
+        use ferrex_player_api::collection_authoring::{
+            CollectionEdit, CollectionEditKey,
+        };
+        if let Some(added)=draft.edits.iter().position(|edit|matches!(edit,CollectionEdit::Add {client_key,..} if client_key==key.as_str())) {
+            draft.edits.remove(added);
+            draft.ordered_keys.retain(|entry|!matches!(entry,CollectionEditKey::Added{client_key} if client_key==key.as_str()));
+        } else {
+            draft.edits.push(CollectionEdit::Remove{item_key:key.clone()});
+            draft.ordered_keys.retain(|entry|!matches!(entry,CollectionEditKey::Existing{item_key} if item_key==key));
+        }
         Ok(())
     }
 
@@ -139,6 +153,17 @@ impl CollectionWorkspace {
         {
             return Err("Member is already in the draft");
         }
+        use ferrex_player_api::collection_authoring::{
+            CollectionEdit, CollectionEditKey,
+        };
+        draft.edits.push(CollectionEdit::Add {
+            client_key: member.item_key.as_str().into(),
+            media_id: member.media_id,
+            title_override: Some(member.title.clone()),
+        });
+        draft.ordered_keys.push(CollectionEditKey::Added {
+            client_key: member.item_key.as_str().into(),
+        });
         draft.members.push(member);
         Ok(())
     }
@@ -164,9 +189,84 @@ impl CollectionWorkspace {
                 .checked_add(1)
                 .filter(|next| *next < draft.members.len())
         };
+        if draft.restricted_count > 0 {
+            return Err(
+                "Reordering is unavailable while this collection contains restricted titles",
+            );
+        }
         if let Some(target) = target {
             draft.members.swap(index, target);
+            draft.ordered_keys.swap(index, target);
+            draft.order_changed = true;
         }
         Ok(())
+    }
+    pub fn stage_title(&mut self, title: String) -> Result<(), &'static str> {
+        let draft = self.draft.as_mut().ok_or("Start editing first")?;
+        draft.definition.summary.title = title.chars().take(200).collect();
+        Ok(())
+    }
+    pub fn stage_clear_overlay(
+        &mut self,
+        media_id: ferrex_model::MediaID,
+    ) -> Result<(), &'static str> {
+        let draft = self.manual_draft()?;
+        if !matches!(draft.authoring.as_ref().map(|s|&s.definition),Some(ferrex_player_api::collection_authoring::CollectionAuthoringDefinition::Live{..})) {return Err("Only live collections have pin and exclusion overrides");}
+        draft.edits.push(ferrex_player_api::collection_authoring::CollectionEdit::ClearOverlay {media_id});
+        Ok(())
+    }
+    pub fn edit_request(
+        &self,
+        operation_id: uuid::Uuid,
+    ) -> Result<
+        ferrex_player_api::collection_authoring::SaveCollectionEditsRequest,
+        &'static str,
+    > {
+        use ferrex_player_api::collection_authoring::*;
+        if self.draft_is_stale() {
+            return Err(
+                "The collection changed. Cancel and reload before saving.",
+            );
+        }
+        let draft = self.draft.as_ref().ok_or("Start editing first")?;
+        let source = draft
+            .authoring
+            .as_ref()
+            .ok_or("A complete edit snapshot is required")?;
+        let expected = match &source.definition {
+            CollectionAuthoringDefinition::Manual => {
+                CollectionEditVersion::Manual {
+                    definition_revision: source.definition_revision,
+                }
+            }
+            CollectionAuthoringDefinition::Live { version, .. } => {
+                CollectionEditVersion::Live {
+                    definition_revision: source.definition_revision,
+                    version: version.clone(),
+                }
+            }
+            _ => {
+                return Err(
+                    "This collection's saved rules cannot be changed through membership edits",
+                );
+            }
+        };
+        if draft.definition.summary.title.trim().is_empty() {
+            return Err("Enter a collection name");
+        }
+        Ok(SaveCollectionEditsRequest {
+            schema_version: COLLECTION_AUTHORING_VERSION,
+            operation_id,
+            expected,
+            expected_observation: draft
+                .observation
+                .clone()
+                .ok_or("A complete edit snapshot is required")?,
+            title: (source.title != draft.definition.summary.title)
+                .then(|| draft.definition.summary.title.trim().into()),
+            duplicate_policy: None,
+            edits: draft.edits.clone(),
+            order: draft.order_changed.then(|| draft.ordered_keys.clone()),
+        })
     }
 }

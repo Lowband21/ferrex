@@ -214,6 +214,7 @@ impl CollectionAuthoringSession {
         )?;
         Ok(PreparedBrowseWrite {
             session: self.clone(),
+            kind: AuthoringWriteKind::Create,
             path: v1::collections::BROWSE_CREATE.into(),
             method: Method::POST,
             operation_id: request.operation_id,
@@ -235,6 +236,7 @@ impl CollectionAuthoringSession {
         )?;
         Ok(PreparedBrowseWrite {
             session: self.clone(),
+            kind: AuthoringWriteKind::Update,
             path: v1::collections::BROWSE_UPDATE
                 .replace("{collection_id}", &id.to_string()),
             method: Method::PUT,
@@ -243,6 +245,90 @@ impl CollectionAuthoringSession {
             base_revision: Some(request.expected_revision),
             body: encode(&request)?,
         })
+    }
+
+    pub fn prepare_edits(
+        &self,
+        id: CollectionId,
+        request: SaveCollectionEditsRequest,
+    ) -> Result<PreparedBrowseWrite, AuthoringError> {
+        self.client
+            .check_native_lineage(&self.lineage, Delivery::NotDispatched)?;
+        let base = match &request.expected {
+            CollectionEditVersion::Manual {
+                definition_revision,
+            } => *definition_revision,
+            CollectionEditVersion::Live {
+                definition_revision,
+                version,
+            } => {
+                if !self.capabilities.live_order_v1
+                    || request.expected_observation.live_version.as_ref()
+                        != Some(version)
+                {
+                    return Err(HistoryError::local(
+                        HistoryFailure::Unsupported,
+                    ));
+                }
+                *definition_revision
+            }
+        };
+        if !self.capabilities.atomic_edit_v1 {
+            return Err(HistoryError::local(HistoryFailure::Unsupported));
+        }
+        if request.schema_version != COLLECTION_AUTHORING_VERSION
+            || request.operation_id.is_nil()
+            || request.expected_observation.authority != self.authority
+            || request.expected_observation.definition_revision != base
+            || request
+                .expected_observation
+                .ordered_membership_hash
+                .is_empty()
+            || request.edits.len() > self.capabilities.max_batch_edits.min(512)
+        {
+            return Err(HistoryError::local(HistoryFailure::InvalidRequest));
+        }
+        Ok(PreparedBrowseWrite {
+            session: self.clone(),
+            kind: AuthoringWriteKind::Edits,
+            path: v1::collections::AUTHORING_EDITS
+                .replace("{collection_id}", &id.to_string()),
+            method: Method::POST,
+            operation_id: request.operation_id,
+            collection_id: Some(id),
+            base_revision: Some(base),
+            body: encode(&request)?,
+        })
+    }
+
+    /// Explicit readback only. Reopening a saved intent never dispatches it.
+    pub async fn receipt_for(
+        &self,
+        intent: &StoredAuthoringWrite,
+    ) -> Result<CollectionAuthoringReceipt, AuthoringError> {
+        intent.validate()?;
+        if intent.account_id != self.account_id
+            || intent.server_id != self.authority.server_id
+            || intent.origin != self.storage_origin()?
+        {
+            return Err(HistoryError::read(HistoryFailure::IdentityChanged));
+        }
+        let result = self.receipt(intent.operation_id).await?;
+        intent.validate_receipt(&result, Delivery::ReadOnly)?;
+        Ok(result)
+    }
+
+    pub fn storage_origin(&self) -> Result<String, AuthoringError> {
+        let url = reqwest::Url::parse(self.client.base_url())
+            .map_err(|_| HistoryError::local(HistoryFailure::InvalidRequest))?;
+        if !url.username().is_empty()
+            || url.password().is_some()
+            || url.query().is_some()
+            || url.fragment().is_some()
+        {
+            return Err(HistoryError::local(HistoryFailure::InvalidRequest));
+        }
+        Ok(url.as_str().trim_end_matches('/').to_owned())
     }
 
     pub async fn receipt(
@@ -291,6 +377,7 @@ impl CollectionAuthoringSession {
 
 pub struct PreparedBrowseWrite {
     session: CollectionAuthoringSession,
+    kind: AuthoringWriteKind,
     path: String,
     method: Method,
     operation_id: Uuid,
@@ -306,12 +393,31 @@ impl std::fmt::Debug for PreparedBrowseWrite {
     }
 }
 impl PreparedBrowseWrite {
+    /// Exact credential-free bytes, captured before any dispatch.
+    pub fn stored_intent(
+        &self,
+    ) -> Result<StoredAuthoringWrite, AuthoringError> {
+        let intent = StoredAuthoringWrite {
+            version: 1,
+            origin: self.session.storage_origin()?,
+            server_id: self.session.authority.server_id,
+            account_id: self.session.account_id,
+            kind: self.kind,
+            operation_id: self.operation_id,
+            collection_id: self.collection_id,
+            base_revision: self.base_revision,
+            body: self.body.clone(),
+        };
+        intent.validate()?;
+        Ok(intent)
+    }
     pub fn operation_id(&self) -> Uuid {
         self.operation_id
     }
     pub async fn send(
         self,
     ) -> Result<CollectionAuthoringReceipt, AuthoringError> {
+        let intent = self.stored_intent()?;
         let result: CollectionAuthoringReceipt = self
             .session
             .client
@@ -324,7 +430,7 @@ impl PreparedBrowseWrite {
                 true,
             )
             .await?;
-        validate_receipt(&result, self.operation_id, Delivery::Uncertain)?;
+        intent.validate_receipt(&result, Delivery::Uncertain)?;
         if self
             .collection_id
             .is_some_and(|id| result.collection_id != id)
@@ -338,6 +444,200 @@ impl PreparedBrowseWrite {
         Ok(result)
     }
 }
+#[derive(
+    Debug, Clone, Copy, serde::Serialize, serde::Deserialize, PartialEq, Eq,
+)]
+#[serde(rename_all = "snake_case")]
+pub enum AuthoringWriteKind {
+    Create,
+    Update,
+    Edits,
+}
+
+/// An immutable write identity, never credentials or an automatically replayable task.
+#[derive(Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct StoredAuthoringWrite {
+    version: u16,
+    origin: String,
+    server_id: Uuid,
+    account_id: Uuid,
+    kind: AuthoringWriteKind,
+    operation_id: Uuid,
+    collection_id: Option<CollectionId>,
+    base_revision: Option<u64>,
+    body: Vec<u8>,
+}
+impl std::fmt::Debug for StoredAuthoringWrite {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StoredAuthoringWrite")
+            .field("operation_id", &self.operation_id)
+            .field("kind", &self.kind)
+            .finish_non_exhaustive()
+    }
+}
+impl StoredAuthoringWrite {
+    pub fn operation_id(&self) -> Uuid {
+        self.operation_id
+    }
+    pub fn collection_id(&self) -> Option<CollectionId> {
+        self.collection_id
+    }
+    pub fn origin(&self) -> &str {
+        &self.origin
+    }
+    pub fn server_id(&self) -> Uuid {
+        self.server_id
+    }
+    pub fn account_id(&self) -> Uuid {
+        self.account_id
+    }
+    pub fn request_bytes(&self) -> &[u8] {
+        &self.body
+    }
+    pub fn validate(&self) -> Result<(), AuthoringError> {
+        let invalid = || HistoryError::local(HistoryFailure::InvalidRequest);
+        if self.version != 1
+            || self.operation_id.is_nil()
+            || self.account_id.is_nil()
+            || self.server_id.is_nil()
+            || self.body.len() > 1024 * 1024
+        {
+            return Err(invalid());
+        }
+        let origin =
+            reqwest::Url::parse(&self.origin).map_err(|_| invalid())?;
+        if !origin.username().is_empty()
+            || origin.password().is_some()
+            || origin.query().is_some()
+            || origin.fragment().is_some()
+            || !matches!(origin.scheme(), "http" | "https")
+        {
+            return Err(invalid());
+        }
+        let (version, operation, authority, base, target) = match self.kind {
+            AuthoringWriteKind::Create => {
+                let r: CreateBrowseCollectionRequest =
+                    serde_json::from_slice(&self.body)
+                        .map_err(|_| invalid())?;
+                (
+                    r.schema_version,
+                    r.operation_id,
+                    r.expected_observation.authority,
+                    None,
+                    false,
+                )
+            }
+            AuthoringWriteKind::Update => {
+                let r: UpdateBrowseCollectionRequest =
+                    serde_json::from_slice(&self.body)
+                        .map_err(|_| invalid())?;
+                (
+                    r.schema_version,
+                    r.operation_id,
+                    r.expected_observation.authority,
+                    Some(r.expected_revision),
+                    true,
+                )
+            }
+            AuthoringWriteKind::Edits => {
+                let r: SaveCollectionEditsRequest =
+                    serde_json::from_slice(&self.body)
+                        .map_err(|_| invalid())?;
+                let base = match r.expected {
+                    CollectionEditVersion::Manual {
+                        definition_revision,
+                    }
+                    | CollectionEditVersion::Live {
+                        definition_revision,
+                        ..
+                    } => definition_revision,
+                };
+                if r.expected_observation.definition_revision != base {
+                    return Err(invalid());
+                }
+                (
+                    r.schema_version,
+                    r.operation_id,
+                    r.expected_observation.authority,
+                    Some(base),
+                    true,
+                )
+            }
+        };
+        if version != COLLECTION_AUTHORING_VERSION
+            || operation != self.operation_id
+            || authority.server_id != self.server_id
+            || base != self.base_revision
+            || target != self.collection_id.is_some()
+        {
+            return Err(invalid());
+        }
+        Ok(())
+    }
+    pub fn expected_payload_hash(
+        &self,
+    ) -> Result<Option<String>, AuthoringError> {
+        use ferrex_core::application::lab_selection::canonical_hash;
+        let invalid = || HistoryError::local(HistoryFailure::InvalidRequest);
+        match self.kind {
+            AuthoringWriteKind::Create => {
+                let r: CreateBrowseCollectionRequest =
+                    serde_json::from_slice(&self.body)
+                        .map_err(|_| invalid())?;
+                canonical_hash(&("create_browse", r))
+                    .map(Some)
+                    .map_err(|_| invalid())
+            }
+            AuthoringWriteKind::Update => {
+                let r: UpdateBrowseCollectionRequest =
+                    serde_json::from_slice(&self.body)
+                        .map_err(|_| invalid())?;
+                canonical_hash(&(
+                    "update_browse",
+                    self.collection_id.ok_or_else(invalid)?,
+                    r,
+                ))
+                .map(Some)
+                .map_err(|_| invalid())
+            }
+            AuthoringWriteKind::Edits => {
+                let r: SaveCollectionEditsRequest =
+                    serde_json::from_slice(&self.body)
+                        .map_err(|_| invalid())?;
+                canonical_hash(&(
+                    "collection_edits_v1",
+                    self.collection_id.ok_or_else(invalid)?,
+                    r,
+                ))
+                .map(Some)
+                .map_err(|_| invalid())
+            }
+        }
+    }
+    pub fn validate_receipt(
+        &self,
+        receipt: &CollectionAuthoringReceipt,
+        delivery: Delivery,
+    ) -> Result<(), AuthoringError> {
+        validate_receipt(receipt, self.operation_id, delivery)?;
+        if self
+            .expected_payload_hash()?
+            .is_some_and(|hash| hash != receipt.payload_hash)
+        {
+            return Err(HistoryError::new(HistoryFailure::Protocol, delivery));
+        }
+        if self
+            .collection_id
+            .is_some_and(|id| id != receipt.collection_id)
+            || self.base_revision != receipt.base_revision
+        {
+            return Err(HistoryError::new(HistoryFailure::Protocol, delivery));
+        }
+        Ok(())
+    }
+}
+
 fn encode(value: &impl serde::Serialize) -> Result<Vec<u8>, AuthoringError> {
     let body = serde_json::to_vec(value)
         .map_err(|_| HistoryError::local(HistoryFailure::InvalidRequest))?;

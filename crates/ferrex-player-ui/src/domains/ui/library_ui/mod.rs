@@ -10,6 +10,8 @@ use ferrex_core::player_prelude::{
 
 #[derive(Clone)]
 pub enum LibraryUiMessage {
+    /// Capture the accepted Browse query at click handling, before authoring.
+    BeginBrowseSave,
     ViewPreferencesLoaded(
         u64,
         Result<super::views::library_surface::ViewPreferences, String>,
@@ -50,6 +52,7 @@ impl From<LibraryUiMessage> for UiMessage {
 impl LibraryUiMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::BeginBrowseSave => "UI::BeginBrowseSave",
             Self::ViewPreferencesLoaded(..) => "UI::ViewPreferencesLoaded",
             Self::ViewPreferencesSaved(..) => "UI::ViewPreferencesSaved",
             Self::SetViewMode(..) => "UI::SetViewMode",
@@ -77,6 +80,7 @@ impl LibraryUiMessage {
 impl std::fmt::Debug for LibraryUiMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::BeginBrowseSave => write!(f, "UI::BeginBrowseSave"),
             Self::ViewPreferencesLoaded(..) => {
                 write!(f, "UI::ViewPreferencesLoaded")
             }

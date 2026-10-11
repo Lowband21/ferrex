@@ -24,6 +24,15 @@ pub fn update_library_ui(
     message: LibraryUiMessage,
 ) -> DomainUpdateResult {
     let result = match message {
+        LibraryUiMessage::BeginBrowseSave => {
+            let Some(capture) = query_state::capture_browse_save(state) else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            // Capture and authoring run in one reducer turn: no queued message
+            // can substitute a newer draft or another account between them.
+            return crate::domains::ui::collections::update_collections_ui(state,
+                crate::domains::ui::collections::CollectionsMessage::BeginBrowseSave(capture.input));
+        }
         LibraryUiMessage::ViewPreferencesLoaded(generation, result) => {
             let surfaces =
                 crate::domains::ui::views::library_surface::retained_mut(state);
@@ -246,6 +255,14 @@ pub fn update_library_ui(
                 state.tab_manager.get_tab_mut(TabId::Library(library_id))
                 && let TabState::Library(lib_state) = tab
             {
+                if !lib_state.query.in_flight.as_ref().is_some_and(|pending| {
+                    pending.request == request_id
+                        && ferrex_core::query::filtering::hash_filter_spec(
+                            &pending.filters,
+                        ) == cache_key
+                }) {
+                    return DomainUpdateResult::task(Task::none());
+                }
                 if !lib_state.finish_filter_request(request_id) {
                     return DomainUpdateResult::task(Task::none());
                 }
@@ -261,7 +278,14 @@ pub fn update_library_ui(
                 {
                     state.domains.ui.state.error_message = None;
                 }
-                lib_state.apply_sorted_positions(&positions, Some(cache_key));
+                let accepted = lib_state.query.in_flight.take();
+                if !lib_state
+                    .apply_sorted_positions(&positions, Some(cache_key))
+                {
+                    lib_state.query.needs_reapply = true;
+                    return DomainUpdateResult::task(Task::none());
+                }
+                lib_state.query.applied = accepted;
                 let scroll = crate::domains::ui::scroll_manager::ScrollState::from_grid_state(&lib_state.grid_state);
                 state
                     .domains
@@ -440,6 +464,7 @@ pub fn update_library_ui(
             if !tab.finish_filter_request(request_id) {
                 return DomainUpdateResult::task(Task::none());
             }
+            tab.query.in_flight = None;
             log::warn!("Sorted index fetch failed: {}", err);
             tab.query.error = Some(err.clone());
             tab.query.needs_reapply = true;
@@ -623,5 +648,115 @@ mod filter_contract_tests {
             panic!()
         };
         assert_eq!(tab.cached_positions, Some(vec![0, 1, 2]));
+    }
+    #[tokio::test]
+    async fn browse_save_captures_only_installed_query_and_original_caller() {
+        use crate::domains::ui::{shell_ui::Scope, types::ViewState};
+        use ferrex_core::player_prelude::Library;
+        let (mut state, api, id) = fixture(LibraryType::Movies).await;
+        state.domains.auth.state.is_authenticated = true;
+        state.domains.auth.state.user_permissions =
+            Some(ferrex_core::domain::users::rbac::UserPermissions {
+                user_id: state.content_access.as_ref().unwrap().account_id,
+                ..Default::default()
+            });
+        state.domains.ui.state.scope = Scope::Library(id);
+        state.domains.ui.state.view = ViewState::Library;
+        state.domains.ui.state.current_library_id = Some(id);
+        api.set_filtered_indices_response(vec![]);
+        drop(update_library_ui(
+            &mut state,
+            LibraryUiMessage::SetFilterDecade(UiDecade::Y1980s),
+        ));
+        let response = output(
+            update_library_ui(&mut state, LibraryUiMessage::ApplyFilters).task,
+        )
+        .await;
+        assert!(query_state::capture_browse_save(&state).is_none());
+        // A successful HTTP reply without a hydrated repository did not install a view.
+        drop(update_library_ui(&mut state, response));
+        assert!(query_state::capture_browse_save(&state).is_none());
+        let library = Library {
+            id,
+            name: "Applied query fixture".into(),
+            library_type: LibraryType::Movies,
+            paths: vec![],
+            scan_interval_minutes: 60,
+            last_scan: None,
+            enabled: true,
+            auto_scan: false,
+            watch_for_changes: false,
+            analyze_on_scan: false,
+            max_retry_attempts: 3,
+            movie_ref_batch_size: Default::default(),
+            created_at: chrono::Utc::now(),
+            updated_at: chrono::Utc::now(),
+            media: None,
+        };
+        *state.media_repo.write() = Some(
+            crate::infra::repository::MediaRepo::new(
+                rkyv::to_bytes::<rkyv::rancor::Error>(&vec![library]).unwrap(),
+            )
+            .unwrap(),
+        );
+        let response = output(
+            update_library_ui(&mut state, LibraryUiMessage::ApplyFilters).task,
+        )
+        .await;
+        let mut wrong_hash = response.clone();
+        if let LibraryUiMessage::ApplyFilteredPositions(_, hash, _, _) =
+            &mut wrong_hash
+        {
+            *hash ^= 1;
+        }
+        drop(update_library_ui(&mut state, wrong_hash));
+        assert!(query_state::capture_browse_save(&state).is_none());
+        drop(update_library_ui(&mut state, response));
+        let accepted =
+            query_state::capture_browse_save(&state).expect("installed query");
+        assert!(accepted.authority.is_current(&state));
+        drop(update_library_ui(
+            &mut state,
+            LibraryUiMessage::SetFilterDecade(UiDecade::Y1990s),
+        ));
+        let pending = output(
+            update_library_ui(&mut state, LibraryUiMessage::ApplyFilters).task,
+        )
+        .await;
+        let LibraryUiMessage::ApplyFilteredPositions(_, _, request, _) =
+            pending
+        else {
+            panic!()
+        };
+        for fail in [false, true] {
+            if fail {
+                drop(update_library_ui(
+                    &mut state,
+                    LibraryUiMessage::SortedIndexFailed(
+                        id,
+                        request,
+                        "fixture failure".into(),
+                    ),
+                ));
+            }
+            let captured = query_state::capture_browse_save(&state)
+                .expect("old view still installed");
+            assert_eq!(captured.request, accepted.request);
+            let ferrex_player_api::collection_authoring::BrowseCollectionInput::LibraryControls { library_id, filters } = captured.input else { panic!() };
+            assert_eq!(library_id, id);
+            assert_eq!(
+                filters.year_range,
+                Some(ferrex_core::api::types::ScalarRange::new(1980, 1989))
+            );
+        }
+        state.domains.ui.state.view = ViewState::UserSettings;
+        drop(accepted.origin.return_to_origin(&mut state));
+        assert!(matches!(state.domains.ui.state.view, ViewState::Library));
+        assert_eq!(state.domains.ui.state.scope, Scope::Library(id));
+        state.api_service = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        assert!(
+            query_state::capture_browse_save(&state).is_none(),
+            "API replacement must fence captured query"
+        );
     }
 }

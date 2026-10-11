@@ -9,7 +9,10 @@ use crate::{
 };
 use ferrex_core::player_prelude::{LibraryId, UiResolution, UiWatchStatus};
 use ferrex_model::LibraryType;
-use iced::{Element, Length, widget::container};
+use iced::{
+    Element, Length,
+    widget::{button, container, row},
+};
 
 /// Creates the library controls bar that appears below the header
 /// This bar contains sort and filter controls and is only visible when viewing specific libraries
@@ -103,6 +106,18 @@ pub fn view_library_controls_bar<'a>(
     .width(Length::Fill)
     .align_y(iced::Alignment::Center);
 
+    let mut save = button("Save as collection")
+        .style(super::super::theme::Button::Secondary.style());
+    if super::super::library_ui::query_state::capture_browse_save(state)
+        .is_some()
+    {
+        save = save.on_press(
+            super::super::library_ui::LibraryUiMessage::BeginBrowseSave.into(),
+        );
+    }
+    let controls = row![controls, save]
+        .spacing(ui_state.size_provider.spacing.sm)
+        .align_y(iced::Alignment::Center);
     Some(
         container(controls)
             .width(Length::Fill)

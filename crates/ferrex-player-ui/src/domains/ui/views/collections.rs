@@ -690,14 +690,30 @@ fn collection_detail_content<'a>(
     if let Some(workspace) = workspace {
         let controls = row![
             text_input("Filter collection titles", &workspace.view.title_query)
+                .style(theme::TextInput::style())
                 .on_input(move |value| intent(Command::Query(value)))
                 .width(Length::Fill),
-            button("Saved order")
-                .on_press(intent(Command::Order(CollectionViewOrder::Saved))),
-            button("Title A–Z").on_press(intent(Command::Order(
+            button(if workspace.view.order == CollectionViewOrder::Saved {
+                "✓ Saved order"
+            } else {
+                "Saved order"
+            })
+            .style(theme::Button::Text.style())
+            .on_press(intent(Command::Order(CollectionViewOrder::Saved))),
+            button(
+                if workspace.view.order == CollectionViewOrder::TitleAscending {
+                    "✓ Title A–Z"
+                } else {
+                    "Title A–Z"
+                }
+            )
+            .style(theme::Button::Text.style())
+            .on_press(intent(Command::Order(
                 CollectionViewOrder::TitleAscending
             ))),
-            button("Reset view").on_press(intent(Command::ResetView)),
+            button("Reset view")
+                .style(theme::Button::Text.style())
+                .on_press(intent(Command::ResetView)),
         ]
         .spacing(8)
         .align_y(iced::Alignment::Center);
@@ -717,7 +733,8 @@ fn collection_detail_content<'a>(
                 model.total_count
             );
             if workspace.is_editing() {
-                let mut remove = button("Remove selected");
+                let mut remove = button("Remove selected")
+                    .style(theme::Button::Destructive.style());
                 if workspace.selected_visible_count() > 0
                     && !workspace.draft_is_stale()
                 {
@@ -726,30 +743,63 @@ fn collection_detail_content<'a>(
                 content = content.push(
                     row![
                         button("Select visible")
+                            .style(theme::Button::Secondary.style())
                             .on_press(intent(Command::SelectVisible)),
                         button("Clear selection")
+                            .style(theme::Button::Text.style())
                             .on_press(intent(Command::ClearSelection)),
                         remove,
                         button("Cancel changes")
+                            .style(theme::Button::Secondary.style())
                             .on_press(intent(Command::CancelEdit)),
-                        text("Changes are staged; saving is unavailable")
-                            .size(fonts.caption),
+                        {
+                            let busy=workspace.write.as_ref().is_some_and(|write|matches!(write.phase,collections::authoring::CollectionWritePhase::Submitting|collections::authoring::CollectionWritePhase::Unknown));
+                            let mut save=button(if busy {"Saving…"} else {"Save changes"}).style(theme::Button::Primary.style());
+                            if !busy && !workspace.draft_is_stale() && workspace.authoring_session.as_ref().is_some_and(|session|session.capabilities().atomic_edit_v1) {
+                                save=save.on_press(CollectionsMessage::SubmitEdits(id).into());
+                            }
+                            save
+                        },
                     ]
                     .spacing(8),
                 );
+                if workspace.write.as_ref().is_some_and(|write| {
+                    matches!(
+                        write.phase,
+                        collections::authoring::CollectionWritePhase::Unknown
+                    )
+                }) {
+                    content = content.push(
+                        row![
+                            text("Save result unknown"),
+                            button("Check result")
+                                .style(theme::Button::Secondary.style())
+                                .on_press(
+                                    CollectionsMessage::CheckEditsResult(id)
+                                        .into()
+                                )
+                        ]
+                        .spacing(8),
+                    );
+                }
             } else if collections::can_edit_collection(state, &detail.summary) {
-                let mut edit = button("Edit collection");
+                let mut edit = button(if workspace.edit_loading {
+                    "Loading…"
+                } else {
+                    "Edit collection"
+                })
+                .style(theme::Button::Secondary.style());
                 if !workspace.edit_loading {
                     edit = edit.on_press(
                         CollectionsMessage::LoadEditSnapshot(id).into(),
                     );
                 }
                 content = content.push(
-                    row![edit, text(if input.complete {
-                    "Viewing does not change this collection"
-                } else {
-                    "Edit checks for a complete, current collection snapshot"
-                }).size(fonts.caption)]
+                    row![
+                        edit,
+                        text("Changes are saved only when you choose Save")
+                            .size(fonts.caption)
+                    ]
                     .spacing(8),
                 );
             }
@@ -1096,8 +1146,15 @@ fn collection_item_grid<'a>(
                 });
             card.key = key.clone();
             card.title = member.title.clone();
+            if member.action.is_none() {
+                card.media = None;
+            }
             card.metadata =
-                format!("{} · {}", member.media_kind, member.availability);
+                if card.media.is_none() && member.availability == "Available" {
+                    format!("{} · Details not loaded", member.media_kind)
+                } else {
+                    format!("{} · {}", member.media_kind, member.availability)
+                };
             members.insert(key, member);
             card
         })
@@ -1121,6 +1178,9 @@ fn collection_item_grid<'a>(
         geometry,
         move |card, geometry| {
             let member = &members[&card.key];
+            let poster_iid = card.media.and_then(|media| {
+                collection_member_poster_iid(state, media.media_id)
+            });
             let mut actions = row![].spacing(8);
             if card.media.is_some() {
                 if matches!(
@@ -1128,30 +1188,73 @@ fn collection_item_grid<'a>(
                     MediaID::Movie(_) | MediaID::Series(_)
                 ) {
                     actions = actions.push(
-                        button("Play").on_press(
+                        container(collections::view::keyboard_action(
+                            button("Play")
+                                .style(theme::Button::Primary.style())
+                                .on_press(
+                                    CollectionsMessage::MemberAction {
+                                        collection_id,
+                                        item_key: member.item_key.clone(),
+                                        play: true,
+                                    }
+                                    .into(),
+                                ),
                             CollectionsMessage::MemberAction {
                                 collection_id,
                                 item_key: member.item_key.clone(),
                                 play: true,
                             }
                             .into(),
+                            state.domains.ui.state.size_provider.scale,
+                        ))
+                        .id(
+                            collections::collection_action_focus_id(
+                                collection_id,
+                                &member.item_key,
+                                true,
+                            ),
                         ),
                     );
                 }
                 if member.action.is_some() {
                     actions = actions.push(
-                        button("Details").on_press(
+                        container(collections::view::keyboard_action(
+                            button("Details")
+                                .style(theme::Button::Secondary.style())
+                                .on_press(
+                                    CollectionsMessage::MemberAction {
+                                        collection_id,
+                                        item_key: member.item_key.clone(),
+                                        play: false,
+                                    }
+                                    .into(),
+                                ),
                             CollectionsMessage::MemberAction {
                                 collection_id,
                                 item_key: member.item_key.clone(),
                                 play: false,
                             }
                             .into(),
+                            state.domains.ui.state.size_provider.scale,
+                        ))
+                        .id(
+                            collections::collection_action_focus_id(
+                                collection_id,
+                                &member.item_key,
+                                false,
+                            ),
                         ),
                     );
                 }
             } else {
-                actions = actions.push(text("Media unavailable").size(12));
+                actions = actions.push(
+                    text(if member.availability == "Available" {
+                        "Details not loaded"
+                    } else {
+                        "Media unavailable"
+                    })
+                    .size(12),
+                );
             }
             if let Some(workspace) = collections::collections_tab(state)
                 .and_then(|tab| tab.workspaces.get(&collection_id))
@@ -1161,6 +1264,7 @@ fn collection_item_grid<'a>(
                 let selected = workspace.is_selected(&member.item_key);
                 actions = actions.push(
                     button(if selected { "Deselect" } else { "Select" })
+                        .style(theme::Button::Secondary.style())
                         .on_press(
                             CollectionsMessage::Workspace {
                                 collection_id,
@@ -1174,10 +1278,11 @@ fn collection_item_grid<'a>(
                 );
             }
             match mode {
-                ViewMode::Wide => container(view::wide_card(
+                ViewMode::Wide => container(view::wide_card_with_poster(
                     state,
                     card,
                     geometry,
+                    poster_iid,
                     actions.into(),
                 ))
                 .id(collections::collection_occurrence_focus_id(
@@ -1193,7 +1298,7 @@ fn collection_item_grid<'a>(
                         .filter(|workspace| workspace.is_editing())
                     {
                         let selected = workspace.is_selected(&member.item_key);
-                        column![poster, button(if selected { "Deselect" } else { "Select" }).on_press(CollectionsMessage::Workspace {
+                        column![poster, button(if selected { "Deselect" } else { "Select" }).style(theme::Button::Secondary.style()).on_press(CollectionsMessage::Workspace {
                             collection_id,
                             command: collections::commands::CollectionWorkspaceCommand::Select { key: member.item_key.clone(), selected: !selected },
                         }.into())].spacing(4).into()
@@ -1202,9 +1307,34 @@ fn collection_item_grid<'a>(
                     }
                 }
                 ViewMode::Posters => {
-                    column![text(member.title.clone()), actions]
+                    let width =
+                        state.domains.ui.state.scaled_layout.poster_width;
+                    let height =
+                        state.domains.ui.state.scaled_layout.poster_height;
+                    container(
+                        column![
+                            container(text("Artwork unavailable").size(12))
+                                .center_x(width)
+                                .center_y(height)
+                                .style(theme::Container::Card.style()),
+                            container(
+                                text(member.title.clone())
+                                    .width(width)
+                                    .wrapping(
+                                    iced::widget::text::Wrapping::WordOrGlyph
+                                )
+                            )
+                            .width(width)
+                            .height(40)
+                            .clip(true),
+                            actions,
+                        ]
                         .spacing(8)
-                        .into()
+                        .width(width),
+                    )
+                    .width(geometry.card_width)
+                    .clip(true)
+                    .into()
                 }
             }
         },
@@ -1306,9 +1436,16 @@ fn collection_member_poster<'a>(
     };
     let mut body = column![
         poster,
-        text(member.title.clone())
-            .size(sizes.font.body)
-            .color(theme::MediaServerTheme::TEXT_PRIMARY),
+        container(
+            text(member.title.clone())
+                .size(sizes.font.body)
+                .width(layout.poster_width)
+                .wrapping(iced::widget::text::Wrapping::WordOrGlyph)
+                .color(theme::MediaServerTheme::TEXT_PRIMARY)
+        )
+        .width(layout.poster_width)
+        .height(sizes.font.body * 2.4)
+        .clip(true),
     ]
     .spacing(sizes.spacing.xs)
     .width(Length::Fixed(layout.poster_width));
@@ -1332,7 +1469,7 @@ fn collection_member_poster<'a>(
     let card: Element<'a, UiMessage> = if member.action.is_some() && front {
         // Wrapping the shader also keeps missing/loading artwork and captions
         // inspectable and supplies the ordinary native keyboard button target.
-        container(
+        container(collections::view::keyboard_action(
             button(body)
                 .padding(0)
                 .on_press(
@@ -1344,10 +1481,18 @@ fn collection_member_poster<'a>(
                     .into(),
                 )
                 .style(theme::Button::MediaCard.style()),
-        )
-        .id(collections::collection_occurrence_focus_id(
+            CollectionsMessage::MemberAction {
+                collection_id,
+                item_key: member.item_key.clone(),
+                play: false,
+            }
+            .into(),
+            state.domains.ui.state.size_provider.scale,
+        ))
+        .id(collections::collection_action_focus_id(
             collection_id,
             &member.item_key,
+            false,
         ))
         .into()
     } else {

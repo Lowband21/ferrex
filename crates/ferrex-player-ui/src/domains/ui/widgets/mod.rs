@@ -1,5 +1,6 @@
 pub mod filter_button;
 pub mod image_for;
+pub mod keyboard_action;
 pub mod library_menu;
 pub mod min_thumb_scrollable;
 pub mod setting_controls;
@@ -14,6 +15,7 @@ pub use crate::infra::shader_widgets::poster;
 pub use crate::infra::shader_widgets::poster::poster;
 pub use filter_button::filter_button;
 pub use image_for::image_for;
+pub use keyboard_action::keyboard_action;
 pub use library_menu::library_sort_filter_menu;
 pub use min_thumb_scrollable::min_thumb_scrollable;
 pub use sort_dropdown::sort_dropdown;

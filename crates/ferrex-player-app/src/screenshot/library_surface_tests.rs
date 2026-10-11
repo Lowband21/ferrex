@@ -444,10 +444,7 @@ fn native_library_surface_post_save_collection_return() {
     let workspace = &crate::domains::ui::collections::collections_tab(&state)
         .unwrap()
         .workspaces[&collection];
-    let published = workspace
-        .published
-        .as_ref()
-        .expect("fenced Revisit observed");
+    let published = workspace.published().expect("fenced Revisit observed");
     assert_eq!(published.detail.summary.identity.id, collection);
     assert!(
         !published.complete,
