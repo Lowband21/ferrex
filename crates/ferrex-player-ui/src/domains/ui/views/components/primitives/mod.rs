@@ -13,3 +13,6 @@ pub use material::material_surface;
 
 mod confirmation;
 pub use confirmation::{ConfirmationAction, confirmation_panel};
+
+mod source_controls;
+pub use source_controls::{SourceCardAction, SourceControlPaint};
