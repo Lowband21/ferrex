@@ -2,7 +2,7 @@
 use super::{
     action, busy,
     controls::{control, menu_item, query, text, view_options},
-    intent,
+    editing, intent,
     layout::elide,
     overlay::ToolbarPopup,
     unknown,
@@ -62,22 +62,28 @@ pub(super) fn with_panel<'a>(
             body = body
                 .push(query(
                     id,
-                    &workspace.view.title_query,
+                    workspace.active_query(),
+                    if workspace.candidates.is_some() {
+                        "Search library titles"
+                    } else {
+                        "Filter titles"
+                    },
                     Length::Fill,
                     paint,
                 ))
                 .push(menu_item(
                     "Clear title filter",
                     false,
-                    (!workspace.view.title_query.is_empty())
+                    (!workspace.active_query().is_empty())
                         .then(|| intent(id, C::Query(String::new()))),
                     paint,
                 ))
                 .push(menu_item(
                     "Reset view",
                     false,
-                    (workspace.view != Default::default())
-                        .then(|| intent(id, C::ResetView)),
+                    (!workspace.active_query().is_empty()
+                        || workspace.active_order() != Default::default())
+                    .then(|| intent(id, C::ResetView)),
                     paint,
                 ));
         }
@@ -86,15 +92,16 @@ pub(super) fn with_panel<'a>(
                 .push(menu_item(
                     "Clear title filter",
                     false,
-                    (!workspace.view.title_query.is_empty())
+                    (!workspace.active_query().is_empty())
                         .then(|| intent(id, C::Query(String::new()))),
                     paint,
                 ))
                 .push(menu_item(
                     "Reset view",
                     false,
-                    (workspace.view != Default::default())
-                        .then(|| intent(id, C::ResetView)),
+                    (!workspace.active_query().is_empty()
+                        || workspace.active_order() != Default::default())
+                    .then(|| intent(id, C::ResetView)),
                     paint,
                 ));
         }
@@ -106,7 +113,7 @@ pub(super) fn with_panel<'a>(
             ] {
                 body = body.push(menu_item(
                     label,
-                    order == workspace.view.order,
+                    order == workspace.active_order(),
                     Some(intent(id, C::Order(order))),
                     paint,
                 ));
@@ -132,27 +139,12 @@ pub(super) fn with_panel<'a>(
         }
         P::More | P::Actions => {
             if panel == P::Actions {
-                let enabled =
-                    !busy(Some(workspace)) && !workspace.draft_is_stale();
-                body=body.push(menu_item("Rename",false,enabled.then(||action(id,A::Open(P::Rename))),paint))
-                    .push(menu_item("Add titles",false,None,paint))
-                    .push(text("Title candidates are not available here yet").size(13.0*s))
-                    .push(menu_item("Select visible",false,(!busy(Some(workspace))).then(||intent(id,C::SelectVisible)),paint))
-                    .push(menu_item("Clear selection",false,(!busy(Some(workspace)) && !workspace.selected.is_empty()).then(||intent(id,C::ClearSelection)),paint))
-                    .push(menu_item("Remove selected",false,(enabled && workspace.selected_visible_count()>0).then(||intent(id,C::RemoveSelected)),paint))
-                    .push(menu_item("Move earlier / later",false,None,paint))
-                    .push(menu_item("Undo pin / exclusion",false,None,paint))
-                    .push(text("Order and overlay actions are not available here yet").size(13.0*s));
-                if workspace.write.is_some() {
-                    body = body.push(menu_item(
-                        "Original Save",
-                        false,
-                        Some(action(id, A::Open(P::OriginalSave))),
-                        paint,
-                    ));
-                }
+                body = editing::actions(body, id, workspace, paint);
             }
             body = view_options(body, id, workspace, mode, paint);
+        }
+        P::Changes | P::Overlays | P::Move { .. } => {
+            body = editing::panel(body, id, workspace, panel, paint);
         }
         P::Rename => {
             body = body.push(text("Collection name").size(16.0 * s));
@@ -175,9 +167,12 @@ pub(super) fn with_panel<'a>(
         P::OriginalSave => {
             if let Some(write) = &workspace.write {
                 if let Ok(request)=serde_json::from_slice::<ferrex_player_api::collection_authoring::SaveCollectionEditsRequest>(write.intent.request_bytes()) {
-                    body=body.push(text(request.title.unwrap_or_else(||"Name unchanged in this Save".into())).size(16.0*s))
+                    body=body.push(text(write.original_title.clone().or(request.title).unwrap_or_else(||"Name unchanged in this Save".into())).size(16.0*s))
                         .push(text(format!("{} staged changes",request.edits.len())).size(16.0*s))
-                        .push(text(if request.order.is_some() {"Saved order changed"} else {"Saved order unchanged"}).size(16.0*s));
+                        .push(text(if request.order.is_some() {"Saved order changed"} else if request.live_order_intent.is_some(){"Known title order retained in this Save"}else {"Saved order unchanged"}).size(16.0*s));
+                }
+                for label in &write.original_actions {
+                    body = body.push(text(label.clone()).size(16.0 * s));
                 }
                 body = body
                     .push(
@@ -215,13 +210,23 @@ pub(super) fn with_panel<'a>(
     let top = 52.0 * s;
     let height = (bounds.height - top).max(0.0).min(480.0 * s);
     let width = (460.0 * s).min(bounds.width);
+    let special_name = editing::panel_name(panel, workspace);
     let name = match panel {
-        P::Query => "Filter titles",
+        P::Query => {
+            if workspace.candidates.is_some() {
+                "Search library titles"
+            } else {
+                "Filter titles"
+            }
+        }
         P::Filters => "Filters",
         P::Sort => "Sort",
         P::Mode => "View",
         P::Rename => "Rename collection",
         P::OriginalSave => "Original Save",
+        P::Changes | P::Overlays | P::Move { .. } => {
+            special_name.as_deref().unwrap()
+        }
         P::More | P::Actions => workspace
             .draft
             .as_ref()
@@ -229,7 +234,10 @@ pub(super) fn with_panel<'a>(
                 draft.definition.summary.title.as_str()
             }),
     };
-    let back = matches!(panel, P::Rename | P::OriginalSave);
+    let back = matches!(
+        panel,
+        P::Rename | P::OriginalSave | P::Changes | P::Overlays | P::Move { .. }
+    );
     let title_width =
         (width - (62.0 + if back { 50.0 } else { 0.0 }) * s).max(0.0);
     let title = container(tooltip(

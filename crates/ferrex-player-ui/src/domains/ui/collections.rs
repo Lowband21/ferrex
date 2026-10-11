@@ -1,7 +1,10 @@
 pub mod authoring;
+pub(crate) mod candidates;
 pub mod commands;
+pub(crate) mod draft_actions;
 pub mod editor;
 pub mod model;
+pub(crate) mod readback;
 pub mod recovery;
 pub mod state;
 pub mod view;
@@ -216,6 +219,10 @@ pub enum CollectionsMessage {
         collection_id: CollectionId,
         action: state::CollectionToolbarAction,
     },
+    Candidates {collection_id:CollectionId,action:candidates::CandidateAction},
+    CandidatesLoaded {collection_id:CollectionId,generation:Uuid,query:String,result:Result<Vec<CollectionPickerItem>,String>},
+    QualifiedEditSnapshotLoaded {collection_id:CollectionId,generation:Uuid,result:Result<(ferrex_player_api::collection_authoring::CollectionAuthoringSession,ferrex_player_api::collection_authoring::QualifiedCollectionEditSnapshot,Option<ferrex_player_api::collection_authoring::StoredAuthoringWrite>),String>},
+    EditsReadbackLoaded {collection_id:CollectionId,generation:Uuid,operation:Uuid,result:Result<readback::Readback,String>},
     SubmitEdits(CollectionId),
     CheckEditsResult(CollectionId),
     RetryEditsOriginal(CollectionId),
@@ -334,6 +341,13 @@ impl From<CollectionsMessage> for UiMessage {
 impl CollectionsMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Candidates { .. } | Self::CandidatesLoaded { .. } => {
+                "UI::CollectionCandidates"
+            }
+            Self::QualifiedEditSnapshotLoaded { .. } => {
+                "UI::CollectionQualifiedEditSnapshot"
+            }
+            Self::EditsReadbackLoaded { .. } => "UI::CollectionSaveReadback",
             Self::Toolbar { .. } => "UI::CollectionToolbar",
             Self::SubmitEdits(_)
             | Self::CheckEditsResult(_)
@@ -734,6 +748,65 @@ pub fn update_collections_ui(
             };
             DomainUpdateResult::task(task)
         }
+        CollectionsMessage::Candidates {
+            collection_id,
+            action,
+        } => candidates::update(state, collection_id, action),
+        CollectionsMessage::CandidatesLoaded {
+            collection_id,
+            generation,
+            query,
+            result,
+        } => {
+            candidates::loaded(state, collection_id, generation, query, result)
+        }
+        CollectionsMessage::EditsReadbackLoaded {
+            collection_id,
+            generation,
+            operation,
+            result,
+        } => readback::loaded(
+            state,
+            collection_id,
+            generation,
+            operation,
+            result,
+        ),
+        CollectionsMessage::QualifiedEditSnapshotLoaded {
+            collection_id,
+            generation,
+            result,
+        } => {
+            let current = collections_tab(state)
+                .and_then(|t| t.workspaces.get(&collection_id))
+                .is_some_and(|w| {
+                    w.edit_loading
+                        && w.edit_generation == Some(generation)
+                        && !w.is_editing()
+                });
+            if !current {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let qualified = result.as_ref().ok().map(|(_, q, _)| q.clone());
+            let result = result.map(|(session, q, pending)| {
+                (session, q.snapshot().clone(), pending)
+            });
+            let update = update_collections_ui(
+                state,
+                CollectionsMessage::EditSnapshotLoaded {
+                    collection_id,
+                    result,
+                },
+            );
+            if let Some(w) = collections_tab_mut(state)
+                .workspaces
+                .get_mut(&collection_id)
+                .filter(|w| w.error.is_none() && w.is_editing())
+            {
+                w.qualified_source = qualified;
+            }
+            update
+        }
         message @ (CollectionsMessage::SubmitEdits(_)
         | CollectionsMessage::CheckEditsResult(_)
         | CollectionsMessage::RetryEditsOriginal(_)
@@ -801,6 +874,8 @@ pub fn update_collections_ui(
             if workspace.edit_loading || workspace.is_editing() {
                 return DomainUpdateResult::task(Task::none());
             }
+            let generation = Uuid::new_v4();
+            workspace.edit_generation = Some(generation);
             workspace.edit_loading = true;
             workspace.error = None;
             let task = Task::perform(
@@ -809,7 +884,7 @@ pub fn update_collections_ui(
                         .await
                         .map_err(commands::authoring_error_message)?;
                     let snapshot = session
-                        .snapshot(collection_id)
+                        .qualified_snapshot(collection_id)
                         .await
                         .map_err(commands::authoring_error_message)?;
                     let scope = recovery::Scope {
@@ -834,8 +909,9 @@ pub fn update_collections_ui(
                 },
                 move |result| {
                     DomainMessage::Ui(
-                        CollectionsMessage::EditSnapshotLoaded {
+                        CollectionsMessage::QualifiedEditSnapshotLoaded {
                             collection_id,
+                            generation,
                             result,
                         }
                         .into(),
@@ -871,6 +947,9 @@ pub fn update_collections_ui(
                             workspace.write = Some(
                                 authoring::CollectionWrite {
                                     generation: Uuid::new_v4(),
+                                    draft_generation: None,
+                                    original_title: None,
+                                    original_actions: vec![],
                                     authority,
                                     intent,
                                     phase:
@@ -1006,6 +1085,7 @@ pub fn update_collections_ui(
             let edits = matches!(
                 &command,
                 commands::CollectionWorkspaceCommand::BeginEdit
+                    | commands::CollectionWorkspaceCommand::Undo
                     | commands::CollectionWorkspaceCommand::Title(_)
                     | commands::CollectionWorkspaceCommand::ClearOverlay(_)
                     | commands::CollectionWorkspaceCommand::Add(_)
@@ -1048,10 +1128,24 @@ pub fn update_collections_ui(
                     | commands::CollectionWorkspaceCommand::Order(_)
                     | commands::CollectionWorkspaceCommand::ResetView
             );
+            let candidate_query = reset
+                && collections_tab(state)
+                    .and_then(|t| t.workspaces.get(&collection_id))
+                    .is_some_and(|w| w.candidates.is_some());
             let cancel = matches!(
                 &command,
                 commands::CollectionWorkspaceCommand::CancelEdit
             );
+            let candidate_return = if cancel {
+                candidates::update(
+                    state,
+                    collection_id,
+                    candidates::CandidateAction::Back,
+                )
+                .task
+            } else {
+                Task::none()
+            };
             let mut restore = None;
             if let Some(workspace) = collections_tab_mut(state)
                 .workspaces
@@ -1063,6 +1157,14 @@ pub fn update_collections_ui(
                 workspace.error =
                     workspace.update(command).err().map(str::to_owned);
             }
+            let search = Task::batch([
+                candidate_return,
+                if candidate_query {
+                    candidates::search(state, collection_id)
+                } else {
+                    Task::none()
+                },
+            ]);
             if reset || restore.is_some() {
                 let surface = library_surface::retained_mut(state)
                     .surface_mut(surface_id);
@@ -1074,7 +1176,8 @@ pub fn update_collections_ui(
                     surface.scroll_y = 0.0;
                     surface.anchor = None;
                 }
-                return DomainUpdateResult::task(
+                return DomainUpdateResult::task(Task::batch([
+                    search,
                     iced::widget::operation::scroll_to(
                         surface.scroll_id.clone(),
                         AbsoluteOffset {
@@ -1082,9 +1185,9 @@ pub fn update_collections_ui(
                             y: surface.scroll_y,
                         },
                     ),
-                );
+                ]));
             }
-            DomainUpdateResult::task(Task::none())
+            DomainUpdateResult::task(search)
         }
         CollectionsMessage::DetailScrolled(id, y) => {
             collections_tab_mut(state)
@@ -2703,6 +2806,159 @@ mod landing_tests {
         let workspace = &collections_tab(&state).unwrap().workspaces[&id];
         assert_eq!(workspace.view, model::CollectionViewState::default());
         assert_eq!(workspace.published(), Some(&original));
+    }
+
+    #[tokio::test]
+    async fn edit035_unknown_locks_original_and_late_results_preserve_newer_draft()
+     {
+        use crate::common::messages::ContentTaskAuthority;
+        use authoring::{
+            CollectionWrite, CollectionWritePhase, WriteOutcome, WriteResult,
+        };
+        use ferrex_player_api::collection_authoring::CollectionAuthoringReceipt;
+        let (mut state, _) = editor_fixture().await;
+        let mut w =
+            super::workspace_tests::qualified_workspace(false, false, true)
+                .await;
+        let account = w.authoring_session.as_ref().unwrap().account_id();
+        if let AuthenticationFlow::Authenticated { user, .. } =
+            &mut state.domains.auth.state.auth_flow
+        {
+            user.id = account;
+        }
+        state.domains.auth.state.user_permissions =
+            Some(ferrex_core::domain::users::rbac::UserPermissions {
+                user_id: account,
+                ..Default::default()
+            });
+        w.published
+            .as_mut()
+            .unwrap()
+            .detail
+            .summary
+            .owner
+            .owner_type = CollectionOwnerType::User;
+        w.published.as_mut().unwrap().detail.summary.owner.user_id =
+            Some(account);
+        w.draft.as_mut().unwrap().base = w.published.clone().unwrap();
+        w.stage_title("Original prepared title".into()).unwrap();
+        let id = w.published().unwrap().detail.summary.identity.id;
+        let generation = Uuid::new_v4();
+        let operation = Uuid::new_v4();
+        let intent = w
+            .authoring_session
+            .as_ref()
+            .unwrap()
+            .prepare_edits_with_snapshot(
+                w.qualified_source.as_ref().unwrap(),
+                w.edit_request(operation).unwrap(),
+            )
+            .unwrap()
+            .stored_intent()
+            .unwrap();
+        let original_bytes = intent.request_bytes().to_vec();
+        let base = w.edit_source.as_ref().unwrap().state.definition_revision;
+        let receipt = CollectionAuthoringReceipt {
+            schema_version: 1,
+            operation_id: operation,
+            payload_hash: intent.expected_payload_hash().unwrap().unwrap(),
+            collection_id: id,
+            base_revision: Some(base),
+            result_revision: base + 1,
+            definition_hash: "definition".into(),
+            membership_hash: "membership".into(),
+            member_count: w.published().unwrap().members.len(),
+            outcomes: vec![],
+            live_version: None,
+            available: true,
+            replayed: false,
+        };
+        let scope = recovery::Scope::of(&intent);
+        w.write = Some(CollectionWrite {
+            generation,
+            draft_generation: Some(w.draft.as_ref().unwrap().generation),
+            original_title: Some("Original prepared title".into()),
+            original_actions: vec![],
+            authority: ContentTaskAuthority::capture(&state).unwrap(),
+            intent,
+            phase: CollectionWritePhase::Unknown,
+        });
+        let key = w.draft.as_ref().unwrap().members[0].item_key.clone();
+        sync_collection_account(&mut state);
+        let tab = collections_tab_mut(&mut state);
+        tab.summaries.retain(|s| s.identity.id != id);
+        tab.summaries
+            .push(w.published().unwrap().detail.summary.clone());
+        tab.workspaces.insert(id, w);
+        for command in [
+            commands::CollectionWorkspaceCommand::Undo,
+            commands::CollectionWorkspaceCommand::Title("Forbidden".into()),
+            commands::CollectionWorkspaceCommand::Remove(key),
+            commands::CollectionWorkspaceCommand::CancelEdit,
+        ] {
+            let _ = update_collections_ui(
+                &mut state,
+                CollectionsMessage::Workspace {
+                    collection_id: id,
+                    command,
+                },
+            );
+        }
+        let w = &collections_tab(&state).unwrap().workspaces[&id];
+        assert_eq!(
+            w.draft.as_ref().unwrap().definition.summary.title,
+            "Original prepared title"
+        );
+        assert_eq!(w.original_save().unwrap().request_bytes(), original_bytes);
+        assert_eq!(w.original_save().unwrap().operation_id(), operation);
+        assert!(w.context_text().unwrap().contains("unknown"));
+        let completion = CollectionsMessage::EditsCompleted {
+            collection_id: id,
+            generation,
+            operation,
+            result: Ok(WriteOutcome {
+                scope,
+                operation,
+                result: WriteResult::Saved(receipt),
+            }),
+        };
+        let _ = update_collections_ui(&mut state, completion.clone());
+        let w = collections_tab_mut(&mut state)
+            .workspaces
+            .get_mut(&id)
+            .unwrap();
+        assert!(!w.is_editing());
+        assert_eq!(
+            w.saved_context.as_ref().unwrap().status,
+            readback::ReadbackStatus::Updating
+        );
+        assert_eq!(
+            w.published().unwrap().detail.summary.version.revision,
+            base,
+            "ack is not current-row evidence"
+        );
+        w.edit_generation = Some(Uuid::new_v4());
+        w.begin_edit().unwrap();
+        w.stage_title("Newer local draft".into()).unwrap();
+        let newer = w.draft.as_ref().unwrap().generation;
+        let _ = update_collections_ui(&mut state, completion);
+        let _ = update_collections_ui(
+            &mut state,
+            CollectionsMessage::EditsReadbackLoaded {
+                collection_id: id,
+                generation,
+                operation,
+                result: Err("late read".into()),
+            },
+        );
+        let w = &collections_tab(&state).unwrap().workspaces[&id];
+        assert_eq!(w.draft.as_ref().unwrap().generation, newer);
+        assert_eq!(
+            w.draft.as_ref().unwrap().definition.summary.title,
+            "Newer local draft"
+        );
+        assert!(w.error.is_none());
+        assert_eq!(w.original_save().unwrap().request_bytes(), original_bytes);
     }
 
     async fn editor_fixture() -> (State, CollectionDetail) {

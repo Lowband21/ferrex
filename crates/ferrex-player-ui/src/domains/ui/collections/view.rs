@@ -14,13 +14,17 @@ impl CollectionWorkspace {
             Some(draft) => (&draft.definition, &draft.members),
             None => (&published.detail, &published.members),
         };
-        let query = self.view.title_query.trim().to_lowercase();
+        let (members, query, order) = self.candidates.as_ref().map_or(
+            (members, self.view.title_query.as_str(), self.view.order),
+            |c| (&c.rows, c.query.as_str(), c.order),
+        );
+        let query = query.trim().to_lowercase();
         let mut rows: Vec<_> = members
             .iter()
             .filter(|member| is_collection_member_visible(member))
             .filter(|member| member.title.to_lowercase().contains(&query))
             .collect();
-        match self.view.order {
+        match order {
             CollectionViewOrder::Saved => {}
             CollectionViewOrder::TitleAscending => {
                 rows.sort_by_key(|member| member.title.to_lowercase())
@@ -35,23 +39,80 @@ impl CollectionWorkspace {
             definition,
             rows,
             total_members: members.len()
-                + self.draft.as_ref().map_or_else(
-                    || {
-                        self.edit_source.as_ref().map_or(0, |s| {
-                            s.items.len().saturating_sub(members.len())
-                        })
-                    },
-                    |d| d.restricted_count,
-                ),
+                + if self.candidates.is_some() {
+                    0
+                } else {
+                    self.draft.as_ref().map_or_else(
+                        || {
+                            self.edit_source.as_ref().map_or(0, |s| {
+                                s.items.len().saturating_sub(members.len())
+                            })
+                        },
+                        |d| d.restricted_count,
+                    )
+                },
             complete: published.complete,
             editing: self.is_editing(),
             can_reorder: self.is_editing()
                 && !self.draft_is_stale()
                 && self.view.permits_reorder()
-                && self
-                    .draft
-                    .as_ref()
-                    .is_some_and(|draft| draft.restricted_count == 0),
+                && self.candidates.is_none(),
+        })
+    }
+}
+
+impl CollectionWorkspace {
+    pub(crate) fn context_text(&self) -> Option<String> {
+        if self.write.as_ref().is_some_and(|w| {
+            matches!(w.phase, super::authoring::CollectionWritePhase::Unknown)
+        }) {
+            return Some(
+                "Save result unknown · Check the original Save".into(),
+            );
+        }
+        if let Some(c) = &self.candidates {
+            return Some(format!(
+                "{}Choose a title",
+                if c.staged {
+                    if self.draft.as_ref().is_some_and(|d| d.is_live()) {
+                        "Pin staged · "
+                    } else {
+                        "Add staged · "
+                    }
+                } else {
+                    ""
+                }
+            ));
+        }
+        if let Some(d) = &self.draft {
+            return Some(if d.is_live() {
+                if d.actions.is_empty() {
+                    format!(
+                        "Current titles · {} at edit start",
+                        d.observation
+                            .as_ref()
+                            .map_or(d.base.members.len(), |o| o.member_count)
+                    )
+                } else {
+                    "Current titles · Titles update after Save".into()
+                }
+            } else {
+                "Changes not saved".into()
+            });
+        }
+        self.saved_context.as_ref().map(|s| match s.status {
+            super::readback::ReadbackStatus::Updating => {
+                "Saved. Updating titles… · Current titles".into()
+            }
+            super::readback::ReadbackStatus::Matched => {
+                format!("Saved · {} titles", s.receipt.member_count)
+            }
+            super::readback::ReadbackStatus::Later => {
+                "Current titles · Updated since this Save".into()
+            }
+            super::readback::ReadbackStatus::Unavailable => {
+                "Save completed. Collection unavailable.".into()
+            }
         })
     }
 }

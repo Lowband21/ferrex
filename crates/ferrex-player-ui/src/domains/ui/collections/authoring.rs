@@ -573,6 +573,9 @@ fn current_browse(state: &crate::state::State, generation: Uuid) -> bool {
 #[derive(Debug, Clone)]
 pub struct CollectionWrite {
     pub generation: Uuid,
+    pub(crate) draft_generation: Option<Uuid>,
+    pub(crate) original_title: Option<String>,
+    pub(crate) original_actions: Vec<String>,
     pub(crate) authority: crate::common::messages::ContentTaskAuthority,
     pub intent: StoredAuthoringWrite,
     pub phase: CollectionWritePhase,
@@ -626,7 +629,13 @@ pub fn update_edits(
             let Some(session) = workspace.authoring_session.clone() else {
                 return DomainUpdateResult::task(Task::none());
             };
-            let prepared = match session.prepare_edits(id, request) {
+            let prepared_result =
+                if let Some(qualified) = workspace.qualified_source.as_ref() {
+                    session.prepare_edits_with_snapshot(qualified, request)
+                } else {
+                    session.prepare_edits(id, request)
+                };
+            let prepared = match prepared_result {
                 Ok(p) => p,
                 Err(e) => {
                     workspace.error =
@@ -645,6 +654,20 @@ pub fn update_edits(
             workspace.error = None;
             workspace.write = Some(CollectionWrite {
                 generation,
+                draft_generation: workspace
+                    .draft
+                    .as_ref()
+                    .map(|d| d.generation),
+                original_title: workspace
+                    .draft
+                    .as_ref()
+                    .map(|d| d.definition.summary.title.clone()),
+                original_actions: workspace
+                    .draft
+                    .as_ref()
+                    .map_or_else(Vec::new, |d| {
+                        d.actions.iter().map(|a| d.action_label(a)).collect()
+                    }),
                 authority,
                 intent,
                 phase: CollectionWritePhase::Submitting,
@@ -730,6 +753,11 @@ pub fn update_edits(
                 .and_then(|w| w.write.as_ref())
                 .is_some_and(|w| {
                     w.generation == generation
+                        && matches!(
+                            w.phase,
+                            CollectionWritePhase::Submitting
+                                | CollectionWritePhase::Unknown
+                        )
                         && w.intent.operation_id() == operation
                         && w.authority.is_current(state)
                 });
@@ -748,7 +776,15 @@ pub fn update_edits(
                 {
                     match outcome.result {
                         WriteResult::Saved(receipt) => {
-                            CollectionWritePhase::Saved(receipt)
+                            if write
+                                .intent
+                                .validate_receipt(&receipt, Delivery::ReadOnly)
+                                .is_ok()
+                            {
+                                CollectionWritePhase::Saved(receipt)
+                            } else {
+                                CollectionWritePhase::Unknown
+                            }
                         }
                         WriteResult::Rejected(reason) => {
                             CollectionWritePhase::Rejected(reason)
@@ -763,18 +799,45 @@ pub fn update_edits(
                 }
                 _ => CollectionWritePhase::Unknown,
             };
-            let saved = matches!(&phase,CollectionWritePhase::Saved(receipt) if receipt.available);
+            let receipt = match &phase {
+                CollectionWritePhase::Saved(receipt) => Some(receipt.clone()),
+                _ => None,
+            };
+            let same_draft = workspace.draft.as_ref().is_none_or(|d| {
+                write.draft_generation.is_none_or(|g| d.generation == g)
+            });
             if let CollectionWritePhase::Rejected(reason) = &phase {
                 workspace.error = Some(reason.clone());
             }
             write.phase = phase;
-            if saved {
+            if let Some(receipt) = receipt.filter(|_| same_draft) {
                 workspace.draft = None;
+                workspace.candidates = None;
                 workspace.selected.clear();
-                Task::batch([
-                    super::start_collection_detail_load(state, id),
-                    super::start_collection_items_load(state, id, None, false),
-                ])
+                workspace.toolbar_panel = None;
+                workspace.saved_context = Some(super::readback::SavedContext {
+                    status: if receipt.available {
+                        super::readback::ReadbackStatus::Updating
+                    } else {
+                        super::readback::ReadbackStatus::Unavailable
+                    },
+                    receipt: receipt.clone(),
+                    generation,
+                    edit_epoch: workspace.edit_generation,
+                });
+                workspace.error = None;
+                let tab = super::collections_tab_mut(state);
+                tab.async_state
+                    .requests
+                    .remove(&super::CollectionOperation::Detail(id));
+                tab.async_state
+                    .requests
+                    .remove(&super::CollectionOperation::Items(id));
+                if receipt.available {
+                    super::readback::load(state, id, generation)
+                } else {
+                    Task::none()
+                }
             } else {
                 Task::none()
             }

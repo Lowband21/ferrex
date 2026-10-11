@@ -1,10 +1,15 @@
-//! Pure staged edits. Save transport is intentionally a separate contract.
+//! Feature-owned local actions; transport and final Live membership stay separate.
 use super::{
-    model::CollectionViewState,
+    draft_actions::{LocalAction, Overlay},
+    model::{CollectionViewState, is_collection_member_visible},
     state::{CollectionDraft, CollectionWorkspace},
 };
 use ferrex_core::api::types::collections::{
-    CollectionKind, CollectionMember, CollectionMemberKey,
+    CollectionDuplicatePolicy, CollectionKind, CollectionMember,
+    CollectionMemberKey,
+};
+use ferrex_player_api::collection_authoring::{
+    CollectionAuthoringDefinition as Definition, CollectionEditKey as Key,
 };
 
 impl CollectionWorkspace {
@@ -17,215 +22,332 @@ impl CollectionWorkspace {
         if !base.complete {
             return Err("Load all members before editing");
         }
+        let base_order: Vec<_> = self
+            .edit_source
+            .as_ref()
+            .map(|s| {
+                s.items
+                    .iter()
+                    .map(|m| Key::Existing {
+                        item_key: m.item_key.clone(),
+                    })
+                    .collect()
+            })
+            .unwrap_or_else(|| {
+                base.members
+                    .iter()
+                    .map(|m| Key::Existing {
+                        item_key: m.item_key.clone(),
+                    })
+                    .collect()
+            });
         self.draft = Some(CollectionDraft {
             base: base.clone(),
-            authoring: self
-                .edit_source
-                .as_ref()
-                .map(|source| source.state.clone()),
+            authoring: self.edit_source.as_ref().map(|s| s.state.clone()),
             observation: self
                 .edit_source
                 .as_ref()
-                .map(|source| source.observation.clone()),
+                .map(|s| s.observation.clone()),
             definition: base.detail.clone(),
             members: base.members.clone(),
             restore_view: self.view.clone(),
             edits: vec![],
-            ordered_keys: self.edit_source.as_ref().map(|source|source.items.iter().map(|m|ferrex_player_api::collection_authoring::CollectionEditKey::Existing {item_key:m.item_key.clone()}).collect()).unwrap_or_else(||base.members.iter().map(|m|ferrex_player_api::collection_authoring::CollectionEditKey::Existing {item_key:m.item_key.clone()}).collect()),
+            ordered_keys: base_order.clone(),
+            base_order,
             order_changed: false,
-            restricted_count: self.edit_source.as_ref().map_or(0,|source|source.items.len().saturating_sub(base.members.len())),
+            generation: uuid::Uuid::new_v4(),
+            actions: vec![],
+            restricted_count: self.edit_source.as_ref().map_or(0, |s| {
+                s.items.len().saturating_sub(base.members.len())
+            }),
         });
         Ok(())
     }
-
     pub fn cancel_edit(&mut self) {
         if let Some(draft) = self.draft.take() {
             self.view = draft.restore_view;
         }
+        self.candidates = None;
         self.selected.clear();
+        self.toolbar_panel = None;
     }
-
     pub fn select(
         &mut self,
         key: CollectionMemberKey,
         selected: bool,
     ) -> Result<(), &'static str> {
         if !selected {
-            self.selected.remove(&key);
+            if let Some(c) = &mut self.candidates {
+                c.selected.remove(&key);
+            } else {
+                self.selected.remove(&key);
+            }
             return Ok(());
         }
-        if !self.library_input().is_some_and(|input| {
-            input.rows.iter().any(|member| member.item_key == key)
-        }) {
-            return Err("Select a currently visible member");
+        if !self
+            .library_input()
+            .is_some_and(|i| i.rows.iter().any(|m| m.item_key == key))
+        {
+            return Err("Select a currently visible title");
         }
-        self.selected.insert(key);
+        if let Some(c) = &mut self.candidates {
+            c.selected.insert(key);
+        } else {
+            self.selected.insert(key);
+        }
         Ok(())
     }
-
     pub fn select_visible(&mut self) {
-        let keys: Vec<_> =
-            self.library_input().map_or_else(Vec::new, |input| {
-                input
-                    .rows
-                    .iter()
-                    .map(|member| member.item_key.clone())
-                    .collect()
-            });
-        self.selected.extend(keys);
-    }
-
-    /// Only visible selected keys participate; filtering never deletes hidden members.
-    pub fn stage_remove_selected(&mut self) -> Result<(), &'static str> {
-        let keys: std::collections::HashSet<_> =
-            self.library_input().map_or_else(Default::default, |input| {
-                input
-                    .rows
-                    .iter()
-                    .filter(|member| self.selected.contains(&member.item_key))
-                    .map(|member| member.item_key.clone())
-                    .collect()
-            });
-        for key in &keys {
-            self.stage_remove(key)?;
+        let keys: Vec<_> = self.library_input().map_or_else(Vec::new, |i| {
+            i.rows.iter().map(|m| m.item_key.clone()).collect()
+        });
+        if let Some(c) = &mut self.candidates {
+            c.selected.extend(keys);
+        } else {
+            self.selected.extend(keys);
         }
-        self.selected.retain(|key| !keys.contains(key));
+    }
+    pub fn stage_remove_selected(&mut self) -> Result<(), &'static str> {
+        if self.candidates.is_some() {
+            return Err("Return to the collection before removing titles");
+        }
+        let keys: Vec<_> = self.library_input().map_or_else(Vec::new, |i| {
+            i.rows
+                .iter()
+                .filter(|m| self.selected.contains(&m.item_key))
+                .map(|m| m.item_key.clone())
+                .collect()
+        });
+        if keys.is_empty() {
+            return Err("Select a visible title");
+        }
+        for key in &keys {
+            self.validate_remove(key)?;
+        }
+        self.push_action(LocalAction::Remove(keys.clone()))?;
+        self.selected.retain(|k| !keys.contains(k));
         Ok(())
     }
-
     pub fn reset_view(&mut self) {
-        self.view = CollectionViewState::default();
+        if let Some(c) = &mut self.candidates {
+            c.query.clear();
+            c.order = Default::default();
+        } else {
+            self.view = CollectionViewState::default();
+        }
     }
-
-    fn manual_draft(&mut self) -> Result<&mut CollectionDraft, &'static str> {
+    pub(crate) fn require_mutable(
+        &self,
+    ) -> Result<&CollectionDraft, &'static str> {
+        if self.write.as_ref().is_some_and(|w| {
+            matches!(
+                w.phase,
+                super::authoring::CollectionWritePhase::Submitting
+                    | super::authoring::CollectionWritePhase::Unknown
+            )
+        }) {
+            return Err("Check the original Save before changing this draft");
+        }
         if self.draft_is_stale() {
             return Err("Collection changed; cancel and reload before editing");
         }
-        let draft = self.draft.as_mut().ok_or("Start editing first")?;
-        let membership_editable = match draft.authoring.as_ref().map(|state| &state.definition) {
-            Some(ferrex_player_api::collection_authoring::CollectionAuthoringDefinition::Manual
-                | ferrex_player_api::collection_authoring::CollectionAuthoringDefinition::Live { .. }) => true,
-            Some(_) => false,
-            None => draft.definition.summary.kind == CollectionKind::Manual,
+        self.draft.as_ref().ok_or("Start editing first")
+    }
+    fn membership_draft(&self) -> Result<&CollectionDraft, &'static str> {
+        let draft = self.require_mutable()?;
+        let editable=match draft.authoring.as_ref().map(|a|&a.definition){
+            Some(Definition::Manual)=>true,
+            Some(Definition::Live {policy:ferrex_core::api::types::live_collections::LiveCollectionPolicyState::Configured {..},..})=>true,
+            Some(_)=>false,None=>draft.definition.summary.kind==CollectionKind::Manual,
         };
-        if !membership_editable {
+        if !editable {
             return Err(
                 "This collection owns membership through its saved rules",
             );
         }
         Ok(draft)
     }
-
-    /// Exact key intent; never replace membership with the visible subset.
+    fn push_action(&mut self, action: LocalAction) -> Result<(), &'static str> {
+        let mut draft = self.require_mutable()?.clone();
+        if matches!(action, LocalAction::Title(_))
+            && matches!(draft.actions.last(), Some(LocalAction::Title(_)))
+        {
+            draft.actions.pop();
+        }
+        draft.actions.push(action);
+        draft.replay()?;
+        self.draft = Some(draft);
+        Ok(())
+    }
+    pub fn undo_last_change(&mut self) -> Result<(), &'static str> {
+        let mut draft = self.require_mutable()?.clone();
+        if draft.actions.pop().is_none() {
+            return Err("No local changes");
+        }
+        draft.replay()?;
+        self.draft = Some(draft);
+        let retained: std::collections::HashSet<_> =
+            self.library_input().map_or_else(Default::default, |i| {
+                i.rows.iter().map(|m| m.item_key.clone()).collect()
+            });
+        self.selected.retain(|key| retained.contains(key));
+        Ok(())
+    }
+    fn validate_remove(
+        &self,
+        key: &CollectionMemberKey,
+    ) -> Result<(), &'static str> {
+        let draft = self.membership_draft()?;
+        let member = draft
+            .members
+            .iter()
+            .find(|m| &m.item_key == key && is_collection_member_visible(m))
+            .ok_or("Select a visible title")?;
+        if draft.is_live() {
+            if !draft.base.members.iter().any(|m| &m.item_key == key) {
+                return Err("Undo the new Pin to cancel it locally");
+            }
+            if draft.overlay(member.media_id) == Some(Overlay::Exclude) {
+                return Err("Exclusion already staged");
+            }
+        }
+        Ok(())
+    }
     pub fn stage_remove(
         &mut self,
         key: &CollectionMemberKey,
     ) -> Result<(), &'static str> {
-        let draft = self.manual_draft()?;
-        let index = draft
-            .members
-            .iter()
-            .position(|member| &member.item_key == key)
-            .ok_or("Member is no longer in the draft")?;
-        draft.members.remove(index);
-        use ferrex_player_api::collection_authoring::{
-            CollectionEdit, CollectionEditKey,
-        };
-        if let Some(added)=draft.edits.iter().position(|edit|matches!(edit,CollectionEdit::Add {client_key,..} if client_key==key.as_str())) {
-            draft.edits.remove(added);
-            draft.ordered_keys.retain(|entry|!matches!(entry,CollectionEditKey::Added{client_key} if client_key==key.as_str()));
-        } else {
-            draft.edits.push(CollectionEdit::Remove{item_key:key.clone()});
-            draft.ordered_keys.retain(|entry|!matches!(entry,CollectionEditKey::Existing{item_key} if item_key==key));
-        }
-        Ok(())
+        self.validate_remove(key)?;
+        self.push_action(LocalAction::Remove(vec![key.clone()]))
     }
-
     pub fn stage_add(
         &mut self,
         member: CollectionMember,
     ) -> Result<(), &'static str> {
-        let draft = self.manual_draft()?;
-        if draft
+        self.stage_add_many(vec![member])
+    }
+    pub(crate) fn stage_add_many(
+        &mut self,
+        members: Vec<CollectionMember>,
+    ) -> Result<(), &'static str> {
+        let draft = self.membership_draft()?;
+        let mut keys: std::collections::HashSet<_> =
+            draft.members.iter().map(|m| m.item_key.clone()).collect();
+        let mut media: std::collections::HashSet<_> =
+            draft.members.iter().map(|m| m.media_id).collect();
+        for member in &members {
+            if member.media_id.as_uuid().is_nil() {
+                return Err("Title identity is invalid");
+            }
+            if !keys.insert(member.item_key.clone()) {
+                return Err("Member is already in the draft");
+            }
+            if draft.is_live() {
+                if !matches!(
+                    member.media_id,
+                    ferrex_model::MediaID::Movie(_)
+                        | ferrex_model::MediaID::Episode(_)
+                ) {
+                    return Err("Only playable titles can be pinned");
+                }
+                if draft.overlay(member.media_id) == Some(Overlay::Pin) {
+                    return Err("Title is already pinned");
+                }
+            } else if !media.insert(member.media_id)
+                && draft.definition.summary.duplicate_policy
+                    != CollectionDuplicatePolicy::KeepAll
+            {
+                return Err("Title is already in this collection");
+            }
+        }
+        if members.is_empty() {
+            return Err("Select a title");
+        }
+        self.push_action(LocalAction::Add(members))
+    }
+    pub(crate) fn move_target(
+        &self,
+        key: &CollectionMemberKey,
+        earlier: bool,
+    ) -> Result<Option<CollectionMemberKey>, &'static str> {
+        if self.candidates.is_some() {
+            return Err("Return to the collection before moving a title");
+        }
+        if !self.view.permits_reorder() {
+            return Err(
+                "Move is available in Saved order with no title filter",
+            );
+        }
+        let draft = self.membership_draft()?;
+        if draft.is_live()
+            && !draft.edits.is_empty()
+            && !self
+                .authoring_session
+                .as_ref()
+                .is_some_and(|s| s.capabilities().live_order_intent_v1)
+        {
+            return Err(
+                "This server cannot combine Live changes with a new order",
+            );
+        }
+        if draft.is_live()
+            && self.authoring_session.as_ref().is_some_and(|s| {
+                !s.capabilities().live_order_intent_v1
+                    && !s.capabilities().live_order_v1
+            })
+        {
+            return Err("This server does not support Live ordering");
+        }
+        let visible: Vec<_> = draft
             .members
             .iter()
-            .any(|existing| existing.item_key == member.item_key)
-        {
-            return Err("Member is already in the draft");
-        }
-        use ferrex_player_api::collection_authoring::{
-            CollectionEdit, CollectionEditKey,
+            .filter(|m| is_collection_member_visible(m))
+            .collect();
+        let index = visible
+            .iter()
+            .position(|m| &m.item_key == key)
+            .ok_or("Select a visible title")?;
+        let next = if earlier {
+            index.checked_sub(1)
+        } else {
+            (index + 1 < visible.len()).then_some(index + 1)
         };
-        let live = matches!(
-            draft.authoring.as_ref().map(|source| &source.definition),
-            Some(ferrex_player_api::collection_authoring::CollectionAuthoringDefinition::Live { .. })
-        );
-        // Pin changes the overlay of an existing live member, not its identity.
-        let existing_live_member = live
-            && draft
-                .members
-                .iter()
-                .any(|existing| existing.media_id == member.media_id);
-        draft.edits.push(CollectionEdit::Add {
-            client_key: member.item_key.as_str().into(),
-            media_id: member.media_id,
-            title_override: (!live).then(|| member.title.clone()),
-        });
-        if !existing_live_member {
-            draft.ordered_keys.push(CollectionEditKey::Added {
-                client_key: member.item_key.as_str().into(),
-            });
-            draft.members.push(member);
-        }
-        Ok(())
+        Ok(next.map(|i| visible[i].item_key.clone()))
     }
-
     pub fn stage_move(
         &mut self,
         key: &CollectionMemberKey,
         earlier: bool,
     ) -> Result<(), &'static str> {
-        if !self.view.permits_reorder() {
-            return Err("Restore unfiltered saved order before moving a title");
+        if self.move_target(key, earlier)?.is_none() {
+            return Ok(());
         }
-        let draft = self.manual_draft()?;
-        let index = draft
-            .members
-            .iter()
-            .position(|member| &member.item_key == key)
-            .ok_or("Member is no longer in the draft")?;
-        let target = if earlier {
-            index.checked_sub(1)
-        } else {
-            index
-                .checked_add(1)
-                .filter(|next| *next < draft.members.len())
-        };
-        if draft.restricted_count > 0 {
-            return Err(
-                "Reordering is unavailable while this collection contains restricted titles",
-            );
-        }
-        if let Some(target) = target {
-            draft.members.swap(index, target);
-            draft.ordered_keys.swap(index, target);
-            draft.order_changed = true;
-        }
-        Ok(())
+        self.push_action(LocalAction::Move {
+            key: key.clone(),
+            earlier,
+        })
     }
     pub fn stage_title(&mut self, title: String) -> Result<(), &'static str> {
-        let draft = self.draft.as_mut().ok_or("Start editing first")?;
-        draft.definition.summary.title = title.chars().take(200).collect();
-        Ok(())
+        self.push_action(LocalAction::Title(title.chars().take(200).collect()))
     }
     pub fn stage_clear_overlay(
         &mut self,
-        media_id: ferrex_model::MediaID,
+        media: ferrex_model::MediaID,
     ) -> Result<(), &'static str> {
-        let draft = self.manual_draft()?;
-        if !matches!(draft.authoring.as_ref().map(|s|&s.definition),Some(ferrex_player_api::collection_authoring::CollectionAuthoringDefinition::Live{..})) {return Err("Only live collections have pin and exclusion overrides");}
-        draft.edits.push(ferrex_player_api::collection_authoring::CollectionEdit::ClearOverlay {media_id});
-        Ok(())
+        let draft = self.membership_draft()?;
+        if !draft.is_live() {
+            return Err(
+                "Only Live collections have pin and exclusion overrides",
+            );
+        }
+        if !draft.base.members.iter().any(|m|m.media_id==media && is_collection_member_visible(m)) && !draft.edits.iter().any(|e|matches!(e,ferrex_player_api::collection_authoring::CollectionEdit::Add {media_id,..} if *media_id==media)){return Err("Choose a disclosed title");}
+        if !matches!(
+            draft.overlay(media),
+            Some(Overlay::Pin | Overlay::Exclude)
+        ) {
+            return Err("No pin or exclusion to clear");
+        }
+        self.push_action(LocalAction::Clear(media))
     }
     pub fn edit_request(
         &self,
@@ -266,6 +388,26 @@ impl CollectionWorkspace {
         if draft.definition.summary.title.trim().is_empty() {
             return Err("Enter a collection name");
         }
+        let live = matches!(
+            source.definition,
+            CollectionAuthoringDefinition::Live { .. }
+        );
+        let new_order = self
+            .authoring_session
+            .as_ref()
+            .is_some_and(|s| s.capabilities().live_order_intent_v1);
+        let old_live = self
+            .authoring_session
+            .as_ref()
+            .is_none_or(|s| s.capabilities().live_order_v1);
+        if live && draft.order_changed && !new_order && !draft.edits.is_empty()
+        {
+            return Err(
+                "This server cannot combine Live changes with a new order. Undo the move or the other changes.",
+            );
+        }
+        let use_intent =
+            live && new_order && (draft.order_changed || !old_live);
         Ok(SaveCollectionEditsRequest {
             schema_version: COLLECTION_AUTHORING_VERSION,
             operation_id,
@@ -278,8 +420,13 @@ impl CollectionWorkspace {
                 .then(|| draft.definition.summary.title.trim().into()),
             duplicate_policy: None,
             edits: draft.edits.clone(),
-            order: draft.order_changed.then(|| draft.ordered_keys.clone()),
-            live_order_intent: None,
+            order: (draft.order_changed && !use_intent)
+                .then(|| draft.ordered_keys.clone()),
+            live_order_intent: use_intent.then(|| {
+                LiveOrderIntent::SurvivorsThenAppendV1 {
+                    keys: draft.ordered_keys.clone(),
+                }
+            }),
         })
     }
 }

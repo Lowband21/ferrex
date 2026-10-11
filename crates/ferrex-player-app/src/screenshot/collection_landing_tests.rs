@@ -2213,3 +2213,1070 @@ fn toolbar026_focus_with_program<
         }
     }
 }
+
+/// Approved035 local interaction gate. Production native input and task effects
+/// drive Add/Back/Undo; service Save/readback is a separate frozen-fixture gate.
+#[test]
+#[ignore = "requires native renderer and isolated XDG directories"]
+fn native_collection_edit035_candidate_return_and_undo() {
+    use crate::domains::ui::views::library_surface::{
+        self, ItemKey, SurfaceId, ViewMode,
+    };
+    use collections::{
+        commands::CollectionWorkspaceCommand as C, model::CollectionViewOrder,
+    };
+    use ferrex_core::api::types::collection_authoring::*;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let output =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::create_dir_all(&output).unwrap();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let mut state =
+        PlayerScenario::DesktopCollectionsManualEditor.build(&config);
+    let id = match state.domains.ui.state.view {
+        ViewState::CollectionDetail { collection_id } => collection_id,
+        _ => panic!("collection fixture"),
+    };
+    let size = Size::new(1280., 600.);
+    state = stage(
+        state,
+        &[message(CollectionsMessage::ToggleEditor(id))],
+        &output.join("035-00-read.png"),
+        size,
+    );
+    let mut detail = match collections::collections_tab(&state)
+        .unwrap()
+        .detail_state(id)
+    {
+        crate::domains::ui::tabs::CollectionDetailLoadState::Loaded(d) => d,
+        _ => panic!("loaded detail"),
+    };
+    detail.summary.owner.owner_type =
+        ferrex_core::api::types::collections::CollectionOwnerType::User;
+    detail.summary.owner.user_id =
+        Some(state.content_access.as_ref().unwrap().account_id);
+    detail.summary.visibility =
+        ferrex_core::api::types::collections::CollectionVisibility::Private;
+    let _ = collections::update_collections_ui(
+        &mut state,
+        CollectionsMessage::DetailLoaded {
+            collection_id: id,
+            result: Ok(detail),
+        },
+    );
+    let published = collections::collections_tab(&state).unwrap().workspaces
+        [&id]
+        .published()
+        .unwrap()
+        .clone();
+    let (client, server) = toolbar026_client(&state);
+    let grant = state.content_access.as_ref().unwrap();
+    let session = executor::block_on(
+        client.collection_authoring_session(grant.account_id, grant.server_id),
+    )
+    .unwrap();
+    server.join().unwrap();
+    let authority = session.authority().clone();
+    let snapshot = CollectionEditableSnapshot {
+        schema_version: 1,
+        state: CollectionAuthoringState {
+            schema_version: 1,
+            collection_id: id,
+            definition_revision: published.detail.summary.version.revision,
+            title: published.detail.summary.title.clone(),
+            duplicate_policy: published.detail.summary.duplicate_policy,
+            definition: CollectionAuthoringDefinition::Manual,
+            authority: authority.clone(),
+        },
+        observation: CollectionEditObservation {
+            definition_revision: published.detail.summary.version.revision,
+            authority,
+            live_version: None,
+            ordered_membership_hash: "035-native-fixture".into(),
+            member_count: published.members.len(),
+        },
+        items: published
+            .members
+            .iter()
+            .map(|m| CollectionEditableMember {
+                item_key: m.item_key.clone(),
+                position: m.position,
+                media_id: Some(m.media_id),
+                title: Some(m.title.clone()),
+                availability: CollectionEditableAvailability::Available,
+            })
+            .collect(),
+        complete: true,
+    };
+    let _ = collections::update_collections_ui(
+        &mut state,
+        CollectionsMessage::EditSnapshotLoaded {
+            collection_id: id,
+            result: Ok((session, snapshot, None)),
+        },
+    );
+    let published = collections::collections_tab(&state).unwrap().workspaces
+        [&id]
+        .published()
+        .unwrap()
+        .clone();
+    let grant = state.content_access.clone().unwrap();
+    let receipts = state
+        .domains
+        .library
+        .state
+        .libraries
+        .iter()
+        .map(|library| {
+            (
+                library.id,
+                crate::infra::repository::CatalogueReceipt {
+                    origin: crate::infra::repository::CatalogueOrigin::Online,
+                    authority: Some(grant.clone()),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    state
+        .media_repo
+        .write()
+        .as_mut()
+        .unwrap()
+        .set_catalogue_receipts(receipts);
+    let catalogue =
+        crate::domains::ui::views::library::catalogue_cards(&state).unwrap();
+    let original = published.members[0].clone();
+    let candidate_media = catalogue
+        .iter()
+        .filter_map(|c| c.media)
+        .find(|r| {
+            !published.members[1..]
+                .iter()
+                .any(|m| m.media_id == r.media_id)
+        })
+        .expect("disclosed fixture candidate")
+        .media_id;
+    let other = published
+        .members
+        .iter()
+        .find(|m| m.item_key != original.item_key)
+        .unwrap()
+        .clone();
+    let command = |command| {
+        message(CollectionsMessage::Workspace {
+            collection_id: id,
+            command,
+        })
+    };
+    state = stage(
+        state,
+        &[
+            command(C::Remove(original.item_key.clone())),
+            command(C::Query(other.title.clone())),
+            command(C::Order(CollectionViewOrder::TitleDescending)),
+            command(C::Select {
+                key: other.item_key.clone(),
+                selected: true,
+            }),
+        ],
+        &output.join("035-01-member-context.png"),
+        size,
+    );
+    let sid = SurfaceId::Collection(id);
+    let surface = library_surface::retained_mut(&mut state).surface_mut(sid);
+    surface.scroll_y = 37.;
+    surface.anchor = Some(ItemKey("035-return-anchor".into()));
+    surface.focused = Some(ItemKey("035-return-focus".into()));
+    let before = surface.clone();
+    let before_mode = library_surface::retained(&state).preferences.mode(sid);
+    state = stage(
+        state,
+        &[
+            Step::Input("click \"Actions\""),
+            Step::Input("click \"Add titles\""),
+        ],
+        &output.join("035-02-candidates.png"),
+        size,
+    );
+    let candidate = collections::collections_tab(&state).unwrap().workspaces
+        [&id]
+        .library_input()
+        .unwrap()
+        .rows
+        .iter()
+        .find(|m| m.media_id == candidate_media)
+        .expect("candidate seed")
+        .item_key
+        .clone();
+    assert_eq!(
+        collections::collections_tab(&state).unwrap().workspaces[&id]
+            .selected_visible_count(),
+        0
+    );
+    state = stage(
+        state,
+        &[
+            command(C::Select {
+                key: candidate,
+                selected: true,
+            }),
+            Step::Input("click \"Actions\""),
+            Step::Input("click \"Add selected title\""),
+            message(CollectionsMessage::Toolbar {
+                collection_id: id,
+                action: collections::state::CollectionToolbarAction::Close,
+            }),
+            message(CollectionsMessage::ChangeViewMode {
+                collection_id: id,
+                mode: ViewMode::Posters,
+            }),
+        ],
+        &output.join("035-03-add-staged-posters.png"),
+        size,
+    );
+    state = stage(
+        state,
+        &[Step::Input("click (35,102)"), Step::Input("type enter")],
+        &output.join("035-04-return.png"),
+        size,
+    );
+    assert_eq!(
+        collections::collections_tab(&state).unwrap().workspaces[&id]
+            .toolbar_panel,
+        Some(collections::state::CollectionToolbarPanel::Actions),
+        "Back must restore real native Actions focus for Enter"
+    );
+    state = stage(
+        state,
+        &[message(CollectionsMessage::Toolbar {
+            collection_id: id,
+            action: collections::state::CollectionToolbarAction::Close,
+        })],
+        &output.join("035-04b-return-focus.png"),
+        size,
+    );
+    let w = &collections::collections_tab(&state).unwrap().workspaces[&id];
+    assert_eq!(w.view.title_query, other.title);
+    assert_eq!(w.view.order, CollectionViewOrder::TitleDescending);
+    assert!(w.is_selected(&other.item_key));
+    assert_eq!(
+        library_surface::retained(&state).preferences.mode(sid),
+        before_mode
+    );
+    let returned = &library_surface::retained(&state).surfaces[&sid];
+    assert_eq!(returned.anchor, before.anchor);
+    assert_eq!(returned.focused, before.focused);
+    assert_eq!(
+        returned.scroll_y, before.scroll_y,
+        "Back restores captured member scroll"
+    );
+    let request = w.edit_request(uuid::Uuid::new_v4()).unwrap();
+    assert!(request.edits.iter().any(|e|matches!(e,CollectionEdit::Add {media_id,..} if *media_id==candidate_media)));
+    state = stage(
+        state,
+        &[
+            Step::Input("click \"Actions\""),
+            Step::Input("click \"Undo last change\""),
+            Step::Input("click \"Undo last change\""),
+        ],
+        &output.join("035-05-repeat-undo.png"),
+        size,
+    );
+    let w = &collections::collections_tab(&state).unwrap().workspaces[&id];
+    assert!(
+        w.edit_request(uuid::Uuid::new_v4())
+            .unwrap()
+            .edits
+            .is_empty()
+    );
+    assert_eq!(w.published().unwrap(), &published);
+    state = stage(
+        state,
+        &[
+            message(CollectionsMessage::Toolbar {
+                collection_id: id,
+                action: collections::state::CollectionToolbarAction::Close,
+            }),
+            Step::Input("click \"Actions\""),
+            Step::Input("click \"Add titles\""),
+            message(CollectionsMessage::ChangeViewMode {
+                collection_id: id,
+                mode: ViewMode::Posters,
+            }),
+            Step::Input("click \"Cancel\""),
+        ],
+        &output.join("035-06-candidate-cancel.png"),
+        size,
+    );
+    let w = &collections::collections_tab(&state).unwrap().workspaces[&id];
+    assert!(!w.is_editing());
+    assert_eq!(w.view, Default::default());
+    assert_eq!(
+        library_surface::retained(&state).preferences.mode(sid),
+        before_mode
+    );
+    assert_eq!(w.published().unwrap(), &published);
+
+    fs::write(output.join("035-local-observations.json"),serde_json::to_vec_pretty(&serde_json::json!({"native_inputs":["Actions","Add titles","Add selected title","Back","Undo last change twice"],"member_query_restored":other.title,"member_order_restored":"title_descending","member_selection_restored":true,"mode_restored":true,"anchor_restored":true,"focus_intent_restored":true,"captured_scroll_y":before.scroll_y,"save_executed":false,"qualification":"two local GETs; captured native edit base supplied; separate real-service gate required"})).unwrap()).unwrap();
+}
+
+/// Real035 adapter: observes production messages/state without replacing APIs,
+/// credentials, catalogue authority, qualified snapshots or Save completions.
+mod edit035_service {
+    use super::*;
+    use crate::domains::ui::{
+        shell_ui::{Scope, UiShellMessage},
+        views::library_surface::{self},
+    };
+    use serde_json::{Value, json};
+    use std::{cell::RefCell, rc::Rc};
+    struct Harness<P> {
+        inner: P,
+        latest: Rc<RefCell<Value>>,
+        events: Rc<RefCell<Vec<Value>>>,
+        scrolls: RefCell<Vec<(iced::widget::Id, f32)>>,
+    }
+    fn event(message: &DomainMessage) -> Option<Value> {
+        match message {
+            DomainMessage::ContentScoped { message, .. } => event(message),
+            DomainMessage::Ui(
+                crate::domains::ui::messages::UiMessage::Collections(m),
+            ) => collection_event(m),
+            _ => None,
+        }
+    }
+    fn collection_event(m: &CollectionsMessage) -> Option<Value> {
+        match m {
+            CollectionsMessage::RequestCompleted { completion, .. } => {
+                collection_event(completion)
+            }
+            CollectionsMessage::QualifiedEditSnapshotLoaded {
+                collection_id,
+                result: Ok((_, snapshot, _)),
+                ..
+            } => Some(
+                json!({"kind":"qualified","id":collection_id,"snapshot":snapshot.snapshot()}),
+            ),
+            CollectionsMessage::EditsCompleted {
+                collection_id,
+                operation,
+                result,
+                ..
+            } => Some(match result {
+                Ok(outcome) => match &outcome.result {
+                    collections::authoring::WriteResult::Saved(receipt) => {
+                        json!({"kind":"receipt","id":collection_id,"operation":operation,"receipt":receipt})
+                    }
+                    _ => {
+                        json!({"kind":"write_not_saved","id":collection_id,"operation":operation})
+                    }
+                },
+                Err(_) => {
+                    json!({"kind":"write_not_saved","id":collection_id,"operation":operation})
+                }
+            }),
+            CollectionsMessage::EditsReadbackLoaded {
+                collection_id,
+                result: Ok(readback),
+                ..
+            } => Some(
+                json!({"kind":"readback","id":collection_id,"snapshot":readback.snapshot.snapshot()}),
+            ),
+            CollectionsMessage::EditsReadbackLoaded {
+                collection_id,
+                result: Err(_),
+                ..
+            } => Some(json!({"kind":"readback_failed","id":collection_id})),
+            _ => None,
+        }
+    }
+    impl<P> Harness<P> {
+        fn observe(&self, state: &State) {
+            let surfaces = library_surface::retained(state);
+            *self.scrolls.borrow_mut() = surfaces
+                .surfaces
+                .values()
+                .map(|s| (s.scroll_id.clone(), s.scroll_y))
+                .collect();
+            let collection = match state.domains.ui.state.view {
+                ViewState::CollectionDetail { collection_id } => {
+                    Some(collection_id)
+                }
+                _ => None,
+            };
+            let w = collection.and_then(|id| {
+                collections::collections_tab(state)?.workspaces.get(&id)
+            });
+            let rows=w.and_then(|w|w.library_input()).map(|i|i.rows.into_iter().map(|m|json!({"key":m.item_key,"media":m.media_id,"title":m.title})).collect::<Vec<_>>()).unwrap_or_default();
+            let request = w.and_then(|w| w.original_save()).map(|s| {
+                serde_json::from_slice::<Value>(s.request_bytes()).unwrap()
+            });
+            let catalogue =
+                crate::domains::ui::views::library::catalogue_cards(state)
+                    .map_or(0, |v| v.len());
+            *self.latest.borrow_mut() = json!({"authenticated":state.is_authenticated,"preauth":matches!(state.domains.auth.state.auth_flow,crate::domains::auth::types::AuthenticationFlow::PreAuthLogin {..}),"grant":state.content_access.as_ref().map(|g|json!({"account_id":g.account_id,"server_id":g.server_id})),"libraries":state.domains.library.state.libraries.len(),"catalogue":catalogue,"collection":collection,"editing":w.is_some_and(|w|w.is_editing()),"loading":w.is_some_and(|w|w.edit_loading),"error":w.and_then(|w|w.error.as_ref()),"rows":rows,"original_request":request,"published":w.and_then(|w|w.published()).map(|p|json!({"revision":p.detail.summary.version.revision,"complete":p.complete,"members":p.members.iter().map(|m|m.media_id).collect::<Vec<_>>()}))});
+        }
+    }
+    impl<P: Program<State = State, Message = DomainMessage, Theme = Theme>>
+        Program for Harness<P>
+    where
+        P::Renderer: 'static,
+    {
+        type State = State;
+        type Message = DomainMessage;
+        type Theme = Theme;
+        type Renderer = P::Renderer;
+        type Executor = P::Executor;
+        fn name() -> &'static str {
+            P::name()
+        }
+        fn settings(&self) -> iced_test::core::Settings {
+            self.inner.settings()
+        }
+        fn window(&self) -> Option<window::Settings> {
+            self.inner.window()
+        }
+        fn boot(&self) -> (State, iced::Task<DomainMessage>) {
+            let r = self.inner.boot();
+            self.observe(&r.0);
+            r
+        }
+        fn update(
+            &self,
+            state: &mut State,
+            message: DomainMessage,
+        ) -> iced::Task<DomainMessage> {
+            let e = event(&message);
+            let task = self.inner.update(state, message);
+            self.observe(state);
+            if let Some(mut e) = e {
+                e["state_after"] = self.latest.borrow().clone();
+                self.events.borrow_mut().push(e);
+            }
+            task
+        }
+        fn view<'a>(
+            &self,
+            state: &'a State,
+            window: window::Id,
+        ) -> iced::Element<'a, DomainMessage, Theme, Self::Renderer> {
+            self.inner.view(state, window)
+        }
+        fn subscription(
+            &self,
+            state: &State,
+        ) -> iced::Subscription<DomainMessage> {
+            self.inner.subscription(state)
+        }
+        fn theme(&self, state: &State, window: window::Id) -> Option<Theme> {
+            self.inner.theme(state, window)
+        }
+        fn style(
+            &self,
+            state: &State,
+            theme: &Theme,
+        ) -> iced_test::core::theme::Style {
+            self.inner.style(state, theme)
+        }
+        fn scale_factor(&self, state: &State, window: window::Id) -> f32 {
+            self.inner.scale_factor(state, window)
+        }
+    }
+    fn until<P: Program + 'static>(
+        emulator: &mut Emulator<P>,
+        program: &P,
+        receiver: &mut mpsc::Receiver<Event<P>>,
+        latest: &RefCell<Value>,
+        label: &str,
+        predicate: impl Fn(&Value) -> bool,
+    ) {
+        let deadline = Instant::now() + Duration::from_secs(25);
+        loop {
+            drain_available(emulator, program, receiver, None).unwrap();
+            if predicate(&latest.borrow()) {
+                return;
+            }
+            assert!(
+                Instant::now() < deadline,
+                "035 stage {label}: {}",
+                latest.borrow()
+            );
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+    fn input<P: Program + 'static>(
+        emulator: &mut Emulator<P>,
+        program: &P,
+        receiver: &mut mpsc::Receiver<Event<P>>,
+        instruction: &str,
+    ) {
+        emulator
+            .run(program, iced_test::Instruction::parse(instruction).unwrap());
+        settle(emulator, program, receiver, 150).unwrap();
+    }
+    fn last_event(
+        events: &RefCell<Vec<Value>>,
+        kind: &str,
+        id: &Value,
+    ) -> Option<Value> {
+        events
+            .borrow()
+            .iter()
+            .rev()
+            .find(|e| e["kind"] == kind && &e["id"] == id)
+            .cloned()
+    }
+    fn checkpoint(
+        path: &Path,
+        label: &str,
+        latest: &RefCell<Value>,
+        events: &RefCell<Vec<Value>>,
+        trace: &mut Vec<Value>,
+    ) {
+        trace.push(json!({"stage":label,"state":latest.borrow().clone()}));
+        fs::write(
+            path,
+            serde_json::to_vec_pretty(
+                &json!({"trace":trace,"events":events.borrow().clone()}),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+    }
+
+    #[test]
+    #[ignore = "requires root-released composed035 source and frozen fresh035 service; two explicit Saves"]
+    fn native_collection_edit035_real_service() {
+        use crate::domains::auth::{
+            manager::DeviceIdentity, messages::AuthMessage,
+        };
+        use collections::commands::CollectionWorkspaceCommand as C;
+        use ferrex_core::api::types::collections::CollectionId;
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let _context = runtime.enter();
+        let manifest_path = PathBuf::from(
+            std::env::var_os("FERREX_NATIVE_SERVICE_MANIFEST")
+                .expect("frozen035 manifest"),
+        );
+        let bytes = fs::read(&manifest_path).unwrap();
+        assert_eq!(
+            format!("{:x}", sha2::Sha256::digest(&bytes)),
+            "c170427cc79a5456d1fd89dc362f98d5143e68dbe4307f26cd3929ab70e2d953"
+        );
+        let manifest: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(manifest["fixture"], "035");
+        let source = std::env::var("FERREX_NATIVE_SOURCE_REVISION")
+            .expect("root released composed source");
+        let binding: Value = serde_json::from_slice(
+            &fs::read(
+                std::env::var_os("FERREX_NATIVE_SOURCE_BINDING")
+                    .expect("root release binding"),
+            )
+            .unwrap(),
+        )
+        .unwrap();
+        assert_eq!(binding["source_revision"], source);
+        assert_eq!(
+            binding["fixture_manifest_sha256"],
+            "c170427cc79a5456d1fd89dc362f98d5143e68dbe4307f26cd3929ab70e2d953"
+        );
+        let root = manifest_path.parent().unwrap();
+        let output = PathBuf::from(
+            std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap(),
+        );
+        assert!(output.starts_with(root));
+        fs::create_dir_all(&output).unwrap();
+        for name in [
+            "XDG_CONFIG_HOME",
+            "XDG_DATA_HOME",
+            "XDG_STATE_HOME",
+            "XDG_CACHE_HOME",
+        ] {
+            assert!(
+                PathBuf::from(std::env::var_os(name).unwrap())
+                    .starts_with(root)
+            );
+        }
+        let origin = manifest["origin"].as_str().unwrap();
+        assert!(
+            origin
+                .strip_prefix("http://127.0.0.1:")
+                .unwrap()
+                .parse::<u16>()
+                .unwrap()
+                > 0
+        );
+        #[derive(serde::Deserialize)]
+        struct Credentials {
+            username: String,
+            password: String,
+            device_id: uuid::Uuid,
+        }
+        let credentials_path = PathBuf::from(
+            std::env::var_os("FERREX_NATIVE_SERVICE_CREDENTIALS").unwrap(),
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(
+                fs::metadata(&credentials_path)
+                    .unwrap()
+                    .permissions()
+                    .mode()
+                    & 0o777,
+                0o600
+            );
+        }
+        let credentials: Credentials =
+            serde_json::from_slice(&fs::read(credentials_path).unwrap())
+                .unwrap();
+        executor::block_on(
+            DeviceIdentity {
+                id: credentials.device_id,
+                fingerprint: format!(
+                    "native035-{}",
+                    manifest["fixture_id"].as_str().unwrap()
+                ),
+                created_at: chrono::Utc::now(),
+                name: "Isolated035 native gate".into(),
+            }
+            .save(),
+        )
+        .unwrap();
+        let identities = &manifest["identities"];
+        let library =
+            serde_json::from_value(identities["permitted_library_id"].clone())
+                .unwrap();
+        let live: CollectionId =
+            serde_json::from_value(identities["live_collection_id"].clone())
+                .unwrap();
+        let manual: CollectionId =
+            serde_json::from_value(identities["manual_collection_id"].clone())
+                .unwrap();
+        let latest = Rc::new(RefCell::new(Value::Null));
+        let events = Rc::new(RefCell::new(vec![]));
+        let program = Harness {
+            inner: app::application(
+                AppConfig::new(origin).with_test_stubs(false),
+            ),
+            latest: latest.clone(),
+            events: events.clone(),
+            scrolls: RefCell::new(vec![]),
+        };
+        {
+            let mut fonts =
+                iced_wgpu::graphics::text::font_system().write().unwrap();
+            for font in program.settings().fonts {
+                fonts.load_font(font);
+            }
+        }
+        let (sender, mut receiver) = mpsc::channel(100);
+        let size = Size::new(1280., 900.);
+        let mut emulator =
+            create_emulator(sender, &program, Mode::Immediate, size, None)
+                .expect("native035 renderer");
+        let path = output.join("035-service-trace.json");
+        assert!(!path.exists(), "preserve prior run evidence");
+        let mut trace = vec![
+            json!({"source":source,"fixture":manifest["fixture_id"],"stubs":false}),
+        ];
+        until(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            &latest,
+            "normal preauth",
+            |s| s["preauth"] == true,
+        );
+        emulator.update(
+            &program,
+            DomainMessage::Ui(
+                UiShellMessage::MainWindowOpened(window::Id::unique()).into(),
+            ),
+        );
+        emulator.update(
+            &program,
+            DomainMessage::Ui(
+                crate::domains::ui::window_ui::WindowUiMessage::WindowResized(
+                    size,
+                )
+                .into(),
+            ),
+        );
+        for m in [
+            AuthMessage::PreAuthUpdateUsername(credentials.username),
+            AuthMessage::UpdateCredential(credentials.password),
+            AuthMessage::PreAuthSubmit,
+        ] {
+            emulator.update(&program, DomainMessage::Auth(m));
+        }
+        until(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            &latest,
+            "protected login",
+            |s| {
+                s["authenticated"] == true
+                    && s["grant"]["account_id"] == identities["account_id"]
+                    && s["grant"]["server_id"] == identities["server_id"]
+                    && s["libraries"].as_u64().unwrap_or(0) > 0
+            },
+        );
+        emulator.update(
+            &program,
+            DomainMessage::Ui(
+                UiShellMessage::SelectScope(Scope::Library(library)).into(),
+            ),
+        );
+        until(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            &latest,
+            "authorized catalogue",
+            |s| s["catalogue"].as_u64().unwrap_or(0) >= 7,
+        );
+        for (id, is_live) in [(live, true), (manual, false)] {
+            emulator.update(
+                &program,
+                DomainMessage::Ui(UiShellMessage::ViewCollection(id).into()),
+            );
+            until(
+                &mut emulator,
+                &program,
+                &mut receiver,
+                &latest,
+                "collection read",
+                |s| {
+                    s["collection"] == json!(id)
+                        && s["rows"].as_array().is_some_and(|r| r.len() >= 2)
+                },
+            );
+            input(&mut emulator, &program, &mut receiver, "click \"Edit\"");
+            until(
+                &mut emulator,
+                &program,
+                &mut receiver,
+                &latest,
+                "qualified edit",
+                |s| s["editing"] == true && s["loading"] == false,
+            );
+            let qualified = last_event(&events, "qualified", &json!(id))
+                .expect("production qualified read");
+            assert_eq!(
+                qualified["snapshot"]["state"]["definition_revision"], 1,
+                "baseline already consumed; do not replay/reset"
+            );
+            let key_for=|label:&str|->ferrex_core::api::types::collections::CollectionMemberKey {serde_json::from_value(qualified["snapshot"]["items"].as_array().unwrap().iter().find(|m|m["media_id"]==identities["visible_media"][label]).unwrap()["item_key"].clone()).unwrap()};
+            let send = |emulator: &mut Emulator<_>, command| {
+                emulator.update(
+                    &program,
+                    DomainMessage::Ui(
+                        CollectionsMessage::Workspace {
+                            collection_id: id,
+                            command,
+                        }
+                        .into(),
+                    ),
+                )
+            };
+            if is_live {
+                // New candidate Pin and three whole-action Undos precede the
+                // independent final Clear+order alternative from the baseline.
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Actions\"",
+                );
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Add titles\"",
+                );
+                let candidate:ferrex_core::api::types::collections::CollectionMemberKey=serde_json::from_value(latest.borrow()["rows"].as_array().unwrap().iter().find(|r|r["media"]==identities["visible_media"]["X"]).expect("authorized X candidate")["key"].clone()).unwrap();
+                send(
+                    &mut emulator,
+                    C::Select {
+                        key: candidate,
+                        selected: true,
+                    },
+                );
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Actions\"",
+                );
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Pin selected title\"",
+                );
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Back to collection\"",
+                );
+                send(
+                    &mut emulator,
+                    C::Select {
+                        key: key_for("C"),
+                        selected: true,
+                    },
+                );
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Actions\"",
+                );
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Move earlier\"",
+                );
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Pins and exclusions\"",
+                );
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Clear pin\"",
+                );
+                emulator.update(&program,DomainMessage::Ui(CollectionsMessage::Toolbar {collection_id:id,action:collections::state::CollectionToolbarAction::Close}.into()));
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Actions\"",
+                );
+                for _ in 0..3 {
+                    input(
+                        &mut emulator,
+                        &program,
+                        &mut receiver,
+                        "click \"Undo last change\"",
+                    );
+                }
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Pins and exclusions\"",
+                );
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Clear pin\"",
+                );
+                emulator.update(&program,DomainMessage::Ui(CollectionsMessage::Toolbar {collection_id:id,action:collections::state::CollectionToolbarAction::Close}.into()));
+                send(&mut emulator, C::ClearSelection);
+                send(
+                    &mut emulator,
+                    C::Select {
+                        key: key_for("A"),
+                        selected: true,
+                    },
+                );
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Actions\"",
+                );
+                for _ in 0..2 {
+                    input(
+                        &mut emulator,
+                        &program,
+                        &mut receiver,
+                        "click \"Move earlier\"",
+                    );
+                }
+            } else {
+                send(
+                    &mut emulator,
+                    C::Select {
+                        key: key_for("Left"),
+                        selected: true,
+                    },
+                );
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Actions\"",
+                );
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Move later\"",
+                );
+                let right = qualified["snapshot"]["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .find(|m| {
+                        m["media_id"] == identities["visible_media"]["Right"]
+                    })
+                    .unwrap()["title"]
+                    .as_str()
+                    .unwrap();
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    &format!("click {:?}", format!("Move after {right}")),
+                );
+            }
+            emulator.update(
+                &program,
+                DomainMessage::Ui(
+                    CollectionsMessage::Toolbar {
+                        collection_id: id,
+                        action:
+                            collections::state::CollectionToolbarAction::Close,
+                    }
+                    .into(),
+                ),
+            );
+            checkpoint(
+                &path,
+                if is_live {
+                    "Live draft keeps current titles"
+                } else {
+                    "Manual named visible move preserves opaque slot"
+                },
+                &latest,
+                &events,
+                &mut trace,
+            );
+            input(
+                &mut emulator,
+                &program,
+                &mut receiver,
+                "click \"Save changes\"",
+            );
+            until(
+                &mut emulator,
+                &program,
+                &mut receiver,
+                &latest,
+                "Save and correlated readback",
+                |s| {
+                    !s["editing"].as_bool().unwrap_or(true)
+                        && last_event(&events, "readback", &json!(id)).is_some()
+                },
+            );
+            let receipt = last_event(&events, "receipt", &json!(id))
+                .expect("actual Save acknowledgement");
+            let readback = last_event(&events, "readback", &json!(id)).unwrap();
+            let r = &receipt["receipt"];
+            let snap = &readback["snapshot"];
+            let o = &snap["observation"];
+            assert_eq!(r["result_revision"], o["definition_revision"]);
+            assert_eq!(r["live_version"], o["live_version"]);
+            assert_eq!(r["membership_hash"], o["ordered_membership_hash"]);
+            assert_eq!(r["member_count"], o["member_count"]);
+            assert_eq!(
+                r["member_count"].as_u64().unwrap() as usize,
+                snap["items"].as_array().unwrap().len()
+            );
+            assert_eq!(receipt["state_after"]["editing"], false);
+            assert_eq!(
+                receipt["state_after"]["published"]["revision"], 1,
+                "ack alone must not attribute old cards to the new revision"
+            );
+            if is_live {
+                let actual: Vec<_> = snap["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|m| m["media_id"].clone())
+                    .collect();
+                assert_eq!(
+                    actual,
+                    vec![
+                        identities["visible_media"]["A"].clone(),
+                        identities["visible_media"]["B"].clone(),
+                        identities["visible_media"]["D"].clone()
+                    ]
+                );
+                assert!(
+                    latest.borrow()["original_request"]["live_order_intent"]
+                        .is_object()
+                );
+            } else {
+                assert_eq!(
+                    snap["items"][0]["media_id"],
+                    identities["visible_media"]["Right"]
+                );
+                assert_eq!(
+                    snap["items"][1]["item_key"],
+                    manifest["manual"]["opaque_item_key"]
+                );
+                assert_eq!(snap["items"][1]["media_id"], Value::Null);
+                assert_eq!(
+                    snap["items"][2]["media_id"],
+                    identities["visible_media"]["Left"]
+                );
+            }
+            checkpoint(
+                &path,
+                "matched authoritative Save readback",
+                &latest,
+                &events,
+                &mut trace,
+            );
+            input(&mut emulator, &program, &mut receiver, "click \"Edit\"");
+            until(
+                &mut emulator,
+                &program,
+                &mut receiver,
+                &latest,
+                "reopened qualified edit",
+                |s| s["editing"] == true,
+            );
+            assert_eq!(
+                last_event(&events, "qualified", &json!(id)).unwrap()["snapshot"]
+                    ["observation"],
+                o.clone()
+            );
+            input(&mut emulator, &program, &mut receiver, "click \"Cancel\"");
+            checkpoint(
+                &path,
+                "reopen then Cancel returns to read mode",
+                &latest,
+                &events,
+                &mut trace,
+            );
+        }
+        let theme = emulator.theme(&program).unwrap();
+        write_png(
+            &output.join("035-service-final.png"),
+            &emulator.screenshot(&program, &theme, 1.0),
+        )
+        .unwrap();
+        assert_eq!(
+            events
+                .borrow()
+                .iter()
+                .filter(|e| e["kind"] == "receipt")
+                .count(),
+            2
+        );
+    }
+}

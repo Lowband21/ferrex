@@ -8,6 +8,7 @@ use ferrex_core::api::types::collections::{
 #[derive(Debug, Clone)]
 pub enum CollectionWorkspaceCommand {
     BeginEdit,
+    Undo,
     Title(String),
     ClearOverlay(ferrex_model::MediaID),
     CancelEdit,
@@ -35,6 +36,7 @@ impl CollectionWorkspace {
         command: CollectionWorkspaceCommand,
     ) -> Result<(), &'static str> {
         match command {
+            CollectionWorkspaceCommand::Undo => self.undo_last_change(),
             CollectionWorkspaceCommand::Title(title) => self.stage_title(title),
             CollectionWorkspaceCommand::ClearOverlay(media) => {
                 self.stage_clear_overlay(media)
@@ -47,7 +49,11 @@ impl CollectionWorkspace {
                 Ok(())
             }
             CollectionWorkspaceCommand::ClearSelection => {
-                self.selected.clear();
+                if let Some(c) = &mut self.candidates {
+                    c.selected.clear();
+                } else {
+                    self.selected.clear();
+                }
                 Ok(())
             }
             CollectionWorkspaceCommand::RemoveSelected => {
@@ -59,11 +65,19 @@ impl CollectionWorkspace {
                 Ok(())
             }
             CollectionWorkspaceCommand::Query(query) => {
-                self.view.title_query = query;
+                if let Some(c) = &mut self.candidates {
+                    c.query = query;
+                } else {
+                    self.view.title_query = query;
+                }
                 Ok(())
             }
             CollectionWorkspaceCommand::Order(order) => {
-                self.view.order = order;
+                if let Some(c) = &mut self.candidates {
+                    c.order = order;
+                } else {
+                    self.view.order = order;
+                }
                 Ok(())
             }
             CollectionWorkspaceCommand::ResetView => {

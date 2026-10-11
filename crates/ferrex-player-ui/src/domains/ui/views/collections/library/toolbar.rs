@@ -1,5 +1,6 @@
 //! Approved026 toolbar facade; presentation stays private to this feature.
 mod controls;
+mod editing;
 mod layout;
 mod overlay;
 mod popup;

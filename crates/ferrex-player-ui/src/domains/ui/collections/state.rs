@@ -21,6 +21,10 @@ pub struct CollectionDraft {
     pub(crate) ordered_keys:
         Vec<ferrex_player_api::collection_authoring::CollectionEditKey>,
     pub(crate) order_changed: bool,
+    pub(crate) generation: uuid::Uuid,
+    pub(crate) base_order:
+        Vec<ferrex_player_api::collection_authoring::CollectionEditKey>,
+    pub(crate) actions: Vec<super::draft_actions::LocalAction>,
     pub(crate) restricted_count: usize,
 }
 
@@ -35,6 +39,9 @@ pub enum CollectionToolbarPanel {
     Actions,
     Rename,
     OriginalSave,
+    Changes,
+    Overlays,
+    Move { earlier: bool },
 }
 impl CollectionToolbarPanel {
     pub fn trigger(self) -> &'static str {
@@ -44,7 +51,11 @@ impl CollectionToolbarPanel {
             Self::Sort => "collection-toolbar-sort",
             Self::Mode => "collection-toolbar-mode",
             Self::More => "collection-toolbar-more",
-            Self::Actions | Self::Rename => "collection-toolbar-actions",
+            Self::Actions
+            | Self::Rename
+            | Self::Changes
+            | Self::Overlays
+            | Self::Move { .. } => "collection-toolbar-actions",
             Self::OriginalSave => "collection-toolbar-check",
         }
     }
@@ -68,6 +79,10 @@ pub struct CollectionWorkspace {
     pub view: CollectionViewState,
     pub error: Option<String>,
     pub edit_loading: bool,
+    pub(crate) edit_generation: Option<uuid::Uuid>,
+    pub(crate) qualified_source: Option<ferrex_player_api::collection_authoring::QualifiedCollectionEditSnapshot>,
+    pub(crate) candidates: Option<super::candidates::CandidateState>,
+    pub(crate) saved_context: Option<super::readback::SavedContext>,
     pub(crate) write: Option<super::authoring::CollectionWrite>,
     pub(crate) return_action: Option<(CollectionMemberKey, bool)>,
     pub(crate) presentation_return: Option<CollectionPresentationReturn>,
@@ -76,8 +91,30 @@ pub struct CollectionWorkspace {
 }
 
 impl CollectionWorkspace {
+    pub(crate) fn active_query(&self) -> &str {
+        self.candidates
+            .as_ref()
+            .map_or(self.view.title_query.as_str(), |c| c.query.as_str())
+    }
+    pub(crate) fn active_order(&self) -> super::model::CollectionViewOrder {
+        self.candidates
+            .as_ref()
+            .map_or(self.view.order, |c| c.order)
+    }
+    pub(crate) fn selected_member(&self) -> Option<&CollectionMember> {
+        let input = self.library_input()?;
+        let mut selected = input
+            .rows
+            .into_iter()
+            .filter(|m| self.is_selected(&m.item_key));
+        let first = selected.next()?;
+        selected.next().is_none().then_some(first)
+    }
     pub fn is_selected(&self, key: &CollectionMemberKey) -> bool {
-        self.selected.contains(key)
+        self.candidates.as_ref().map_or_else(
+            || self.selected.contains(key),
+            |c| c.selected.contains(key),
+        )
     }
 
     pub fn selected_visible_count(&self) -> usize {
@@ -85,7 +122,7 @@ impl CollectionWorkspace {
             input
                 .rows
                 .iter()
-                .filter(|member| self.selected.contains(&member.item_key))
+                .filter(|member| self.is_selected(&member.item_key))
                 .count()
         })
     }
@@ -123,6 +160,7 @@ impl CollectionWorkspace {
         // decoded into media identities or substituted with a fabricated ID.
         published.members = members;
         published.complete = true;
+        self.qualified_source = None;
         self.edit_source = Some(snapshot);
         self.authoring_session = Some(session);
         Ok(())
@@ -163,7 +201,13 @@ impl CollectionWorkspace {
         }) {
             return Err("A collection workspace cannot change identity");
         }
+        if let Some(saved) = &mut self.saved_context {
+            if saved.status != super::readback::ReadbackStatus::Unavailable {
+                saved.status = super::readback::ReadbackStatus::Updating;
+            }
+        }
         self.edit_source = None;
+        self.qualified_source = None;
         self.authoring_session = None;
         self.published = Some(published);
         Ok(())

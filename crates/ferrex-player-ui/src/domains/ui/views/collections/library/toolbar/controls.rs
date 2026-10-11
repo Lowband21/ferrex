@@ -138,10 +138,11 @@ fn heading(
 pub(super) fn query(
     id: CollectionId,
     value: &str,
+    placeholder: &'static str,
     width: Length,
     paint: SourceControlPaint,
 ) -> Element<'static, UiMessage> {
-    text_input("Filter titles", value)
+    text_input(placeholder, value)
         .font(iced::Font::with_name("Inter"))
         .id("collection-title-filter")
         .size(16.0 * paint.scale)
@@ -178,7 +179,7 @@ pub(super) fn bar<'a>(
     let mode = library_surface::retained(state)
         .preferences
         .mode(SurfaceId::Collection(id));
-    let order = workspace.map_or(O::Saved, |w| w.view.order);
+    let order = workspace.map_or(O::Saved, |w| w.active_order());
     let primary = if editing {
         if unknown(workspace) {
             "Check result"
@@ -209,11 +210,13 @@ pub(super) fn bar<'a>(
             mode_label(mode),
         ))
     .max(0.0);
+    let candidate = workspace.is_some_and(|w| w.candidates.is_some());
     let title = workspace
         .and_then(|w| w.draft.as_ref())
         .map_or(detail.summary.title.as_str(), |d| {
             d.definition.summary.title.as_str()
         });
+    let title = if candidate { "‹ Add titles" } else { title };
     let title = tooltip(
         container(
             text(elide(
@@ -230,8 +233,30 @@ pub(super) fn bar<'a>(
         text(title.to_owned()).size(16.0 * s),
         tooltip::Position::Bottom,
     );
+    let title: Element<'a, UiMessage> = if candidate {
+        let message: UiMessage = CollectionsMessage::Candidates {
+            collection_id: id,
+            action: collections::candidates::CandidateAction::Back,
+        }
+        .into();
+        container(keyboard_action_with_id(
+            button(title)
+                .height(44.0 * s)
+                .padding(0)
+                .style(paint.menu_heading())
+                .on_press(message.clone()),
+            message,
+            s,
+            "collection-candidate-back",
+        ))
+        .width(Length::Fill)
+        .id("collection-candidate-back")
+        .into()
+    } else {
+        title.into()
+    };
     let mut bar: Vec<(&'static str, Element<'a, UiMessage>)> =
-        vec![("collection-toolbar-title", title.into())];
+        vec![("collection-toolbar-title", title)];
     if plan.query {
         bar.push((
             if plan.query_inline {
@@ -242,7 +267,12 @@ pub(super) fn bar<'a>(
             (if plan.query_inline {
                 query(
                     id,
-                    workspace.map_or("", |w| w.view.title_query.as_str()),
+                    workspace.map_or("", |w| w.active_query()),
+                    if candidate {
+                        "Search library titles"
+                    } else {
+                        "Filter titles"
+                    },
                     Length::Fixed(260.0 * s),
                     paint,
                 )
@@ -521,15 +551,16 @@ pub(super) fn view_options<'a>(
         .push(menu_item(
             "Clear title filter",
             false,
-            (!workspace.view.title_query.is_empty())
+            (!workspace.active_query().is_empty())
                 .then(|| intent(id, C::Query(String::new()))),
             paint,
         ))
         .push(menu_item(
             "Reset view",
             false,
-            (workspace.view != Default::default())
-                .then(|| intent(id, C::ResetView)),
+            (!workspace.active_query().is_empty()
+                || workspace.active_order() != Default::default())
+            .then(|| intent(id, C::ResetView)),
             paint,
         ));
     for (order, label) in [
@@ -539,7 +570,7 @@ pub(super) fn view_options<'a>(
     ] {
         body = body.push(menu_item(
             label,
-            order == workspace.view.order,
+            order == workspace.active_order(),
             Some(intent(id, C::Order(order))),
             paint,
         ));

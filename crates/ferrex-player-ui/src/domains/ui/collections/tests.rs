@@ -230,7 +230,10 @@ fn assert_bulk_remove_request(
     let expected_order: Vec<_> = source
         .items
         .iter()
-        .filter(|member| !expected_removed.contains(&member.item_key))
+        .filter(|member| {
+            workspace.draft.as_ref().unwrap().is_live()
+                || !expected_removed.contains(&member.item_key)
+        })
         .map(|member| CollectionEditKey::Existing {
             item_key: member.item_key.clone(),
         })
@@ -245,7 +248,8 @@ fn assert_bulk_remove_request(
         published
             .members
             .iter()
-            .filter(|member| !expected_removed.contains(&member.item_key))
+            .filter(|member| workspace.draft.as_ref().unwrap().is_live()
+                || !expected_removed.contains(&member.item_key))
             .cloned()
             .collect::<Vec<_>>()
     );
@@ -293,7 +297,10 @@ async fn bulk_selection_preserves_hidden_availability_and_restricted_members() {
         assert_bulk_remove_request(&workspace, &published, &expected_removed);
         assert_eq!(selected_count, 3);
         assert_eq!(workspace.selected_visible_count(), 0);
-        assert_eq!(workspace.library_input().unwrap().total_members, 5);
+        assert_eq!(
+            workspace.library_input().unwrap().total_members,
+            if live { 8 } else { 5 }
+        );
         for member in &published.members[2..6] {
             assert!(!workspace.is_selected(&member.item_key));
             assert!(workspace.select(member.item_key.clone(), true).is_err());
@@ -342,12 +349,20 @@ async fn bulk_selection_preserves_stale_hidden_and_title_filtered_selection() {
                 .iter()
                 .map(|member| &member.item_key)
                 .collect::<Vec<_>>(),
-            vec![
-                &published.members[1].item_key,
-                &published.members[6].item_key
-            ]
+            if live {
+                vec![
+                    &published.members[0].item_key,
+                    &published.members[1].item_key,
+                    &published.members[6].item_key,
+                ]
+            } else {
+                vec![
+                    &published.members[1].item_key,
+                    &published.members[6].item_key,
+                ]
+            }
         );
-        assert_eq!(input.total_members, 7);
+        assert_eq!(input.total_members, if live { 8 } else { 7 });
         assert_eq!(workspace.selected_visible_count(), 2);
     }
 }
@@ -409,7 +424,7 @@ fn edit_source(
             definition: if live {
                 CollectionAuthoringDefinition::Live {
                     version,
-                    policy: LiveCollectionPolicyState::ReconfigurationRequired,
+                    policy: LiveCollectionPolicyState::Configured {policy:serde_json::from_value(serde_json::json!({"discovery":{"request_id":uuid::Uuid::from_u128(99),"pipeline":ferrex_core::api::types::semantic_discovery::DiscoveryPipelineOptions::default(),"prompt":"fixture","language":null},"refresh_interval_minutes":60,"automatic":false})).unwrap()},
                     pinned: vec![],
                     excluded: vec![],
                     order: vec![],
@@ -456,7 +471,7 @@ async fn restricted_members_stay_in_complete_observation_when_visible_members_ar
     assert!(
         workspace
             .stage_move(&published.members[1].item_key, true)
-            .is_err()
+            .is_ok()
     );
     assert!(
         workspace
@@ -471,7 +486,7 @@ async fn restricted_members_stay_in_complete_observation_when_visible_members_ar
     assert_eq!(workspace.published(), Some(&published));
 }
 #[tokio::test]
-async fn live_remove_is_exclude_and_clear_is_only_an_explicit_undo() {
+async fn live_remove_is_exclude_and_clear_is_explicit_neutral_overlay() {
     use ferrex_player_api::collection_authoring::{
         CollectionEdit, CollectionEditVersion,
     };
@@ -525,9 +540,12 @@ async fn live_pin_preserves_existing_identity_and_sends_no_title_override() {
     let mut picked = published.members[0].clone();
     picked.item_key = CollectionMemberKey::new("added:pin-existing");
     workspace.stage_add(picked).unwrap();
-    workspace
-        .stage_move(&published.members[0].item_key, false)
-        .unwrap();
+    assert!(
+        workspace
+            .stage_move(&published.members[0].item_key, false)
+            .is_err(),
+        "older server keeps overlay-only draft and refuses mixed ranking"
+    );
     let request = workspace.edit_request(uuid::Uuid::new_v4()).unwrap();
     assert!(matches!(
         request.edits.as_slice(),
@@ -536,7 +554,8 @@ async fn live_pin_preserves_existing_identity_and_sends_no_title_override() {
             ..
         }]
     ));
-    let order = request.order.unwrap();
+    assert!(request.order.is_none());
+    let order = workspace.draft.as_ref().unwrap().ordered_keys.clone();
     assert_eq!(order.len(), published.members.len());
     assert!(
         order
@@ -547,4 +566,259 @@ async fn live_pin_preserves_existing_identity_and_sends_no_title_override() {
         workspace.draft.as_ref().unwrap().members.len(),
         published.members.len()
     );
+}
+
+/// Exercise the UI consumer through real qualification and immutable snapshot
+/// acquisition; this fixture accepts only three GETs and cannot mutate a library.
+pub(super) async fn qualified_workspace(
+    live: bool,
+    intent: bool,
+    legacy: bool,
+) -> CollectionWorkspace {
+    use ferrex_core::{
+        domain::content_access::ContentAccessSnapshot,
+        player_prelude::AuthToken,
+    };
+    use ferrex_player_api::ApiClient;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+        time::{Duration, Instant},
+    };
+    let published = fixture().await;
+    let snapshot = edit_source(&published, false, live);
+    let account = uuid::Uuid::from_u128(13);
+    let now = chrono::Utc::now();
+    let authority = &snapshot.state.authority;
+    let grant = ContentAccessSnapshot {
+        account_id: account,
+        server_id: authority.server_id,
+        policy_revision: authority.policy_revision,
+        corpus_revision: authority.corpus_revision,
+        permitted_library_ids: vec![],
+        verified_at: now,
+        expires_at: now + chrono::Duration::hours(1),
+    };
+    let replies = vec![
+        serde_json::to_value(&grant).unwrap(),
+        serde_json::json!({"schema_version":1,"browse_query_v1":true,"atomic_edit_v1":true,"live_order_v1":legacy,"live_order_intent_v1":intent,"supported_media_types":[],"supported_sorts":[],"supported_search_modes":[],"max_query_members":1000,"max_batch_edits":512}),
+        serde_json::to_value(&snapshot).unwrap(),
+    ];
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let client =
+        ApiClient::new(format!("http://{}", listener.local_addr().unwrap()));
+    let server = std::thread::spawn(move || {
+        for data in replies {
+            let deadline = Instant::now() + Duration::from_secs(10);
+            let mut stream = loop {
+                match listener.accept() {
+                    Ok((s, _)) => break s,
+                    Err(e)
+                        if e.kind() == std::io::ErrorKind::WouldBlock
+                            && Instant::now() < deadline =>
+                    {
+                        std::thread::sleep(Duration::from_millis(5))
+                    }
+                    Err(e) => panic!("fixture accept: {e}"),
+                }
+            };
+            stream
+                .set_read_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
+            let mut bytes = vec![];
+            while !bytes.windows(4).any(|b| b == b"\r\n\r\n") {
+                let mut buf = [0; 2048];
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&buf[..n]);
+            }
+            assert!(bytes.starts_with(b"GET "));
+            let body =
+                serde_json::json!({"status":"success","data":data}).to_string();
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+    });
+    client
+        .set_token(Some(AuthToken {
+            access_token: "edit035-fixture".into(),
+            refresh_token: "fixture".into(),
+            expires_in: 3600,
+            session_id: None,
+            device_session_id: None,
+            user_id: None,
+            scope: Default::default(),
+        }))
+        .await;
+    let session = client
+        .collection_authoring_session(account, grant.server_id)
+        .await
+        .unwrap();
+    let qualified = session
+        .qualified_snapshot(snapshot.state.collection_id)
+        .await
+        .unwrap();
+    server.join().unwrap();
+    let mut workspace = CollectionWorkspace::default();
+    workspace.observe(published).unwrap();
+    workspace
+        .install_edit_snapshot(qualified.snapshot().clone(), session)
+        .unwrap();
+    workspace.qualified_source = Some(qualified);
+    workspace.begin_edit().unwrap();
+    workspace
+}
+
+#[tokio::test]
+async fn repeat_undo_replays_pin_move_clear_without_predicting_live_membership()
+{
+    use super::draft_actions::Overlay;
+    use ferrex_player_api::collection_authoring::CollectionEdit;
+    let mut w = qualified_workspace(true, true, false).await;
+    let base = w.draft.as_ref().unwrap().clone();
+    let first = base.members[0].clone();
+    let mut added = first.clone();
+    added.item_key = "added:new-pin".into();
+    added.media_id = ferrex_model::MediaID::Movie(ferrex_model::MovieID(
+        uuid::Uuid::from_u128(777),
+    ));
+    w.stage_add(added.clone()).unwrap();
+    w.stage_move(&first.item_key, false).unwrap();
+    w.stage_clear_overlay(added.media_id).unwrap();
+    assert_eq!(
+        w.draft.as_ref().unwrap().overlay(added.media_id),
+        Some(Overlay::Clear)
+    );
+    assert_eq!(w.library_input().unwrap().total_members, base.members.len());
+    assert_eq!(w.draft.as_ref().unwrap().members.len(), base.members.len());
+    let request = w.edit_request(uuid::Uuid::new_v4()).unwrap();
+    assert!(request.order.is_none());
+    assert!(request.live_order_intent.is_some());
+    w.authoring_session
+        .as_ref()
+        .unwrap()
+        .prepare_edits_with_snapshot(
+            w.qualified_source.as_ref().unwrap(),
+            request,
+        )
+        .unwrap();
+    w.undo_last_change().unwrap();
+    assert_eq!(
+        w.draft.as_ref().unwrap().overlay(added.media_id),
+        Some(Overlay::Pin)
+    );
+    assert!(w.draft.as_ref().unwrap().order_changed);
+    w.undo_last_change().unwrap();
+    assert_eq!(w.draft.as_ref().unwrap().members, base.members);
+    w.undo_last_change().unwrap();
+    let d = w.draft.as_ref().unwrap();
+    assert!(d.edits.is_empty());
+    assert!(d.actions.is_empty());
+    assert_eq!(d.ordered_keys, base.ordered_keys);
+    assert!(
+        !d.edits
+            .iter()
+            .any(|e| matches!(e, CollectionEdit::Remove { .. }))
+    );
+    assert!(w.undo_last_change().is_err());
+}
+
+#[tokio::test]
+async fn bulk_removal_undo_restores_one_action_and_hidden_positions() {
+    let published = hidden_availability_fixture().await;
+    let mut w = CollectionWorkspace::default();
+    w.observe(published.clone()).unwrap();
+    w.edit_source = Some(edit_source(&published, true, false));
+    w.begin_edit().unwrap();
+    let base = w.draft.as_ref().unwrap().clone();
+    w.select_visible();
+    w.stage_remove_selected().unwrap();
+    assert_eq!(w.draft.as_ref().unwrap().actions.len(), 1);
+    assert!(w.draft.as_ref().unwrap().edits.len() > 1);
+    w.undo_last_change().unwrap();
+    assert_eq!(w.draft.as_ref().unwrap().members, base.members);
+    assert_eq!(w.draft.as_ref().unwrap().ordered_keys, base.ordered_keys);
+    w.stage_move(&published.members[0].item_key, false).unwrap();
+    let rank = &w.draft.as_ref().unwrap().ordered_keys;
+    assert_eq!(
+        rank[1], base.ordered_keys[1],
+        "opaque slot must remain exactly in place"
+    );
+    assert_eq!(rank[0], base.ordered_keys[2]);
+    assert_eq!(rank[2], base.ordered_keys[0]);
+    assert_eq!(
+        &rank[3..],
+        &base.ordered_keys[3..],
+        "unavailable slots remain in place"
+    );
+}
+
+#[tokio::test]
+async fn capability_absence_keeps_legacy_saves_and_refused_mixed_draft() {
+    for live in [false, true] {
+        let mut w = qualified_workspace(live, false, true).await;
+        let first = w.draft.as_ref().unwrap().members[0].clone();
+        w.stage_remove(&first.item_key).unwrap();
+        let before = w.draft.as_ref().unwrap().edits.clone();
+        if live {
+            assert!(w.stage_move(&first.item_key, false).is_err());
+        }
+        assert_eq!(
+            serde_json::to_value(&w.draft.as_ref().unwrap().edits).unwrap(),
+            serde_json::to_value(before).unwrap()
+        );
+        let request = w.edit_request(uuid::Uuid::new_v4()).unwrap();
+        assert!(request.live_order_intent.is_none());
+        w.authoring_session
+            .as_ref()
+            .unwrap()
+            .prepare_edits_with_snapshot(
+                w.qualified_source.as_ref().unwrap(),
+                request,
+            )
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn receipt_attribution_requires_matching_revision_version_hash_and_actual_count()
+ {
+    use super::readback::{ReadbackStatus, classify};
+    use ferrex_player_api::collection_authoring::CollectionAuthoringReceipt;
+    let published = fixture().await;
+    let snapshot = edit_source(&published, false, true);
+    let o = &snapshot.observation;
+    let receipt = CollectionAuthoringReceipt {
+        schema_version: 1,
+        operation_id: uuid::Uuid::new_v4(),
+        payload_hash: "payload".into(),
+        collection_id: snapshot.state.collection_id,
+        base_revision: None,
+        result_revision: o.definition_revision,
+        definition_hash: "definition".into(),
+        membership_hash: o.ordered_membership_hash.clone(),
+        member_count: o.member_count,
+        outcomes: vec![],
+        live_version: o.live_version,
+        available: true,
+        replayed: false,
+    };
+    assert_eq!(classify(&receipt, &snapshot), Ok(ReadbackStatus::Matched));
+    let mut changed = snapshot.clone();
+    changed.items.pop();
+    assert!(classify(&receipt, &changed).is_err());
+    let mut changed = snapshot.clone();
+    changed.observation.ordered_membership_hash = "different".into();
+    assert!(classify(&receipt, &changed).is_err());
+    let mut changed = snapshot.clone();
+    changed
+        .observation
+        .live_version
+        .as_mut()
+        .unwrap()
+        .membership += 1;
+    assert_eq!(classify(&receipt, &changed), Ok(ReadbackStatus::Later));
+    let mut changed = snapshot.clone();
+    changed.observation.definition_revision += 1;
+    assert_eq!(classify(&receipt, &changed), Ok(ReadbackStatus::Later));
 }

@@ -47,13 +47,23 @@ fn collection_content_at<'a>(
         collection_items_view_model(item_state, detail.summary.item_count);
     if let Some(workspace) = workspace {
         if let Some(input) = workspace.library_input() {
+            model.can_load_more = !input.complete && model.can_load_more;
+            if input.complete || workspace.candidates.is_some() {
+                model.hidden_summary = None;
+                model.can_load_more = false;
+            }
             model.rows = input
                 .rows
                 .iter()
                 .map(|member| collection_member_row(member))
                 .collect();
         }
-        if let Some(error) = workspace.error.as_deref() {
+        if let Some(error) = workspace
+            .candidates
+            .as_ref()
+            .and_then(|c| c.error.as_deref())
+            .or(workspace.error.as_deref())
+        {
             content = content.push(error_banner(error.to_owned()));
         }
     }
@@ -78,10 +88,20 @@ fn collection_content_at<'a>(
         workspace,
         bounds,
     );
-    column![bar, content]
-        .spacing(56.0 * scale)
-        .height(Length::Fill)
+    let context = workspace.and_then(|w| w.context_text());
+    let gap: Element<'a, UiMessage> = if let Some(context) = context {
+        container(
+            text(context)
+                .font(iced::Font::with_name("Inter"))
+                .size(14.0 * scale),
+        )
+        .height(56.0 * scale)
+        .center_y(56.0 * scale)
         .into()
+    } else {
+        Space::new().height(56.0 * scale).into()
+    };
+    column![bar, gap, content].height(Length::Fill).into()
 }
 
 fn collection_items_section<'a>(
@@ -115,7 +135,12 @@ fn collection_items_section<'a>(
                     | CollectionItemsLoadState::Loading
             )
         });
-        section = section.push(if loading {
+        let candidate = collections::collections_tab(state)
+            .and_then(|t| t.workspaces.get(&collection_id))
+            .and_then(|w| w.candidates.as_ref());
+        section = section.push(if let Some(c) = candidate {
+            center_panel(if c.searching { "Searching library titles…" } else { "No matching library titles" }, "Change the title search or return to the collection.", None, fonts)
+        } else if loading {
             center_panel(
                 "Loading collection items…",
                 "Fetching the titles in this collection.",
@@ -219,6 +244,9 @@ fn collection_item_grid<'a>(
             library_surface::{self, *},
         },
     };
+    let candidate = collections::collections_tab(state)
+        .and_then(|t| t.workspaces.get(&collection_id))
+        .is_some_and(|w| w.candidates.is_some());
     let id = SurfaceId::Collection(collection_id);
     let mode = library_surface::retained(state).preferences.mode(id);
     let local: std::collections::HashMap<_, _> =
@@ -248,13 +276,17 @@ fn collection_item_grid<'a>(
                 });
             card.key = key.clone();
             card.title = member.title.clone();
-            if member.action.is_none() {
+            if member.action.is_none() && !candidate {
                 card.media = None;
             }
-            if card.media.is_none() && member.availability == "Available" {
+            if candidate && card.media.is_none() {
                 card.metadata =
                     format!("{} · Details not loaded", member.media_kind);
-            } else if member.availability != "Available" {
+            } else if card.media.is_none() && member.availability == "Available"
+            {
+                card.metadata =
+                    format!("{} · Details not loaded", member.media_kind);
+            } else if member.availability != "Available" && !candidate {
                 card.metadata =
                     format!("{} · {}", member.media_kind, member.availability);
             }
@@ -286,7 +318,7 @@ fn collection_item_grid<'a>(
                 collection_member_poster_iid(state, media.media_id)
             });
             let mut actions = row![].spacing(8);
-            if card.media.is_some() {
+            if card.media.is_some() && !candidate {
                 if matches!(
                     member.media_id,
                     MediaID::Movie(_) | MediaID::Series(_)
@@ -353,9 +385,9 @@ fn collection_item_grid<'a>(
                         ),
                     );
                 }
-            } else {
+            } else if !candidate || card.media.is_none() {
                 actions = actions.push(
-                    text(if member.availability == "Available" {
+                    text(if candidate || member.availability == "Available" {
                         "Details not loaded"
                     } else {
                         "Media unavailable"
@@ -522,24 +554,28 @@ fn collection_member_poster<'a>(
             .face(PosterFace::Back)
             .rotation_y(std::f32::consts::PI);
     }
-    poster = match member.media_id {
-        MediaID::Movie(_) => poster.on_play(
-            CollectionsMessage::MemberAction {
-                collection_id,
-                item_key: member.item_key.clone(),
-                play: true,
-            }
-            .into(),
-        ),
-        MediaID::Series(_) => poster.on_play(
-            CollectionsMessage::MemberAction {
-                collection_id,
-                item_key: member.item_key.clone(),
-                play: true,
-            }
-            .into(),
-        ),
-        _ => poster,
+    poster = if member.action.is_none() {
+        poster
+    } else {
+        match member.media_id {
+            MediaID::Movie(_) => poster.on_play(
+                CollectionsMessage::MemberAction {
+                    collection_id,
+                    item_key: member.item_key.clone(),
+                    play: true,
+                }
+                .into(),
+            ),
+            MediaID::Series(_) => poster.on_play(
+                CollectionsMessage::MemberAction {
+                    collection_id,
+                    item_key: member.item_key.clone(),
+                    play: true,
+                }
+                .into(),
+            ),
+            _ => poster,
+        }
     };
     let mut body = column![
         poster,
