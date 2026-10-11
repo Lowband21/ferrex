@@ -395,6 +395,21 @@
                   "fixtures/pair-agency-001.json"
                 ]
               );
+              # The deterministic background kernel and the player's startup
+              # fallback embed these exact reviewed inputs at compile time.
+              backgroundSourceFilter = path: _type: builtins.elem (toString path) (
+                map (name: "${sourceRoot}/${name}") [
+                  "crates/ferrex-design/assets/background/source-flow-fixed-v1/source.rgba"
+                  "crates/ferrex-design/assets/background/source-flow-fixed-v1/exp-q16.u32le"
+                  "crates/ferrex-design/assets/background/source-flow-fixed-v1/taper-x-q16.u32le"
+                  "crates/ferrex-design/assets/background/source-flow-fixed-v1/taper-y-q16.u32le"
+                  "crates/ferrex-design/assets/background/source-flow-fixed-v1/trig-q30.i32le"
+                  "crates/ferrex-design/assets/background/source-flow-fixed-v1/manifest.json"
+                  "crates/ferrex-player-ui/src/infra/background/default/normal.png"
+                  "crates/ferrex-player-ui/src/infra/background/default/reduced.png"
+                  "crates/ferrex-player-ui/src/infra/background/default/manifest.json"
+                ]
+              );
               # The server embeds the Lab workbench with include_str!.
               labAssetFilter = path: _type: builtins.elem (toString path) (
                 map (name: "${toString ./.}/crates/ferrex-server/lab/${name}")
@@ -415,6 +430,7 @@
                   || (wgslFilter path type)
                   || (ttfFilter path type)
                   || (playerDesignSourceFilter path type)
+                  || (backgroundSourceFilter path type)
                   || (labAssetFilter path type)
                   || (craneLib.filterCargoSources path type)
                 );
