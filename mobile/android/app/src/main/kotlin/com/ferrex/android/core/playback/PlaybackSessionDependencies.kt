@@ -130,6 +130,7 @@ internal class PlaybackSessionDependencies(
                     ?: return@synchronized CompletableDeferred(rejected)
                 progressQueue.submit(
                     key = progressKey,
+                    binding = binding,
                     writer = writerId,
                     segment = segment,
                     terminal = terminal,
@@ -219,6 +220,7 @@ private data class ProgressAttempt(val result: ApiResult<Unit>, val mayHaveReach
  */
 private class OrderedPlaybackProgress(private val scope: CoroutineScope) {
     private class Work(
+        val binding: RouteRestoreBinding,
         val writer: Any,
         val segment: Long,
         val terminal: Boolean,
@@ -231,16 +233,19 @@ private class OrderedPlaybackProgress(private val scope: CoroutineScope) {
         val pending = ArrayDeque<Work>()
         var running = false
         var suppression: ApiResult.NetworkError? = null
+        var rejectedBinding: RouteRestoreBinding? = null
     }
 
     private val lock = Any()
     private val lanes = linkedMapOf<PlaybackProgressKey, Lane>()
     private val superseded = ApiResult.HttpError(409, "Progress superseded before dispatch")
     private val uncertain = ApiResult.NetworkError("Progress acknowledgement is uncertain; later writes suppressed")
+    private val authNotSubmitted = ApiResult.NetworkError("Progress binding was rejected; write not submitted")
     private val full = ApiResult.NetworkError("Progress queue capacity reached; write not submitted")
 
     fun submit(
         key: PlaybackProgressKey,
+        binding: RouteRestoreBinding,
         writer: Any,
         segment: Long,
         terminal: Boolean,
@@ -256,6 +261,7 @@ private class OrderedPlaybackProgress(private val scope: CoroutineScope) {
             }
             val lane = lanes.getOrPut(key) { Lane() }
             lane.suppression?.let { return@synchronized CompletableDeferred(it) }
+            if (lane.rejectedBinding == binding) return@synchronized CompletableDeferred(authNotSubmitted)
 
             // Only unsent positions in this reporting segment may be superseded. A terminal barrier
             // and another launch's work are never moved or removed by coalescing.
@@ -268,7 +274,7 @@ private class OrderedPlaybackProgress(private val scope: CoroutineScope) {
                 }
             }
             if (lane.pending.size >= 64) return@synchronized CompletableDeferred(full)
-            val work = Work(writer, segment, terminal, execute, acknowledged)
+            val work = Work(binding, writer, segment, terminal, execute, acknowledged)
             lane.pending.addLast(work)
             if (!lane.running) {
                 lane.running = true
@@ -305,9 +311,24 @@ private class OrderedPlaybackProgress(private val scope: CoroutineScope) {
                 val authRejection = (attempt.result as? ApiResult.HttpError)?.takeIf {
                     it.code == 401 || it.code == 403
                 }
-                // The originating caller must retain definitive auth semantics. Fencing later
-                // writes is a separate conservative policy, not an auth error for their sessions.
-                fence(lane, work, originatingResult = authRejection ?: uncertain)
+                if (authRejection != null) {
+                    // The protected progress endpoint rejects auth before mutation. Retire only
+                    // that binding; a queued replacement still checks its captured authority at IO.
+                    synchronized(lock) {
+                        lane.rejectedBinding = work.binding
+                        val pending = lane.pending.iterator()
+                        while (pending.hasNext()) {
+                            val old = pending.next()
+                            if (old.binding == work.binding) {
+                                pending.remove()
+                                old.result.complete(authNotSubmitted)
+                            }
+                        }
+                        work.result.complete(authRejection)
+                    }
+                    continue
+                }
+                fence(lane, work)
                 return
             }
             if (attempt.result is ApiResult.Success) work.acknowledged()
@@ -315,29 +336,17 @@ private class OrderedPlaybackProgress(private val scope: CoroutineScope) {
         }
     }
 
-    private fun fence(
-        lane: Lane,
-        work: Work,
-        originatingResult: ApiResult<Unit> = uncertain,
-    ) {
-        val authRejection = originatingResult as? ApiResult.HttpError
-        val suppression = if (authRejection != null) {
-            ApiResult.NetworkError(
-                "Progress writes conservatively suppressed after HTTP ${authRejection.code}; recovery is unverified",
-            )
-        } else {
-            uncertain
-        }
+    private fun fence(lane: Lane, work: Work) {
         synchronized(lock) {
-            lane.suppression = suppression
+            lane.suppression = uncertain
             lane.running = false
-            work.result.complete(originatingResult)
-            lane.pending.forEach { it.result.complete(suppression) }
+            work.result.complete(uncertain)
+            lane.pending.forEach { it.result.complete(uncertain) }
             lane.pending.clear()
         }
         PlaybackDiagnosticLog.warn(
             "PlaybackSession",
-            suppression.message + "; no automatic replay",
+            uncertain.message + "; no automatic replay",
         )
     }
 }

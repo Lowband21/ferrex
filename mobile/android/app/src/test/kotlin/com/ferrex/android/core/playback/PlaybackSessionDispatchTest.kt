@@ -305,7 +305,8 @@ class PlaybackSessionDispatchTest {
                 assertTrue(result is ApiResult.NetworkError)
                 assertTrue((result as ApiResult.NetworkError).message.contains("uncertain"))
                 withContext(main) {
-                    owner.launch(route)
+                    login(server.url("/").toString(), "replacement", "unknown-replacement")
+                    owner.launch(route, expectedSessionKey = "unknown-replacement")
                     owner.state.first { it is PlaybackPlayerState.Ready }
                     players.last().position = 8000
                     owner.finish()
@@ -320,13 +321,16 @@ class PlaybackSessionDispatchTest {
 
     @Test fun definitiveProgressAuthRejectionsInvalidateTheOriginatingOwner() = runBlocking {
         for (status in listOf(401, 403)) {
-            withHttpOwner("auth-rejection-$status") { owner, players, _, main ->
-                val writes = java.util.concurrent.atomic.AtomicInteger()
+            login(server.url("/").toString(), "old", "origin-$status")
+            withHttpOwner("auth-rejection-$status") { owner, players, dependencies, main ->
+                val writes = Collections.synchronizedList(mutableListOf<Pair<Double, String?>>())
                 server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
                     override fun dispatch(request: RecordedRequest): MockResponse {
                         if (request.path!!.endsWith("/ticket")) return ticketResponse()
-                        writes.incrementAndGet()
-                        return MockResponse().setResponseCode(status)
+                        val position = Json.parseToJsonElement(request.body.readUtf8())
+                            .jsonObject.getValue("position").jsonPrimitive.content.toDouble()
+                        writes.add(position to request.getHeader("Authorization"))
+                        return MockResponse().setResponseCode(if (writes.size == 1) status else 204)
                     }
                 }
                 withContext(main) {
@@ -344,7 +348,18 @@ class PlaybackSessionDispatchTest {
                     owner.finish()
                     players.single().events.paused()
                 }
-                assertEquals(1, writes.get()) // No auth retry or terminal replay of the rejected POST.
+                assertEquals(listOf(12.0 to "Bearer old"), writes.toList())
+                withContext(main) {
+                    login(server.url("/").toString(), "replacement", "recovered-$status")
+                    assertTrue(owner.launch(route, expectedSessionKey = "recovered-$status"))
+                    owner.state.first { it is PlaybackPlayerState.Ready }
+                    players.last().position = 60000
+                    players.last().events.paused()
+                }
+                // A separate writer waits behind the consumed owner's newly captured position.
+                assertTrue(dependencies.bind(route)!!.progress!!.reportProgress(route, 70.0, 100.0) is ApiResult.Success)
+                assertEquals(listOf(12.0 to "Bearer old", 60.0 to "Bearer replacement", 70.0 to "Bearer replacement"), writes.toList())
+                withContext(main) { owner.finish(authorized = false) }
             }
         }
     }
@@ -355,14 +370,19 @@ class PlaybackSessionDispatchTest {
             withHttpOwner("late-auth-rejection-$status") { owner, players, dependencies, main ->
                 val entered = CountDownLatch(1)
                 val release = CountDownLatch(1)
-                val writes = Collections.synchronizedList(mutableListOf<String?>())
+                val writes = Collections.synchronizedList(mutableListOf<Pair<Double, String?>>())
                 server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
                     override fun dispatch(request: RecordedRequest): MockResponse {
                         if (request.path!!.endsWith("/ticket")) return ticketResponse()
-                        writes.add(request.getHeader("Authorization"))
-                        entered.countDown()
-                        check(release.await(3, TimeUnit.SECONDS))
-                        return MockResponse().setResponseCode(status)
+                        val position = Json.parseToJsonElement(request.body.readUtf8())
+                            .jsonObject.getValue("position").jsonPrimitive.content.toDouble()
+                        writes.add(position to request.getHeader("Authorization"))
+                        if (writes.size == 1) {
+                            entered.countDown()
+                            check(release.await(3, TimeUnit.SECONDS))
+                            return MockResponse().setResponseCode(status)
+                        }
+                        return MockResponse().setResponseCode(204)
                     }
                 }
                 val previousInvalidations = withContext(main) { invalidated }
@@ -375,18 +395,22 @@ class PlaybackSessionDispatchTest {
                     }
                     assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
                     withContext(main) {
+                        players.single().position = 40000
+                        players.single().events.paused()
+                        owner.finish() // Unsent old-binding ordinary/terminal work must be retired.
                         login(server.url("/").toString(), "replacement", "replacement-$status")
                         assertTrue(owner.launch(route, expectedSessionKey = "replacement-$status"))
                         owner.state.first { it is PlaybackPlayerState.Ready }
                         players.last().position = 60000
                         players.last().events.paused()
                     }
+                    delay(100)
+                    assertEquals(listOf(12.0 to "Bearer old"), writes.toList())
                     release.countDown()
                     // Wait behind both consumed-owner submissions in the same process lane.
-                    // Only the originating write may receive its 401/403; queued writes retain
-                    // the separate conservative suppression result, never that auth failure.
+                    // The replacement retains its own captured bearer and may now save.
                     val queued = dependencies.bind(route)!!.progress!!.reportProgress(route, 70.0, 100.0)
-                    assertTrue(queued is ApiResult.NetworkError)
+                    assertTrue(queued is ApiResult.Success)
                     withContext(main) {
                         assertEquals(previousInvalidations, invalidated)
                         assertNotNull(owner.activeRoute)
@@ -394,7 +418,7 @@ class PlaybackSessionDispatchTest {
                         assertEquals(0, players.last().releases)
                         owner.finish(authorized = false)
                     }
-                    assertEquals(listOf("Bearer old"), writes.toList())
+                    assertEquals(listOf(12.0 to "Bearer old", 60.0 to "Bearer replacement", 70.0 to "Bearer replacement"), writes.toList())
                 } finally {
                     release.countDown()
                 }
