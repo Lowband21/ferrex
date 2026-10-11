@@ -124,6 +124,17 @@ pub mod v1 {
     }
 
     pub mod collections {
+        pub const AUTHORING_CAPABILITIES: &str =
+            v1_path!("/collections/authoring-capabilities");
+        pub const BROWSE_PREVIEW: &str =
+            v1_path!("/collections/browse-preview");
+        pub const BROWSE_CREATE: &str = v1_path!("/collections/browse");
+        pub const BROWSE_UPDATE: &str =
+            v1_path!("/collections/{collection_id}/browse");
+        pub const AUTHORING: &str =
+            v1_path!("/collections/{collection_id}/authoring");
+        pub const AUTHORING_OPERATION: &str =
+            v1_path!("/collections/authoring-operations/{operation_id}");
         pub const LIVE_CREATE_FROM_PROPOSAL: &str =
             v1_path!("/collections/live:create-from-proposal");
         pub const LIVE_CREATION_REQUEST: &str =

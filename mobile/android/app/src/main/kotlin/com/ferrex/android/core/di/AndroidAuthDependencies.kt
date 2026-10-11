@@ -46,6 +46,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import com.ferrex.android.core.home.*
+import com.ferrex.android.navigation.RouteRestoreBinding
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
+import java.time.Instant
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import okhttp3.OkHttpClient
@@ -199,6 +204,33 @@ internal class AndroidAuthDependencies(
         authorityStillCurrent = { collectionAuthority() == it },
     )
 
+    private fun homeBinding(): HomeBinding? {
+        val state = ContentAccessAuthority.state.value
+        val route = RouteRestoreBinding.current(authManager.sessionState.value, state, System.currentTimeMillis()) ?: return null
+        val grant = state.snapshot ?: return null
+        return HomeBinding(route, grant.policyRevision, grant.corpusRevision)
+    }
+    private val homeTransport = OkHttpHomeTransport(capture = { binding ->
+        synchronized(authInterceptor) {
+            if (homeBinding() != binding) null else runCatching {
+                val credential = authInterceptor.bindAuthRequest(binding.scope.origin)
+                credential.bearer?.let { bearer -> HomeCredentials(bearer) {
+                    homeBinding() == binding && authInterceptor.isCurrent(credential)
+                } }
+            }.getOrNull()
+        }
+    })
+    val homeController = HomeController(
+        homeTransport,
+        HomePendingStore({ context.noBackupFilesDir.toPath().resolve("ferrex/home-pending/v1") }),
+        authorityCurrent = { homeBinding() == it },
+        onAuthFailure = { binding ->
+            authScope.launch(Dispatchers.Main.immediate) {
+                if (homeBinding() == binding) authManager.invalidateSessionFromPlayback()
+            }
+        },
+    )
+
     private val connectivityManager = context.getSystemService(ConnectivityManager::class.java)
     private val reconnectNetworkCallback = object : ConnectivityManager.NetworkCallback() {
         override fun onAvailable(network: Network) {
@@ -226,6 +258,18 @@ internal class AndroidAuthDependencies(
                 scopedImageCacheClearer.clearAllImages(scope)
             }
         }.start(authScope)
+        authScope.launch {
+            combine(authManager.sessionState, ContentAccessAuthority.state) { _, _ -> homeBinding() }
+                .distinctUntilChanged().collectLatest { binding ->
+                    homeController.bind(binding)
+                    if (binding != null) {
+                        val expires = ContentAccessAuthority.state.value.snapshot?.expiresAt
+                        val remaining = expires?.let { Instant.parse(it).toEpochMilli() - System.currentTimeMillis() } ?: 0L
+                        delay(remaining.coerceAtLeast(0))
+                        homeController.bind(homeBinding())
+                    }
+                }
+        }
         authScope.launch(Dispatchers.Main.immediate) {
             combine(authManager.sessionState, ContentAccessAuthority.state) { _, _ ->
                 collectionAuthority()
@@ -247,6 +291,7 @@ internal class AndroidAuthDependencies(
                 connectivityManager?.unregisterNetworkCallback(reconnectNetworkCallback)
             }
         } finally {
+            homeController.close()
             authDurability.close()
             authScope.cancel()
             collectionScope.cancel()

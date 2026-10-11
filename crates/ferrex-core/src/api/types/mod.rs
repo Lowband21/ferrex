@@ -145,3 +145,5 @@ pub mod companion;
 pub mod home;
 
 pub mod tv_authorization;
+
+pub mod collection_authoring;

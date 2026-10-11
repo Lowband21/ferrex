@@ -1,3 +1,13 @@
+pub mod commands;
+pub mod editor;
+pub mod model;
+pub mod state;
+pub mod view;
+
+#[cfg(test)]
+#[path = "collections/tests.rs"]
+mod workspace_tests;
+
 use std::{
     collections::{HashMap, HashSet},
     sync::Arc,

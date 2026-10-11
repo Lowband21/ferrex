@@ -1,0 +1,326 @@
+package com.ferrex.android.core.home
+
+import com.ferrex.android.core.api.ApiResult
+import kotlinx.coroutines.*
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.*
+import kotlinx.coroutines.selects.select
+import kotlinx.serialization.decodeFromString
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+
+internal enum class HomeStatus { Unbound, Idle, Loading, Ready, Unsupported, Error }
+internal data class HomeRecovery(val operation: String, val kind: HomeCommandKind, val resolved: Boolean)
+internal data class HomeLayoutDraft(
+    val id: String, val rows: List<HomePreference>, val baseRevision: Long, val baseCatalogRevision: String,
+    val suggestionAction: HomeSuggestionAction? = null, val staleBase: Boolean = false,
+)
+/** Definite noncommit of a non-layout action is not a layout draft or an executable replay. */
+internal sealed interface HomeActionConflict {
+    data class Copy(val rowKey: String, val request: HomeCopyRequest) : HomeActionConflict
+    data class Attach(val request: HomeAttachRequest) : HomeActionConflict
+    data class Detach(val request: HomeDetachRequest) : HomeActionConflict
+}
+internal data class HomeState(
+    val status: HomeStatus = HomeStatus.Unbound, val home: HomeResponse? = null,
+    val draft: HomeLayoutDraft? = null, val conflict: HomeActionConflict? = null, val recovery: HomeRecovery? = null,
+    val storageBlocked: Boolean = false, val message: String? = null,
+    val lastCopy: HomeCopyResponse? = null,
+)
+internal sealed interface HomeActionResult {
+    data object Done : HomeActionResult
+    data class Rejected(val reason: String) : HomeActionResult
+    data class RecoveryRequired(val reason: String) : HomeActionResult
+}
+/** One process actor owns every store operation and mutation. UI cancellation only drops its waiter. */
+internal class HomeController(
+    private val transport: HomeTransport,
+    private val store: HomePendingStore,
+    private val authorityCurrent: (HomeBinding) -> Boolean,
+    private val onAuthFailure: (HomeBinding) -> Unit,
+    io: CoroutineDispatcher = Dispatchers.IO,
+    private val now: () -> Long = System::currentTimeMillis,
+) {
+    private val binding = AtomicReference<HomeBinding?>(null)
+    private val activeRead = AtomicReference<Job?>(null)
+    private val stateLock = Any() // Never held for filesystem/network IO.
+    private val mutable = MutableStateFlow(HomeState())
+    val state: StateFlow<HomeState> = mutable.asStateFlow()
+    private val signals = Channel<Unit>(Channel.CONFLATED)
+    private data class Work(val binding: HomeBinding, val action: suspend (HomeBinding) -> HomeActionResult, val result: CompletableDeferred<HomeActionResult>)
+    private val commands = Channel<Work>(32)
+    @Volatile private var closed = false
+    // Deliberately independent of Activity and the caller's Job. close stops admission and drains
+    // the already executing operation; it cannot make a blocking syscall/server write roll back.
+    private val process = CoroutineScope(SupervisorJob() + io)
+    private val worker = process.launch {
+        try {
+            while (!closed) select<Unit> {
+                signals.onReceiveCatching {
+                    binding.get()?.let { current -> if (valid(current)) restore(current) }
+                }
+                commands.onReceiveCatching { item ->
+                    val work = item.getOrNull() ?: return@onReceiveCatching
+                    if (!valid(work.binding)) work.result.complete(HomeActionResult.Rejected("Authority changed; not accepted"))
+                    else {
+                        val result = try { work.action(work.binding) }
+                        catch (cancelled: CancellationException) { throw cancelled }
+                        catch (_: Exception) {
+                            publish(work.binding) { it.copy(message = "Home operation could not complete; inspect recovery") }
+                            HomeActionResult.RecoveryRequired("Home operation could not complete")
+                        }
+                        work.result.complete(result)
+                    }
+                }
+            }
+        } finally {
+            while (true) {
+                val work = commands.tryReceive().getOrNull() ?: break
+                work.result.complete(HomeActionResult.Rejected("Home service closed; not accepted"))
+            }
+        }
+    }.also { job -> job.invokeOnCompletion { process.cancel() } }
+    fun close() { closed = true; binding.set(null); activeRead.get()?.cancel(); synchronized(stateLock) { mutable.value = HomeState() }; signals.trySend(Unit) }
+    internal suspend fun awaitClosed() { worker.join() }
+    fun bind(value: HomeBinding?) {
+        if (closed || binding.getAndSet(value) == value) return
+        activeRead.get()?.cancel()
+        synchronized(stateLock) { mutable.value = HomeState(status = if (value == null) HomeStatus.Unbound else HomeStatus.Idle) }
+        signals.trySend(Unit) // Never waits on a file lock or a saturated command mailbox.
+    }
+    private fun valid(b: HomeBinding) = !closed && binding.get() == b && authorityCurrent(b)
+    private fun publish(b: HomeBinding, update: (HomeState) -> HomeState) = synchronized(stateLock) {
+        if (valid(b)) mutable.value = update(mutable.value)
+    }
+    private fun submit(action: suspend (HomeBinding) -> HomeActionResult): Deferred<HomeActionResult> {
+        val result = CompletableDeferred<HomeActionResult>()
+        val b = binding.get()
+        if (b == null || !valid(b) || commands.trySend(Work(b, action, result)).isFailure)
+            result.complete(HomeActionResult.Rejected("Home is unbound, closed, or busy; not accepted"))
+        return result
+    }
+    private fun restore(b: HomeBinding): HomeStored = store.read(b.scope).also { stored ->
+        publish(b) { it.copy(
+            recovery = (stored as? HomeStored.Record)?.value?.let { r -> HomeRecovery(r.command.operation, r.command.kind, r.state == HomeRecordState.Resolved) },
+            storageBlocked = stored is HomeStored.Blocked,
+            message = (stored as? HomeStored.Blocked)?.reason,
+        ) }
+    }
+    fun load(): Deferred<HomeActionResult> = submit { b -> restore(b); refresh(b) }
+    private suspend fun refresh(b: HomeBinding): HomeActionResult = coroutineScope {
+        val read = async(start = CoroutineStart.LAZY) { refreshBound(b) }
+        activeRead.set(read)
+        if (!valid(b)) read.cancel()
+        try { read.await() }
+        catch (_: CancellationException) { HomeActionResult.Rejected("Home read cancelled after authority change") }
+        finally { activeRead.compareAndSet(read, null) }
+    }
+    private suspend fun refreshBound(b: HomeBinding): HomeActionResult {
+        publish(b) { it.copy(status = HomeStatus.Loading) }
+        val cap = transport.capabilities(b)
+        if (cap !is ApiResult.Success) return readFailure(b, cap)
+        if (!valid(b)) return HomeActionResult.Rejected("Authority changed")
+        if (cap.data.schema_version != 1 || cap.data.home?.version != 1 || cap.data.server_id != b.scope.server) {
+            publish(b) { it.copy(status = HomeStatus.Unsupported, home = null, message = "Home service unsupported or server identity changed") }
+            return HomeActionResult.Rejected("Unsupported Home service")
+        }
+        val response = transport.read(b)
+        if (response !is ApiResult.Success) return readFailure(b, response)
+        val home = response.data
+        try {
+            require(home.schema_version == 1 && home.server_id == b.scope.server)
+            require(home.authority == HomeAuthority(b.policyRevision, b.corpusRevision))
+            require(home.layout_revision >= 0); homeBytes(home.catalog_revision, 256)
+            homePreferences(home.rows.map { it.preference() })
+            require(home.suggestions?.version != 1L || home.suggestions.enrollment != null)
+            home.rows.forEach { row ->
+                require(row.items.size <= 20)
+                row.items.forEach { item ->
+                    require(item.id == item.media_id.itemKey && item.media_type.name.lowercase() == item.media_id.kind)
+                    item.playback?.let { homeUuid(it.target_media_id) }
+                }
+                (row.source as? HomeSource.Collection)?.let { source ->
+                    homeUuid(source.collection_id); require(row.row_key == HomeCommand.collectionKey(source.collection_id))
+                    require(row.collection_id == source.collection_id); require(source.window_limit == null || source.window_limit in 0..40)
+                }
+            }
+        } catch (_: Exception) { return readFailure(b, ApiResult.ParseError("Invalid Home authority or rows")) }
+        publish(b) { state -> state.copy(status = HomeStatus.Ready, home = home,
+            draft = state.draft?.let { draft -> draft.copy(staleBase = draft.staleBase ||
+                draft.baseRevision != home.layout_revision || draft.baseCatalogRevision != home.catalog_revision) },
+            message = null) }
+        return if (valid(b)) HomeActionResult.Done else HomeActionResult.Rejected("Authority changed")
+    }
+    private fun readFailure(b: HomeBinding, result: ApiResult<*>): HomeActionResult {
+        authFailure(b, result)
+        publish(b) { it.copy(status = HomeStatus.Error, home = null, message = "Home read failed; reload required") }
+        return HomeActionResult.Rejected("Home read failed")
+    }
+    private fun authFailure(b: HomeBinding, result: ApiResult<*>) {
+        if (result is ApiResult.HttpError && result.code in listOf(401, 403) && valid(b)) onAuthFailure(b)
+    }
+    /** Recommendations modify only an explicit picker draft. Configured choices always win. */
+    fun beginChoices(): Deferred<HomeActionResult> = submit { b ->
+        if (mutable.value.draft != null) return@submit HomeActionResult.Done
+        val home = ready(); val suggestions = requireNotNull(home.suggestions)
+        require(suggestions.version == 1L)
+        val recommended = suggestions.recommended_row_keys.toSet()
+        val rows = home.rows.map { row -> row.preference().let { pref ->
+            if (suggestions.enrollment == HomeEnrollment.Configured || row.row_key == "continue_watching") pref
+            else pref.copy(hidden = row.row_key !in recommended)
+        } }
+        publish(b) { it.copy(draft = HomeLayoutDraft(UUID.randomUUID().toString(), rows,
+            home.layout_revision, home.catalog_revision, HomeSuggestionAction.SaveChoices)) }; HomeActionResult.Done
+    }
+    /** Editing preserves its original base; only a later explicit save captures fresh revisions. */
+    fun editChoices(rows: List<HomePreference>): Deferred<HomeActionResult> {
+        val captured = rows.toList()
+        return submit { b ->
+            homePreferences(captured)
+            val draft = requireNotNull(mutable.value.draft)
+            require(captured.map { it.row_key }.toSet() == draft.rows.map { it.row_key }.toSet())
+            publish(b) { it.copy(draft = draft.copy(id = UUID.randomUUID().toString(), rows = captured)) }
+            HomeActionResult.Done
+        }
+    }
+    private fun ready(): HomeResponse = mutable.value.let { check(it.status == HomeStatus.Ready); requireNotNull(it.home) }
+    private fun fullRows(home: HomeResponse, rows: List<HomePreference>, extra: String? = null) {
+        homePreferences(rows)
+        require(rows.map { it.row_key }.toSet() == home.rows.map { it.row_key }.toSet() + listOfNotNull(extra))
+    }
+    fun saveLayout(rows: List<HomePreference>, action: HomeSuggestionAction? = null): Deferred<HomeActionResult> {
+        val captured = rows.toList()
+        return submit { b ->
+        val rows = captured
+        val home = ready(); fullRows(home, rows)
+        if (action != null) require(home.suggestions?.version == 1L)
+        if (action == HomeSuggestionAction.Skip) {
+            require(home.suggestions?.enrollment != HomeEnrollment.Configured)
+            require(rows.filter { it.row_key != "continue_watching" }.all { it.hidden })
+            require(rows.find { it.row_key == "continue_watching" } == home.rows.find { it.row_key == "continue_watching" }?.preference())
+        }
+        if (action == null && home.suggestions?.enrollment != HomeEnrollment.Configured)
+            require(rows.filter { it.row_key != "continue_watching" }.all { it.hidden })
+        val id = UUID.randomUUID().toString()
+        publish(b) { it.copy(draft = HomeLayoutDraft(id, rows, home.layout_revision, home.catalog_revision, action)) }
+        executeNew(b, HomeCommand.layout(HomeLayoutRequest(mutation_id = id, expected_revision = home.layout_revision,
+            expected_catalog_revision = home.catalog_revision, rows = rows, suggestion_action = action)))
+        }
+    }
+    fun copy(rowKey: String, title: String) = submit { b ->
+        val home = ready(); require(home.rows.any { it.row_key == rowKey && it.can_copy && it.kind != HomeRowKind.ContinueWatching && it.source !is HomeSource.Collection && it.source !is HomeSource.Unsupported })
+        executeNew(b, HomeCommand.copy(rowKey, HomeCopyRequest(request_id = UUID.randomUUID().toString(), expected_catalog_revision = home.catalog_revision, title = title)))
+    }
+    fun attach(collectionId: String, rows: List<HomePreference>) = submit { b ->
+        val home = ready(); val support = requireNotNull(home.row_sources); require(support.version == 1L)
+        val key = HomeCommand.collectionKey(collectionId); fullRows(home, rows, key)
+        require(rows.size <= minOf(33, support.max_rows))
+        require(rows.count { it.row_key.startsWith("collection_") } <= minOf(16, support.max_attached_collections))
+        executeNew(b, HomeCommand.attach(HomeAttachRequest(mutation_id = UUID.randomUUID().toString(), expected_revision = home.layout_revision,
+            expected_catalog_revision = home.catalog_revision, collection_id = collectionId, rows = rows)))
+    }
+    fun detach(collectionId: String) = submit { b ->
+        val home = ready(); require(home.row_sources?.version == 1L)
+        require(home.rows.any { it.row_key == HomeCommand.collectionKey(collectionId) && it.source is HomeSource.Collection })
+        executeNew(b, HomeCommand.detach(HomeDetachRequest(mutation_id = UUID.randomUUID().toString(), expected_revision = home.layout_revision,
+            expected_catalog_revision = home.catalog_revision, collection_id = collectionId)))
+    }
+    private suspend fun executeNew(b: HomeBinding, command: HomeCommand): HomeActionResult {
+        if (restore(b) != HomeStored.Empty) return HomeActionResult.RecoveryRequired("Resolve existing Home storage first")
+        command.validate()
+        val record = try { store.admit(b.scope, command, now()) } catch (_: Exception) {
+            restore(b); return HomeActionResult.RecoveryRequired("Home intent not durably admitted; no request sent")
+        }
+        restore(b)
+        return dispatch(b, record, recovering = false)
+    }
+    /** Explicit action only. Same identity/body; never startup, login, reconnect, or automatic retry. */
+    fun recover() = submit { b ->
+        val stored = restore(b)
+        if (stored !is HomeStored.Record) HomeActionResult.RecoveryRequired("No readable recoverable command")
+        else if (stored.value.state == HomeRecordState.Resolved) {
+            try { store.cleanup(b.scope); restore(b); HomeActionResult.Done }
+            catch (_: Exception) { restore(b); HomeActionResult.RecoveryRequired("Resolved; local cleanup incomplete") }
+        } else if (refresh(b) != HomeActionResult.Done) HomeActionResult.RecoveryRequired("Fresh Home authority required")
+        else dispatch(b, stored.value, recovering = true)
+    }
+    private suspend fun dispatch(b: HomeBinding, record: HomeRecord, recovering: Boolean): HomeActionResult {
+        if (!valid(b)) return HomeActionResult.RecoveryRequired("Authority changed after admission; no replay")
+        val result = transport.mutate(b, record.command)
+        if (result is ApiResult.Success) {
+            val resolution = try { receipt(record.command, result.data) } catch (_: Exception) {
+                return HomeActionResult.RecoveryRequired("Response identity invalid; retain exact command")
+            }
+            if (record.command.kind == HomeCommandKind.Layout) publish(b) { state ->
+                if (state.draft?.id == record.command.operation) state.copy(draft = null) else state
+            }
+            try { store.resolve(record, resolution); store.cleanup(b.scope) }
+            catch (_: Exception) {
+                restore(b); publish(b) { it.copy(message = "Server response received; durable resolution/cleanup incomplete") }
+                return HomeActionResult.RecoveryRequired("Durable resolution/cleanup incomplete")
+            }
+            restore(b)
+            if (result.data is HomeMutationResult.Copy) publish(b) { it.copy(lastCopy = result.data.value) }
+            if (valid(b)) refresh(b) // Server current layout, never reapply this command's old draft.
+            return HomeActionResult.Done
+        }
+        authFailure(b, result)
+        // A restored unknown request remains unresolved even if this attempt is rejected.
+        // A fresh, recognized CAS conflict is a definite noncommit, unlike a hash conflict.
+        val freshCas = !recovering && result is ApiResult.HttpError && result.code == 409 &&
+            result.message in setOf("home_layout_conflict", "home_catalog_conflict")
+        if (freshCas) {
+            // Record user intent before refreshing or local cleanup: neither can erase these edits.
+            publish(b) { state -> when (record.command.kind) {
+                HomeCommandKind.Layout -> {
+                    val request = homeStrictJson.decodeFromString<HomeLayoutRequest>(record.command.body)
+                    state.copy(draft = HomeLayoutDraft(record.command.operation, request.rows,
+                        request.expected_revision, request.expected_catalog_revision, request.suggestion_action, staleBase = true))
+                }
+                HomeCommandKind.Copy -> state.copy(conflict = HomeActionConflict.Copy(
+                    record.command.endpoint.removePrefix("/api/v1/home/rows/").removeSuffix(":copy"),
+                    homeStrictJson.decodeFromString<HomeCopyRequest>(record.command.body)))
+                HomeCommandKind.Attach -> state.copy(conflict = HomeActionConflict.Attach(homeStrictJson.decodeFromString(record.command.body)))
+                HomeCommandKind.Detach -> state.copy(conflict = HomeActionConflict.Detach(homeStrictJson.decodeFromString(record.command.body)))
+            } }
+            try { store.resolve(record, HomeResolution("rejected", record.command.operation)); store.cleanup(b.scope) }
+            catch (_: Exception) { restore(b); return HomeActionResult.RecoveryRequired("Conflict known; local resolution incomplete") }
+            restore(b); if (valid(b)) refresh(b)
+            publish(b) { it.copy(message = if (record.command.kind == HomeCommandKind.Layout)
+                "Home changed; draft has a stale base. Review fresh preferences before an explicit save"
+                else "Home changed; review the rejected action before explicitly trying again") }
+            return HomeActionResult.Rejected("Home preference conflict")
+        }
+        restore(b)
+        if (result is ApiResult.HttpError && result.code == 409 && valid(b)) refresh(b)
+        publish(b) { it.copy(message = "Home outcome unresolved; explicit exact recovery required") }
+        return HomeActionResult.RecoveryRequired("Home outcome unresolved")
+    }
+    private fun receipt(command: HomeCommand, result: HomeMutationResult): HomeResolution {
+        fun layout(value: HomeLayoutResponse, outcome: String): HomeResolution {
+            require(value.schema_version == 1 && value.receipt.mutation_id == command.operation)
+            require(value.layout_revision >= value.receipt.revision && value.receipt.revision >= 0)
+            homePreferences(value.rows); homeBytes(value.catalog_revision, 256); homeBytes(value.receipt.catalog_revision, 256)
+            return HomeResolution(outcome, command.operation, value.receipt.revision, value.receipt.catalog_revision)
+        }
+        return when (result) {
+            is HomeMutationResult.Layout -> { require(command.kind == HomeCommandKind.Layout); layout(result.value, "layout") }
+            is HomeMutationResult.Copy -> {
+                val value = result.value; require(command.kind == HomeCommandKind.Copy && value.schema_version == 1 && value.request_id == command.operation)
+                if (value.outcome != HomeCopyOutcome.Unavailable) { homeUuid(requireNotNull(value.collection_id)); require(requireNotNull(value.collection_revision) >= 0) }
+                HomeResolution(value.outcome.name.lowercase(), command.operation, value.collection_revision, collection = value.collection_id)
+            }
+            is HomeMutationResult.Source -> {
+                val value = result.value
+                val id = when (command.kind) {
+                    HomeCommandKind.Attach -> homeStrictJson.decodeFromString<HomeAttachRequest>(command.body).collection_id
+                    HomeCommandKind.Detach -> homeStrictJson.decodeFromString<HomeDetachRequest>(command.body).collection_id
+                    else -> error("Unexpected source receipt")
+                }
+                require(value.schema_version == 1 && value.collection_id == id)
+                require(value.source_present == value.layout.rows.any { it.row_key == HomeCommand.collectionKey(id) })
+                layout(value.layout, "source").copy(collection = id)
+            }
+        }.also { it.validate(command) }
+    }
+}

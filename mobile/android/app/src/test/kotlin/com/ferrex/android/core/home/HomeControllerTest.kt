@@ -1,0 +1,283 @@
+package com.ferrex.android.core.home
+
+import com.ferrex.android.core.api.ApiResult
+import kotlinx.coroutines.*
+import kotlinx.serialization.*
+import kotlinx.serialization.json.*
+import okhttp3.mockwebserver.*
+import org.junit.Test
+import org.junit.Assert.*
+import java.nio.file.*
+import java.io.IOException
+import java.util.Collections
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+import java.util.concurrent.atomic.AtomicInteger
+
+private class HomeHarness(val ops: HomeFileOps = HomeFileOps()) {
+    val server = MockWebServer()
+    val origin get() = server.url("/").newBuilder().host("127.0.0.1").build().toString()
+    val parent = Files.createTempDirectory("home-controller-")
+    val root = parent.resolve("v1")
+    val current = AtomicReference<HomeBinding?>(null)
+    val invalidations = AtomicInteger()
+    val writes = Collections.synchronizedList(mutableListOf<Pair<String, String>>())
+    @Volatile var home = homeFixture()
+    @Volatile var capabilities = HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1))
+    @Volatile var mutation: (RecordedRequest, JsonObject) -> MockResponse = { _, body ->
+        home = home.copy(layout_revision = 1, suggestions = HomeSuggestions(1, HomeEnrollment.Configured))
+        homeResponse(homeLayoutResult(body.getValue("mutation_id").jsonPrimitive.content))
+    }
+    lateinit var controller: HomeController
+    init {
+        server.start(); current.set(homeBinding(origin))
+        server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when {
+            request.path == "/api/v1/native-capabilities" -> homeResponse(capabilities)
+            request.method == "GET" -> homeResponse(home)
+            else -> {
+                val body = request.body.readUtf8(); writes.add(request.path!! to body)
+                mutation(request, homeJson.parseToJsonElement(body).jsonObject)
+            }
+        } }
+        create(ops)
+    }
+    fun create(files: HomeFileOps = HomeFileOps()) {
+        controller = HomeController(OkHttpHomeTransport({ b -> if (current.get() != b) null else HomeCredentials(b.route.sessionKey) { current.get() == b } }),
+            HomePendingStore(root, files), { current.get() == it }, { if (current.get() == it) invalidations.incrementAndGet() })
+        controller.bind(current.get())
+    }
+    suspend fun ready() { assertEquals(HomeActionResult.Done, controller.load().await()) }
+    suspend fun reopen(session: String = "new-login") {
+        controller.close(); controller.awaitClosed()
+        current.set(homeBinding(origin, session)); create()
+    }
+    suspend fun close() { controller.close(); controller.awaitClosed(); server.shutdown(); parent.toFile().deleteRecursively() }
+}
+class HomeControllerTest {
+    @Test fun defaultsDraftAndZeroChoicesAreServerOwnedAndNeverSaveOnBind() = runBlocking {
+        val h = HomeHarness()
+        try {
+            delay(50); assertEquals(0, h.server.requestCount)
+            h.ready(); assertTrue(h.controller.state.value.home!!.rows[1].hidden)
+            assertEquals(HomeActionResult.Done, h.controller.beginChoices().await())
+            assertFalse(h.controller.state.value.draft!!.rows[1].hidden)
+            assertTrue(h.controller.state.value.home!!.rows[1].hidden); assertEquals(0, h.writes.size)
+            assertEquals(HomeActionResult.Done, h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.SaveChoices).await())
+            assertEquals(1, h.writes.size)
+            assertEquals("save_choices", homeJson.parseToJsonElement(h.writes.single().second).jsonObject["suggestion_action"]!!.jsonPrimitive.content)
+            h.controller.beginChoices().await(); assertTrue(h.controller.state.value.draft!!.rows[1].hidden)
+            h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.Skip).await()
+            assertEquals(1, h.writes.size) // Configured even with no suggestions; Skip cannot overwrite it.
+        } finally { h.close() }
+    }
+    @Test fun actualLostAcknowledgementRestoresExactExplicitReplayAndCurrentLayout() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.ready()
+            h.mutation = { _, _ -> MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) }
+            assertTrue(h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.SaveChoices).await() is HomeActionResult.RecoveryRequired)
+            val body = h.writes.single().second
+            assertTrue(h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.SaveChoices).await() is HomeActionResult.RecoveryRequired)
+            assertEquals(1, h.writes.size)
+            h.reopen(); delay(50); assertEquals(1, h.writes.size)
+            h.home = homeFixture(revision = 7, enrollment = HomeEnrollment.Configured)
+            h.ready(); assertNotNull(h.controller.state.value.recovery); assertEquals(1, h.writes.size)
+            h.mutation = { _, request -> homeResponse(homeLayoutResult(request.getValue("mutation_id").jsonPrimitive.content, replay = true, revision = 7)) }
+            assertEquals(HomeActionResult.Done, h.controller.recover().await())
+            assertEquals(body, h.writes.last().second); assertEquals(2, h.writes.size)
+            assertEquals(7, h.controller.state.value.home!!.layout_revision)
+            assertNull(h.controller.state.value.recovery)
+            assertEquals(HomeStored.Empty, HomePendingStore(h.root).read(h.current.get()!!.scope))
+        } finally { h.close() }
+    }
+    @Test fun callerCancellationAndRebindDoNotRollbackAcceptedHttpOrPublishOldAuth() = runBlocking {
+        val h = HomeHarness(); val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        try {
+            h.ready(); val old = h.current.get()!!
+            h.mutation = { _, _ -> entered.countDown(); check(release.await(3, TimeUnit.SECONDS)); MockResponse().setResponseCode(401) }
+            val waiter = h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.SaveChoices)
+            assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
+            waiter.cancel()
+            val replacement = homeBinding(h.origin, "replacement", HOME_COLLECTION)
+            h.current.set(replacement); h.controller.bind(replacement)
+            assertNull(h.controller.state.value.home)
+            release.countDown(); h.ready()
+            assertEquals(0, h.invalidations.get()); assertNull(h.controller.state.value.recovery)
+            assertTrue(HomePendingStore(h.root).read(old.scope) is HomeStored.Record)
+            h.current.set(homeBinding(h.origin, "renewed")); h.controller.bind(h.current.get()); h.ready()
+            assertNotNull(h.controller.state.value.recovery); assertEquals(1, h.writes.size)
+        } finally { release.countDown(); h.close() }
+    }
+    @Test fun currentAuthFailuresInvalidateOnlyCurrentBindingWithoutRetry() = runBlocking {
+        for (status in listOf(401,403)) {
+            val h = HomeHarness()
+            try {
+                h.ready(); h.mutation = { _, _ -> MockResponse().setResponseCode(status) }
+                assertTrue(h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.SaveChoices).await() is HomeActionResult.RecoveryRequired)
+                assertEquals(1, h.invalidations.get()); assertEquals(1, h.writes.size)
+            } finally { h.close() }
+        }
+    }
+    @Test fun freshCasConflictKeepsEditableChoicesOrderAndPinsUntilExplicitSave() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.ready()
+            val attempted = listOf(HomePreference("movies_up_to_90", false, true, 0), HomePreference("continue_watching", false, false, 1))
+            h.mutation = { _, _ ->
+                h.home = homeFixture(revision = 7, enrollment = HomeEnrollment.Configured).copy(catalog_revision = "catalog-2")
+                MockResponse().setResponseCode(409).setBody("""{"error":{"message":"home_layout_conflict","status":409}}""")
+            }
+            assertTrue(h.controller.saveLayout(attempted, HomeSuggestionAction.SaveChoices).await() is HomeActionResult.Rejected)
+            val conflicted = h.controller.state.value
+            assertNull(conflicted.recovery); assertTrue(conflicted.draft!!.staleBase)
+            assertEquals(attempted, conflicted.draft.rows); assertEquals(0L, conflicted.draft.baseRevision)
+            assertEquals("catalog-1", conflicted.draft.baseCatalogRevision)
+            assertEquals(7L, conflicted.home!!.layout_revision); assertEquals("catalog-2", conflicted.home.catalog_revision)
+            assertEquals(homeRows(), conflicted.home.rows) // No old preference application to authoritative Home.
+            h.ready(); h.controller.beginChoices().await()
+            assertEquals(conflicted.draft, h.controller.state.value.draft); assertEquals(1, h.writes.size)
+            val edited = attempted.map { if (it.row_key == "continue_watching") it.copy(hidden = true) else it }
+            h.controller.editChoices(edited).await()
+            assertEquals(edited, h.controller.state.value.draft!!.rows); assertTrue(h.controller.state.value.draft!!.staleBase)
+            h.mutation = { _, request ->
+                val rows = homeJson.decodeFromJsonElement<List<HomePreference>>(request.getValue("rows"))
+                assertEquals(edited, rows); assertEquals(7L, request.getValue("expected_revision").jsonPrimitive.long)
+                assertEquals("catalog-2", request.getValue("expected_catalog_revision").jsonPrimitive.content)
+                homeResponse(homeLayoutResult(request.getValue("mutation_id").jsonPrimitive.content, revision = 8).copy(rows = rows))
+            }
+            assertEquals(HomeActionResult.Done, h.controller.saveLayout(h.controller.state.value.draft!!.rows, HomeSuggestionAction.SaveChoices).await())
+            assertEquals(2, h.writes.size); assertNull(h.controller.state.value.draft)
+            val first = homeJson.parseToJsonElement(h.writes.first().second).jsonObject
+            val second = homeJson.parseToJsonElement(h.writes.last().second).jsonObject
+            assertNotEquals(first["mutation_id"], second["mutation_id"])
+        } finally { h.close() }
+    }
+    @Test fun unknownReplayConflictKeepsExactIntentAndAcknowledgementCannotEraseANewerDraft() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.ready(); h.mutation = { _, _ -> MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) }
+            h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.SaveChoices).await()
+            val unknown = h.writes.last().second
+            val edited = homeRows().map { it.preference().copy(pinned = false) }
+            h.controller.editChoices(edited).await(); val newer = h.controller.state.value.draft
+            h.mutation = { _, _ -> MockResponse().setResponseCode(409).setBody("""{"error":{"message":"home_mutation_conflict","status":409}}""") }
+            assertTrue(h.controller.recover().await() is HomeActionResult.RecoveryRequired)
+            assertNotNull(h.controller.state.value.recovery); assertEquals(unknown, h.writes.last().second)
+            assertEquals(newer, h.controller.state.value.draft)
+            h.mutation = { _, request -> homeResponse(homeLayoutResult(request.getValue("mutation_id").jsonPrimitive.content, replay = true)) }
+            assertEquals(HomeActionResult.Done, h.controller.recover().await())
+            assertEquals(newer, h.controller.state.value.draft); assertNull(h.controller.state.value.recovery)
+            h.controller.bind(null); assertNull(h.controller.state.value.draft)
+        } finally { h.close() }
+    }
+    @Test fun nonLayoutConflictPreservesTypedActionWithoutInventingLayoutPreferences() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.ready(); h.controller.beginChoices().await(); val draft = h.controller.state.value.draft
+            h.mutation = { _, _ -> MockResponse().setResponseCode(409).setBody("""{"error":{"message":"home_catalog_conflict","status":409}}""") }
+            assertTrue(h.controller.copy("movies_up_to_90", "My copy").await() is HomeActionResult.Rejected)
+            val conflict = h.controller.state.value.conflict as HomeActionConflict.Copy
+            assertEquals("My copy", conflict.request.title); assertEquals("movies_up_to_90", conflict.rowKey)
+            assertEquals(draft, h.controller.state.value.draft); assertNull(h.controller.state.value.recovery)
+            assertEquals(1, h.writes.size)
+            h.controller.bind(null); assertNull(h.controller.state.value.conflict)
+        } finally { h.close() }
+    }
+    @Test fun admissionFailureCannotSendAndSlowStoreDoesNotBlockAuthOrOverflowMailbox() = runBlocking {
+        val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        val h = HomeHarness(object : HomeFileOps() { override fun writeSync(path: Path, bytes: ByteArray) {
+            entered.countDown(); check(release.await(3, TimeUnit.SECONDS)); throw IOException("disk full")
+        } })
+        try {
+            h.ready(); val saving = h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.SaveChoices)
+            assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
+            val queued = List(32) { h.controller.load() }
+            assertTrue(h.controller.load().await() is HomeActionResult.Rejected)
+            withTimeout(200) { h.current.set(null); h.controller.bind(null) }
+            assertEquals(HomeStatus.Unbound, h.controller.state.value.status)
+            release.countDown(); assertTrue(saving.await() is HomeActionResult.RecoveryRequired)
+            queued.forEach { assertTrue(it.await() is HomeActionResult.Rejected) }
+            assertEquals(0, h.writes.size)
+        } finally { release.countDown(); h.close() }
+    }
+    @Test fun resolvedCleanupFailureRecoversLocallyAndNeverRepeatsHttp() = runBlocking {
+        val h = HomeHarness(object : HomeFileOps() { override fun delete(path: Path) { throw IOException("cleanup blocked") } })
+        try {
+            h.ready(); assertTrue(h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.SaveChoices).await() is HomeActionResult.RecoveryRequired)
+            assertEquals(HomeRecordState.Resolved, (HomePendingStore(h.root).read(h.current.get()!!.scope) as HomeStored.Record).value.state)
+            h.reopen(); h.ready(); assertTrue(h.controller.state.value.recovery!!.resolved)
+            assertEquals(HomeActionResult.Done, h.controller.recover().await()); assertEquals(1, h.writes.size)
+            assertNull(h.controller.state.value.recovery)
+        } finally { h.close() }
+    }
+    @Test fun unsupportedServiceSourceAndSuggestionsDisableActionsWithoutFabricatedSuccess() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.capabilities = HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(2))
+            assertTrue(h.controller.load().await() is HomeActionResult.Rejected); assertEquals(HomeStatus.Unsupported, h.controller.state.value.status)
+            h.capabilities = HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1))
+            h.home = homeFixture().copy(suggestions = HomeSuggestions(77), row_sources = HomeRowSources(77))
+            h.ready(); h.controller.beginChoices().await()
+            h.controller.attach(HOME_COLLECTION, homeRows().map { it.preference() } + HomePreference(HomeCommand.collectionKey(HOME_COLLECTION), false, false, 2)).await()
+            assertEquals(0, h.writes.size)
+        } finally { h.close() }
+    }
+    @Test fun copyUnavailableAndAttachDetachPreserveActualSourceIdentity() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.ready()
+            h.mutation = { _, body -> homeResponse(HomeCopyResponse(1, body.getValue("request_id").jsonPrimitive.content, HomeCopyOutcome.Unavailable)) }
+            assertEquals(HomeActionResult.Done, h.controller.copy("movies_up_to_90", "Independent copy").await())
+            assertEquals(HomeCopyOutcome.Unavailable, h.controller.state.value.lastCopy!!.outcome)
+            assertEquals(1, h.writes.size)
+            val sourceRow = HomeRow(HomeCommand.collectionKey(HOME_COLLECTION), HomeRowKind.Collection, "Saved", 2, false, false,
+                HomeRowState.Unavailable, emptyList(), false, collection_id = HOME_COLLECTION,
+                source = HomeSource.Collection(HOME_COLLECTION, 3, "2026-10-10T00:00:00Z", window_limit = 20, membership_fingerprint = "bounded"))
+            h.mutation = { request, body ->
+                val attach = request.path!!.endsWith(":attach")
+                h.home = homeFixture(if (attach) homeRows() + sourceRow else homeRows(), revision = 1, enrollment = HomeEnrollment.Configured)
+                homeResponse(HomeSourceResponse(1, HOME_COLLECTION, attach, homeLayoutResult(body.getValue("mutation_id").jsonPrimitive.content).copy(rows = h.home.rows.map { it.preference() })))
+            }
+            assertEquals(HomeActionResult.Done, h.controller.attach(HOME_COLLECTION, (homeRows() + sourceRow).map { it.preference() }).await())
+            assertEquals(HOME_COLLECTION, (h.controller.state.value.home!!.rows.last().source as HomeSource.Collection).collection_id)
+            assertEquals(HomeRowState.Unavailable, h.controller.state.value.home!!.rows.last().state)
+            assertEquals(HomeActionResult.Done, h.controller.detach(HOME_COLLECTION).await())
+            assertEquals(2, h.controller.state.value.home!!.rows.size); assertEquals(3, h.writes.size)
+        } finally { h.close() }
+    }
+    @Test fun rebindCancelsObsoleteReadWithoutWaitingForItsHttpTimeout() = runBlocking {
+        val h = HomeHarness(); val entered = CountDownLatch(1); val calls = AtomicInteger()
+        try {
+            h.server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse {
+                if (calls.incrementAndGet() == 1) { entered.countDown(); return MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE) }
+                return if (request.path == "/api/v1/native-capabilities") homeResponse(h.capabilities) else homeResponse(h.home)
+            } }
+            val old = h.controller.load()
+            assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
+            h.current.set(homeBinding(h.origin, "replacement")); h.controller.bind(h.current.get())
+            withTimeout(2000) { assertTrue(old.await() is HomeActionResult.Rejected); h.ready() }
+            assertEquals(HomeStatus.Ready, h.controller.state.value.status)
+        } finally { h.close() }
+    }
+
+    @Test fun storageRootProviderIsDeferredToTheIoOwner() = runBlocking {
+        val parent = Files.createTempDirectory("home-root-provider-")
+        val callerThread = Thread.currentThread()
+        val called = AtomicInteger()
+        val store = HomePendingStore({
+            assertNotEquals(callerThread, Thread.currentThread()); called.incrementAndGet(); parent.resolve("v1")
+        })
+        assertEquals(0, called.get())
+        val b = homeBinding("https://example.test")
+        val controller = HomeController(object : HomeTransport {
+            override suspend fun capabilities(binding: HomeBinding) = ApiResult.Success(HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1)))
+            override suspend fun read(binding: HomeBinding) = ApiResult.Success(homeFixture())
+            override suspend fun mutate(binding: HomeBinding, command: HomeCommand): ApiResult<HomeMutationResult> = error("No mutation requested")
+        }, store, { it == b }, {})
+        try {
+            controller.bind(b); assertEquals(HomeActionResult.Done, controller.load().await()); assertEquals(1, called.get())
+        } finally { controller.close(); controller.awaitClosed(); parent.toFile().deleteRecursively() }
+    }
+
+}
