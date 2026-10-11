@@ -239,6 +239,58 @@ impl PostgresIndicesRepository {
 
 #[async_trait]
 impl IndicesRepository for PostgresIndicesRepository {
+    async fn resolve_media_cards_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        request: crate::api::types::media_cards::ResolveMediaCardsRequest,
+    ) -> Result<crate::api::types::media_cards::ResolveMediaCardsResponse> {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query!("SET LOCAL statement_timeout='5s'")
+            .execute(&mut *tx)
+            .await?;
+        let response = catalog::cards_on(&mut tx, corpus, request).await?;
+        tx.commit().await?;
+        Ok(response)
+    }
+
+    async fn media_card_stamp_is_current(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        stamp: &crate::api::types::catalog_indices::AllLibraryIndexStamp,
+    ) -> Result<bool> {
+        if stamp.account_id != corpus.account_id()
+            || stamp.server_id != corpus.server_id()
+            || stamp.policy_revision != corpus.policy_revision()
+            || stamp.corpus_revision != corpus.corpus_revision()
+        {
+            return Ok(false);
+        }
+        // Lock current rows so a pending catalog/watch/policy writer completes
+        // before this final READ COMMITTED disclosure check observes its values.
+        Ok(sqlx::query_scalar!(
+            r#"SELECT true AS "current!"
+            FROM account_content_policies p JOIN users u ON u.id=p.account_id
+            CROSS JOIN content_access_server s CROSS JOIN catalog_index_state c
+            JOIN catalog_index_watch_sequence w ON w.account_id=p.account_id
+            WHERE p.account_id=$1 AND u.is_active AND p.revision=$2
+                AND s.server_id=$3 AND s.corpus_revision=$4
+                AND c.sequence=$5 AND w.sequence=$6
+            FOR SHARE OF p,u,s,c,w"#,
+            stamp.account_id,
+            stamp.policy_revision,
+            stamp.server_id,
+            stamp.corpus_revision,
+            stamp.catalog_sequence,
+            stamp.watch_sequence
+        )
+        .fetch_optional(&self.pool)
+        .await?
+        .unwrap_or(false))
+    }
+
     async fn fetch_all_indices_authorized(
         &self,
         corpus: &crate::domain::content_access::AuthorizedCorpus,

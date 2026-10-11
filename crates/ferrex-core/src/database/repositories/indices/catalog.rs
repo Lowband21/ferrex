@@ -2,6 +2,7 @@
 use crate::{
     api::types::{
         FilterIndicesRequest, catalog_indices::*, collection_authoring::*,
+        media_cards::*,
     },
     application::lab_selection::canonical_hash,
     domain::{content_access::AuthorizedCorpus, watch::WatchStatusFilter},
@@ -19,6 +20,7 @@ pub fn capabilities() -> CatalogIndicesCapabilities {
     CatalogIndicesCapabilities {
         schema_version: 1,
         all_libraries_v1: true,
+        card_summaries_v1: true,
         supported_sorts: vec![
             SortBy::Title,
             SortBy::DateAdded,
@@ -373,5 +375,118 @@ pub async fn all_on(
         complete: true,
         normalized_query: observation.as_ref().map(|_| query),
         observation,
+    })
+}
+
+pub fn validate_card_request(request: &ResolveMediaCardsRequest) -> Result<()> {
+    if request.schema_version != MEDIA_CARDS_VERSION {
+        return Err(MediaError::Conflict(
+            "media_cards_upgrade_required".into(),
+        ));
+    }
+    if request.request_id.is_nil()
+        || request.media_ids.is_empty()
+        || request.media_ids.len() > MEDIA_CARDS_LIMIT
+        || request.media_ids.iter().any(|id| {
+            id.as_uuid().is_nil()
+                || !matches!(id, MediaID::Movie(_) | MediaID::Series(_))
+        })
+        || request
+            .media_ids
+            .iter()
+            .collect::<std::collections::HashSet<_>>()
+            .len()
+            != request.media_ids.len()
+    {
+        return Err(invalid("invalid_media_card_request"));
+    }
+    Ok(())
+}
+
+struct CardRow {
+    position: i64,
+    library_id: Option<Uuid>,
+    title: Option<String>,
+    year: Option<i32>,
+    synopsis: Option<String>,
+    poster_iid: Option<Uuid>,
+    backdrop_iid: Option<Uuid>,
+}
+
+pub async fn cards_on(
+    connection: &mut PgConnection,
+    corpus: &AuthorizedCorpus,
+    request: ResolveMediaCardsRequest,
+) -> Result<ResolveMediaCardsResponse> {
+    validate_card_request(&request)?;
+    let libraries = corpus
+        .library_ids()
+        .iter()
+        .map(|id| id.0)
+        .collect::<Vec<_>>();
+    let stamp = prepare_on(connection, corpus, &libraries).await?;
+    if request
+        .expected
+        .as_ref()
+        .is_some_and(|expected| *expected != stamp)
+    {
+        return Err(MediaError::Conflict("media_card_index_changed".into()));
+    }
+    let kinds = request
+        .media_ids
+        .iter()
+        .map(|id| {
+            if matches!(id, MediaID::Movie(_)) {
+                "movie".to_owned()
+            } else {
+                "series".to_owned()
+            }
+        })
+        .collect::<Vec<_>>();
+    let ids = request
+        .media_ids
+        .iter()
+        .map(|id| *id.as_uuid())
+        .collect::<Vec<_>>();
+    let rows = sqlx::query_file_as!(
+        CardRow,
+        "src/database/repositories/indices/cards.sql",
+        &kinds,
+        &ids,
+        &libraries,
+        MEDIA_CARDS_SYNOPSIS_CHARACTERS as i32
+    )
+    .fetch_all(connection)
+    .await?;
+    if rows.len() != request.media_ids.len() {
+        return Err(MediaError::Internal("media_card_result_shape".into()));
+    }
+    let mut items = Vec::with_capacity(rows.len());
+    for (index, (media_id, row)) in
+        request.media_ids.into_iter().zip(rows).enumerate()
+    {
+        if row.position != index as i64 + 1 {
+            return Err(MediaError::Internal("media_card_result_order".into()));
+        }
+        let found = row.library_id.zip(row.title);
+        let library_id = found.as_ref().map(|(id, _)| LibraryId(*id));
+        let summary = found.map(|(_, title)| MediaCardSummary {
+            title,
+            year: row.year,
+            synopsis: row.synopsis,
+            poster_iid: row.poster_iid,
+            backdrop_iid: row.backdrop_iid,
+        });
+        items.push(ResolvedMediaCard {
+            media_id,
+            library_id,
+            summary,
+        });
+    }
+    Ok(ResolveMediaCardsResponse {
+        schema_version: MEDIA_CARDS_VERSION,
+        request_id: request.request_id,
+        stamp,
+        items,
     })
 }

@@ -1,3 +1,4 @@
+pub mod cards;
 pub mod catalog_indices;
 pub mod collections;
 pub mod handle_image;

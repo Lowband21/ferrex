@@ -12,6 +12,26 @@ use crate::{
 /// `movie_sort_positions` and filtered index lookups.
 #[async_trait]
 pub trait IndicesRepository: Send + Sync {
+    async fn resolve_media_cards_authorized(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+        _request: crate::api::types::media_cards::ResolveMediaCardsRequest,
+    ) -> Result<crate::api::types::media_cards::ResolveMediaCardsResponse> {
+        Err(crate::error::MediaError::InvalidMedia(
+            "Card summaries unavailable".into(),
+        ))
+    }
+
+    async fn media_card_stamp_is_current(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+        _stamp: &crate::api::types::catalog_indices::AllLibraryIndexStamp,
+    ) -> Result<bool> {
+        Err(crate::error::MediaError::InvalidMedia(
+            "Card stamp verification unavailable".into(),
+        ))
+    }
+
     async fn fetch_all_indices_authorized(
         &self,
         _corpus: &crate::domain::content_access::AuthorizedCorpus,

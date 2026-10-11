@@ -573,6 +573,10 @@ fn create_libraries_routes(state: AppState) -> Router<AppState> {
             post(crate::handlers::media::catalog_indices::resolve_handler),
         )
         .route(
+            v1::media::RESOLVE_CARDS,
+            post(crate::handlers::media::cards::resolve_handler),
+        )
+        .route(
             v1::libraries::SORTED_INDICES,
             get(get_library_sorted_indices_handler),
         )

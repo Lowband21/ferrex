@@ -17,6 +17,9 @@ pub struct CatalogIndicesCapabilities {
     pub schema_version: u16,
     #[serde(default)]
     pub all_libraries_v1: bool,
+    /// Absent/false on servers without the separate presentation summary API.
+    #[serde(default)]
+    pub card_summaries_v1: bool,
     pub supported_sorts: Vec<SortBy>,
     pub supported_filter_modes: Vec<String>,
     pub max_members: usize,

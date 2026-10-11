@@ -13,6 +13,7 @@ pub mod filters;
 pub mod intelligence;
 pub mod library;
 pub mod media;
+pub mod media_cards;
 pub mod media_repo_sync;
 pub mod responses;
 pub mod scan;
