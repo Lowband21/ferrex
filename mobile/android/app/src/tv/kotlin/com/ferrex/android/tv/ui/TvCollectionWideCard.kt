@@ -63,7 +63,8 @@ internal fun TvCollectionWideCard(
                     Row(Modifier.heightIn(min = 64.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.width(44.dp).offset(y = (-16).dp)) {
                             if (card.artworkNotLoaded) PosterPlaceholder("Artwork not loaded", RoundedCornerShape(2.dp))
-                            else Poster(card.imageKey, card.title, card.publicFallbackPath, images, imageLoader, scope, shape = RoundedCornerShape(2.dp))
+                            else Poster(card.imageKey, card.title, card.publicFallbackPath, images, imageLoader, scope,
+                                shape = RoundedCornerShape(2.dp), compactMissingPoster = detailsEnabled)
                         }
                         Column(Modifier.weight(1f).padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             TvCompactText(card.title, TvCompactTextRole.WideTitle, maxLines = 2)

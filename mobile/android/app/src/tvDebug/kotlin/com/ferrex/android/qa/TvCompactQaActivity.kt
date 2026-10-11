@@ -37,13 +37,34 @@ import java.util.UUID
 class TvCompactQaActivity : ComponentActivity() {
     private data class Command(val sequence: Long, val name: String, val index: Int, val mode: String?)
     private var command by mutableStateOf<Command?>(null)
+    private lateinit var journalWriter: TvQaJournalStore.Writer
+
+    override fun onStart() {
+        super.onStart()
+        if (::journalWriter.isInitialized) journalWriter.start()
+    }
+
+    override fun onStop() {
+        if (::journalWriter.isInitialized) journalWriter.stop()
+        super.onStop()
+    }
+
+    override fun onDestroy() {
+        // Dispose callbacks may run during super.onDestroy; retire this writer first.
+        if (::journalWriter.isInitialized) journalWriter.close()
+        super.onDestroy()
+    }
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
+        if (!::journalWriter.isInitialized || !journalWriter.isCurrent()
+            || intent.getStringExtra("invocation_id") != journalWriter.invocationId) return
         command = Command(intent.getLongExtra("command_sequence",SystemClock.elapsedRealtimeNanos()), intent.getStringExtra("command").orEmpty(), intent.getIntExtra("index", 0), intent.getStringExtra("mode"))
     }
     @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        val invocationId = intent.getStringExtra("invocation_id") ?: UUID.randomUUID().toString()
+        journalWriter = journalStore(filesDir).claim(invocationId)
         val fixtureDir=File(filesDir,"compact-tv-preview")
         val fixtureFile=File(fixtureDir,"fixture.json")
         if(!fixtureFile.isFile) { setContent { Text("Missing explicit TV preview fixture") }; return }
@@ -95,10 +116,11 @@ class TvCompactQaActivity : ComponentActivity() {
         var renderedCount=0
         val controlLayouts=mutableMapOf<String,TvCompactControlLayout>()
         val projectedOccurrences=mutableSetOf<String>()
-        val history=File(filesDir,"compact-tv-preview-history.jsonl").apply { writeText("") }
         fun journal(focus:TvFocusRestorer,grid:androidx.compose.foundation.lazy.grid.LazyGridState) {
             val record=buildJsonObject {
                 put("boundary","Isolated authored fixture; real TV leaves, focus, image rendering and callbacks. No authenticated production route/controller/playback acceptance.")
+                put("invocation_id",journalWriter.invocationId)
+                put("writer_id",journalWriter.writerId);put("app_pid",android.os.Process.myPid())
                 put("scene",scene);put("action",action);put("viewport",viewport)
                 put("rendered_command_sequence",renderedCommandSequence)
                 put("view_mode",renderedMode);put("render_count",renderedCount)
@@ -123,8 +145,7 @@ class TvCompactQaActivity : ComponentActivity() {
                 })
                 put("monotonic_ns",SystemClock.elapsedRealtimeNanos())
             }.toString()
-            File(filesDir,"compact-tv-preview-journal.json").writeText(record)
-            history.appendText(record+"\n")
+            journalWriter.publish(record)
         }
         setContent { FerrexTheme(tv=true) { ModernBrowseTypography {
             val normalDensity=LocalDensity.current
@@ -216,5 +237,10 @@ class TvCompactQaActivity : ComponentActivity() {
             }
                 }
         } } }
+    }
+    companion object {
+        private var store: TvQaJournalStore? = null
+        @Synchronized private fun journalStore(directory: File): TvQaJournalStore =
+            store ?: TvQaJournalStore(directory).also { store = it }
     }
 }

@@ -51,6 +51,7 @@ import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
 import com.ferrex.android.tv.ui.foundation.tvCompactFocusViewport
 import com.ferrex.android.ui.theme.TvFocusTreatmentRole
 import com.ferrex.android.ui.components.FerrexAsyncImage
+import com.ferrex.android.ui.components.FerrexCompactTvMissingPoster
 import com.ferrex.android.ui.components.FerrexImageFallback
 import com.ferrex.android.ui.components.TheaterPlateDensityRole
 import com.ferrex.android.ui.components.TheaterPlateText
@@ -282,7 +283,14 @@ internal fun Poster(
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
     shape: Shape = TvCompactGeometry.artShape,
+    compactMissingPoster: Boolean = false,
 ) {
+    if (imageKey == null && compactMissingPoster) {
+        FerrexCompactTvMissingPoster(
+            modifier = Modifier.fillMaxWidth().aspectRatio(FerrexDesignTokens.Poster.AspectRatio),
+        )
+        return
+    }
     if (imageKey == null || imageLoader == null) {
         PosterPlaceholder(if (imageKey == null) "No poster" else "Images unavailable", shape)
         return

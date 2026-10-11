@@ -40,6 +40,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.zIndex
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import com.ferrex.android.core.browse.BrowseMediaPresentation
@@ -268,8 +269,9 @@ fun FerrexMobileContinueCard(
                 MobileMediaProgressBar(it, state.progressLabel ?: "$title progress", Modifier.align(Alignment.BottomCenter))
             }
         }
-        // The Play target measures 48dp inside a 40dp caption slot, without adding visible spacing.
-        Row(Modifier.fillMaxWidth().padding(top = 7.dp).heightIn(min = 40.dp), verticalAlignment = Alignment.Top) {
+        // Keep the 48dp Play target above the following caption's semantics where its lower
+        // 8dp overlaps a long status line. This changes paint/semantic order, not slot geometry.
+        Row(Modifier.fillMaxWidth().padding(top = 7.dp).heightIn(min = 40.dp).zIndex(1f), verticalAlignment = Alignment.Top) {
             Text(title, modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.2.sp, fontWeight = FontWeight(550)),
                 color = PhoneMediaColors.Primary, maxLines = 2, overflow = TextOverflow.Ellipsis)

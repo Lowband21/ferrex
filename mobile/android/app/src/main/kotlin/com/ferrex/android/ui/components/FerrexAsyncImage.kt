@@ -24,6 +24,7 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
@@ -152,11 +153,22 @@ private fun Modifier.mediaArtGrounding(
 /** The caller supplies an explicitly missing poster slot; this component never resolves an image. */
 @Composable
 fun FerrexCompactMissingPoster(modifier: Modifier = Modifier, contentDescription: String? = null) {
+    CompactMissingPoster("Missing\nposter", 4.dp, modifier, contentDescription)
+}
+
+/** Approved TV-only copy for an explicitly missing 44x66dp poster; the caller owns the slot. */
+@Composable
+fun FerrexCompactTvMissingPoster(modifier: Modifier = Modifier, contentDescription: String = "Missing poster") {
+    CompactMissingPoster("No\nposter", 2.dp, modifier, contentDescription)
+}
+
+@Composable
+private fun CompactMissingPoster(label: String, inset: Dp, modifier: Modifier, contentDescription: String?) {
     Box(modifier.clip(RoundedCornerShape(2.dp)).background(Color(0xFF102129)).semantics {
         stateDescription = "Missing artwork"
         contentDescription?.let { this.contentDescription = it }
     }, contentAlignment = Alignment.Center) {
-        Text("Missing\nposter", modifier = Modifier.padding(4.dp),
+        Text(label, modifier = Modifier.padding(inset),
             style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
             color = Color(0xFFB3C0C2), textAlign = TextAlign.Center, maxLines = 2)
     }
