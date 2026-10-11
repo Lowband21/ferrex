@@ -865,6 +865,7 @@ pub fn update_edits(
                     edit_epoch: workspace.edit_generation,
                 });
                 workspace.error = None;
+                workspace.source_changed();
                 let tab = super::collections_tab_mut(state);
                 tab.async_state
                     .requests

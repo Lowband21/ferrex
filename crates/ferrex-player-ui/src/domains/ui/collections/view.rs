@@ -1,10 +1,4 @@
-use super::{
-    model::{
-        CollectionLibraryInput, CollectionViewOrder,
-        is_collection_member_visible,
-    },
-    state::CollectionWorkspace,
-};
+use super::{model::CollectionLibraryInput, state::CollectionWorkspace};
 
 impl CollectionWorkspace {
     /// Local view changes perform no reads, inference or membership mutation.
@@ -18,23 +12,7 @@ impl CollectionWorkspace {
             (members, self.view.title_query.as_str(), self.view.order),
             |c| (&c.rows, c.query.as_str(), c.order),
         );
-        let query = query.trim().to_lowercase();
-        let mut rows: Vec<_> = members
-            .iter()
-            .filter(|member| is_collection_member_visible(member))
-            .filter(|member| member.title.to_lowercase().contains(&query))
-            .collect();
-        match order {
-            CollectionViewOrder::Saved => {}
-            CollectionViewOrder::TitleAscending => {
-                rows.sort_by_key(|member| member.title.to_lowercase())
-            }
-            CollectionViewOrder::TitleDescending => {
-                rows.sort_by_key(|member| {
-                    std::cmp::Reverse(member.title.to_lowercase())
-                })
-            }
-        }
+        let rows = self.projected_rows(members, query, order);
         Some(CollectionLibraryInput {
             definition,
             rows,

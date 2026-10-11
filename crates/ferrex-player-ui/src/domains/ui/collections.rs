@@ -15,6 +15,19 @@ pub(crate) mod draft_actions;
 pub mod editor;
 pub(crate) mod hydration;
 pub(crate) mod member_media;
+pub(crate) mod projection;
+
+/// Reconcile presentation after shared capability/cache completion. Admission,
+/// occurrence, visit and revision fencing remain owned by the shared cache.
+pub(crate) fn presentation_changed(state: &mut State) -> Task<DomainMessage> {
+    match state.domains.ui.state.view {
+        ViewState::CollectionDetail { collection_id } => {
+            member_media::ensure_presentation(state, collection_id)
+        }
+        _ => Task::none(),
+    }
+}
+
 pub mod model;
 pub(crate) mod readback;
 pub mod recovery;
@@ -1005,14 +1018,6 @@ pub fn update_collections_ui(
                 },
             };
             let id = SurfaceId::Collection(collection_id);
-            let keys: Vec<_> = collections_tab(state).and_then(|tab| tab.workspaces.get(&collection_id))
-                .and_then(|workspace| workspace.library_input()).map_or_else(Vec::new, |input| input.rows.into_iter()
-                    .filter(|member| !matches!(member.availability.status,
-                        ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Missing |
-                        ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Unavailable |
-                        ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Tombstoned |
-                        ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Archived))
-                    .map(|member| ItemKey(format!("collection:{collection_id}:{}",member.item_key))).collect());
             let layout = &state.domains.ui.state.scaled_layout;
             let geometry = |mode| {
                 SurfaceGeometry::new(
@@ -1027,12 +1032,30 @@ pub fn update_collections_ui(
             let old =
                 geometry(library_surface::retained(state).preferences.mode(id));
             let new = geometry(mode);
+            let scroll_y = library_surface::retained(state)
+                .surfaces
+                .get(&id)
+                .map_or(0.0, |s| s.scroll_y);
+            let (first, anchor) = collections_tab(state)
+                .and_then(|tab| tab.workspaces.get(&collection_id))
+                .and_then(|w| w.library_input())
+                .map_or((0, None), |input| {
+                    let first = ((scroll_y / old.row_height).floor().max(0.0)
+                        as usize
+                        * old.columns)
+                        .min(input.rows.len().saturating_sub(1));
+                    (
+                        first,
+                        input.rows.get(first).map(|member| {
+                            ItemKey(format!(
+                                "collection:{collection_id}:{}",
+                                member.item_key
+                            ))
+                        }),
+                    )
+                });
             let surface = library_surface::retained_mut(state).surface_mut(id);
-            let first = ((surface.scroll_y / old.row_height).floor().max(0.0)
-                as usize
-                * old.columns)
-                .min(keys.len().saturating_sub(1));
-            surface.anchor = keys.get(first).cloned();
+            surface.anchor = anchor;
             surface.scroll_y = (first / new.columns) as f32 * new.row_height;
             let scroll = iced::widget::operation::scroll_to(
                 surface.scroll_id.clone(),
@@ -1100,7 +1123,7 @@ pub fn update_collections_ui(
             }
             let media = collections_tab(state).and_then(|tab| tab.workspaces.get(&collection_id))
                 .and_then(|workspace| workspace.library_input())
-                .and_then(|input| input.rows.into_iter().find(|member| member.item_key == item_key))
+                .and_then(|input| input.rows.get_by_key(&item_key))
                 .filter(|member| matches!(member.availability.status, ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Available))
                 .map(|member| member.media_id);
             let Some(media) = media else {

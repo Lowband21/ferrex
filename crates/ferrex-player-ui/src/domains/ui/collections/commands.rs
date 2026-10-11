@@ -54,6 +54,7 @@ impl CollectionWorkspace {
                 } else {
                     self.selected.clear();
                 }
+                self.invalidate_selection();
                 Ok(())
             }
             CollectionWorkspaceCommand::RemoveSelected => {
@@ -70,6 +71,7 @@ impl CollectionWorkspace {
                 } else {
                     self.view.title_query = query;
                 }
+                self.invalidate_projection();
                 Ok(())
             }
             CollectionWorkspaceCommand::Order(order) => {
@@ -78,6 +80,7 @@ impl CollectionWorkspace {
                 } else {
                     self.view.order = order;
                 }
+                self.invalidate_projection();
                 Ok(())
             }
             CollectionWorkspaceCommand::ResetView => {

@@ -170,11 +170,8 @@ fn start(
         .as_ref()
         .map(|(key, _)| key);
     let force = action_key.and_then(|key| {
-        rows.iter()
-            .find(|m| {
-                &m.item_key == key
-                    && m.availability.status == Availability::Available
-            })
+        rows.get_by_key(key)
+            .filter(|m| m.availability.status == Availability::Available)
             .map(|m| m.media_id)
     });
     if action_key.is_some() && force.is_none() {
@@ -193,15 +190,19 @@ fn start(
     let mut occurrences = HashMap::new();
     // Action requests select one occurrence, including outside the viewport.
     // Passive fallback preserves the rendered window before status filtering.
-    let ordered = rows
-        .iter()
-        .enumerate()
-        .filter(|(i, m)| match (purpose, action_key) {
-            (HydrationPurpose::Action, Some(key)) => &m.item_key == key,
-            (HydrationPurpose::PassiveFallback, None) => visible.contains(i),
-            _ => false,
-        })
-        .map(|(_, m)| m);
+    let action_member = if matches!(purpose, HydrationPurpose::Action) {
+        action_key.and_then(|key| rows.get_by_key(key))
+    } else {
+        None
+    };
+    let window = if matches!(purpose, HydrationPurpose::PassiveFallback)
+        && action_key.is_none()
+    {
+        visible
+    } else {
+        0..0
+    };
+    let ordered = action_member.into_iter().chain(rows.window(window));
     let queries: Vec<_> = ordered
         .filter(|m| {
             m.availability.status == Availability::Available
@@ -366,16 +367,24 @@ pub(crate) fn loaded(
             Task::none()
         });
     }
+    // Resolve only this bounded flight and queued action's occurrences.
     let current_members: HashMap<_, _> = collections_tab(state)
         .and_then(|t| t.workspaces.get(&id))
-        .and_then(|w| w.library_input())
-        .map(|input| {
-            input
-                .rows
-                .into_iter()
-                .filter(|m| m.availability.status == Availability::Available)
-                .map(|m| (m.item_key.clone(), m.media_id))
-                .collect()
+        .and_then(|w| {
+            w.library_input().map(|input| {
+                flight
+                    .occurrences
+                    .keys()
+                    .chain(
+                        w.media_hydration.action.as_ref().map(|(key, _)| key),
+                    )
+                    .filter_map(|key| input.rows.get_by_key(key))
+                    .filter(|m| {
+                        m.availability.status == Availability::Available
+                    })
+                    .map(|m| (m.item_key.clone(), m.media_id))
+                    .collect()
+            })
         })
         .unwrap_or_default();
     let eligible: HashSet<_> = flight
@@ -511,4 +520,4 @@ fn continue_demand(
 
 #[cfg(test)]
 #[path = "hydration_tests.rs"]
-mod tests;
+pub(crate) mod tests;

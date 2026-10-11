@@ -24,24 +24,14 @@ fn movable(
     earlier: bool,
 ) -> Option<(C, bool, String)> {
     let member = w.selected_member()?;
-    let target = w.move_target(&member.item_key, earlier).ok()??;
-    let draft = w.draft.as_ref()?;
-    let neighbor = draft.members.iter().find(|m| m.item_key == target)?;
-    let a = draft
-        .ordered_keys
-        .iter()
-        .position(|k| k == &draft.key_for_member(member))?;
-    let b = draft
-        .ordered_keys
-        .iter()
-        .position(|k| k == &draft.key_for_member(neighbor))?;
+    let (hidden, title) = w.move_description(&member.item_key, earlier)?;
     Some((
         C::Move {
             key: member.item_key.clone(),
             earlier,
         },
-        a.abs_diff(b) > 1,
-        neighbor.title.clone(),
+        hidden,
+        title,
     ))
 }
 pub(super) fn actions<'a>(
@@ -53,12 +43,7 @@ pub(super) fn actions<'a>(
     let enabled = !busy(Some(w)) && !w.draft_is_stale();
     let live = w.draft.as_ref().is_some_and(|d| d.is_live());
     if let Some(c) = &w.candidates {
-        let duplicate = w.draft.as_ref().is_some_and(|d| {
-            c.rows.iter().filter(|m| c.selected.contains(&m.item_key)).any(|m| {
-                if live { d.overlay(m.media_id) == Some(Overlay::Pin) }
-                else { d.definition.summary.duplicate_policy != ferrex_core::api::types::collections::CollectionDuplicatePolicy::KeepAll && d.members.iter().any(|a| a.media_id == m.media_id) }
-            })
-        });
+        let duplicate = w.candidate_selection_has_duplicate();
         body=body.push(menu_item(if live{"Pin selected title"}else{"Add selected title"},false,(enabled && !c.searching && !duplicate && w.selected_visible_count()>0).then(||CollectionsMessage::Candidates {collection_id:id,action:collections::candidates::CandidateAction::StageSelected}.into()),paint))
             .push(menu_item("Back to collection",false,Some(CollectionsMessage::Candidates {collection_id:id,action:collections::candidates::CandidateAction::Back}.into()),paint));
         if c.searching {
@@ -241,11 +226,7 @@ pub(super) fn panel<'a>(
                     false,
                     (enabled
                         && overlay != Some(Overlay::Exclude)
-                        && draft
-                            .base
-                            .members
-                            .iter()
-                            .any(|m| m.item_key == member.item_key))
+                        && w.base_contains(&member.item_key))
                     .then(|| intent(id, C::Remove(member.item_key.clone()))),
                     paint,
                 ));

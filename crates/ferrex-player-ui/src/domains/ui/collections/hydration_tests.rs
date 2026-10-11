@@ -18,7 +18,7 @@ use ferrex_player_api::{
 use ferrex_player_repository::{CatalogueOrigin, CatalogueReceipt, MediaRepo};
 use std::sync::Arc;
 
-async fn fixture(count: usize) -> (State, CollectionId, Vec<Media>) {
+pub(crate) async fn fixture(count: usize) -> (State, CollectionId, Vec<Media>) {
     let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
     let summary = api
         .list_collections(ListCollectionsRequest::default())
@@ -113,6 +113,7 @@ async fn fixture(count: usize) -> (State, CollectionId, Vec<Media>) {
     tab.workspaces.insert(id, workspace);
     state.domains.ui.state.view =
         ViewState::CollectionDetail { collection_id: id };
+    capability(&mut state, Ok(false)).await;
     (state, id, media)
 }
 fn flight(state: &State, id: CollectionId) -> HydrationFlight {
@@ -408,6 +409,11 @@ async fn action_queued_behind_passive_flight_stays_targeted_and_failure_does_not
         .members[61]
         .availability
         .status = Availability::Pending;
+    collections_tab_mut(&mut state)
+        .workspaces
+        .get_mut(&id)
+        .unwrap()
+        .source_changed();
     let result = start_action(&mut state, id, key, true);
     assert!(iced_runtime::task::into_stream(result).is_none());
     assert!(
@@ -496,6 +502,11 @@ async fn removed_or_replaced_occurrence_and_changed_authority_cannot_install_old
         .unwrap()
         .members
         .remove(0);
+    collections_tab_mut(&mut state)
+        .workspaces
+        .get_mut(&id)
+        .unwrap()
+        .source_changed();
     let reply = response(&first, &media);
     let _ = loaded(&mut state, id, first.clone(), Ok(reply));
     assert!(!lookup(&state, first.request.media_ids[0]));
@@ -603,11 +614,9 @@ async fn early_demand_waits_for_repository_then_deduplicates_occurrences() {
         .unwrap()
         .members
         .push(duplicate);
-    let update = collections::update_collections_ui(
-        &mut state,
-        M::EnsureMemberMedia(id),
-    );
-    assert!(iced_runtime::task::into_stream(update.task).is_some());
+    workspace.source_changed();
+    let update = start_passive(&mut state, id);
+    assert!(iced_runtime::task::into_stream(update).is_some());
     let requested = flight(&state, id);
     assert_eq!(requested.request.media_ids.len(), 1);
     assert_eq!(requested.occurrences.len(), 2);
@@ -790,5 +799,486 @@ async fn concurrently_installed_action_completes_through_visit_fence_without_ano
     assert!(
         iced_runtime::task::into_stream(update.task).is_none(),
         "resolved action remains fenced at final consumption"
+    );
+}
+
+async fn next_output(task: Task<DomainMessage>) -> DomainMessage {
+    use futures::StreamExt;
+    let mut stream =
+        iced_runtime::task::into_stream(task).expect("expected task output");
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(message) = action {
+            return message;
+        }
+    }
+    panic!("task completed without output")
+}
+async fn capability(state: &mut State, value: Result<bool, String>) {
+    use crate::domains::ui::{
+        library_ui::LibraryUiMessage, messages::UiMessage,
+    };
+    use library_surface::card_summaries as cards;
+    library_surface::retained_mut(state).card_summaries = Default::default();
+    let message = next_output(cards::reconcile(state)).await;
+    let DomainMessage::Ui(UiMessage::Library(LibraryUiMessage::CardSummaries(
+        cards::Message::CapabilitiesLoaded(request, login, _),
+    ))) = message
+    else {
+        panic!("capability output");
+    };
+    drop(cards::update(
+        state,
+        cards::Message::CapabilitiesLoaded(
+            request,
+            login,
+            value.map(|supported| {
+                ferrex_player_api::media_cards::CardCapabilities {
+                    supported,
+                    library_scoped_indices: true,
+                    session_fence: None,
+                }
+            }),
+        ),
+    ));
+}
+
+#[tokio::test]
+async fn production_passive_seam_distinguishes_unknown_failed_legacy_and_supported_capability()
+ {
+    use library_surface::card_summaries as cards;
+    let (mut state, id, _) = fixture(3).await;
+    library_surface::retained_mut(&mut state).card_summaries =
+        Default::default();
+    assert_eq!(cards::support(&state), None);
+    assert!(
+        iced_runtime::task::into_stream(collections::presentation_changed(
+            &mut state
+        ))
+        .is_none()
+    );
+    assert!(
+        collections_tab(&state).unwrap().workspaces[&id]
+            .media_hydration
+            .flight
+            .is_none()
+    );
+    capability(&mut state, Err("capability transport unavailable".into()))
+        .await;
+    assert_eq!(cards::support(&state), None);
+    assert!(
+        iced_runtime::task::into_stream(collections::presentation_changed(
+            &mut state
+        ))
+        .is_none()
+    );
+    capability(&mut state, Ok(true)).await;
+    let summary = collections::presentation_changed(&mut state);
+    assert!(iced_runtime::task::into_stream(summary).is_some());
+    assert!(
+        collections_tab(&state).unwrap().workspaces[&id]
+            .media_hydration
+            .flight
+            .is_none(),
+        "summary path never starts rich hydration"
+    );
+    capability(&mut state, Ok(false)).await;
+    assert!(
+        iced_runtime::task::into_stream(collections::presentation_changed(
+            &mut state
+        ))
+        .is_some()
+    );
+    assert_eq!(flight(&state, id).request.media_ids.len(), 3);
+    state.domains.ui.state.view = ViewState::Library;
+    assert!(
+        iced_runtime::task::into_stream(collections::presentation_changed(
+            &mut state
+        ))
+        .is_none()
+    );
+}
+
+/// Local bounded HTTP fixture exercises the real adapter, shared cache and
+/// collection reducer. Its request journal distinguishes summaries from full I/O.
+fn card_http_fixture(
+    grant: ferrex_core::domain::content_access::ContentAccessSnapshot,
+    media: Vec<Media>,
+    count: usize,
+) -> (
+    String,
+    std::thread::JoinHandle<Vec<(String, serde_json::Value)>>,
+) {
+    use std::io::{Read, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let worker = std::thread::spawn(move || {
+        let mut journal = Vec::new();
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_secs(10);
+        while journal.len() < count {
+            let (mut socket, _) = match listener.accept() {
+                Ok(socket) => socket,
+                Err(error)
+                    if error.kind() == std::io::ErrorKind::WouldBlock =>
+                {
+                    assert!(
+                        std::time::Instant::now() < deadline,
+                        "missing HTTP request: {journal:?}"
+                    );
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                    continue;
+                }
+                Err(error) => panic!("fixture accept: {error}"),
+            };
+            socket
+                .set_read_timeout(Some(std::time::Duration::from_secs(2)))
+                .unwrap();
+            let mut bytes = Vec::new();
+            let mut buffer = [0; 8192];
+            let (path, body) = loop {
+                let size = socket.read(&mut buffer).unwrap();
+                assert!(size > 0);
+                bytes.extend_from_slice(&buffer[..size]);
+                if let Some(header) =
+                    bytes.windows(4).position(|w| w == b"\r\n\r\n")
+                {
+                    let text = String::from_utf8_lossy(&bytes[..header]);
+                    let length = text
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|s| s.trim().parse::<usize>().ok())
+                        })
+                        .unwrap_or(0);
+                    if bytes.len() >= header + 4 + length {
+                        let path =
+                            text.split_whitespace().nth(1).unwrap().to_owned();
+                        let body: serde_json::Value = if length == 0 {
+                            serde_json::Value::Null
+                        } else {
+                            serde_json::from_slice(
+                                &bytes[header + 4..header + 4 + length],
+                            )
+                            .unwrap()
+                        };
+                        break (path, body);
+                    }
+                }
+            };
+            let value = if path.ends_with("/capabilities") {
+                serde_json::json!({"schema_version":1,"all_libraries_v1":true,"card_summaries_v1":true,"library_scoped_indices_v1":true,"supported_sorts":[],"supported_filter_modes":[],"max_members":50_000})
+            } else if path.ends_with("cards:resolve") {
+                let request: ferrex_core::api::types::media_cards::ResolveMediaCardsRequest = serde_json::from_value(body.clone()).unwrap();
+                let stamp = ferrex_core::api::types::catalog_indices::AllLibraryIndexStamp { account_id:grant.account_id, server_id:grant.server_id, policy_revision:grant.policy_revision, corpus_revision:grant.corpus_revision, catalog_sequence:1, watch_sequence:1 };
+                let items: Vec<_> = request.media_ids.iter().enumerate().map(|(i, id)| ferrex_core::api::types::media_cards::ResolvedMediaCard {
+                    media_id:*id, library_id: (i != 1).then_some(grant.permitted_library_ids[0]),
+                    summary:(i != 1).then(|| ferrex_core::api::types::media_cards::MediaCardSummary { title:"Server card title".into(), year:None, synopsis:Some("Bounded source synopsis 界".into()), poster_iid:None, backdrop_iid:None }),
+                }).collect();
+                serde_json::to_value(ferrex_core::api::types::media_cards::ResolveMediaCardsResponse { schema_version:1, request_id:request.request_id, stamp, items }).unwrap()
+            } else {
+                assert!(
+                    path.ends_with("references:resolve"),
+                    "unexpected read {path}"
+                );
+                let request: ferrex_core::api::types::media_references::ResolveMediaReferencesRequest = serde_json::from_value(body.clone()).unwrap();
+                let items = request.media_ids.iter().map(|id| ferrex_core::api::types::media_references::ResolvedMediaReference {
+                    media_id:*id, library_id:Some(grant.permitted_library_ids[0]), reference: media.iter().find(|m| ferrex_core::player_prelude::MediaOps::media_id(*m) == *id).cloned(),
+                }).collect();
+                serde_json::to_value(ferrex_core::api::types::media_references::ResolveMediaReferencesResponse { schema_version:1, request_id:request.request_id, authority:request.expected.unwrap(), items }).unwrap()
+            };
+            journal.push((path, body));
+            let envelope = serde_json::to_vec(
+                &ferrex_core::api::types::ApiResponse::success(value),
+            )
+            .unwrap();
+            write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", envelope.len()).unwrap();
+            socket.write_all(&envelope).unwrap();
+        }
+        journal
+    });
+    (url, worker)
+}
+
+#[tokio::test]
+async fn real_shared_summary_consumer_keeps_cold_and_full_actions_separate() {
+    use crate::domains::ui::{
+        library_ui::LibraryUiMessage, messages::UiMessage,
+    };
+    use library_surface::card_summaries as cards;
+    for full in [false, true] {
+        let (mut state, id, media) = fixture(3).await;
+        let original = collections_tab(&state).unwrap().workspaces[&id]
+            .published()
+            .unwrap()
+            .clone();
+        if full {
+            for item in &media {
+                let library = state
+                    .content_access
+                    .as_ref()
+                    .unwrap()
+                    .permitted_library_ids[0];
+                state
+                    .domains
+                    .library
+                    .state
+                    .repo_accessor
+                    .upsert(item.clone(), &library)
+                    .unwrap();
+            }
+        }
+        let (url, server) = card_http_fixture(
+            state.content_access.clone().unwrap(),
+            media.clone(),
+            if full { 1 } else { 3 },
+        );
+        let client = Arc::new(ferrex_player_api::ApiClient::new(url.clone()));
+        client
+            .set_token(Some(ferrex_core::player_prelude::AuthToken {
+                access_token: "consumer-fixture".into(),
+                refresh_token: "fixture".into(),
+                expires_in: 900,
+                session_id: None,
+                device_session_id: None,
+                user_id: None,
+                scope: Default::default(),
+            }))
+            .await;
+        state.server_url = url;
+        state.api_service = Arc::new(ferrex_player_api::adapters::api_client_adapter::ApiClientAdapter::new(client));
+        collections::sync_collection_account(&mut state);
+        let mut workspace = CollectionWorkspace::default();
+        workspace.observe(original.clone()).unwrap();
+        let tab = collections_tab_mut(&mut state);
+        tab.summaries.push(original.detail.summary.clone());
+        tab.workspaces.insert(id, workspace);
+        library_surface::retained_mut(&mut state).card_summaries =
+            Default::default();
+        let caps = next_output(cards::reconcile(&mut state)).await;
+        let DomainMessage::Ui(UiMessage::Library(
+            LibraryUiMessage::CardSummaries(message),
+        )) = caps
+        else {
+            panic!("capability message");
+        };
+        drop(cards::update(&mut state, message));
+        assert_eq!(cards::support(&state), Some(true));
+        let presentation = collections::presentation_changed(&mut state);
+        if full {
+            assert!(iced_runtime::task::into_stream(presentation).is_none());
+        } else {
+            let output = next_output(presentation).await;
+            let DomainMessage::Ui(UiMessage::Library(
+                LibraryUiMessage::CardSummaries(message),
+            )) = output
+            else {
+                panic!("summary message");
+            };
+            drop(cards::update(&mut state, message));
+            assert!(
+                iced_runtime::task::into_stream(
+                    collections::presentation_changed(&mut state)
+                )
+                .is_none(),
+                "cached and negative results coalesce"
+            );
+            assert!(!lookup(&state, original.members[0].media_id));
+            assert!(
+                cards::lookup(&state, original.members[0].media_id, None)
+                    .unwrap()
+                    .summary
+                    .is_some()
+            );
+            assert!(
+                cards::lookup(&state, original.members[1].media_id, None)
+                    .unwrap()
+                    .summary
+                    .is_none()
+            );
+        }
+        assert!(
+            collections_tab(&state).unwrap().workspaces[&id]
+                .media_hydration
+                .flight
+                .is_none()
+        );
+        assert_eq!(
+            collections_tab(&state).unwrap().workspaces[&id].published(),
+            Some(&original)
+        );
+        let target = &original.members[1]; // negative summary still exposes a current Available action
+        let action = collections::update_collections_ui(
+            &mut state,
+            M::MemberAction {
+                collection_id: id,
+                item_key: target.item_key.clone(),
+                play: true,
+            },
+        );
+        if full {
+            assert!(iced_runtime::task::into_stream(action.task).is_some());
+            assert!(
+                collections_tab(&state).unwrap().workspaces[&id]
+                    .media_hydration
+                    .flight
+                    .is_none()
+            );
+        } else {
+            assert_eq!(
+                flight(&state, id).request.media_ids,
+                vec![target.media_id]
+            );
+            let output = next_output(action.task).await;
+            let DomainMessage::Ui(UiMessage::Collections(
+                M::MemberMediaLoaded {
+                    collection_id,
+                    flight,
+                    result,
+                },
+            )) = output
+            else {
+                panic!("action completion");
+            };
+            let completion = loaded(&mut state, collection_id, flight, result);
+            assert!(
+                matches!(next_output(completion.task).await, DomainMessage::Ui(UiMessage::Collections(M::HydratedMemberAction { item_key, play:true, .. })) if item_key == target.item_key)
+            );
+            assert!(lookup(&state, target.media_id));
+            assert!(!lookup(&state, original.members[0].media_id));
+        }
+        let journal = server.join().unwrap();
+        assert_eq!(
+            journal
+                .iter()
+                .filter(|(path, _)| path.ends_with("cards:resolve"))
+                .count(),
+            usize::from(!full)
+        );
+        let references: Vec<_> = journal
+            .iter()
+            .filter(|(path, _)| path.ends_with("references:resolve"))
+            .collect();
+        assert_eq!(references.len(), usize::from(!full));
+        if !full {
+            assert_eq!(
+                references[0].1["media_ids"],
+                serde_json::to_value(vec![target.media_id]).unwrap()
+            );
+        }
+    }
+}
+
+#[tokio::test]
+async fn candidate_open_results_query_and_back_invalidate_retained_rows_and_selection()
+ {
+    use collections::{
+        candidates::{self, CandidateAction},
+        commands::CollectionWorkspaceCommand as C,
+    };
+    let (mut state, id, _) = fixture(2).await;
+    state.domains.auth.state.user_permissions =
+        Some(state.api_service.fetch_my_permissions().await.unwrap());
+    let original = collections_tab(&state).unwrap().workspaces[&id]
+        .published()
+        .unwrap()
+        .clone();
+    assert!(collections::can_edit_collection(
+        &state,
+        &original.detail.summary
+    ));
+    let w = collections_tab_mut(&mut state)
+        .workspaces
+        .get_mut(&id)
+        .unwrap();
+    w.begin_edit().unwrap();
+    w.select(original.members[0].item_key.clone(), true)
+        .unwrap();
+    w.update(C::Query("Saved title 1".into())).unwrap();
+    assert_eq!(
+        w.selected_visible_count(),
+        0,
+        "selected outside the filter is retained but not counted"
+    );
+    w.reset_view();
+    assert_eq!(w.selected_visible_count(), 1);
+    let _ = candidates::update(&mut state, id, CandidateAction::Open);
+    let w = &collections_tab(&state).unwrap().workspaces[&id];
+    let generation =
+        w.candidates.as_ref().expect("candidate picker").generation;
+    let _ = w.library_input().unwrap();
+    let items = original
+        .members
+        .iter()
+        .map(|m| crate::domains::ui::tabs::CollectionPickerItem {
+            media_id: m.media_id,
+            title: "Duplicate".into(),
+            subtitle: None,
+            media_kind: CollectionMediaKind::Movie,
+            library_id: Some(
+                state.content_access.as_ref().unwrap().permitted_library_ids[0],
+            ),
+        })
+        .collect();
+    let _ = candidates::loaded(
+        &mut state,
+        id,
+        generation,
+        String::new(),
+        Ok(items),
+    );
+    let w = collections_tab_mut(&mut state)
+        .workspaces
+        .get_mut(&id)
+        .unwrap();
+    let rows = w.library_input().unwrap().rows;
+    assert_eq!(rows.len(), 2);
+    assert_ne!(rows[0].item_key, rows[1].item_key);
+    let key = rows[1].item_key.clone();
+    w.select(key, true).unwrap();
+    assert_eq!(w.selected_visible_count(), 1);
+    w.update(C::Order(
+        collections::model::CollectionViewOrder::TitleDescending,
+    ))
+    .unwrap();
+    assert_eq!(w.library_input().unwrap().rows.len(), 2);
+    w.update(C::Query("missing".into())).unwrap();
+    assert_eq!(w.library_input().unwrap().rows.len(), 0);
+    assert_eq!(w.selected_visible_count(), 0);
+    let _ = candidates::search(&mut state, id);
+    let w = &collections_tab(&state).unwrap().workspaces[&id];
+    let generation = w.candidates.as_ref().unwrap().generation;
+    let _ = candidates::loaded(
+        &mut state,
+        id,
+        generation,
+        "missing".into(),
+        Ok(vec![]),
+    );
+    assert_eq!(
+        collections_tab(&state).unwrap().workspaces[&id]
+            .library_input()
+            .unwrap()
+            .rows
+            .len(),
+        0
+    );
+    let _ = candidates::update(&mut state, id, CandidateAction::Back);
+    let w = &collections_tab(&state).unwrap().workspaces[&id];
+    assert!(w.candidates.is_none());
+    assert_eq!(
+        w.library_input()
+            .unwrap()
+            .rows
+            .iter()
+            .cloned()
+            .collect::<Vec<_>>(),
+        original.members
+    );
+    assert_eq!(
+        w.selected_visible_count(),
+        1,
+        "saved selection survives the picker"
     );
 }

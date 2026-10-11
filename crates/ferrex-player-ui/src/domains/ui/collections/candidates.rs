@@ -155,6 +155,7 @@ pub(crate) fn update(
                 restore_surface: surface,
                 restore_mode: mode,
             });
+            w.invalidate_projection();
             w.toolbar_panel = None;
             w.toolbar_origin = None;
             let surface =
@@ -180,6 +181,7 @@ pub(crate) fn update(
             let Some(c) = w.candidates.take() else {
                 return DomainUpdateResult::task(Task::none());
             };
+            w.invalidate_projection();
             w.toolbar_panel = None;
             w.toolbar_origin = None;
             let surface_id = SurfaceId::Collection(id);
@@ -247,11 +249,10 @@ pub(crate) fn search(
     id: CollectionId,
 ) -> Task<DomainMessage> {
     let service = state.domains.search.service.clone();
-    let Some(c) = collections_tab_mut(state)
-        .workspaces
-        .get_mut(&id)
-        .and_then(|w| w.candidates.as_mut())
-    else {
+    let Some(w) = collections_tab_mut(state).workspaces.get_mut(&id) else {
+        return Task::none();
+    };
+    let Some(c) = w.candidates.as_mut() else {
         return Task::none();
     };
     let query = c.query.trim().to_owned();
@@ -263,9 +264,11 @@ pub(crate) fn search(
         c.searching = false;
         c.items = c.seed_items.clone();
         c.rows = rows(&c.items);
+        w.invalidate_projection();
         return Task::none();
     }
     c.searching = true;
+    w.invalidate_selection();
     guarded_collection_task(
         state,
         CollectionOperation::Picker(id),
@@ -302,13 +305,8 @@ pub(crate) fn loaded(
         });
     if current {
         let result = result.map(|items| permitted(state, id, items));
-        let c = collections_tab_mut(state)
-            .workspaces
-            .get_mut(&id)
-            .unwrap()
-            .candidates
-            .as_mut()
-            .unwrap();
+        let w = collections_tab_mut(state).workspaces.get_mut(&id).unwrap();
+        let c = w.candidates.as_mut().unwrap();
         c.searching = false;
         match result {
             Ok(items) => {
@@ -318,6 +316,7 @@ pub(crate) fn loaded(
             }
             Err(error) => c.error = Some(error),
         }
+        w.invalidate_projection();
     }
     DomainUpdateResult::task(Task::none())
 }

@@ -61,6 +61,7 @@ impl CollectionWorkspace {
                 s.items.len().saturating_sub(base.members.len())
             }),
         });
+        self.source_changed();
         Ok(())
     }
     pub fn cancel_edit(&mut self) {
@@ -70,6 +71,7 @@ impl CollectionWorkspace {
         self.candidates = None;
         self.selected.clear();
         self.toolbar_panel = None;
+        self.source_changed();
     }
     pub fn select(
         &mut self,
@@ -82,11 +84,12 @@ impl CollectionWorkspace {
             } else {
                 self.selected.remove(&key);
             }
+            self.invalidate_selection();
             return Ok(());
         }
         if !self
             .library_input()
-            .is_some_and(|i| i.rows.iter().any(|m| m.item_key == key))
+            .is_some_and(|i| i.rows.get_by_key(&key).is_some())
         {
             return Err("Select a currently visible title");
         }
@@ -95,6 +98,7 @@ impl CollectionWorkspace {
         } else {
             self.selected.insert(key);
         }
+        self.invalidate_selection();
         Ok(())
     }
     pub fn select_visible(&mut self) {
@@ -106,6 +110,7 @@ impl CollectionWorkspace {
         } else {
             self.selected.extend(keys);
         }
+        self.invalidate_selection();
     }
     pub fn stage_remove_selected(&mut self) -> Result<(), &'static str> {
         if self.candidates.is_some() {
@@ -135,6 +140,7 @@ impl CollectionWorkspace {
         } else {
             self.view = CollectionViewState::default();
         }
+        self.invalidate_projection();
     }
     pub(crate) fn require_mutable(
         &self,
@@ -177,6 +183,7 @@ impl CollectionWorkspace {
         draft.actions.push(action);
         draft.replay()?;
         self.draft = Some(draft);
+        self.source_changed();
         Ok(())
     }
     pub fn undo_last_change(&mut self) -> Result<(), &'static str> {
@@ -186,6 +193,7 @@ impl CollectionWorkspace {
         }
         draft.replay()?;
         self.draft = Some(draft);
+        self.source_changed();
         let retained: std::collections::HashSet<_> =
             self.library_input().map_or_else(Default::default, |i| {
                 i.rows.iter().map(|m| m.item_key.clone()).collect()
@@ -298,22 +306,21 @@ impl CollectionWorkspace {
         {
             return Err("This server does not support Live ordering");
         }
-        let visible: Vec<_> = draft
-            .members
-            .iter()
-            .filter(|m| is_collection_member_visible(m))
-            .collect();
-        let index = visible
-            .iter()
-            .position(|m| &m.item_key == key)
+        let input = self.library_input().ok_or("Collection has not loaded")?;
+        let index = input
+            .rows
+            .position_by_key(key)
             .ok_or("Select a visible title")?;
         let next = if earlier {
             index.checked_sub(1)
         } else {
-            (index + 1 < visible.len()).then_some(index + 1)
+            (index + 1 < input.rows.len()).then_some(index + 1)
         };
-        Ok(next.map(|i| visible[i].item_key.clone()))
+        Ok(next
+            .and_then(|i| input.rows.get(i))
+            .map(|m| m.item_key.clone()))
     }
+
     pub fn stage_move(
         &mut self,
         key: &CollectionMemberKey,

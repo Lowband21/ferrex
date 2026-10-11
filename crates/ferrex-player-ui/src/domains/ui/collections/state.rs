@@ -71,6 +71,15 @@ pub enum CollectionToolbarAction {
 /// Owned by CollectionsTabState; never by a renderer or navigation route.
 #[derive(Debug, Clone, Default)]
 pub struct CollectionWorkspace {
+    pub(crate) projection: std::cell::RefCell<Option<std::sync::Arc<super::projection::CollectionProjection>>>,
+    pub(crate) selection_projection: std::cell::RefCell<Option<(usize, Option<CollectionMemberKey>)>>,
+    pub(crate) retained_draft_stale: bool,
+    pub(crate) draft_projection: Option<std::sync::Arc<super::projection::CollectionDraftProjection>>,
+    pub(crate) selection_duplicate: std::cell::Cell<Option<bool>>,
+    #[cfg(test)]
+    pub(crate) projection_rebuilds: std::cell::Cell<u64>,
+    #[cfg(test)]
+    pub(crate) projection_examined: std::cell::Cell<u64>,
     pub(crate) media_hydration: super::hydration::HydrationState,
     pub toolbar_panel: Option<CollectionToolbarPanel>,
     pub(crate) toolbar_origin: Option<CollectionToolbarPanel>,
@@ -103,13 +112,8 @@ impl CollectionWorkspace {
             .map_or(self.view.order, |c| c.order)
     }
     pub(crate) fn selected_member(&self) -> Option<&CollectionMember> {
-        let input = self.library_input()?;
-        let mut selected = input
-            .rows
-            .into_iter()
-            .filter(|m| self.is_selected(&m.item_key));
-        let first = selected.next()?;
-        selected.next().is_none().then_some(first)
+        let (_, key) = self.selection_summary();
+        self.library_input()?.rows.get_by_key(&key?)
     }
     pub fn is_selected(&self, key: &CollectionMemberKey) -> bool {
         self.candidates.as_ref().map_or_else(
@@ -119,13 +123,7 @@ impl CollectionWorkspace {
     }
 
     pub fn selected_visible_count(&self) -> usize {
-        self.library_input().map_or(0, |input| {
-            input
-                .rows
-                .iter()
-                .filter(|member| self.is_selected(&member.item_key))
-                .count()
-        })
+        self.selection_summary().0
     }
 
     pub fn install_edit_snapshot(
@@ -164,6 +162,7 @@ impl CollectionWorkspace {
         self.qualified_source = None;
         self.edit_source = Some(snapshot);
         self.authoring_session = Some(session);
+        self.source_changed();
         Ok(())
     }
 
@@ -184,11 +183,7 @@ impl CollectionWorkspace {
     }
 
     pub fn draft_is_stale(&self) -> bool {
-        self.draft.as_ref().is_some_and(|draft| {
-            self.published.as_ref() != Some(&draft.base)
-                || self.edit_source.as_ref().map(|source| &source.observation)
-                    != draft.observation.as_ref()
-        })
+        self.draft.is_some() && self.retained_draft_stale
     }
 
     /// A newer read cannot silently rebase an in-progress draft.
@@ -211,6 +206,7 @@ impl CollectionWorkspace {
         self.qualified_source = None;
         self.authoring_session = None;
         self.published = Some(published);
+        self.source_changed();
         Ok(())
     }
 }

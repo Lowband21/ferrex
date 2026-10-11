@@ -47,7 +47,7 @@ async fn filtering_sorting_and_cancel_preserve_hidden_members_and_server_definit
     let published = fixture().await;
     let mut workspace = CollectionWorkspace::default();
     workspace.observe(published.clone()).unwrap();
-    workspace.view.title_query = "Zulu".into();
+    workspace.update(Command::Query("Zulu".into())).unwrap();
     workspace.begin_edit().unwrap();
     let key = workspace.library_input().unwrap().rows[0].item_key.clone();
     workspace.stage_remove(&key).unwrap();
@@ -57,7 +57,9 @@ async fn filtering_sorting_and_cancel_preserve_hidden_members_and_server_definit
         workspace.library_input().unwrap().rows.len(),
         published.members.len() - 1
     );
-    workspace.view.order = CollectionViewOrder::TitleAscending;
+    workspace
+        .update(Command::Order(CollectionViewOrder::TitleAscending))
+        .unwrap();
     assert!(
         workspace
             .stage_move(&published.members[1].item_key, true)
@@ -68,7 +70,10 @@ async fn filtering_sorting_and_cancel_preserve_hidden_members_and_server_definit
     assert_eq!(workspace.view.title_query, "Zulu");
     workspace.reset_view();
     let input = workspace.library_input().unwrap();
-    assert_eq!(input.rows, published.members.iter().collect::<Vec<_>>());
+    assert_eq!(
+        input.rows.iter().collect::<Vec<_>>(),
+        published.members.iter().collect::<Vec<_>>()
+    );
     assert_eq!(input.definition, &published.detail);
 }
 
@@ -97,12 +102,22 @@ async fn incomplete_reads_and_new_publications_do_not_rebase_drafts() {
     assert!(!workspace.library_input().unwrap().can_reorder);
     assert!(workspace.stage_remove(&key).is_err());
     assert_eq!(
-        workspace.library_input().unwrap().rows,
+        workspace
+            .library_input()
+            .unwrap()
+            .rows
+            .iter()
+            .collect::<Vec<_>>(),
         staged.iter().collect::<Vec<_>>()
     );
     workspace.cancel_edit();
     assert_eq!(
-        workspace.library_input().unwrap().rows,
+        workspace
+            .library_input()
+            .unwrap()
+            .rows
+            .iter()
+            .collect::<Vec<_>>(),
         published.members.iter().collect::<Vec<_>>()
     );
 }
@@ -139,7 +154,7 @@ async fn hidden_selected_members_are_not_removed_by_visible_batch_action() {
     workspace.observe(published.clone()).unwrap();
     workspace.begin_edit().unwrap();
     workspace.select_visible();
-    workspace.view.title_query = "Zulu".into();
+    workspace.update(Command::Query("Zulu".into())).unwrap();
     assert_eq!(workspace.selected_visible_count(), 1);
     workspace.stage_remove_selected().unwrap();
     workspace.reset_view();
@@ -454,7 +469,7 @@ async fn restricted_members_stay_in_complete_observation_when_visible_members_ar
     workspace.observe(published.clone()).unwrap();
     workspace.edit_source = Some(edit_source(&published, true, false));
     workspace.begin_edit().unwrap();
-    workspace.view.title_query = "Zulu".into();
+    workspace.update(Command::Query("Zulu".into())).unwrap();
     workspace.select_visible();
     workspace.stage_remove_selected().unwrap();
     let request = workspace.edit_request(uuid::Uuid::new_v4()).unwrap();
@@ -501,7 +516,9 @@ async fn live_remove_is_exclude_and_clear_is_explicit_neutral_overlay() {
     workspace
         .stage_remove(&published.members[0].item_key)
         .unwrap();
-    workspace.view.order = CollectionViewOrder::TitleAscending;
+    workspace
+        .update(Command::Order(CollectionViewOrder::TitleAscending))
+        .unwrap();
     let request = workspace.edit_request(uuid::Uuid::new_v4()).unwrap();
     assert!(matches!(
         request.expected,
@@ -821,4 +838,143 @@ async fn receipt_attribution_requires_matching_revision_version_hash_and_actual_
     let mut changed = snapshot.clone();
     changed.observation.definition_revision += 1;
     assert_eq!(classify(&receipt, &changed), Ok(ReadbackStatus::Later));
+}
+
+#[tokio::test]
+async fn retained_projection_slices_fifty_thousand_unique_members_without_prefix_work()
+ {
+    use ferrex_model::{MediaID, MovieID};
+    let mut published = fixture().await;
+    published.members = (0..50_000)
+        .map(|i| {
+            let mut member = CollectionMember::new(
+                MediaID::Movie(MovieID(uuid::Uuid::from_u128(1_000 + i))),
+                format!("Title {i:05}"),
+                i as u32,
+            );
+            member.item_key = format!("occurrence:{i}").into();
+            member.availability.status =
+                CollectionMemberAvailabilityStatus::Available;
+            member
+        })
+        .collect();
+    let mut w = CollectionWorkspace::default();
+    w.observe(published).unwrap();
+    assert_eq!(w.library_input().unwrap().rows.len(), 50_000);
+    assert_eq!(w.projection_work(), (1, 50_000, 0));
+    for start in [0, 10_000, 49_950, 42_000] {
+        for _ in 0..25 {
+            let input = w.library_input().unwrap();
+            let window =
+                input.rows.window(start..start + 50).collect::<Vec<_>>();
+            assert_eq!(window.len(), 50);
+            assert_eq!(
+                window[0].item_key.as_str(),
+                format!("occurrence:{start}")
+            );
+            assert_eq!(
+                input.rows.get_by_key(&window[49].item_key),
+                Some(window[49])
+            );
+        }
+    }
+    eprintln!(
+        "retained collection: 50_000 unique members, 100 windows of 50 plus key lookup, counters={:?}",
+        w.projection_work()
+    );
+    assert_eq!(w.projection_work(), (1, 50_000, 5_100));
+    w.update(Command::Query("Title 499".into())).unwrap();
+    assert_eq!(w.library_input().unwrap().rows.len(), 100);
+    assert_eq!(w.projection_work().0, 2);
+    w.update(Command::Order(CollectionViewOrder::TitleDescending))
+        .unwrap();
+    assert_eq!(
+        w.library_input().unwrap().rows.get(0).unwrap().title,
+        "Title 49999"
+    );
+    assert_eq!(w.projection_work().0, 3);
+    let counters = w.projection_work();
+    for _ in 0..100 {
+        assert!(!w.library_input().unwrap().rows.is_empty());
+    }
+    assert_eq!(w.projection_work(), counters);
+}
+
+#[tokio::test]
+async fn retained_projection_invalidates_equal_length_edits_undo_and_authoritative_refresh()
+ {
+    let mut published = hidden_availability_fixture().await;
+    published.members[0].title = "Duplicate".into();
+    published.members[1].title = "Duplicate".into();
+    let keys = |w: &CollectionWorkspace| {
+        w.library_input()
+            .unwrap()
+            .rows
+            .iter()
+            .map(|m| m.item_key.clone())
+            .collect::<Vec<_>>()
+    };
+    let original: Vec<_> = published
+        .members
+        .iter()
+        .filter(|m| super::model::is_collection_member_visible(m))
+        .map(|m| m.item_key.clone())
+        .collect();
+    let hidden: Vec<_> = published
+        .members
+        .iter()
+        .filter(|m| !super::model::is_collection_member_visible(m))
+        .map(|m| m.item_key.clone())
+        .collect();
+    let mut w = CollectionWorkspace::default();
+    w.observe(published.clone()).unwrap();
+    assert_eq!(keys(&w), original);
+    w.begin_edit().unwrap();
+    w.update(Command::Order(CollectionViewOrder::TitleAscending))
+        .unwrap();
+    let ordered = keys(&w);
+    assert!(
+        ordered.iter().position(|k| k == &original[0])
+            < ordered.iter().position(|k| k == &original[1]),
+        "duplicate titles retain distinct occurrence order"
+    );
+    w.reset_view();
+    w.stage_move(&original[1], true).unwrap();
+    assert_eq!(&keys(&w)[..2], &[original[1].clone(), original[0].clone()]);
+    w.undo_last_change().unwrap();
+    assert_eq!(keys(&w), original);
+    w.stage_remove(&original[0]).unwrap();
+    assert!(!keys(&w).contains(&original[0]));
+    w.undo_last_change().unwrap();
+    let mut added = published.members[0].clone();
+    added.item_key = "new-occurrence".into();
+    added.media_id = ferrex_model::MediaID::Movie(ferrex_model::MovieID(
+        uuid::Uuid::from_u128(99999),
+    ));
+    w.stage_add(added.clone()).unwrap();
+    assert!(keys(&w).contains(&added.item_key));
+    w.undo_last_change().unwrap();
+    assert_eq!(keys(&w), original);
+    assert!(
+        hidden.iter().all(|key| w
+            .draft
+            .as_ref()
+            .unwrap()
+            .members
+            .iter()
+            .any(|m| &m.item_key == key)),
+        "hidden slots survive edits and Undo"
+    );
+    published.members.swap(0, 1); // same allocation length and duplicate titles
+    published.detail.summary.version.revision += 1;
+    w.observe(published.clone()).unwrap();
+    assert!(w.draft_is_stale());
+    assert_eq!(
+        keys(&w),
+        original,
+        "new publication never silently rebases a draft"
+    );
+    assert!(!w.library_input().unwrap().can_reorder);
+    w.cancel_edit();
+    assert_eq!(&keys(&w)[..2], &[original[1].clone(), original[0].clone()]);
 }

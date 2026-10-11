@@ -6,19 +6,51 @@ use ferrex_core::api::types::collections::{
     CollectionId, CollectionMediaScope,
 };
 use ferrex_model::MediaID;
-use ferrex_player_repository::{
-    QualifiedMedia, QualifiedMediaQuery, QualifiedMediaRecord,
-};
-use rkyv::option::ArchivedOption;
+use ferrex_player_repository::{QualifiedMediaQuery, QualifiedMediaRecord};
 
-/// Sole passive demand seam for entry, mode, scrolling and completion. Keep the
-/// proven fallback until the shared summary API is frozen and binding released.
-/// This function must never turn a presentation summary into canonical Media.
+/// Passive presentation uses shared bounded summaries. Only an explicit old
+/// server capability permits full-reference fallback; unknown support is inert.
 pub(crate) fn ensure_presentation(
     state: &mut State,
     collection: CollectionId,
 ) -> iced::Task<crate::common::messages::DomainMessage> {
-    super::hydration::start_passive(state, collection)
+    use crate::domains::ui::views::library_surface::{
+        self, SurfaceGeometry, SurfaceId, SurfaceState, card_summaries,
+    };
+    if !matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == collection)
+    {
+        return iced::Task::none();
+    }
+    match card_summaries::support(state) {
+        Some(false) => {
+            return super::hydration::start_passive(state, collection);
+        }
+        None => return iced::Task::none(),
+        Some(true) => {}
+    }
+    let Some(input) = collections_tab(state)
+        .and_then(|t| t.workspaces.get(&collection))
+        .and_then(|w| w.library_input())
+    else {
+        return iced::Task::none();
+    };
+    let id = SurfaceId::Collection(collection);
+    let fallback = SurfaceState::default();
+    let retained = library_surface::retained(state);
+    let surface = retained.surfaces.get(&id).unwrap_or(&fallback);
+    let layout = &state.domains.ui.state.scaled_layout;
+    let geometry = SurfaceGeometry::new(
+        retained.preferences.mode(id),
+        state.window_size.width - 32.0,
+        layout.scale,
+        layout.container_width,
+        layout.poster_total_height + 2.0 * layout.v_animation_padding,
+    );
+    let ids = input.rows.window(geometry.visible(input.rows.len(), surface))
+        .filter(|member| member.availability.status == ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Available)
+        .map(|member| member.media_id)
+        .take(ferrex_core::api::types::media_cards::MEDIA_CARDS_LIMIT).collect();
+    card_summaries::ensure(state, ids)
 }
 
 pub(crate) fn resolve(
@@ -60,37 +92,4 @@ pub(crate) fn expected_library(
             }
             _ => None,
         })
-}
-
-pub(crate) fn presentation(
-    media: &QualifiedMedia,
-) -> (Option<String>, Option<uuid::Uuid>, Option<uuid::Uuid>) {
-    fn iid(value: &ArchivedOption<uuid::Uuid>) -> Option<uuid::Uuid> {
-        match value {
-            ArchivedOption::Some(iid) => Some(*iid),
-            ArchivedOption::None => None,
-        }
-    }
-    fn overview(
-        value: &ArchivedOption<rkyv::string::ArchivedString>,
-    ) -> Option<String> {
-        value
-            .as_ref()
-            .map(|text| text.as_str().chars().take(200).collect())
-    }
-    match media {
-        QualifiedMedia::Movie(m) => (
-            overview(&m.get().details.overview),
-            iid(&m.get().details.primary_backdrop_iid),
-            iid(&m.get().details.primary_poster_iid),
-        ),
-        QualifiedMedia::Series(m) => (
-            overview(&m.get().details.overview),
-            iid(&m.get().details.primary_backdrop_iid),
-            iid(&m.get().details.primary_poster_iid),
-        ),
-        QualifiedMedia::Season(_) | QualifiedMedia::Episode(_) => {
-            (None, None, None)
-        }
-    }
 }

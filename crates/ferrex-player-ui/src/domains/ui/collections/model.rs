@@ -55,7 +55,7 @@ impl CollectionViewState {
 #[derive(Debug)]
 pub struct CollectionLibraryInput<'a> {
     pub definition: &'a CollectionDetail,
-    pub rows: Vec<&'a CollectionMember>,
+    pub rows: super::projection::CollectionRows<'a>,
     pub total_members: usize,
     pub complete: bool,
     pub editing: bool,
