@@ -11,6 +11,16 @@ use ferrex_player_repository::{
 };
 use rkyv::option::ArchivedOption;
 
+/// Sole passive demand seam for entry, mode, scrolling and completion. Keep the
+/// proven fallback until the shared summary API is frozen and binding released.
+/// This function must never turn a presentation summary into canonical Media.
+pub(crate) fn ensure_presentation(
+    state: &mut State,
+    collection: CollectionId,
+) -> iced::Task<crate::common::messages::DomainMessage> {
+    super::hydration::start_passive(state, collection)
+}
+
 pub(crate) fn resolve(
     state: &State,
     collection: CollectionId,
@@ -64,7 +74,9 @@ pub(crate) fn presentation(
     fn overview(
         value: &ArchivedOption<rkyv::string::ArchivedString>,
     ) -> Option<String> {
-        value.as_ref().map(|text| text.as_str().to_owned())
+        value
+            .as_ref()
+            .map(|text| text.as_str().chars().take(200).collect())
     }
     match media {
         QualifiedMedia::Movie(m) => (

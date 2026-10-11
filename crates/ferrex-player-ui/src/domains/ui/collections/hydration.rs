@@ -35,6 +35,13 @@ pub struct HydrationFlight {
     pub authority: ContentTaskAuthority,
     pub generation: u64,
     pub occurrences: HashMap<CollectionMemberKey, MediaID>,
+    purpose: HydrationPurpose,
+}
+
+#[derive(Debug, Clone, Copy)]
+enum HydrationPurpose {
+    PassiveFallback,
+    Action,
 }
 
 pub(crate) fn label(
@@ -61,15 +68,38 @@ pub(crate) fn label(
     }
 }
 
-pub(crate) fn start(
+/// Temporary presentation fallback, replaced only when summary binding is released.
+pub(crate) fn start_passive(
     state: &mut State,
     id: CollectionId,
-    retry: Option<(CollectionMemberKey, bool)>,
 ) -> Task<DomainMessage> {
-    if !matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == id)
-    {
+    start(state, id, HydrationPurpose::PassiveFallback)
+}
+
+/// Full references are demanded for the clicked occurrence only. A pending
+/// passive request may finish first, but cannot expand this action's demand.
+pub(crate) fn start_action(
+    state: &mut State,
+    id: CollectionId,
+    item_key: CollectionMemberKey,
+    play: bool,
+) -> Task<DomainMessage> {
+    if !on_route(state, id) {
         return Task::none();
     }
+    discard_stale_flight(state, id);
+    if let Some(w) = collections_tab_mut(state).workspaces.get_mut(&id) {
+        w.media_hydration.action = Some((item_key, play));
+        w.media_hydration.generation_retries = 0;
+    }
+    start(state, id, HydrationPurpose::Action)
+}
+
+fn on_route(state: &State, id: CollectionId) -> bool {
+    matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == id)
+}
+
+fn discard_stale_flight(state: &mut State, id: CollectionId) {
     let stale = collections_tab(state)
         .and_then(|t| t.workspaces.get(&id))
         .and_then(|w| w.media_hydration.flight.as_ref())
@@ -83,12 +113,18 @@ pub(crate) fn start(
             w.media_hydration.action = None;
         }
     }
-    if let Some(action) = &retry {
-        if let Some(w) = collections_tab_mut(state).workspaces.get_mut(&id) {
-            w.media_hydration.action = Some(action.clone());
-            w.media_hydration.generation_retries = 0;
-        }
+}
+
+fn start(
+    state: &mut State,
+    id: CollectionId,
+    purpose: HydrationPurpose,
+) -> Task<DomainMessage> {
+    if !matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == id)
+    {
+        return Task::none();
     }
+    discard_stale_flight(state, id);
     if collections_tab(state)
         .and_then(|t| t.workspaces.get(&id))
         .is_some_and(|w| w.media_hydration.flight.is_some())
@@ -128,25 +164,44 @@ pub(crate) fn start(
             layout.poster_total_height + 2.0 * layout.v_animation_padding,
         );
     let visible = geometry.visible(rows.len(), surface);
-    let force =
-        workspace
-            .media_hydration
-            .action
-            .as_ref()
-            .and_then(|(key, _)| {
-                rows.iter().find(|m| &m.item_key == key).map(|m| m.media_id)
-            });
+    let action_key = workspace
+        .media_hydration
+        .action
+        .as_ref()
+        .map(|(key, _)| key);
+    let force = action_key.and_then(|key| {
+        rows.iter()
+            .find(|m| {
+                &m.item_key == key
+                    && m.availability.status == Availability::Available
+            })
+            .map(|m| m.media_id)
+    });
+    if action_key.is_some() && force.is_none() {
+        if let Some(w) = collections_tab_mut(state).workspaces.get_mut(&id) {
+            w.media_hydration.action = None;
+        }
+        return Task::none();
+    }
+    let purpose = if force.is_some() {
+        HydrationPurpose::Action
+    } else {
+        purpose
+    };
     let expected_library = super::member_media::expected_library(state, id);
     let mut seen = HashSet::new();
     let mut occurrences = HashMap::new();
-    // Preserve the exact rendered occurrence window before filtering statuses.
-    // Explicit Details demand takes priority even beyond a large visible batch.
-    let ordered = rows.iter().filter(|m| Some(m.media_id) == force).chain(
-        rows.iter()
-            .enumerate()
-            .filter(|(i, _)| visible.contains(i))
-            .map(|(_, m)| m),
-    );
+    // Action requests select one occurrence, including outside the viewport.
+    // Passive fallback preserves the rendered window before status filtering.
+    let ordered = rows
+        .iter()
+        .enumerate()
+        .filter(|(i, m)| match (purpose, action_key) {
+            (HydrationPurpose::Action, Some(key)) => &m.item_key == key,
+            (HydrationPurpose::PassiveFallback, None) => visible.contains(i),
+            _ => false,
+        })
+        .map(|(_, m)| m);
     let queries: Vec<_> = ordered
         .filter(|m| {
             m.availability.status == Availability::Available
@@ -220,6 +275,7 @@ pub(crate) fn start(
         authority,
         generation: local.generation,
         occurrences,
+        purpose,
     };
     if let Some(workspace) = collections_tab_mut(state).workspaces.get_mut(&id)
     {
@@ -305,7 +361,7 @@ pub(crate) fn loaded(
             false
         };
         return DomainUpdateResult::task(if retry {
-            start(state, id, None)
+            continue_demand(state, id, flight.purpose)
         } else {
             Task::none()
         });
@@ -424,15 +480,33 @@ pub(crate) fn loaded(
                 ));
             }
             if !flight.request.media_ids.contains(media) {
-                return DomainUpdateResult::task(start(
-                    state,
-                    id,
-                    Some((item_key, play)),
+                return DomainUpdateResult::task(start_action(
+                    state, id, item_key, play,
                 ));
             }
         }
     }
-    DomainUpdateResult::task(start(state, id, None))
+    DomainUpdateResult::task(continue_demand(state, id, flight.purpose))
+}
+
+fn continue_demand(
+    state: &mut State,
+    id: CollectionId,
+    purpose: HydrationPurpose,
+) -> Task<DomainMessage> {
+    if collections_tab(state)
+        .and_then(|t| t.workspaces.get(&id))
+        .is_some_and(|w| w.media_hydration.action.is_some())
+    {
+        start(state, id, HydrationPurpose::Action)
+    } else {
+        match purpose {
+            HydrationPurpose::PassiveFallback => {
+                super::member_media::ensure_presentation(state, id)
+            }
+            HydrationPurpose::Action => Task::none(),
+        }
+    }
 }
 
 #[cfg(test)]

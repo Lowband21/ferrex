@@ -199,10 +199,10 @@ async fn partial_catalogue_hydrates_saved_identity_without_replacing_membership(
         .published()
         .unwrap()
         .clone();
-    let _ = start(&mut state, id, None);
+    let _ = start_passive(&mut state, id);
     let first = flight(&state, id);
     assert_eq!(first.request.media_ids.len(), 18);
-    let _ = start(&mut state, id, None);
+    let _ = start_passive(&mut state, id);
     assert_eq!(
         flight(&state, id).request.request_id,
         first.request.request_id,
@@ -238,7 +238,7 @@ async fn viewport_keeps_pending_occurrence_positions_and_large_batches_advance()
     {
         member.availability.status = Availability::Pending;
     }
-    let _ = start(&mut state, id, None);
+    let _ = start_passive(&mut state, id);
     assert!(
         collections_tab(&state).unwrap().workspaces[&id]
             .media_hydration
@@ -257,7 +257,7 @@ async fn viewport_keeps_pending_occurrence_positions_and_large_batches_advance()
     library_surface::retained_mut(&mut state)
         .surface_mut(SurfaceId::Collection(id))
         .scroll_y = 20.0 * geometry.row_height;
-    let _ = start(&mut state, id, None);
+    let _ = start_passive(&mut state, id);
     let first = flight(&state, id);
     assert!(
         !first.request.media_ids.contains(
@@ -272,26 +272,9 @@ async fn viewport_keeps_pending_occurrence_positions_and_large_batches_advance()
 
     let (mut state, id, media) = fixture(63).await;
     full_window(&mut state, id);
-    let force = collections_tab(&state).unwrap().workspaces[&id]
-        .published()
-        .unwrap()
-        .members[62]
-        .item_key
-        .clone();
-    let _ = start(&mut state, id, Some((force, false)));
+    let _ = start_passive(&mut state, id);
     let first = flight(&state, id);
     assert_eq!(first.request.media_ids.len(), 50);
-    assert_eq!(
-        first.request.media_ids[0],
-        ferrex_core::player_prelude::MediaOps::media_id(&media[62])
-    );
-    // Remove the explicit action to exercise continuation of a >50 visible window.
-    collections_tab_mut(&mut state)
-        .workspaces
-        .get_mut(&id)
-        .unwrap()
-        .media_hydration
-        .action = None;
     let reply = response(&first, &media);
     let _ = loaded(&mut state, id, first, Ok(reply));
     let second = flight(&state, id);
@@ -307,9 +290,144 @@ async fn viewport_keeps_pending_occurrence_positions_and_large_batches_advance()
 }
 
 #[tokio::test]
+async fn explicit_play_hydrates_only_clicked_occurrence_across_generation_retry()
+ {
+    use iced::futures::StreamExt;
+    let (mut state, id, media) = fixture(63).await;
+    let original = collections_tab(&state).unwrap().workspaces[&id]
+        .published()
+        .unwrap()
+        .clone();
+    let key = original.members[62].item_key.clone();
+    let target = ferrex_core::player_prelude::MediaOps::media_id(&media[62]);
+    let _ = collections::update_collections_ui(
+        &mut state,
+        M::MemberAction {
+            collection_id: id,
+            item_key: key.clone(),
+            play: true,
+        },
+    );
+    let first = flight(&state, id);
+    assert_eq!(first.request.media_ids, vec![target]);
+    assert_eq!(first.occurrences.len(), 1);
+    assert_eq!(first.occurrences.get(&key), Some(&target));
+    let library = first.request.authority.permitted_library_ids[0];
+    state
+        .domains
+        .library
+        .state
+        .repo_accessor
+        .upsert(
+            Media::Movie(Box::new(movie_reference(
+                library,
+                MovieBatchId::new(1).unwrap(),
+                999,
+            ))),
+            &library,
+        )
+        .unwrap();
+    let reply = response(&first, &media);
+    let _ = loaded(&mut state, id, first.clone(), Ok(reply));
+    assert!(
+        !lookup(&state, target),
+        "generation-stale payload was not installed"
+    );
+    let retry = flight(&state, id);
+    assert_ne!(retry.request.request_id, first.request.request_id);
+    assert_eq!(retry.request.media_ids, vec![target]);
+    let reply = response(&retry, &media);
+    let result = loaded(&mut state, id, retry, Ok(reply));
+    let workspace = &collections_tab(&state).unwrap().workspaces[&id];
+    assert_eq!(workspace.published(), Some(&original));
+    assert!(
+        workspace.media_hydration.flight.is_none(),
+        "action completion must not start passive full reads"
+    );
+    assert!(lookup(&state, target));
+    for item in &media[..62] {
+        assert!(!lookup(
+            &state,
+            ferrex_core::player_prelude::MediaOps::media_id(item)
+        ));
+    }
+    let mut messages = iced_runtime::task::into_stream(result.task)
+        .expect("fenced Play continuation");
+    assert!(
+        matches!(messages.next().await, Some(iced_runtime::Action::Output(DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(M::HydratedMemberAction { collection_id, item_key, play: true, .. })))) if collection_id == id && item_key == key)
+    );
+}
+
+#[tokio::test]
+async fn action_queued_behind_passive_flight_stays_targeted_and_failure_does_not_expand()
+ {
+    let (mut state, id, media) = fixture(63).await;
+    let key = collections_tab(&state).unwrap().workspaces[&id]
+        .published()
+        .unwrap()
+        .members[62]
+        .item_key
+        .clone();
+    let target = ferrex_core::player_prelude::MediaOps::media_id(&media[62]);
+    let _ = super::super::member_media::ensure_presentation(&mut state, id);
+    let passive = flight(&state, id);
+    assert!(!passive.request.media_ids.contains(&target));
+    let _ = start_action(&mut state, id, key, false);
+    assert_eq!(
+        flight(&state, id).request.request_id,
+        passive.request.request_id,
+        "action coalesces behind existing read"
+    );
+    let reply = response(&passive, &media);
+    let _ = loaded(&mut state, id, passive, Ok(reply));
+    let action = flight(&state, id);
+    assert_eq!(action.request.media_ids, vec![target]);
+    let result = loaded(&mut state, id, action, Err("target failed".into()));
+    assert!(iced_runtime::task::into_stream(result.task).is_none());
+    let hydration =
+        &collections_tab(&state).unwrap().workspaces[&id].media_hydration;
+    assert!(hydration.flight.is_none());
+    assert!(hydration.action.is_none());
+    assert!(hydration.failures.contains_key(&target));
+    assert!(!lookup(&state, target));
+
+    // A removed or newly unavailable click cannot fall back to other visible titles.
+    let key = collections_tab(&state).unwrap().workspaces[&id]
+        .published()
+        .unwrap()
+        .members[61]
+        .item_key
+        .clone();
+    collections_tab_mut(&mut state)
+        .workspaces
+        .get_mut(&id)
+        .unwrap()
+        .published
+        .as_mut()
+        .unwrap()
+        .members[61]
+        .availability
+        .status = Availability::Pending;
+    let result = start_action(&mut state, id, key, true);
+    assert!(iced_runtime::task::into_stream(result).is_none());
+    assert!(
+        collections_tab(&state).unwrap().workspaces[&id]
+            .media_hydration
+            .flight
+            .is_none()
+    );
+    assert!(
+        collections_tab(&state).unwrap().workspaces[&id]
+            .media_hydration
+            .action
+            .is_none()
+    );
+}
+
+#[tokio::test]
 async fn failure_is_retryable_and_generation_change_discards_then_redemands() {
     let (mut state, id, media) = fixture(1).await;
-    let _ = start(&mut state, id, None);
+    let _ = start_passive(&mut state, id);
     let first = flight(&state, id);
     let _ = loaded(&mut state, id, first, Err("isolated read failure".into()));
     assert_eq!(
@@ -332,7 +450,7 @@ async fn failure_is_retryable_and_generation_change_discards_then_redemands() {
         .members[0]
         .item_key
         .clone();
-    let _ = start(&mut state, id, Some((key, false)));
+    let _ = start_action(&mut state, id, key, false);
     let retry = flight(&state, id);
     let library = retry.request.authority.permitted_library_ids[0];
     let unrelated =
@@ -367,7 +485,7 @@ async fn failure_is_retryable_and_generation_change_discards_then_redemands() {
 async fn removed_or_replaced_occurrence_and_changed_authority_cannot_install_old_reply()
  {
     let (mut state, id, media) = fixture(2).await;
-    let _ = start(&mut state, id, None);
+    let _ = start_passive(&mut state, id);
     let first = flight(&state, id);
     collections_tab_mut(&mut state)
         .workspaces
@@ -383,7 +501,7 @@ async fn removed_or_replaced_occurrence_and_changed_authority_cannot_install_old
     assert!(!lookup(&state, first.request.media_ids[0]));
     assert!(lookup(&state, first.request.media_ids[1]));
     let (mut state, id, media) = fixture(1).await;
-    let _ = start(&mut state, id, None);
+    let _ = start_passive(&mut state, id);
     let first = flight(&state, id);
     state.content_access.as_mut().unwrap().policy_revision += 1;
     let reply = response(&first, &media);
@@ -426,7 +544,7 @@ async fn leave_and_return_revokes_delayed_action_but_allows_current_authorized_m
         .members[0]
         .item_key
         .clone();
-    let _ = start(&mut state, id, Some((key.clone(), false)));
+    let _ = start_action(&mut state, id, key.clone(), false);
     let first = flight(&state, id);
     let visit = collections_tab(&state).unwrap().workspaces[&id]
         .media_hydration
@@ -464,7 +582,7 @@ async fn leave_and_return_revokes_delayed_action_but_allows_current_authorized_m
 async fn early_demand_waits_for_repository_then_deduplicates_occurrences() {
     let (mut state, id, media) = fixture(1).await;
     let retained = state.media_repo.write().take();
-    let _ = start(&mut state, id, None);
+    let _ = start_passive(&mut state, id);
     assert!(
         collections_tab(&state).unwrap().workspaces[&id]
             .media_hydration
@@ -515,7 +633,7 @@ async fn repeated_generation_churn_stops_automatic_action_retry_until_explicit_d
         .members[0]
         .item_key
         .clone();
-    let _ = start(&mut state, id, Some((key.clone(), false)));
+    let _ = start_action(&mut state, id, key.clone(), false);
     for index in 0..3 {
         let pending = flight(&state, id);
         let library = pending.request.authority.permitted_library_ids[0];
@@ -540,14 +658,14 @@ async fn repeated_generation_churn_stops_automatic_action_retry_until_explicit_d
     assert!(workspace.media_hydration.flight.is_none());
     assert!(workspace.media_hydration.action.is_none());
     assert_eq!(workspace.media_hydration.failures.len(), 1);
-    let _ = start(&mut state, id, None);
+    let _ = start_passive(&mut state, id);
     assert!(
         collections_tab(&state).unwrap().workspaces[&id]
             .media_hydration
             .flight
             .is_none()
     );
-    let _ = start(&mut state, id, Some((key, false)));
+    let _ = start_action(&mut state, id, key, false);
     assert_eq!(
         collections_tab(&state).unwrap().workspaces[&id]
             .media_hydration
@@ -567,7 +685,7 @@ async fn repeated_generation_churn_stops_automatic_action_retry_until_explicit_d
 async fn fresh_authority_demand_supersedes_old_flight_and_old_reply_preserves_new_request()
  {
     let (mut state, id, media) = fixture(1).await;
-    let _ = start(&mut state, id, None);
+    let _ = start_passive(&mut state, id);
     let old = flight(&state, id);
     let grant = state.content_access.as_mut().unwrap();
     grant.policy_revision += 1;
@@ -593,7 +711,7 @@ async fn fresh_authority_demand_supersedes_old_flight_and_old_reply_preserves_ne
                 })
                 .collect(),
         );
-    let _ = start(&mut state, id, None);
+    let _ = start_passive(&mut state, id);
     let new = flight(&state, id);
     assert_ne!(new.request.request_id, old.request.request_id);
     let reply = response(&old, &media);
@@ -621,7 +739,7 @@ async fn concurrently_installed_action_completes_through_visit_fence_without_ano
         .members[0]
         .item_key
         .clone();
-    let _ = start(&mut state, id, Some((key.clone(), false)));
+    let _ = start_action(&mut state, id, key.clone(), false);
     let requested = flight(&state, id);
     let Media::Movie(movie) = &media[0] else {
         unreachable!()

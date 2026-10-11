@@ -1049,7 +1049,7 @@ pub fn update_collections_ui(
                 Task::batch([
                     result.task,
                     scroll,
-                    hydration::start(state, collection_id, None),
+                    member_media::ensure_presentation(state, collection_id),
                 ]),
                 result.events,
             )
@@ -1075,12 +1075,14 @@ pub fn update_collections_ui(
                 },
             )
         }
-        CollectionsMessage::EnsureMemberMedia(id) => {
-            DomainUpdateResult::task(hydration::start(state, id, None))
-        }
+        CollectionsMessage::EnsureMemberMedia(id) => DomainUpdateResult::task(
+            member_media::ensure_presentation(state, id),
+        ),
         CollectionsMessage::MemberMediaScrolled(id, viewport) => {
             crate::domains::ui::views::library_surface::retained_mut(state).surface_mut(crate::domains::ui::views::library_surface::SurfaceId::Collection(id)).scrolled(viewport);
-            DomainUpdateResult::task(hydration::start(state, id, None))
+            DomainUpdateResult::task(member_media::ensure_presentation(
+                state, id,
+            ))
         }
         CollectionsMessage::MemberMediaLoaded {
             collection_id,
@@ -1105,10 +1107,11 @@ pub fn update_collections_ui(
                 return DomainUpdateResult::task(Task::none());
             };
             if member_media::resolve(state, collection_id, media).is_none() {
-                return DomainUpdateResult::task(hydration::start(
+                return DomainUpdateResult::task(hydration::start_action(
                     state,
                     collection_id,
-                    Some((item_key, play)),
+                    item_key,
+                    play,
                 ));
             }
             use crate::domains::ui::{
@@ -1254,12 +1257,12 @@ pub fn update_collections_ui(
                 return DomainUpdateResult::task(Task::batch([
                     search,
                     scroll,
-                    hydration::start(state, collection_id, None),
+                    member_media::ensure_presentation(state, collection_id),
                 ]));
             }
             DomainUpdateResult::task(Task::batch([
                 search,
-                hydration::start(state, collection_id, None),
+                member_media::ensure_presentation(state, collection_id),
             ]))
         }
         CollectionsMessage::DetailScrolled(id, y) => {
@@ -1343,10 +1346,9 @@ pub fn update_collections_ui(
                     tab.mark_detail_error(collection_id, message);
                 }
             }
-            DomainUpdateResult::task(hydration::start(
+            DomainUpdateResult::task(member_media::ensure_presentation(
                 state,
                 collection_id,
-                None,
             ))
         }
         CollectionsMessage::RetryDetailItems(collection_id) => {
@@ -1402,10 +1404,9 @@ pub fn update_collections_ui(
                 }
                 Err(message) => tab.mark_items_error(collection_id, message),
             }
-            DomainUpdateResult::task(hydration::start(
+            DomainUpdateResult::task(member_media::ensure_presentation(
                 state,
                 collection_id,
-                None,
             ))
         }
         CollectionsMessage::RefreshMaterialization(collection_id) => {

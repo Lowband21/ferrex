@@ -316,7 +316,18 @@ fn collection_item_grid<'a>(
             }
 
             let mut actions = row![].spacing(8);
-            if card.media.is_some() && !candidate {
+            // Availability and occurrence identity authorize the action button.
+            // Canonical readiness is checked by MemberAction, never by artwork
+            // or a presentation summary supplied to this card.
+            let failed = collections::collections_tab(state)
+                .and_then(|t| t.workspaces.get(&collection_id))
+                .is_some_and(|w| {
+                    w.media_hydration.failures.contains_key(&member.media_id)
+                });
+            if !candidate
+                && member.action.is_some()
+                && member.availability == "Available"
+            {
                 if matches!(
                     member.media_id,
                     MediaID::Movie(_) | MediaID::Series(_)
@@ -356,7 +367,7 @@ fn collection_item_grid<'a>(
                             paint
                                 .card_button(
                                     SourceCardAction::Details,
-                                    "Details",
+                                    if failed { "Retry" } else { "Details" },
                                 )
                                 .on_press(
                                     CollectionsMessage::MemberAction {
@@ -384,43 +395,6 @@ fn collection_item_grid<'a>(
                     );
                 }
             } else if !candidate || card.media.is_none() {
-                if !candidate
-                    && member.action.is_some()
-                    && member.availability == "Available"
-                {
-                    let action: UiMessage = CollectionsMessage::MemberAction {
-                        collection_id,
-                        item_key: member.item_key.clone(),
-                        play: false,
-                    }
-                    .into();
-                    let failed = collections::collections_tab(state)
-                        .and_then(|t| t.workspaces.get(&collection_id))
-                        .is_some_and(|w| {
-                            w.media_hydration
-                                .failures
-                                .contains_key(&member.media_id)
-                        });
-                    actions = actions.push(
-                        container(collections::view::keyboard_action(
-                            paint
-                                .card_button(
-                                    SourceCardAction::Details,
-                                    if failed { "Retry" } else { "Details" },
-                                )
-                                .on_press(action.clone()),
-                            action,
-                            state.domains.ui.state.size_provider.scale,
-                        ))
-                        .id(
-                            collections::collection_action_focus_id(
-                                collection_id,
-                                &member.item_key,
-                                false,
-                            ),
-                        ),
-                    );
-                }
                 actions = actions.push(
                     text(if candidate || member.availability == "Available" {
                         collections::hydration::label(
