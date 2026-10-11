@@ -310,7 +310,22 @@ impl QualifiedIndex {
                     }
                 }),
             ),
-            _ => return,
+            ArchivedMedia::Season(_) => QualifiedMedia::Season(
+                SeasonYoke::attach_to_cart(cart, |cart| {
+                    match runtime_member(cart) {
+                        ArchivedMedia::Season(m) => m,
+                        _ => unreachable!(),
+                    }
+                }),
+            ),
+            ArchivedMedia::Episode(_) => QualifiedMedia::Episode(
+                EpisodeYoke::attach_to_cart(cart, |cart| match runtime_member(
+                    cart,
+                ) {
+                    ArchivedMedia::Episode(m) => m,
+                    _ => unreachable!(),
+                }),
+            ),
         };
         // Replace this one identity without retaining repeated SSE versions.
         if let Some(sources) = self
@@ -327,6 +342,24 @@ impl QualifiedIndex {
         }
         self.insert(key, Source::Runtime, payload);
     }
+    pub(super) fn remove_runtime(&mut self, key: CatalogueKey) {
+        if let Some(owners) = self.records.get_mut(&key.media_id) {
+            if let Some(sources) = owners.get_mut(&key.library_id) {
+                sources.remove(&Source::Runtime);
+                if sources.is_empty() {
+                    owners.remove(&key.library_id);
+                }
+            }
+            if owners.is_empty() {
+                self.records.remove(&key.media_id);
+            }
+        }
+        if let Some(ids) =
+            self.installed.get_mut(&(key.library_id, Source::Runtime))
+        {
+            ids.retain(|id| *id != key.media_id);
+        }
+    }
     pub(super) fn owners(&self, id: MediaID) -> Vec<LibraryId> {
         self.records
             .get(&id)
@@ -334,7 +367,14 @@ impl QualifiedIndex {
             .unwrap_or_default()
     }
     pub(super) fn clear_runtime(&mut self) {
-        for library in self.libraries.clone() {
+        for library in self
+            .installed
+            .keys()
+            .filter_map(|(library, source)| {
+                (*source == Source::Runtime).then_some(*library)
+            })
+            .collect::<Vec<_>>()
+        {
             self.remove_source(library, Source::Runtime);
         }
     }

@@ -480,6 +480,10 @@ impl ApiService for ApiClientAdapter {
         })
     }
 
+    fn hydrate_media_references(&self, request: crate::media_references::ReferenceHydrationRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_references::ReferenceHydrationResponse>> + Send + 'static>> {
+        Box::pin(self.client.hydrate_media_references(request))
+    }
+
     async fn fetch_libraries(&self) -> RepositoryResult<Vec<Library>> {
         let bytes = self
             .client

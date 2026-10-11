@@ -39,3 +39,6 @@ pub mod companion;
 
 /// Captured, capability-gated collection authoring transport.
 pub mod collection_authoring;
+
+/// Bounded current-authority reference hydration.
+pub mod media_references;

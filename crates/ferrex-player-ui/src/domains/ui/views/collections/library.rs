@@ -6,7 +6,6 @@ use crate::domains::ui::views::components::primitives::{
 };
 use crate::infra::shader_widgets::poster::{PosterFace, PosterInstanceKey};
 use iced::widget::{column, row};
-use rkyv::option::ArchivedOption;
 
 mod toolbar;
 
@@ -237,24 +236,12 @@ fn collection_item_grid<'a>(
     collection_id: ferrex_core::api::types::collections::CollectionId,
     state: &'a State,
 ) -> Element<'a, UiMessage> {
-    use crate::domains::ui::{
-        library_ui::LibraryUiMessage,
-        views::{
-            library,
-            library_surface::{self, *},
-        },
-    };
+    use crate::domains::ui::views::library_surface::{self, *};
     let candidate = collections::collections_tab(state)
         .and_then(|t| t.workspaces.get(&collection_id))
         .is_some_and(|w| w.candidates.is_some());
     let id = SurfaceId::Collection(collection_id);
     let mode = library_surface::retained(state).preferences.mode(id);
-    let local: std::collections::HashMap<_, _> =
-        library::catalogue_cards(state)
-            .unwrap_or_default()
-            .into_iter()
-            .filter_map(|card| card.media.map(|media| (media.media_id, card)))
-            .collect();
     let mut members = std::collections::HashMap::new();
     let cards: Vec<_> = rows
         .into_iter()
@@ -263,33 +250,14 @@ fn collection_item_grid<'a>(
                 "collection:{collection_id}:{}",
                 member.item_key
             ));
-            let mut card =
-                local.get(&member.media_id).cloned().unwrap_or_else(|| {
-                    LibraryCard {
-                        key: key.clone(),
-                        media: None,
-                        title: member.title.clone(),
-                        metadata: member.availability.clone(),
-                        synopsis: None,
-                        backdrop: None,
-                    }
-                });
-            card.key = key.clone();
-            card.title = member.title.clone();
-            if member.action.is_none() && !candidate {
-                card.media = None;
-            }
-            if candidate && card.media.is_none() {
-                card.metadata =
-                    format!("{} · Details not loaded", member.media_kind);
-            } else if card.media.is_none() && member.availability == "Available"
-            {
-                card.metadata =
-                    format!("{} · Details not loaded", member.media_kind);
-            } else if member.availability != "Available" && !candidate {
-                card.metadata =
-                    format!("{} · {}", member.media_kind, member.availability);
-            }
+            let card = LibraryCard {
+                key: key.clone(),
+                media: None,
+                title: member.title.clone(),
+                metadata: member.availability.clone(),
+                synopsis: None,
+                backdrop: None,
+            };
             members.insert(key, member);
             card
         })
@@ -312,11 +280,41 @@ fn collection_item_grid<'a>(
         &cards,
         retained,
         geometry,
-        move |card, geometry| {
+        move |mut card, geometry| {
             let member = &members[&card.key];
-            let poster_iid = card.media.and_then(|media| {
-                collection_member_poster_iid(state, media.media_id)
-            });
+            let resolved = collections::member_media::resolve(
+                state,
+                collection_id,
+                member.media_id,
+            );
+            let mut poster_iid = None;
+            if let Some(record) = resolved {
+                let (synopsis, backdrop, poster) =
+                    collections::member_media::presentation(&record.media);
+                card.media = Some(MediaKey {
+                    library_id: record.key.library_id,
+                    media_id: record.key.media_id,
+                });
+                card.synopsis = synopsis;
+                card.backdrop = backdrop;
+                poster_iid = poster;
+                card.metadata = member.media_kind.clone();
+            }
+            if member.action.is_none() && !candidate {
+                card.media = None;
+            }
+            if card.media.is_none() {
+                card.metadata = format!(
+                    "{} · {}",
+                    member.media_kind,
+                    collections::hydration::label(
+                        state,
+                        collection_id,
+                        member.media_id
+                    )
+                );
+            }
+
             let mut actions = row![].spacing(8);
             if card.media.is_some() && !candidate {
                 if matches!(
@@ -386,9 +384,54 @@ fn collection_item_grid<'a>(
                     );
                 }
             } else if !candidate || card.media.is_none() {
+                if !candidate
+                    && member.action.is_some()
+                    && member.availability == "Available"
+                {
+                    let action: UiMessage = CollectionsMessage::MemberAction {
+                        collection_id,
+                        item_key: member.item_key.clone(),
+                        play: false,
+                    }
+                    .into();
+                    let failed = collections::collections_tab(state)
+                        .and_then(|t| t.workspaces.get(&collection_id))
+                        .is_some_and(|w| {
+                            w.media_hydration
+                                .failures
+                                .contains_key(&member.media_id)
+                        });
+                    actions = actions.push(
+                        container(collections::view::keyboard_action(
+                            paint
+                                .card_button(
+                                    SourceCardAction::Details,
+                                    if failed {
+                                        "Retry details"
+                                    } else {
+                                        "Details"
+                                    },
+                                )
+                                .on_press(action.clone()),
+                            action,
+                            state.domains.ui.state.size_provider.scale,
+                        ))
+                        .id(
+                            collections::collection_action_focus_id(
+                                collection_id,
+                                &member.item_key,
+                                false,
+                            ),
+                        ),
+                    );
+                }
                 actions = actions.push(
                     text(if candidate || member.availability == "Available" {
-                        "Details not loaded"
+                        collections::hydration::label(
+                            state,
+                            collection_id,
+                            member.media_id,
+                        )
                     } else {
                         "Media unavailable"
                     })
@@ -430,8 +473,12 @@ fn collection_item_grid<'a>(
                 ))
                 .into(),
                 ViewMode::Posters if card.media.is_some() => {
-                    let poster =
-                        collection_member_poster(state, member, collection_id);
+                    let poster = collection_member_poster(
+                        state,
+                        member,
+                        collection_id,
+                        poster_iid,
+                    );
                     if let Some(workspace) = collections::collections_tab(state)
                         .and_then(|tab| tab.workspaces.get(&collection_id))
                         .filter(|workspace| workspace.is_editing())
@@ -477,42 +524,18 @@ fn collection_item_grid<'a>(
                 }
             }
         },
-        move |viewport| LibraryUiMessage::SurfaceScrolled(id, viewport).into(),
+        move |viewport| {
+            CollectionsMessage::MemberMediaScrolled(collection_id, viewport)
+                .into()
+        },
     )
-}
-
-/// Resolve artwork by the member's typed identity. Unlike generic grid fallback,
-/// a missing Movie must never silently become a Series with the same UUID.
-fn collection_member_poster_iid(
-    state: &State,
-    media_id: MediaID,
-) -> Option<Uuid> {
-    let accessor = &state.domains.ui.state.repo_accessor;
-    match media_id {
-        MediaID::Movie(_) => {
-            accessor
-                .get_movie_yoke(&media_id)
-                .ok()
-                .and_then(|yoke| match yoke.get().details.primary_poster_iid {
-                    ArchivedOption::Some(iid) => Some(iid),
-                    ArchivedOption::None => None,
-                })
-        }
-        MediaID::Series(_) => accessor
-            .get_series_yoke(&media_id)
-            .ok()
-            .and_then(|yoke| match yoke.get().details.primary_poster_iid {
-                ArchivedOption::Some(iid) => Some(iid),
-                ArchivedOption::None => None,
-            }),
-        _ => None,
-    }
 }
 
 fn collection_member_poster<'a>(
     state: &'a State,
     member: &CollectionItemRow,
     collection_id: ferrex_core::api::types::collections::CollectionId,
+    iid: Option<Uuid>,
 ) -> Element<'a, UiMessage> {
     let sizes = &state.domains.ui.state.size_provider;
     let layout = &state.domains.ui.state.scaled_layout;
@@ -523,7 +546,6 @@ fn collection_member_poster<'a>(
         .with_item_identity(Some(item_identity.clone()));
     let hovered =
         state.domains.ui.state.hovered_media_id.as_ref() == Some(&instance);
-    let iid = collection_member_poster_iid(state, member.media_id);
     // This is the production shader/image-service component used by library
     // and detail views. Native captions keep collection title overrides and
     // long/unknown titles intact, independently of shader atlas limits.

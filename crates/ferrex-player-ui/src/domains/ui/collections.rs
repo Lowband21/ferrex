@@ -1,8 +1,20 @@
+/// Called by the shell when departing a collection route. Authorized metadata
+/// may still arrive, but a previous visit cannot cause navigation or playback.
+pub fn member_media_route_left(state: &mut crate::state::State) {
+    let tab = collections_tab_mut(state);
+    for workspace in tab.workspaces.values_mut() {
+        workspace.media_hydration.action = None;
+        workspace.media_hydration.visit = uuid::Uuid::new_v4();
+    }
+}
+
 pub mod authoring;
 pub(crate) mod candidates;
 pub mod commands;
 pub(crate) mod draft_actions;
 pub mod editor;
+pub(crate) mod hydration;
+pub(crate) mod member_media;
 pub mod model;
 pub(crate) mod readback;
 pub mod recovery;
@@ -215,6 +227,10 @@ fn collection_mutation_pending(state: &State, id: CollectionId) -> bool {
 
 #[derive(Debug, Clone)]
 pub enum CollectionsMessage {
+    HydratedMemberAction { collection_id: CollectionId, item_key: CollectionMemberKey, play: bool, visit: Uuid },
+    EnsureMemberMedia(CollectionId),
+    MemberMediaScrolled(CollectionId, iced::widget::scrollable::Viewport),
+    MemberMediaLoaded { collection_id: CollectionId, flight: hydration::HydrationFlight, result: Result<ferrex_player_api::media_references::ReferenceHydrationResponse, String> },
     Toolbar {
         collection_id: CollectionId,
         action: state::CollectionToolbarAction,
@@ -369,7 +385,15 @@ impl CollectionsMessage {
                 "UI::CollectionEditSnapshotLoaded"
             }
             Self::ChangeViewMode { .. } => "UI::CollectionViewMode",
+            Self::EnsureMemberMedia(_) => "UI::CollectionEnsureMemberMedia",
+            Self::MemberMediaScrolled(..) => {
+                "UI::CollectionMemberMediaScrolled"
+            }
+            Self::MemberMediaLoaded { .. } => "UI::CollectionMemberMediaLoaded",
             Self::MemberAction { .. } => "UI::CollectionMemberAction",
+            Self::HydratedMemberAction { .. } => {
+                "UI::CollectionHydratedMemberAction"
+            }
             Self::Workspace { .. } => "UI::CollectionWorkspace",
             Self::RequestCompleted { completion, .. } => completion.name(),
             Self::DetailScrolled(..) => "UI::CollectionDetailScrolled",
@@ -1022,10 +1046,47 @@ pub fn update_collections_ui(
                 LibraryUiMessage::SetViewMode(id, mode),
             );
             DomainUpdateResult::with_events(
-                Task::batch([result.task, scroll]),
+                Task::batch([
+                    result.task,
+                    scroll,
+                    hydration::start(state, collection_id, None),
+                ]),
                 result.events,
             )
         }
+        CollectionsMessage::HydratedMemberAction {
+            collection_id,
+            item_key,
+            play,
+            visit,
+        } => {
+            if !collections_tab(state)
+                .and_then(|t| t.workspaces.get(&collection_id))
+                .is_some_and(|w| w.media_hydration.visit == visit)
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            update_collections_ui(
+                state,
+                CollectionsMessage::MemberAction {
+                    collection_id,
+                    item_key,
+                    play,
+                },
+            )
+        }
+        CollectionsMessage::EnsureMemberMedia(id) => {
+            DomainUpdateResult::task(hydration::start(state, id, None))
+        }
+        CollectionsMessage::MemberMediaScrolled(id, viewport) => {
+            crate::domains::ui::views::library_surface::retained_mut(state).surface_mut(crate::domains::ui::views::library_surface::SurfaceId::Collection(id)).scrolled(viewport);
+            DomainUpdateResult::task(hydration::start(state, id, None))
+        }
+        CollectionsMessage::MemberMediaLoaded {
+            collection_id,
+            flight,
+            result,
+        } => hydration::loaded(state, collection_id, flight, result),
         CollectionsMessage::MemberAction {
             collection_id,
             item_key,
@@ -1043,6 +1104,13 @@ pub fn update_collections_ui(
             let Some(media) = media else {
                 return DomainUpdateResult::task(Task::none());
             };
+            if member_media::resolve(state, collection_id, media).is_none() {
+                return DomainUpdateResult::task(hydration::start(
+                    state,
+                    collection_id,
+                    Some((item_key, play)),
+                ));
+            }
             use crate::domains::ui::{
                 playback_ui::PlaybackMessage,
                 shell_ui::UiShellMessage,
@@ -1176,18 +1244,23 @@ pub fn update_collections_ui(
                     surface.scroll_y = 0.0;
                     surface.anchor = None;
                 }
+                let scroll = iced::widget::operation::scroll_to(
+                    surface.scroll_id.clone(),
+                    AbsoluteOffset {
+                        x: 0.0,
+                        y: surface.scroll_y,
+                    },
+                );
                 return DomainUpdateResult::task(Task::batch([
                     search,
-                    iced::widget::operation::scroll_to(
-                        surface.scroll_id.clone(),
-                        AbsoluteOffset {
-                            x: 0.0,
-                            y: surface.scroll_y,
-                        },
-                    ),
+                    scroll,
+                    hydration::start(state, collection_id, None),
                 ]));
             }
-            DomainUpdateResult::task(search)
+            DomainUpdateResult::task(Task::batch([
+                search,
+                hydration::start(state, collection_id, None),
+            ]))
         }
         CollectionsMessage::DetailScrolled(id, y) => {
             collections_tab_mut(state)
@@ -1270,7 +1343,11 @@ pub fn update_collections_ui(
                     tab.mark_detail_error(collection_id, message);
                 }
             }
-            DomainUpdateResult::task(Task::none())
+            DomainUpdateResult::task(hydration::start(
+                state,
+                collection_id,
+                None,
+            ))
         }
         CollectionsMessage::RetryDetailItems(collection_id) => {
             DomainUpdateResult::task(start_collection_items_load(
@@ -1325,7 +1402,11 @@ pub fn update_collections_ui(
                 }
                 Err(message) => tab.mark_items_error(collection_id, message),
             }
-            DomainUpdateResult::task(Task::none())
+            DomainUpdateResult::task(hydration::start(
+                state,
+                collection_id,
+                None,
+            ))
         }
         CollectionsMessage::RefreshMaterialization(collection_id) => {
             DomainUpdateResult::task(start_collection_materialization_refresh(

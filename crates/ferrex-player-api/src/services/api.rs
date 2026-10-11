@@ -135,6 +135,11 @@ pub trait ApiService: Send + Sync + Debug {
         )
     }
 
+    /// Capture login synchronously, before a metadata read is queued.
+    fn hydrate_media_references(&self, _request: crate::media_references::ReferenceHydrationRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_references::ReferenceHydrationResponse>> + Send + 'static>> {
+        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed("Metadata hydration is unavailable on this server".into()))))
+    }
+
     /// Fetch all libraries from the server
     async fn fetch_libraries(&self) -> RepositoryResult<Vec<Library>>;
 

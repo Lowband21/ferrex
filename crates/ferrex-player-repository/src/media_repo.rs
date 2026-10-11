@@ -764,9 +764,15 @@ impl MediaRepo {
                 .expect("installed batch"),
         );
         // The new canonical batch supersedes runtime data for this batch only.
+        let mut superseded = Vec::new();
         self.catalogue_runtime.retain(|key, entry| {
-            key.library_id != library_id || !matches!(entry.deserialize(), Ok(Media::Movie(m)) if m.batch_id == Some(batch_id) || ids.contains(m.id.as_uuid()))
+            let keep = key.library_id != library_id || !matches!(entry.deserialize(), Ok(Media::Movie(m)) if m.batch_id == Some(batch_id) || ids.contains(m.id.as_uuid()));
+            if !keep { superseded.push(*key); }
+            keep
         });
+        for key in superseded {
+            self.qualified_index.remove_runtime(key);
+        }
 
         let library_uuid = library_id.to_uuid();
 
@@ -838,6 +844,10 @@ impl MediaRepo {
             library_id,
             media_id: MediaID::Series(series_id),
         });
+        self.qualified_index.remove_runtime(CatalogueKey {
+            library_id,
+            media_id: MediaID::Series(series_id),
+        });
         for media_id in season_ids
             .iter()
             .map(|id| MediaID::Season(SeasonID(*id)))
@@ -849,6 +859,12 @@ impl MediaRepo {
                 library_id,
                 media_id,
             });
+            let key = CatalogueKey {
+                library_id,
+                media_id,
+            };
+            self.catalogue_runtime.remove(&key);
+            self.qualified_index.remove_runtime(key);
         }
 
         let library_uuid = library_id.to_uuid();

@@ -26,6 +26,8 @@ mod collection_create_tests;
 #[cfg(test)]
 mod collection_landing_tests;
 #[cfg(test)]
+mod collection_hydration_tests;
+#[cfg(test)]
 mod collection_save_tests;
 #[cfg(test)]
 mod episode_inspection_tests;

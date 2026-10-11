@@ -71,6 +71,7 @@ pub enum CollectionToolbarAction {
 /// Owned by CollectionsTabState; never by a renderer or navigation route.
 #[derive(Debug, Clone, Default)]
 pub struct CollectionWorkspace {
+    pub(crate) media_hydration: super::hydration::HydrationState,
     pub toolbar_panel: Option<CollectionToolbarPanel>,
     pub(crate) toolbar_origin: Option<CollectionToolbarPanel>,
     pub(crate) published: Option<PublishedCollection>,

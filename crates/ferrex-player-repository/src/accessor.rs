@@ -446,12 +446,13 @@ impl<R: WriteCap> Accessor<R> {
 
             let entry = RuntimeMediaEntry::from_media(&media)?;
             let typed_id = media.media_id();
-            let owned_top_level = match &media {
+            let owned_payload = match &media {
                 Media::Movie(m) => m.library_id == *library_id,
                 Media::Series(m) => m.library_id == *library_id,
-                _ => false,
+                Media::Season(m) => m.library_id == *library_id,
+                Media::Episode(m) => m.library_id == *library_id,
             };
-            if owned_top_level {
+            if owned_payload {
                 let key = super::CatalogueKey {
                     library_id: *library_id,
                     media_id: typed_id,
@@ -1390,6 +1391,206 @@ mod catalogue_tests {
         assert!(
             matches!(cart, QualifiedMedia::Movie(m) if m.get().title.as_ref() == "Movie 001"),
             "borrowed cart remains valid after replacement"
+        );
+    }
+    fn nested_bundle_fixture(library_id: LibraryId) -> SeriesBundleResponse {
+        use ferrex_core::player_prelude::*;
+        use ferrex_model::{
+            numbers::{EpisodeNumber, SeasonNumber},
+            urls::{EpisodeURL, SeasonURL},
+        };
+        use std::path::PathBuf;
+        fn stub_season_details(id: u64, season_number: u16) -> SeasonDetails {
+            SeasonDetails {
+                id,
+                season_number,
+                name: format!("Season {}", season_number),
+                overview: None,
+                air_date: None,
+                episode_count: 1,
+                poster_path: None,
+                primary_poster_iid: None,
+                runtime: None,
+                external_ids: ExternalIds::default(),
+                images: MediaImages::default(),
+                videos: Vec::new(),
+                keywords: Vec::new(),
+                translations: Vec::new(),
+            }
+        }
+
+        fn stub_episode_details(
+            id: u64,
+            season_number: u16,
+            episode_number: u16,
+        ) -> EpisodeDetails {
+            EpisodeDetails {
+                cast: Vec::new(),
+                metadata_coverage: Vec::new(),
+                id,
+                episode_number,
+                season_number,
+                name: format!("S{:02}E{:02}", season_number, episode_number),
+                overview: None,
+                air_date: None,
+                runtime: None,
+                still_path: None,
+                primary_still_iid: None,
+                vote_average: None,
+                vote_count: None,
+                production_code: None,
+                external_ids: ExternalIds::default(),
+                images: MediaImages::default(),
+                videos: Vec::new(),
+                keywords: Vec::new(),
+                translations: Vec::new(),
+                guest_stars: Vec::new(),
+                crew: Vec::new(),
+                content_ratings: Vec::new(),
+            }
+        }
+
+        let series_uuid = Uuid::now_v7();
+        let series_id = SeriesID(series_uuid);
+        let season_uuid = Uuid::now_v7();
+        let season_id = ferrex_core::player_prelude::SeasonID(season_uuid);
+        let episode_uuid = Uuid::now_v7();
+        let episode_id = ferrex_core::player_prelude::EpisodeID(episode_uuid);
+
+        let series = Series {
+            id: series_id,
+            library_id,
+            tmdb_id: 1,
+            title: SeriesTitle::new("Test Series".to_string())
+                .expect("valid series title"),
+            details: stub_series_details(1, "Test Series"),
+            endpoint: SeriesURL::from_string(format!(
+                "/series/{}",
+                series_uuid
+            )),
+            discovered_at: ferrex_model::chrono::Utc::now(),
+            created_at: ferrex_model::chrono::Utc::now(),
+            theme_color: None,
+        };
+
+        let season = SeasonReference {
+            id: season_id,
+            library_id,
+            season_number: SeasonNumber::new(1),
+            series_id,
+            tmdb_series_id: 1,
+            details: stub_season_details(10, 1),
+            endpoint: SeasonURL::from_string(format!("/media/{}", season_uuid)),
+            discovered_at: ferrex_model::chrono::Utc::now(),
+            created_at: ferrex_model::chrono::Utc::now(),
+            theme_color: None,
+        };
+
+        let file = MediaFile {
+            id: Uuid::now_v7(),
+            media_id: MediaID::Episode(episode_id),
+            path: PathBuf::from("/tmp/test.mkv"),
+            filename: "test.mkv".to_string(),
+            size: 123,
+            discovered_at: ferrex_model::chrono::Utc::now(),
+            created_at: ferrex_model::chrono::Utc::now(),
+            media_file_metadata: None,
+            library_id,
+        };
+
+        let episode = EpisodeReference {
+            id: episode_id,
+            library_id,
+            episode_number: EpisodeNumber::new(1),
+            season_number: SeasonNumber::new(1),
+            season_id,
+            series_id,
+            tmdb_series_id: 1,
+            details: stub_episode_details(100, 1, 1),
+            endpoint: EpisodeURL::from_string("/stream/file".to_string()),
+            file,
+            discovered_at: ferrex_model::chrono::Utc::now(),
+            created_at: ferrex_model::chrono::Utc::now(),
+        };
+
+        SeriesBundleResponse {
+            library_id,
+            series_id,
+            series,
+            seasons: vec![season],
+            episodes: vec![episode],
+        }
+    }
+
+    #[test]
+    fn qualified_runtime_nested_references_are_replaced_and_old_carts_released()
+    {
+        use super::super::{QualifiedMedia, QualifiedMediaQuery};
+        let libraries = vec![library("Nested references")];
+        let grant = authority(&libraries);
+        let access = Accessor::<ReadWrite>::new(Arc::new(RwLock::new(Some(
+            repo(&libraries, &grant),
+        ))));
+        let bundle = nested_bundle_fixture(libraries[0].id);
+        let ids = [
+            MediaID::Season(bundle.seasons[0].id),
+            MediaID::Episode(bundle.episodes[0].id),
+        ];
+        access
+            .upsert(
+                Media::Season(Box::new(bundle.seasons[0].clone())),
+                &libraries[0].id,
+            )
+            .unwrap();
+        access
+            .upsert(
+                Media::Episode(Box::new(bundle.episodes[0].clone())),
+                &libraries[0].id,
+            )
+            .unwrap();
+        let queries = ids.map(|media_id| QualifiedMediaQuery {
+            media_id,
+            expected_library: Some(libraries[0].id),
+        });
+        let runtime = access.qualified_media(&grant, None, &queries).unwrap();
+        assert!(runtime.records.iter().all(Option::is_some));
+        let carts: Vec<_> = runtime
+            .records
+            .iter()
+            .map(|r| match &r.as_ref().unwrap().media {
+                QualifiedMedia::Season(m) => Arc::downgrade(m.backing_cart()),
+                QualifiedMedia::Episode(m) => Arc::downgrade(m.backing_cart()),
+                _ => unreachable!(),
+            })
+            .collect();
+        drop(runtime);
+        access.delete(&ids[0]).unwrap();
+        assert!(
+            access
+                .qualified_media(&grant, None, &queries)
+                .unwrap()
+                .records[0]
+                .is_none()
+        );
+        access
+            .install_series_bundle(
+                libraries[0].id,
+                bundle.series_id,
+                rkyv::to_bytes::<Error>(&bundle).unwrap(),
+            )
+            .unwrap();
+        assert!(
+            access
+                .qualified_media(&grant, None, &queries)
+                .unwrap()
+                .records
+                .iter()
+                .all(Option::is_some),
+            "current canonical bundle clears typed deletion fence"
+        );
+        assert!(
+            carts.iter().all(|cart| cart.upgrade().is_none()),
+            "superseded runtime yokes and legacy additions release their carts"
         );
     }
 }
