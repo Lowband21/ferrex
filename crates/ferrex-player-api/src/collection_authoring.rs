@@ -3,10 +3,13 @@ use crate::history::{Delivery, HistoryError, HistoryFailure};
 use crate::{ApiClient, api_client::NativeLineage};
 pub use ferrex_core::api::types::collection_authoring::*;
 use ferrex_core::api::types::collections::CollectionId;
+use ferrex_core::api::types::live_collections::LiveCollectionPolicyState;
 use ferrex_core::{
     api::routes::v1, domain::content_access::ContentAccessSnapshot,
 };
+use ferrex_model::MediaID;
 use reqwest::Method;
+use std::collections::{HashMap, HashSet};
 use uuid::Uuid;
 
 pub type AuthoringError = HistoryError;
@@ -16,6 +19,7 @@ pub struct CollectionAuthoringSession {
     client: ApiClient,
     lineage: NativeLineage,
     account_id: Uuid,
+    qualification_id: Uuid,
     authority: CollectionAuthoringAuthority,
     capabilities: CollectionAuthoringCapabilities,
 }
@@ -23,6 +27,23 @@ impl std::fmt::Debug for CollectionAuthoringSession {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("CollectionAuthoringSession")
             .finish_non_exhaustive()
+    }
+}
+
+/// An immutable edit base issued by one native account/server qualification.
+/// A plain shared DTO cannot establish this provenance.
+#[derive(Debug, Clone)]
+pub struct QualifiedCollectionEditSnapshot {
+    snapshot: CollectionEditableSnapshot,
+    qualification_id: Uuid,
+    account_id: Uuid,
+    origin: String,
+    authority: CollectionAuthoringAuthority,
+    collection_id: CollectionId,
+}
+impl QualifiedCollectionEditSnapshot {
+    pub fn snapshot(&self) -> &CollectionEditableSnapshot {
+        &self.snapshot
     }
 }
 
@@ -87,6 +108,7 @@ impl ApiClient {
                 client,
                 lineage,
                 account_id,
+                qualification_id: Uuid::now_v7(),
                 authority: CollectionAuthoringAuthority {
                     server_id,
                     policy_revision: identity.policy_revision,
@@ -175,6 +197,24 @@ impl CollectionAuthoringSession {
         Ok(result)
     }
 
+    /// Reuses the existing complete, coherent, login-fenced members endpoint.
+    pub async fn qualified_snapshot(
+        &self,
+        id: CollectionId,
+    ) -> Result<QualifiedCollectionEditSnapshot, AuthoringError> {
+        let snapshot = self.snapshot(id).await?;
+        self.client
+            .check_native_lineage(&self.lineage, Delivery::ReadOnly)?;
+        Ok(QualifiedCollectionEditSnapshot {
+            snapshot,
+            qualification_id: self.qualification_id,
+            account_id: self.account_id,
+            origin: self.storage_origin()?,
+            authority: self.authority.clone(),
+            collection_id: id,
+        })
+    }
+
     pub async fn preview(
         &self,
         request: PreviewBrowseCollectionRequest,
@@ -247,13 +287,95 @@ impl CollectionAuthoringSession {
         })
     }
 
+    /// Legacy preparation has no qualified membership context for new intent.
     pub fn prepare_edits(
         &self,
         id: CollectionId,
         request: SaveCollectionEditsRequest,
     ) -> Result<PreparedBrowseWrite, AuthoringError> {
+        self.prepare_edits_inner(id, request, None)
+    }
+
+    pub fn prepare_edits_with_snapshot(
+        &self,
+        snapshot: &QualifiedCollectionEditSnapshot,
+        request: SaveCollectionEditsRequest,
+    ) -> Result<PreparedBrowseWrite, AuthoringError> {
+        self.prepare_edits_inner(
+            snapshot.collection_id,
+            request,
+            Some(snapshot),
+        )
+    }
+
+    fn validate_qualified_snapshot(
+        &self,
+        id: CollectionId,
+        qualified: &QualifiedCollectionEditSnapshot,
+        request: &SaveCollectionEditsRequest,
+    ) -> Result<(), AuthoringError> {
+        if qualified.qualification_id != self.qualification_id
+            || qualified.account_id != self.account_id
+            || qualified.origin != self.storage_origin()?
+            || qualified.authority != self.authority
+            || qualified.collection_id != id
+        {
+            return Err(HistoryError::local(HistoryFailure::IdentityChanged));
+        }
+        // Private immutable construction has already checked completeness,
+        // observation coherence, unique opaque keys and restricted redaction.
+        let snapshot = qualified.snapshot();
+        let matches_version =
+            match (&snapshot.state.definition, &request.expected) {
+                (
+                    CollectionAuthoringDefinition::Manual,
+                    CollectionEditVersion::Manual {
+                        definition_revision,
+                    },
+                ) => *definition_revision == snapshot.state.definition_revision,
+                (
+                    CollectionAuthoringDefinition::Live { version, .. }
+                    | CollectionAuthoringDefinition::LiveRestricted { version },
+                    CollectionEditVersion::Live {
+                        definition_revision,
+                        version: expected,
+                    },
+                ) => {
+                    *definition_revision == snapshot.state.definition_revision
+                        && version == expected
+                }
+                _ => false,
+            };
+        if snapshot.state.collection_id != id
+            || snapshot.state.authority != self.authority
+            || !snapshot.complete
+            || request.expected_observation != snapshot.observation
+            || !matches_version
+        {
+            return Err(HistoryError::local(HistoryFailure::InvalidRequest));
+        }
+        Ok(())
+    }
+
+    fn prepare_edits_inner(
+        &self,
+        id: CollectionId,
+        request: SaveCollectionEditsRequest,
+        snapshot: Option<&QualifiedCollectionEditSnapshot>,
+    ) -> Result<PreparedBrowseWrite, AuthoringError> {
         self.client
             .check_native_lineage(&self.lineage, Delivery::NotDispatched)?;
+        let has_intent = request.live_order_intent.is_some();
+        // New ranking and strict complete order are independent capabilities.
+        if has_intent && !self.capabilities.live_order_intent_v1 {
+            return Err(HistoryError::local(HistoryFailure::Unsupported));
+        }
+        if has_intent && snapshot.is_none() {
+            return Err(HistoryError::local(HistoryFailure::InvalidRequest));
+        }
+        if let Some(snapshot) = snapshot {
+            self.validate_qualified_snapshot(id, snapshot, &request)?;
+        }
         let base = match &request.expected {
             CollectionEditVersion::Manual {
                 definition_revision,
@@ -262,7 +384,7 @@ impl CollectionAuthoringSession {
                 definition_revision,
                 version,
             } => {
-                if !self.capabilities.live_order_v1
+                if (!has_intent && !self.capabilities.live_order_v1)
                     || request.expected_observation.live_version.as_ref()
                         != Some(version)
                 {
@@ -287,6 +409,16 @@ impl CollectionAuthoringSession {
             || request.edits.len() > self.capabilities.max_batch_edits.min(512)
         {
             return Err(HistoryError::local(HistoryFailure::InvalidRequest));
+        }
+        if has_intent {
+            if request.expected_observation.member_count
+                > self.capabilities.max_query_members
+            {
+                return Err(HistoryError::local(
+                    HistoryFailure::InvalidRequest,
+                ));
+            }
+            validate_live_order_intent(snapshot.unwrap().snapshot(), &request)?;
         }
         Ok(PreparedBrowseWrite {
             session: self.clone(),
@@ -434,6 +566,119 @@ impl CollectionAuthoringSession {
         }
         Ok(())
     }
+}
+
+#[derive(PartialEq, Eq, Hash)]
+enum KnownOrderIdentity {
+    Media(MediaID),
+    Opaque(ferrex_core::api::types::collections::CollectionMemberKey),
+}
+
+fn validate_live_order_intent(
+    snapshot: &CollectionEditableSnapshot,
+    request: &SaveCollectionEditsRequest,
+) -> Result<(), AuthoringError> {
+    let invalid = || HistoryError::local(HistoryFailure::InvalidRequest);
+    if !matches!(
+        &snapshot.state.definition,
+        CollectionAuthoringDefinition::Live {
+            policy: LiveCollectionPolicyState::Configured { .. },
+            ..
+        }
+    ) {
+        return Err(HistoryError::local(HistoryFailure::Unsupported));
+    }
+    let Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys }) =
+        &request.live_order_intent
+    else {
+        return Err(invalid());
+    };
+    if request.order.is_some()
+        || keys.len() > BROWSE_MEMBER_LIMIT
+        || snapshot.items.len() > BROWSE_MEMBER_LIMIT
+        || request
+            .title
+            .as_ref()
+            .is_some_and(|v| v.trim().is_empty() || v.len() > 512)
+    {
+        return Err(invalid());
+    }
+    let existing: HashMap<_, _> = snapshot
+        .items
+        .iter()
+        .map(|m| (&m.item_key, m.media_id))
+        .collect();
+    let mut added = HashMap::new();
+    let supported = |id: &MediaID| {
+        !id.as_uuid().is_nil()
+            && matches!(id, MediaID::Movie(_) | MediaID::Episode(_))
+    };
+    for edit in &request.edits {
+        match edit {
+            CollectionEdit::Add {
+                client_key,
+                media_id,
+                title_override,
+            } => {
+                if client_key.trim().is_empty()
+                    || client_key.len() > 128
+                    || title_override.is_some()
+                    || !supported(media_id)
+                    || added.insert(client_key, *media_id).is_some()
+                {
+                    return Err(invalid());
+                }
+            }
+            CollectionEdit::Remove { item_key } => {
+                if !existing.contains_key(item_key) {
+                    return Err(invalid());
+                }
+            }
+            CollectionEdit::ClearOverlay { media_id } => {
+                if !supported(media_id) {
+                    return Err(invalid());
+                }
+            }
+        }
+    }
+    let mut known: HashSet<_> = snapshot
+        .items
+        .iter()
+        .map(|m| {
+            m.media_id
+                .map(KnownOrderIdentity::Media)
+                .unwrap_or_else(|| {
+                    KnownOrderIdentity::Opaque(m.item_key.clone())
+                })
+        })
+        .collect();
+    known.extend(added.values().copied().map(KnownOrderIdentity::Media));
+    let mut ranked = HashSet::new();
+    // Resolve against the original base and Add aliases before any pruning.
+    // Excluded/Cleared keys stay valid; opaque keys are never decoded or guessed.
+    for key in keys {
+        let identity = match key {
+            CollectionEditKey::Existing { item_key } => {
+                let media = existing.get(item_key).ok_or_else(invalid)?;
+                media.map(KnownOrderIdentity::Media).unwrap_or_else(|| {
+                    KnownOrderIdentity::Opaque(item_key.clone())
+                })
+            }
+            CollectionEditKey::Added { client_key } => {
+                KnownOrderIdentity::Media(
+                    *added.get(client_key).ok_or_else(invalid)?,
+                )
+            }
+        };
+        if !ranked.insert(identity) {
+            return Err(invalid());
+        }
+    }
+    // Do not predict generated survivors, capacity, eligibility or new members.
+    if ranked != known {
+        return Err(invalid());
+    }
+    Ok(())
 }
 
 pub struct PreparedBrowseWrite {
@@ -744,9 +989,14 @@ mod tests {
         enabled: bool,
         last: Option<Option<(u16, Value)>>,
     ) -> (String, thread::JoinHandle<Vec<String>>) {
-        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
+        let capabilities = json!({"schema_version":1,"browse_query_v1":enabled,"atomic_edit_v1":false,"live_order_v1":false,"supported_media_types":[],"supported_sorts":[],"supported_search_modes":[],"max_query_members":100,"max_batch_edits":0});
+        let mut replies = qualification_replies(capabilities);
+        if let Some(last) = last {
+            replies.push(last);
+        }
+        fixture_replies(replies)
+    }
+    fn qualification_replies(capabilities: Value) -> Vec<Option<(u16, Value)>> {
         let now = chrono::Utc::now();
         let identity = ContentAccessSnapshot {
             account_id: ACCOUNT,
@@ -757,14 +1007,17 @@ mod tests {
             verified_at: now,
             expires_at: now + chrono::Duration::hours(1),
         };
-        let capabilities = json!({"schema_version":1,"browse_query_v1":enabled,"atomic_edit_v1":false,"live_order_v1":false,"supported_media_types":[],"supported_sorts":[],"supported_search_modes":[],"max_query_members":100,"max_batch_edits":0});
-        let mut replies = vec![
+        vec![
             Some((200, json!({"status":"success","data":identity}))),
             Some((200, json!({"status":"success","data":capabilities}))),
-        ];
-        if let Some(last) = last {
-            replies.push(last);
-        }
+        ]
+    }
+    fn fixture_replies(
+        replies: Vec<Option<(u16, Value)>>,
+    ) -> (String, thread::JoinHandle<Vec<String>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
         let join = thread::spawn(move || {
             let mut requests = Vec::new();
             for reply in replies {
@@ -972,5 +1225,507 @@ mod tests {
                 "GET /api/v1/collections/{id}/authoring-members "
             )));
         }
+    }
+    const COLLECTION: Uuid = Uuid::from_u128(7);
+    fn live_caps(intent: bool, strict: bool) -> Value {
+        json!({"schema_version":1,"browse_query_v1":false,"atomic_edit_v1":true,
+            "live_order_v1":strict,"live_order_intent_v1":intent,
+            "supported_media_types":[],"supported_sorts":[],"supported_search_modes":[],
+            "max_query_members":100,"max_batch_edits":512})
+    }
+    fn live_snapshot() -> CollectionEditableSnapshot {
+        use ferrex_core::api::types::semantic_discovery::DiscoveryPipelineOptions;
+        serde_json::from_value(json!({"schema_version":1,
+            "state":{"schema_version":1,"collection_id":COLLECTION,"definition_revision":4,
+                "title":"Live","authority":{"server_id":SERVER,"policy_revision":1,"corpus_revision":2},
+                "definition":{"kind":"live","version":{"policy":1,"membership":2,"overlay":3},
+                    "policy":{"state":"configured","policy":{"discovery":{
+                        "request_id":Uuid::from_u128(9),"pipeline":DiscoveryPipelineOptions::default(),
+                        "prompt":"Copper","language":null},"refresh_interval_minutes":60,"automatic":false}},
+                    "pinned":[],"excluded":[],"order":[]}},
+            "observation":{"definition_revision":4,
+                "authority":{"server_id":SERVER,"policy_revision":1,"corpus_revision":2},
+                "live_version":{"policy":1,"membership":2,"overlay":3},
+                "ordered_membership_hash":"ordered","member_count":2},
+            "items":[{"item_key":"known","position":0,"media_id":{"Movie":Uuid::from_u128(10)},"title":"Known","availability":"available"},
+                {"item_key":"opaque","position":1,"media_id":null,"title":null,"availability":"restricted"}],
+            "complete":true})).unwrap()
+    }
+    fn existing(key: &str) -> CollectionEditKey {
+        CollectionEditKey::Existing {
+            item_key: key.to_owned().into(),
+        }
+    }
+    fn added(key: &str) -> CollectionEditKey {
+        CollectionEditKey::Added {
+            client_key: key.to_owned(),
+        }
+    }
+    fn live_request(
+        snapshot: &CollectionEditableSnapshot,
+    ) -> SaveCollectionEditsRequest {
+        SaveCollectionEditsRequest {
+            schema_version: 1,
+            operation_id: Uuid::from_u128(3),
+            expected: CollectionEditVersion::Live {
+                definition_revision: 4,
+                version: snapshot.observation.live_version.unwrap(),
+            },
+            expected_observation: snapshot.observation.clone(),
+            title: None,
+            duplicate_policy: None,
+            edits: vec![
+                CollectionEdit::Remove {
+                    item_key: "opaque".to_owned().into(),
+                },
+                CollectionEdit::ClearOverlay {
+                    media_id: MediaID::Movie(Uuid::from_u128(10).into()),
+                },
+                CollectionEdit::Add {
+                    client_key: "new".into(),
+                    media_id: MediaID::Episode(Uuid::from_u128(11).into()),
+                    title_override: None,
+                },
+                CollectionEdit::ClearOverlay {
+                    media_id: MediaID::Episode(Uuid::from_u128(11).into()),
+                },
+            ],
+            order: None,
+            live_order_intent: Some(LiveOrderIntent::SurvivorsThenAppendV1 {
+                keys: vec![existing("opaque"), added("new"), existing("known")],
+            }),
+        }
+    }
+    fn snapshot_reply(
+        snapshot: &CollectionEditableSnapshot,
+    ) -> Option<(u16, Value)> {
+        Some((200, json!({"status":"success","data":snapshot})))
+    }
+    fn keys_mut(
+        request: &mut SaveCollectionEditsRequest,
+    ) -> &mut Vec<CollectionEditKey> {
+        let Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys }) =
+            &mut request.live_order_intent
+        else {
+            panic!()
+        };
+        keys
+    }
+    #[tokio::test]
+    async fn qualified_intent_binds_qualification_and_login_without_dispatch() {
+        let snapshot = live_snapshot();
+        let mut replies = qualification_replies(live_caps(true, false));
+        replies.push(snapshot_reply(&snapshot));
+        replies.extend(qualification_replies(live_caps(true, false)));
+        let (url, server) = fixture_replies(replies);
+        let client = client(url).await;
+        let first = client
+            .collection_authoring_session(ACCOUNT, SERVER)
+            .await
+            .unwrap();
+        let qualified =
+            first.qualified_snapshot(COLLECTION.into()).await.unwrap();
+        let request = live_request(qualified.snapshot());
+        let prepared = first
+            .clone()
+            .prepare_edits_with_snapshot(&qualified, request.clone())
+            .unwrap();
+        assert!(serde_json::from_slice::<Value>(&prepared.body).unwrap()["live_order_intent"].is_object());
+        assert_eq!(
+            first
+                .prepare_edits(COLLECTION.into(), request.clone())
+                .unwrap_err()
+                .failure,
+            HistoryFailure::InvalidRequest
+        );
+        let second = client
+            .collection_authoring_session(ACCOUNT, SERVER)
+            .await
+            .unwrap();
+        assert_eq!(
+            second
+                .prepare_edits_with_snapshot(&qualified, request.clone())
+                .unwrap_err()
+                .failure,
+            HistoryFailure::IdentityChanged
+        );
+        client.set_token(None).await;
+        let error = first
+            .prepare_edits_with_snapshot(&qualified, request)
+            .unwrap_err();
+        assert_eq!(
+            (error.failure, error.delivery),
+            (HistoryFailure::IdentityChanged, Delivery::NotDispatched)
+        );
+        assert_eq!(
+            prepared.send().await.unwrap_err().delivery,
+            Delivery::NotDispatched
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 5);
+        assert!(requests.iter().all(|r| r.starts_with("GET ")));
+        assert!(requests[2].starts_with(&format!(
+            "GET /api/v1/collections/{COLLECTION}/authoring-members "
+        )));
+    }
+    #[tokio::test]
+    async fn new_intent_capability_is_independent_and_missing_defaults_to_false()
+     {
+        for (intent, strict, missing) in [
+            (true, false, false),
+            (false, true, false),
+            (false, false, true),
+        ] {
+            let mut caps = live_caps(intent, strict);
+            if missing {
+                caps.as_object_mut().unwrap().remove("live_order_intent_v1");
+            }
+            let mut replies = qualification_replies(caps);
+            replies.push(snapshot_reply(&live_snapshot()));
+            let (url, server) = fixture_replies(replies);
+            let client = client(url).await;
+            let session = client
+                .collection_authoring_session(ACCOUNT, SERVER)
+                .await
+                .unwrap();
+            let qualified =
+                session.qualified_snapshot(COLLECTION.into()).await.unwrap();
+            let request = live_request(qualified.snapshot());
+            let result = session
+                .prepare_edits_with_snapshot(&qualified, request.clone());
+            assert_eq!(result.is_ok(), intent);
+            if !intent {
+                assert_eq!(
+                    result.unwrap_err().failure,
+                    HistoryFailure::Unsupported
+                );
+            }
+            let mut legacy = request;
+            legacy.live_order_intent = None;
+            legacy.order = Some(vec![existing("known"), existing("opaque")]);
+            assert_eq!(
+                session.prepare_edits(COLLECTION.into(), legacy).is_ok(),
+                strict
+            );
+            assert!(
+                server.join().unwrap().iter().all(|r| r.starts_with("GET "))
+            );
+        }
+    }
+    #[tokio::test]
+    async fn qualified_intent_refuses_other_kinds_unconfigured_and_wrong_collection()
+     {
+        for case in 0..5 {
+            let mut snapshot = live_snapshot();
+            match case {
+                0 => {
+                    snapshot.state.definition =
+                        CollectionAuthoringDefinition::Manual
+                }
+                1 => {
+                    snapshot.state.definition =
+                        CollectionAuthoringDefinition::LiveRestricted {
+                            version: snapshot.observation.live_version.unwrap(),
+                        }
+                }
+                2 => {
+                    if let CollectionAuthoringDefinition::Live {
+                        policy, ..
+                    } = &mut snapshot.state.definition
+                    {
+                        *policy =
+                            LiveCollectionPolicyState::ReconfigurationRequired;
+                    }
+                }
+                3 => {
+                    snapshot.state.definition =
+                        CollectionAuthoringDefinition::BrowseQuery {
+                            query: CollectionBrowseQuery {
+                                filters: MediaFilters::default(),
+                                search: None,
+                                expression: None,
+                                sort: SortCriteria::default(),
+                            },
+                            query_hash: "query".into(),
+                        }
+                }
+                4 => snapshot.state.collection_id = Uuid::from_u128(8).into(),
+                _ => unreachable!(),
+            }
+            if matches!(case, 0 | 3) {
+                snapshot.observation.live_version = None;
+            }
+            let mut replies = qualification_replies(live_caps(true, false));
+            replies.push(snapshot_reply(&snapshot));
+            let (url, server) = fixture_replies(replies);
+            let client = client(url).await;
+            let session = client
+                .collection_authoring_session(ACCOUNT, SERVER)
+                .await
+                .unwrap();
+            let result = session.qualified_snapshot(COLLECTION.into()).await;
+            if case == 4 {
+                assert_eq!(
+                    result.unwrap_err().failure,
+                    HistoryFailure::Protocol
+                );
+            } else {
+                let qualified = result.unwrap();
+                let mut request = live_request(&live_snapshot());
+                request.expected_observation =
+                    qualified.snapshot().observation.clone();
+                if matches!(case, 0 | 3) {
+                    request.expected = CollectionEditVersion::Manual {
+                        definition_revision: 4,
+                    };
+                }
+                assert!(
+                    session
+                        .prepare_edits_with_snapshot(&qualified, request)
+                        .is_err()
+                );
+            }
+            assert_eq!(server.join().unwrap().len(), 3);
+        }
+    }
+    #[tokio::test]
+    async fn intent_validates_original_references_aliases_versions_and_limits()
+    {
+        let mut replies = qualification_replies(live_caps(true, false));
+        replies.push(snapshot_reply(&live_snapshot()));
+        let (url, server) = fixture_replies(replies);
+        let client = client(url).await;
+        let session = client
+            .collection_authoring_session(ACCOUNT, SERVER)
+            .await
+            .unwrap();
+        let qualified =
+            session.qualified_snapshot(COLLECTION.into()).await.unwrap();
+        let valid = live_request(qualified.snapshot());
+        assert!(
+            session
+                .prepare_edits_with_snapshot(&qualified, valid.clone())
+                .is_ok()
+        );
+        // Multiple Pin aliases may resolve to the same known identity; rank it once.
+        let mut aliases = valid.clone();
+        aliases.edits.push(CollectionEdit::Add {
+            client_key: "again".into(),
+            media_id: MediaID::Movie(Uuid::from_u128(10).into()),
+            title_override: None,
+        });
+        assert!(
+            session
+                .prepare_edits_with_snapshot(&qualified, aliases.clone())
+                .is_ok()
+        );
+        keys_mut(&mut aliases).push(added("again"));
+        assert!(
+            session
+                .prepare_edits_with_snapshot(&qualified, aliases)
+                .is_err()
+        );
+        for case in 0..19 {
+            let mut request = valid.clone();
+            match case {
+                0 => keys_mut(&mut request)[0] = existing("absent"),
+                1 => keys_mut(&mut request)[1] = added("absent"),
+                2 => {
+                    keys_mut(&mut request).pop();
+                }
+                3 => keys_mut(&mut request).push(existing("opaque")),
+                4 => request.order = Some(vec![]),
+                5 => request.edits.push(request.edits[2].clone()),
+                6 => {
+                    request.edits[0] = CollectionEdit::Remove {
+                        item_key: "absent".to_owned().into(),
+                    }
+                }
+                7 => {
+                    if let CollectionEdit::Add { media_id, .. } =
+                        &mut request.edits[2]
+                    {
+                        *media_id = MediaID::Series(Uuid::from_u128(10).into());
+                    }
+                }
+                8 => {
+                    if let CollectionEdit::Add { client_key, .. } =
+                        &mut request.edits[2]
+                    {
+                        *client_key = " ".into();
+                    }
+                }
+                9 => {
+                    if let CollectionEdit::Add { title_override, .. } =
+                        &mut request.edits[2]
+                    {
+                        *title_override = Some("Alias".into());
+                    }
+                }
+                10 => {
+                    request.expected_observation.ordered_membership_hash =
+                        "later".into()
+                }
+                11 => {
+                    if let CollectionEditVersion::Live { version, .. } =
+                        &mut request.expected
+                    {
+                        version.overlay += 1;
+                    }
+                }
+                12 => {
+                    request.edits = vec![
+                        request.edits[0].clone();
+                        COLLECTION_EDIT_LIMIT + 1
+                    ]
+                }
+                13 => {
+                    *keys_mut(&mut request) =
+                        vec![existing("known"); BROWSE_MEMBER_LIMIT + 1]
+                }
+                14 => request.title = Some("x".repeat(513)),
+                15 => request.operation_id = Uuid::nil(),
+                16 => request.schema_version = 2,
+                17 => {
+                    if let CollectionEdit::Add { media_id, .. } =
+                        &mut request.edits[2]
+                    {
+                        *media_id = MediaID::Movie(Uuid::nil().into());
+                    }
+                }
+                18 => {
+                    if let CollectionEdit::Add { client_key, .. } =
+                        &mut request.edits[2]
+                    {
+                        *client_key = "x".repeat(129);
+                    }
+                }
+                _ => unreachable!(),
+            }
+            let error = session
+                .prepare_edits_with_snapshot(&qualified, request)
+                .unwrap_err();
+            assert_eq!(error.delivery, Delivery::NotDispatched, "case {case}");
+        }
+        assert_eq!(server.join().unwrap().len(), 3);
+    }
+
+    #[tokio::test]
+    async fn omitted_intent_retains_historical_bytes_and_canonical_receipt_hash()
+     {
+        const OLD: &[u8] = br#"{"schema_version":1,"operation_id":"00000000-0000-0000-0000-000000000003","expected":{"kind":"manual","definition_revision":4},"expected_observation":{"definition_revision":4,"authority":{"server_id":"00000000-0000-0000-0000-000000000002","policy_revision":1,"corpus_revision":2},"live_version":null,"ordered_membership_hash":"ordered","member_count":2},"title":null,"duplicate_policy":null,"edits":[],"order":null}"#;
+        let (url, server) =
+            fixture_replies(qualification_replies(live_caps(false, false)));
+        let client = client(url).await;
+        let session = client
+            .collection_authoring_session(ACCOUNT, SERVER)
+            .await
+            .unwrap();
+        let request: SaveCollectionEditsRequest =
+            serde_json::from_slice(OLD).unwrap();
+        assert!(request.live_order_intent.is_none());
+        let prepared =
+            session.prepare_edits(COLLECTION.into(), request).unwrap();
+        assert_eq!(prepared.body, OLD);
+        let stored = prepared.stored_intent().unwrap();
+        assert_eq!(
+            stored.expected_payload_hash().unwrap().as_deref(),
+            Some(
+                "v1:29b5de9971b7b2d9f66bdd5f9ea2b6a89fd47e0076d92542eb9b6c43c684d765"
+            )
+        );
+        assert_eq!(session.prepare_original_retry(&stored).unwrap().body, OLD);
+        assert_eq!(server.join().unwrap().len(), 2);
+    }
+    #[tokio::test]
+    async fn lost_intent_response_recovers_exact_bytes_after_capability_change_and_checks_receipt_scope()
+     {
+        use ferrex_core::application::lab_selection::canonical_hash;
+        let snapshot = live_snapshot();
+        let request = live_request(&snapshot);
+        let receipt = json!({"schema_version":1,"operation_id":request.operation_id,
+            "payload_hash":canonical_hash(&("collection_edits_v1",CollectionId::from(COLLECTION),&request)).unwrap(),
+            "collection_id":COLLECTION,"base_revision":4,"result_revision":5,
+            "definition_hash":"definition","membership_hash":"members","member_count":2,
+            "outcomes":[],"live_version":{"policy":1,"membership":2,"overlay":4},"available":true,"replayed":true});
+        let mut wrong_collection = receipt.clone();
+        wrong_collection["collection_id"] = json!(Uuid::from_u128(8));
+        let mut replies = qualification_replies(live_caps(true, false));
+        replies.push(snapshot_reply(&snapshot));
+        replies.push(None); // server accepted the bytes, response lost; no automatic replay
+        replies.extend(qualification_replies(live_caps(false, false)));
+        replies.push(Some((404, json!({"error":"receipt not found"}))));
+        replies.push(Some((200, json!({"status":"success","data":receipt}))));
+        replies.push(Some((
+            200,
+            json!({"status":"success","data":wrong_collection}),
+        )));
+        let (url, server) = fixture_replies(replies);
+        let client = client(url).await;
+        let first = client
+            .collection_authoring_session(ACCOUNT, SERVER)
+            .await
+            .unwrap();
+        let qualified =
+            first.qualified_snapshot(COLLECTION.into()).await.unwrap();
+        let prepared = first
+            .prepare_edits_with_snapshot(&qualified, request.clone())
+            .unwrap();
+        let stored = prepared.stored_intent().unwrap();
+        let error = prepared.send().await.unwrap_err();
+        assert_eq!(error.delivery, Delivery::Uncertain);
+        let fresh = client
+            .collection_authoring_session(ACCOUNT, SERVER)
+            .await
+            .unwrap();
+        assert_eq!(
+            fresh
+                .prepare_edits_with_snapshot(&qualified, request)
+                .unwrap_err()
+                .failure,
+            HistoryFailure::Unsupported
+        );
+        // Journal corruption or another account/origin/server cannot request a receipt.
+        for field in ["account_id", "server_id", "origin"] {
+            let mut json = serde_json::to_value(&stored).unwrap();
+            json[field] = if field == "origin" {
+                json!("http://127.0.0.1:1")
+            } else {
+                json!(Uuid::from_u128(99))
+            };
+            let foreign: StoredAuthoringWrite =
+                serde_json::from_value(json).unwrap();
+            assert!(fresh.receipt_for(&foreign).await.is_err());
+            assert!(fresh.prepare_original_retry(&foreign).is_err());
+        }
+        let absent = fresh.receipt_for(&stored).await.unwrap_err();
+        assert_eq!(absent.status, Some(404));
+        let retry = fresh.prepare_original_retry(&stored).unwrap();
+        assert_eq!(retry.operation_id(), stored.operation_id());
+        assert_eq!(retry.body, stored.request_bytes());
+        assert_eq!(retry.stored_intent().unwrap(), stored);
+        retry.send().await.unwrap();
+        let error = fresh.receipt_for(&stored).await.unwrap_err();
+        assert_eq!(
+            (error.failure, error.delivery),
+            (HistoryFailure::Protocol, Delivery::ReadOnly)
+        );
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 9);
+        assert!(requests[3].starts_with(&format!(
+            "POST /api/v1/collections/{COLLECTION}/edits "
+        )));
+        assert!(requests[6].starts_with(&format!(
+            "GET /api/v1/collections/authoring-operations/{} ",
+            stored.operation_id()
+        )));
+        assert_eq!(
+            requests[3].split_once("\r\n\r\n").unwrap().1.as_bytes(),
+            stored.request_bytes()
+        );
+        assert_eq!(
+            requests[7].split_once("\r\n\r\n").unwrap().1.as_bytes(),
+            stored.request_bytes()
+        );
     }
 }
