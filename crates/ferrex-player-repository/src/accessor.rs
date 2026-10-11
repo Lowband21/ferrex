@@ -1220,8 +1220,8 @@ mod catalogue_tests {
         let access = Accessor::<ReadWrite>::new(Arc::new(RwLock::new(Some(
             repo(&libraries, &grant),
         ))));
-        // Legacy owned lookup drops archived-only media. The viewport seam must
-        // retain it while still rejecting an unqualified duplicate owner.
+        // Unqualified point reads must reject the duplicate owner, while the
+        // viewport seam can select either explicitly qualified archive record.
         assert!(access.get(&id).is_err());
         let queries = [
             QualifiedMediaQuery {
@@ -1393,6 +1393,346 @@ mod catalogue_tests {
             "borrowed cart remains valid after replacement"
         );
     }
+    // Exercise the legacy point-read surfaces used after qualified hydration.
+    fn assert_legacy_identity(
+        access: &Accessor<ReadWrite>,
+        id: MediaID,
+        owner: LibraryId,
+    ) {
+        let concrete_owner = match id {
+            MediaID::Movie(_) => {
+                let media = access.get_movie_yoke(&id).unwrap();
+                assert_eq!(media.get().id.to_uuid(), id.to_uuid());
+                media.get().library_id.as_uuid()
+            }
+            MediaID::Series(_) => {
+                let media = access.get_series_yoke(&id).unwrap();
+                assert_eq!(media.get().id.to_uuid(), id.to_uuid());
+                media.get().library_id.as_uuid()
+            }
+            MediaID::Season(_) => {
+                let media = access.get_season_yoke(&id).unwrap();
+                assert_eq!(media.get().id.to_uuid(), id.to_uuid());
+                media.get().library_id.as_uuid()
+            }
+            MediaID::Episode(_) => {
+                let media = access.get_episode_yoke(&id).unwrap();
+                assert_eq!(media.get().id.to_uuid(), id.to_uuid());
+                media.get().library_id.as_uuid()
+            }
+        };
+        assert_eq!(concrete_owner, owner.to_uuid());
+        let owned = access.get(&id).unwrap();
+        assert_eq!(owned.media_id(), id);
+        let owned_owner = match owned {
+            Media::Movie(m) => m.library_id,
+            Media::Series(m) => m.library_id,
+            Media::Season(m) => m.library_id,
+            Media::Episode(m) => m.library_id,
+        };
+        assert_eq!(owned_owner, owner);
+        let generic = access.get_media_yoke(&id).unwrap();
+        assert_eq!(generic.get().media_type(), id.media_type());
+        assert_eq!(generic.get().archived_media_id().as_uuid(), id.as_uuid());
+        use ferrex_core::player_prelude::ArchivedMedia;
+        let generic_owner = match generic.get() {
+            ArchivedMedia::Movie(m) => m.library_id.as_uuid(),
+            ArchivedMedia::Series(m) => m.library_id.as_uuid(),
+            ArchivedMedia::Season(m) => m.library_id.as_uuid(),
+            ArchivedMedia::Episode(m) => m.library_id.as_uuid(),
+        };
+        assert_eq!(generic_owner, owner.to_uuid());
+    }
+
+    #[test]
+    fn qualified_hydration_uuid_collision_preserves_legacy_typed_reads() {
+        let libraries = vec![library("Movies"), library("TV")];
+        let grant = authority(&libraries);
+        let access = Accessor::<ReadWrite>::new(Arc::new(RwLock::new(Some(
+            repo(&libraries, &grant),
+        ))));
+        let batch = MovieBatchId::new(1).unwrap();
+        let movie = movie_reference(libraries[0].id, batch, 1);
+        let uuid = movie.id.to_uuid();
+        let mut bundle = nested_bundle_fixture(libraries[1].id);
+        bundle.series_id = SeriesID(uuid);
+        bundle.series.id = SeriesID(uuid);
+        bundle.seasons[0].id = SeasonID(uuid);
+        bundle.seasons[0].series_id = SeriesID(uuid);
+        bundle.episodes[0].id = ferrex_model::EpisodeID(uuid);
+        bundle.episodes[0].series_id = SeriesID(uuid);
+        bundle.episodes[0].season_id = SeasonID(uuid);
+        bundle.episodes[0].file.media_id =
+            MediaID::Episode(ferrex_model::EpisodeID(uuid));
+        let hydrated = [
+            (Media::Movie(Box::new(movie.clone())), libraries[0].id),
+            (Media::Series(Box::new(bundle.series)), libraries[1].id),
+            (
+                Media::Season(Box::new(bundle.seasons.remove(0))),
+                libraries[1].id,
+            ),
+            (
+                Media::Episode(Box::new(bundle.episodes.remove(0))),
+                libraries[1].id,
+            ),
+        ];
+        let queries = hydrated.each_ref().map(|(media, owner)| {
+            crate::QualifiedMediaQuery {
+                media_id: media.media_id(),
+                expected_library: Some(*owner),
+            }
+        });
+        for (media, owner) in hydrated {
+            access.upsert(media, &owner).unwrap();
+        }
+        assert!(
+            access
+                .qualified_media(&grant, None, &queries)
+                .unwrap()
+                .records
+                .iter()
+                .all(Option::is_some)
+        );
+        for query in queries {
+            assert_legacy_identity(
+                &access,
+                query.media_id,
+                query.expected_library.unwrap(),
+            );
+        }
+        // The legacy UUID tombstone and removed overlay must not erase the other kinds.
+        access.delete(&queries[1].media_id).unwrap();
+        assert!(access.get_series_yoke(&queries[1].media_id).is_err());
+        assert!(access.get(&queries[1].media_id).is_err());
+        assert!(access.get_media_yoke(&queries[1].media_id).is_err());
+        let deleted = access.qualified_media(&grant, None, &queries).unwrap();
+        assert!(deleted.records[1].is_none());
+        assert!([0, 2, 3].into_iter().all(|i| deleted.records[i].is_some()));
+        for i in [0, 2, 3] {
+            assert_legacy_identity(
+                &access,
+                queries[i].media_id,
+                queries[i].expected_library.unwrap(),
+            );
+        }
+        access
+            .upsert(Media::Movie(Box::new(movie)), &libraries[0].id)
+            .unwrap();
+        assert!(
+            access.get_series_yoke(&queries[1].media_id).is_err(),
+            "a different kind's upsert must not release the deletion"
+        );
+        assert!(
+            access.get_movie_yoke(&queries[2].media_id).is_err(),
+            "concrete getter must reject a conflicting typed request"
+        );
+    }
+
+    #[test]
+    fn qualified_uuid_collision_canonical_cache_and_archive_fallback() {
+        let mut libraries = vec![library("Movies"), library("TV")];
+        let batch = MovieBatchId::new(1).unwrap();
+        let movie = movie_reference(libraries[0].id, batch, 1);
+        let uuid = movie.id.to_uuid();
+        let archived_series = series(libraries[1].id, uuid, "Archived Series");
+        libraries[0].media = Some(vec![Media::Movie(Box::new(movie.clone()))]);
+        libraries[1].media =
+            Some(vec![Media::Series(Box::new(archived_series.clone()))]);
+        let grant = authority(&libraries);
+        let access = Accessor::<ReadWrite>::new(Arc::new(RwLock::new(Some(
+            repo(&libraries, &grant),
+        ))));
+        let movie_id = MediaID::Movie(movie.id);
+        let series_id = MediaID::Series(archived_series.id);
+        assert_legacy_identity(&access, movie_id, libraries[0].id);
+        assert_legacy_identity(&access, series_id, libraries[1].id);
+        let mut canonical_movie = movie.clone();
+        canonical_movie.title = MovieTitle::from("Canonical Movie".to_string());
+        access
+            .install_movie_reference_batch(
+                libraries[0].id,
+                batch,
+                rkyv::to_bytes::<Error>(&MovieReferenceBatchResponse {
+                    library_id: libraries[0].id,
+                    batch_id: batch,
+                    movies: vec![canonical_movie],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let mut canonical = archived_series.clone();
+        canonical.title = SeriesTitle::new("Canonical Series".into()).unwrap();
+        let install = |series: Series| {
+            access
+                .install_series_bundle(
+                    libraries[1].id,
+                    series.id,
+                    rkyv::to_bytes::<Error>(&SeriesBundleResponse {
+                        library_id: libraries[1].id,
+                        series_id: series.id,
+                        series,
+                        seasons: vec![],
+                        episodes: vec![],
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+        };
+        install(canonical);
+        // Alternate reads so a UUID-only generic cache would return the last kind.
+        for _ in 0..2 {
+            assert_legacy_identity(&access, movie_id, libraries[0].id);
+            assert_legacy_identity(&access, series_id, libraries[1].id);
+        }
+        let retained = access.get_media_yoke(&series_id).unwrap();
+        let mut replacement = archived_series;
+        replacement.title =
+            SeriesTitle::new("Replacement Series".into()).unwrap();
+        install(replacement);
+        assert!(
+            matches!(access.get_media_yoke(&series_id).unwrap().get(), ferrex_core::player_prelude::ArchivedMedia::Series(s) if s.title.as_ref() == "Replacement Series")
+        );
+        assert!(
+            matches!(retained.get(), ferrex_core::player_prelude::ArchivedMedia::Series(s) if s.title.as_ref() == "Canonical Series")
+        );
+        assert_legacy_identity(&access, movie_id, libraries[0].id);
+        access
+            .install_movie_reference_batch(
+                libraries[0].id,
+                batch,
+                rkyv::to_bytes::<Error>(&MovieReferenceBatchResponse {
+                    library_id: libraries[0].id,
+                    batch_id: batch,
+                    movies: vec![],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        assert!(
+            matches!(access.get_media_yoke(&movie_id).unwrap().get(), ferrex_core::player_prelude::ArchivedMedia::Movie(m) if m.title.as_ref() == "Movie 001"),
+            "omitted canonical record must not leave a stale materialization over archive fallback"
+        );
+        // Runtime Series must leave the colliding archived Movie readable.
+        access
+            .upsert(
+                Media::Series(Box::new(series(
+                    libraries[1].id,
+                    uuid,
+                    "Hydrated Series",
+                ))),
+                &libraries[1].id,
+            )
+            .unwrap();
+        assert_legacy_identity(&access, movie_id, libraries[0].id);
+        assert_eq!(
+            access
+                .get_series_yoke(&series_id)
+                .unwrap()
+                .get()
+                .title
+                .as_ref(),
+            "Hydrated Series"
+        );
+        // An invalid owner in the legacy overlay cannot replace validated data.
+        let mut wrong_owner = movie;
+        wrong_owner.library_id = libraries[1].id;
+        wrong_owner.file.library_id = libraries[1].id;
+        access
+            .upsert(Media::Movie(Box::new(wrong_owner)), &libraries[0].id)
+            .unwrap();
+        assert_legacy_identity(&access, movie_id, libraries[0].id);
+    }
+
+    #[test]
+    fn qualified_uuid_collision_legacy_unseeded_repository_compatibility() {
+        let access = Accessor::<ReadWrite>::new(Arc::new(RwLock::new(Some(
+            MediaRepo::new_empty(),
+        ))));
+        let movie_library = LibraryId::new();
+        let tv_library = LibraryId::new();
+        let batch = MovieBatchId::new(1).unwrap();
+        let movie = movie_reference(movie_library, batch, 1);
+        let movie_id = MediaID::Movie(movie.id);
+        let series = series(tv_library, movie.id.to_uuid(), "Unseeded TV");
+        let series_id = MediaID::Series(series.id);
+        access
+            .upsert(Media::Movie(Box::new(movie.clone())), &movie_library)
+            .unwrap();
+        access
+            .install_series_bundle(
+                tv_library,
+                series.id,
+                rkyv::to_bytes::<Error>(&SeriesBundleResponse {
+                    library_id: tv_library,
+                    series_id: series.id,
+                    series,
+                    seasons: vec![],
+                    episodes: vec![],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        assert_legacy_identity(&access, movie_id, movie_library);
+        assert_legacy_identity(&access, series_id, tv_library);
+        access
+            .install_movie_reference_batch(
+                movie_library,
+                batch,
+                rkyv::to_bytes::<Error>(&MovieReferenceBatchResponse {
+                    library_id: movie_library,
+                    batch_id: batch,
+                    movies: vec![movie],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        assert_legacy_identity(&access, movie_id, movie_library);
+        assert_legacy_identity(&access, series_id, tv_library);
+    }
+
+    #[test]
+    fn qualified_uuid_collision_legacy_owner_ambiguity_fails_closed() {
+        let libraries = vec![library("A"), library("B")];
+        let grant = authority(&libraries);
+        let access = Accessor::<ReadWrite>::new(Arc::new(RwLock::new(Some(
+            repo(&libraries, &grant),
+        ))));
+        let batch = MovieBatchId::new(1).unwrap();
+        let id = MediaID::Movie(MovieID(Uuid::from_u128(10001)));
+        for library in &libraries {
+            access
+                .upsert(
+                    Media::Movie(Box::new(movie_reference(
+                        library.id, batch, 1,
+                    ))),
+                    &library.id,
+                )
+                .unwrap();
+        }
+        assert!(access.get_movie_yoke(&id).is_err());
+        assert!(access.get_media_yoke(&id).is_err());
+        assert!(access.get(&id).is_err());
+        let queries = libraries
+            .iter()
+            .map(|library| crate::QualifiedMediaQuery {
+                media_id: id,
+                expected_library: Some(library.id),
+            })
+            .collect::<Vec<_>>();
+        let records = access
+            .qualified_media(&grant, None, &queries)
+            .unwrap()
+            .records;
+        assert_eq!(
+            records[0].as_ref().unwrap().key.library_id,
+            libraries[0].id
+        );
+        assert_eq!(
+            records[1].as_ref().unwrap().key.library_id,
+            libraries[1].id
+        );
+    }
+
     fn nested_bundle_fixture(library_id: LibraryId) -> SeriesBundleResponse {
         use ferrex_core::player_prelude::*;
         use ferrex_model::{

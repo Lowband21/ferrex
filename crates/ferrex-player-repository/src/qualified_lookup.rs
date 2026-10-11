@@ -15,6 +15,23 @@ pub enum QualifiedMedia {
     Episode(EpisodeYoke),
 }
 impl QualifiedMedia {
+    pub(super) fn try_to_model(&self) -> RepositoryResult<Media> {
+        let owned = match self {
+            Self::Movie(m) => {
+                m.get().try_to_model().map(|m| Media::Movie(Box::new(m)))
+            }
+            Self::Series(m) => {
+                m.get().try_to_model().map(|m| Media::Series(Box::new(m)))
+            }
+            Self::Season(m) => {
+                m.get().try_to_model().map(|m| Media::Season(Box::new(m)))
+            }
+            Self::Episode(m) => {
+                m.get().try_to_model().map(|m| Media::Episode(Box::new(m)))
+            }
+        };
+        owned.map_err(|e| RepositoryError::DeserializationError(e.to_string()))
+    }
     pub fn key(&self) -> CatalogueKey {
         match self {
             Self::Movie(m) => CatalogueKey {
@@ -396,6 +413,75 @@ fn runtime_member(cart: &AlignedVec) -> &ArchivedMedia {
     unsafe { rkyv::access_unchecked::<ArchivedMedia>(cart) }
 }
 impl MediaRepo {
+    fn indexed_payload<'a>(
+        &self,
+        key: CatalogueKey,
+        sources: &'a HashMap<Source, QualifiedMedia>,
+    ) -> Option<&'a QualifiedMedia> {
+        if self.catalogue_deleted.contains(&key) {
+            return None;
+        }
+        let payload = sources
+            .get(&Source::Runtime)
+            .filter(|_| self.catalogue_runtime.contains_key(&key))
+            .or_else(|| {
+                sources
+                    .iter()
+                    .filter(|(source, _)| matches!(source, Source::Overlay(_)))
+                    .max_by_key(|(source, _)| match source {
+                        Source::Overlay(CatalogueOverlay::MovieBatch(id)) => {
+                            id.as_u32()
+                        }
+                        _ => 0,
+                    })
+                    .map(|(_, media)| media)
+            })
+            .or_else(|| sources.get(&Source::Archive))?;
+        (payload.key() == key).then_some(payload)
+    }
+
+    /// Compatibility point reads have a typed ID but no owner or authority.
+    /// Resolve only an unambiguous installed owner, using the same validated
+    /// sources and typed tombstones as qualified reads. Never consult UUID-only
+    /// overlays or indexes, which may belong to a different kind or library.
+    pub(super) fn legacy_typed_media_internal(
+        &self,
+        id: MediaID,
+    ) -> RepositoryResult<QualifiedMedia> {
+        let not_found = || RepositoryError::NotFound {
+            entity_type: "media".into(),
+            id: id.to_uuid().to_string(),
+        };
+        let owners = self
+            .qualified_index
+            .records
+            .get(&id)
+            .ok_or_else(not_found)?;
+        let mut eligible = owners.iter().filter_map(|(library, sources)| {
+            // Legacy callers also build runtime/bundle-only repositories with
+            // no library seed. Preserve those reads without relaxing the
+            // authority and installed-library checks on qualified_media.
+            if !self.libraries_index.is_empty()
+                && (!self.qualified_index.libraries.contains(library)
+                    || !self.libraries_index.contains(library.as_uuid()))
+            {
+                return None;
+            }
+            self.indexed_payload(
+                CatalogueKey {
+                    library_id: *library,
+                    media_id: id,
+                },
+                sources,
+            )
+        });
+        let first = eligible.next().ok_or_else(not_found)?;
+        if eligible.next().is_some() {
+            return Err(not_found());
+        }
+        Ok(first.clone())
+    }
+
     pub(crate) fn record_qualified_runtime(
         &mut self,
         key: CatalogueKey,
@@ -460,32 +546,11 @@ impl MediaRepo {
                             library_id: *library,
                             media_id: query.media_id,
                         };
-                        if self.catalogue_deleted.contains(&key) {
-                            return None;
-                        }
-                        let payload = sources
-                            .get(&Source::Runtime)
-                            .filter(|_| {
-                                self.catalogue_runtime.contains_key(&key)
-                            })
-                            .or_else(|| {
-                                sources
-                                    .iter()
-                                    .filter(|(source, _)| {
-                                        matches!(source, Source::Overlay(_))
-                                    })
-                                    .max_by_key(|(source, _)| match source {
-                                        Source::Overlay(
-                                            CatalogueOverlay::MovieBatch(id),
-                                        ) => id.as_u32(),
-                                        _ => 0,
-                                    })
-                                    .map(|(_, media)| media)
-                            })
-                            .or_else(|| sources.get(&Source::Archive))?;
-                        (payload.key() == key).then(|| QualifiedMediaRecord {
-                            key,
-                            media: payload.clone(),
+                        self.indexed_payload(key, sources).map(|payload| {
+                            QualifiedMediaRecord {
+                                key,
+                                media: payload.clone(),
+                            }
                         })
                     });
                 let first = eligible.next()?;

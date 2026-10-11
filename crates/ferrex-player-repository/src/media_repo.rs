@@ -260,8 +260,8 @@ pub struct MediaRepo {
     /// (`MovieReference`, `Series`, `SeasonReference`, `EpisodeReference`) rather than the `Media`
     /// enum. Callers that rely on `get_media_yoke` expect an `ArchivedMedia` reference, so we
     /// materialize on-demand and keep a small bounded cache.
-    materialized_media: Mutex<HashMap<Uuid, RuntimeMediaEntry>>,
-    materialized_media_lru: Mutex<VecDeque<Uuid>>,
+    materialized_media: Mutex<HashMap<CatalogueKey, RuntimeMediaEntry>>,
+    materialized_media_lru: Mutex<VecDeque<CatalogueKey>>,
     materialized_media_cap: usize,
 
     pub(super) library_episode_lens: Arc<Mutex<HashMap<Uuid, usize>>>,
@@ -680,9 +680,13 @@ impl MediaRepo {
         self.library_episode_lens_dirty.lock().clear();
     }
 
-    fn materialized_media_get(&self, id: &Uuid) -> Option<RuntimeMediaEntry> {
+    fn materialized_media_get(
+        &self,
+        id: &CatalogueKey,
+    ) -> Option<RuntimeMediaEntry> {
+        let map = self.materialized_media.lock();
         let mut lru = self.materialized_media_lru.lock();
-        let entry = self.materialized_media.lock().get(id).cloned();
+        let entry = map.get(id).cloned();
         if entry.is_some() {
             if let Some(pos) = lru.iter().position(|x| x == id) {
                 lru.remove(pos);
@@ -692,7 +696,11 @@ impl MediaRepo {
         entry
     }
 
-    fn materialized_media_insert(&self, id: Uuid, entry: RuntimeMediaEntry) {
+    fn materialized_media_insert(
+        &self,
+        id: CatalogueKey,
+        entry: RuntimeMediaEntry,
+    ) {
         let mut map = self.materialized_media.lock();
         let mut lru = self.materialized_media_lru.lock();
 
@@ -718,11 +726,17 @@ impl MediaRepo {
     }
 
     fn materialized_media_remove(&self, id: &Uuid) {
-        self.materialized_media.lock().remove(id);
+        let mut map = self.materialized_media.lock();
         let mut lru = self.materialized_media_lru.lock();
-        if let Some(pos) = lru.iter().position(|x| x == id) {
-            lru.remove(pos);
-        }
+        map.retain(|key, _| key.media_id.as_uuid() != id);
+        lru.retain(|key| key.media_id.as_uuid() != id);
+    }
+
+    fn materialized_media_remove_library(&self, library: LibraryId) {
+        let mut map = self.materialized_media.lock();
+        let mut lru = self.materialized_media_lru.lock();
+        map.retain(|key, _| key.library_id != library);
+        lru.retain(|key| key.library_id != library);
     }
 
     pub(super) fn is_movie_backed_by_batch_internal(
@@ -748,6 +762,7 @@ impl MediaRepo {
         bytes: AlignedVec,
     ) -> RepositoryResult<MovieBatchInstallOutcome> {
         self.invalidate_catalogue(Some(library_id));
+        self.materialized_media_remove_library(library_id);
         let key = MovieBatchKey::new(library_id, batch_id);
         let result = self.movie_batches.upsert_batch(key, bytes);
         self.record_catalogue_install(
@@ -821,6 +836,7 @@ impl MediaRepo {
         bytes: AlignedVec,
     ) -> RepositoryResult<SeriesBundleInstallOutcome> {
         self.invalidate_catalogue(Some(library_id));
+        self.materialized_media_remove_library(library_id);
         let key = SeriesBundleKey::new(library_id, series_id);
         let result = self.series_bundles.upsert_bundle(key, bytes);
         self.record_catalogue_install(
@@ -961,550 +977,75 @@ impl MediaRepo {
         Ok(outcome)
     }
 
-    /// Internal method to get media by ID, checking modifications first
+    /// Compatibility reads resolve the full typed identity before reading a cart.
     pub(super) fn get_internal(
         &self,
         id: &impl MediaIDLike,
     ) -> RepositoryResult<Media> {
-        let uuid = id.as_uuid();
-        let mut buf = Uuid::encode_buffer();
-
-        // Check if deleted in runtime
-        if self.modifications.is_deleted(uuid) {
-            return Err(RepositoryError::NotFound {
-                entity_type: "media".to_string(),
-                id: id.to_string_buf(&mut buf),
-            });
-        }
-
-        // Check runtime modifications first
-        if let Some(modified) = self.modifications.get_entry(uuid) {
-            return modified.deserialize();
-        }
-
-        // Movies can be backed by a batch overlay (zero-copy yoke path).
-        if id.media_type() == VideoMediaType::Movie
-            && let Some((cart, index)) =
-                self.movie_batches.get_movie_locator(uuid)
-        {
-            let archived = unsafe {
-                rkyv::access_unchecked::<
-                    rkyv::Archived<MovieReferenceBatchResponse>,
-                >(&cart)
-            };
-            let movie =
-                archived.movies.get(index as usize).ok_or_else(|| {
-                    RepositoryError::NotFound {
-                        entity_type: "Movie".to_string(),
-                        id: id.to_string_buf(&mut buf),
-                    }
-                })?;
-
-            let owned: MovieReference = movie.try_to_model().map_err(|e| {
-                RepositoryError::DeserializationError(e.to_string())
-            })?;
-            return Ok(Media::Movie(Box::new(owned)));
-        }
-
-        // TV media can be backed by a per-series bundle overlay.
-        match id.media_type() {
-            VideoMediaType::Series => {
-                if let Some(cart) = self.series_bundles.get_series_cart(uuid) {
-                    let archived = unsafe {
-                        rkyv::access_unchecked::<rkyv::Archived<ferrex_core::player_prelude::SeriesBundleResponse>>(
-                            &cart,
-                        )
-                    };
-                    let owned =
-                        archived.series.try_to_model().map_err(|e| {
-                            RepositoryError::DeserializationError(e.to_string())
-                        })?;
-                    return Ok(Media::Series(Box::new(owned)));
-                }
-            }
-            VideoMediaType::Season => {
-                if let Some((cart, index)) =
-                    self.series_bundles.get_season_locator(uuid)
-                {
-                    let archived = unsafe {
-                        rkyv::access_unchecked::<rkyv::Archived<ferrex_core::player_prelude::SeriesBundleResponse>>(
-                            &cart,
-                        )
-                    };
-                    let season = archived
-                        .seasons
-                        .get(index as usize)
-                        .ok_or_else(|| RepositoryError::NotFound {
-                            entity_type: "Season".to_string(),
-                            id: id.to_string_buf(&mut buf),
-                        })?;
-                    let owned = season.try_to_model().map_err(|e| {
-                        RepositoryError::DeserializationError(e.to_string())
-                    })?;
-                    return Ok(Media::Season(Box::new(owned)));
-                }
-            }
-            VideoMediaType::Episode => {
-                if let Some((cart, index)) =
-                    self.series_bundles.get_episode_locator(uuid)
-                {
-                    let archived = unsafe {
-                        rkyv::access_unchecked::<rkyv::Archived<ferrex_core::player_prelude::SeriesBundleResponse>>(
-                            &cart,
-                        )
-                    };
-                    let episode = archived
-                        .episodes
-                        .get(index as usize)
-                        .ok_or_else(|| RepositoryError::NotFound {
-                            entity_type: "Episode".to_string(),
-                            id: id.to_string_buf(&mut buf),
-                        })?;
-                    let owned = episode.try_to_model().map_err(|e| {
-                        RepositoryError::DeserializationError(e.to_string())
-                    })?;
-                    return Ok(Media::Episode(Box::new(owned)));
-                }
-            }
-            _ => {}
-        }
-
-        // // Look up in archived data using index
-        // if let Some(&library_id) = self.media_id_index.get(uuid) {
-        //     // Access archived data on demand
-        //     let archived_libraries = unsafe {
-        //         // SAFETY: We hold the buffer through Arc, it won't be dropped while we're using it
-        //         rkyv::access_unchecked::<ArchivedVec<ArchivedLibrary>>(
-        //             &self.libraries_buffer,
-        //         )
-        //     };
-
-        //     // Find the library
-        //     for library in archived_libraries.iter() {
-        //         if library.get_id().as_uuid() == library_id {
-        //             if let Some(media_list) = library.media() {
-        //                 for media_ref in media_list.iter() {
-        //                     if media_ref.archived_media_id().as_uuid() == uuid {
-        //                         // Deserialize to owned
-        //                         let owned =
-        //                             media_ref.try_to_model().map_err(|e| {
-        //                                 RepositoryError::DeserializationError(
-        //                                     e.to_string(),
-        //                                 )
-        //                             })?;
-        //                         return Ok(owned);
-        //                     }
-        //                 }
-        //             }
-        //             break;
-        //         }
-        //     }
-        // }
-
-        Err(RepositoryError::NotFound {
-            entity_type: "media".to_string(),
-            id: id.to_string_buf(&mut buf),
-        })
+        self.legacy_typed_media_internal(MediaID::from((
+            *id.as_uuid(),
+            id.media_type(),
+        )))?
+        .try_to_model()
     }
 
-    /// Internal method to get media by ID, checking modifications first
     pub(super) fn get_media_yoke_internal(
         &self,
         id: &impl MediaIDLike,
     ) -> RepositoryResult<MediaYoke> {
-        let uuid = id.as_uuid();
-        let expected_type = id.media_type();
-
-        // Check if deleted in runtime
-        if self.modifications.is_deleted(uuid) {
-            return Err(RepositoryError::NotFound {
-                entity_type: "media".to_string(),
-                id: uuid.to_string(),
-            });
-        }
-
-        // Check runtime overlay first
-        if let Some(entry) = self.modifications.get_entry(uuid) {
-            let cart = entry.cart();
-            return Ok(MediaYoke::attach_to_cart(
-                cart,
-                move |data: &AlignedVec| unsafe {
-                    let archived =
-                        rkyv::access_unchecked::<ArchivedMedia>(data);
-                    debug_assert_eq!(archived.media_type(), expected_type);
-                    archived
-                },
-            ));
-        }
-
-        if let Some(entry) = self.materialized_media_get(uuid) {
-            let cart = entry.cart();
-            return Ok(MediaYoke::attach_to_cart(
-                cart,
-                move |data: &AlignedVec| unsafe {
-                    let archived =
-                        rkyv::access_unchecked::<ArchivedMedia>(data);
-                    debug_assert_eq!(archived.media_type(), expected_type);
-                    archived
-                },
-            ));
-        }
-
-        // Prefer batch / bundle overlays (sources of truth) over the legacy library snapshot.
-        match expected_type {
-            VideoMediaType::Movie => {
-                if let Some((cart, index)) =
-                    self.movie_batches.get_movie_locator(uuid)
-                {
-                    let archived = unsafe {
-                        rkyv::access_unchecked::<
-                            rkyv::Archived<MovieReferenceBatchResponse>,
-                        >(&cart)
-                    };
-                    let movie = archived
-                        .movies
-                        .get(index as usize)
-                        .ok_or_else(|| RepositoryError::NotFound {
-                            entity_type: "Movie".to_string(),
-                            id: uuid.to_string(),
-                        })?;
-
-                    let owned: MovieReference =
-                        movie.try_to_model().map_err(|e| {
-                            RepositoryError::DeserializationError(e.to_string())
-                        })?;
-                    let materialized = RuntimeMediaEntry::from_media(
-                        &Media::Movie(Box::new(owned)),
-                    )?;
-                    self.materialized_media_insert(*uuid, materialized.clone());
-
-                    let cart = materialized.cart();
-                    return Ok(MediaYoke::attach_to_cart(
-                        cart,
-                        move |data: &AlignedVec| unsafe {
-                            let archived =
-                                rkyv::access_unchecked::<ArchivedMedia>(data);
-                            debug_assert_eq!(
-                                archived.media_type(),
-                                expected_type
-                            );
-                            archived
-                        },
-                    ));
-                }
-            }
-            VideoMediaType::Series => {
-                if let Some(cart) = self.series_bundles.get_series_cart(uuid) {
-                    let archived = unsafe {
-                        rkyv::access_unchecked::<
-                            rkyv::Archived<
-                                ferrex_core::player_prelude::SeriesBundleResponse,
-                            >,
-                        >(&cart)
-                    };
-                    let owned =
-                        archived.series.try_to_model().map_err(|e| {
-                            RepositoryError::DeserializationError(e.to_string())
-                        })?;
-                    let materialized = RuntimeMediaEntry::from_media(
-                        &Media::Series(Box::new(owned)),
-                    )?;
-                    self.materialized_media_insert(*uuid, materialized.clone());
-
-                    let cart = materialized.cart();
-                    return Ok(MediaYoke::attach_to_cart(
-                        cart,
-                        move |data: &AlignedVec| unsafe {
-                            let archived =
-                                rkyv::access_unchecked::<ArchivedMedia>(data);
-                            debug_assert_eq!(
-                                archived.media_type(),
-                                expected_type
-                            );
-                            archived
-                        },
-                    ));
-                }
-            }
-            VideoMediaType::Season => {
-                if let Some((cart, index)) =
-                    self.series_bundles.get_season_locator(uuid)
-                {
-                    let archived = unsafe {
-                        rkyv::access_unchecked::<
-                            rkyv::Archived<
-                                ferrex_core::player_prelude::SeriesBundleResponse,
-                            >,
-                        >(&cart)
-                    };
-                    let season = archived
-                        .seasons
-                        .get(index as usize)
-                        .ok_or_else(|| RepositoryError::NotFound {
-                            entity_type: "Season".to_string(),
-                            id: uuid.to_string(),
-                        })?;
-                    let owned = season.try_to_model().map_err(|e| {
-                        RepositoryError::DeserializationError(e.to_string())
-                    })?;
-                    let materialized = RuntimeMediaEntry::from_media(
-                        &Media::Season(Box::new(owned)),
-                    )?;
-                    self.materialized_media_insert(*uuid, materialized.clone());
-
-                    let cart = materialized.cart();
-                    return Ok(MediaYoke::attach_to_cart(
-                        cart,
-                        move |data: &AlignedVec| unsafe {
-                            let archived =
-                                rkyv::access_unchecked::<ArchivedMedia>(data);
-                            debug_assert_eq!(
-                                archived.media_type(),
-                                expected_type
-                            );
-                            archived
-                        },
-                    ));
-                }
-            }
-            VideoMediaType::Episode => {
-                if let Some((cart, index)) =
-                    self.series_bundles.get_episode_locator(uuid)
-                {
-                    let archived = unsafe {
-                        rkyv::access_unchecked::<
-                            rkyv::Archived<
-                                ferrex_core::player_prelude::SeriesBundleResponse,
-                            >,
-                        >(&cart)
-                    };
-                    let episode = archived
-                        .episodes
-                        .get(index as usize)
-                        .ok_or_else(|| RepositoryError::NotFound {
-                            entity_type: "Episode".to_string(),
-                            id: uuid.to_string(),
-                        })?;
-                    let owned = episode.try_to_model().map_err(|e| {
-                        RepositoryError::DeserializationError(e.to_string())
-                    })?;
-                    let materialized = RuntimeMediaEntry::from_media(
-                        &Media::Episode(Box::new(owned)),
-                    )?;
-                    self.materialized_media_insert(*uuid, materialized.clone());
-
-                    let cart = materialized.cart();
-                    return Ok(MediaYoke::attach_to_cart(
-                        cart,
-                        move |data: &AlignedVec| unsafe {
-                            let archived =
-                                rkyv::access_unchecked::<ArchivedMedia>(data);
-                            debug_assert_eq!(
-                                archived.media_type(),
-                                expected_type
-                            );
-                            archived
-                        },
-                    ));
-                }
-            }
-        }
-
-        // Look up in archived data using index
-        if let Some(&library_id) = self.media_id_index.get(uuid) {
-            // Validate positions to avoid panics during yoke access
-            let (lib_idx, media_idx) = self
-                .find_media_position(library_id, *uuid, Some(expected_type))
-                .ok_or_else(|| RepositoryError::NotFound {
-                    entity_type: "media".to_string(),
-                    id: uuid.to_string(),
-                })?;
-
-            Ok(MediaYoke::attach_to_cart(
-                Arc::clone(&self.libraries_buffer),
-                move |data: &AlignedVec| unsafe {
-                    let archived_libraries = rkyv::access_unchecked::<
-                        ArchivedVec<ArchivedLibrary>,
-                    >(data);
-                    let library = archived_libraries
-                        .get(lib_idx)
-                        .expect("validated library index");
-                    let media_list =
-                        library.media().expect("validated media list");
-                    media_list.get(media_idx).expect("validated media index")
-                },
-            ))
+        let media = self.legacy_typed_media_internal(MediaID::from((
+            *id.as_uuid(),
+            id.media_type(),
+        )))?;
+        let key = media.key();
+        let entry = if let Some(entry) = self.catalogue_runtime.get(&key) {
+            entry.clone()
+        } else if let Some(entry) = self.materialized_media_get(&key) {
+            entry
         } else {
-            Err(RepositoryError::NotFound {
-                entity_type: "media".to_string(),
-                id: uuid.to_string(),
-            })
-        }
+            // Concrete yokes remain zero-copy; only callers requiring the enum
+            // cart materialize a canonical reference, once per qualified key.
+            let entry = RuntimeMediaEntry::from_media(&media.try_to_model()?)?;
+            self.materialized_media_insert(key, entry.clone());
+            entry
+        };
+        Ok(MediaYoke::attach_to_cart(
+            entry.cart(),
+            |data: &AlignedVec| unsafe {
+                rkyv::access_unchecked::<ArchivedMedia>(data)
+            },
+        ))
     }
 
-    /// Internal method to get media by ID, checking modifications first
     pub(super) fn get_movie_yoke_internal(
         &self,
         id: &impl MediaIDLike,
     ) -> RepositoryResult<MovieYoke> {
-        let uuid = id.as_uuid();
-        // Check if deleted in runtime
-        if self.modifications.is_deleted(uuid) {
-            return Err(RepositoryError::NotFound {
-                entity_type: "media".to_string(),
-                id: uuid.to_string(),
-            });
-        }
-
-        if let Some(entry) = self.modifications.get_entry(uuid) {
-            let cart = entry.cart();
-            return Ok(MovieYoke::attach_to_cart(
-                cart,
-                |data: &AlignedVec| unsafe {
-                    match rkyv::access_unchecked::<ArchivedMedia>(data) {
-                        ArchivedMedia::Movie(movie) => movie,
-                        _ => unreachable!("Overlay entry variant mismatch"),
-                    }
-                },
-            ));
-        }
-
-        if let Some((cart, index)) = self.movie_batches.get_movie_locator(uuid)
-        {
-            return Ok(MovieYoke::attach_to_cart(
-                cart,
-                move |data: &AlignedVec| unsafe {
-                    let archived = rkyv::access_unchecked::<
-                        rkyv::Archived<MovieReferenceBatchResponse>,
-                    >(data);
-                    archived
-                        .movies
-                        .get(index as usize)
-                        .expect("validated batch movie index")
-                },
-            ));
-        }
-
-        // Look up in archived data using index
-        if let Some(&library_id) = self.media_id_index.get(uuid) {
-            let (lib_idx, media_idx) = self
-                .find_media_position(
-                    library_id,
-                    *uuid,
-                    Some(VideoMediaType::Movie),
-                )
-                .ok_or_else(|| RepositoryError::NotFound {
-                    entity_type: "Movie".to_string(),
-                    id: uuid.to_string(),
-                })?;
-
-            Ok(MovieYoke::attach_to_cart(
-                Arc::clone(&self.libraries_buffer),
-                move |data: &AlignedVec| unsafe {
-                    let archived_libraries = rkyv::access_unchecked::<
-                        ArchivedVec<ArchivedLibrary>,
-                    >(data);
-                    let library = archived_libraries
-                        .get(lib_idx)
-                        .expect("validated library index");
-                    let media_list =
-                        library.media().expect("validated media list");
-                    match media_list
-                        .get(media_idx)
-                        .expect("validated media index")
-                    {
-                        ArchivedMedia::Movie(movie) => movie,
-                        _ => unreachable!("validated movie type"),
-                    }
-                },
-            ))
-        } else {
-            Err(RepositoryError::NotFound {
-                entity_type: "media".to_string(),
-                id: uuid.to_string(),
-            })
+        match self.legacy_typed_media_internal(MediaID::from((
+            *id.as_uuid(),
+            id.media_type(),
+        )))? {
+            QualifiedMedia::Movie(media) => Ok(media),
+            _ => Err(RepositoryError::NotFound {
+                entity_type: "Movie".into(),
+                id: id.as_uuid().to_string(),
+            }),
         }
     }
 
-    /// Internal method to get media by ID, checking modifications first
     pub(super) fn get_series_yoke_internal(
         &self,
         id: &impl MediaIDLike,
     ) -> RepositoryResult<SeriesYoke> {
-        let uuid = id.as_uuid();
-        // Check if deleted in runtime
-        if self.modifications.is_deleted(uuid) {
-            return Err(RepositoryError::NotFound {
-                entity_type: "media".to_string(),
-                id: uuid.to_string(),
-            });
-        }
-
-        if let Some(entry) = self.modifications.get_entry(uuid) {
-            let cart = entry.cart();
-            return Ok(SeriesYoke::attach_to_cart(
-                cart,
-                |data: &AlignedVec| unsafe {
-                    match rkyv::access_unchecked::<ArchivedMedia>(data) {
-                        ArchivedMedia::Series(series) => series,
-                        _ => unreachable!("Overlay entry variant mismatch"),
-                    }
-                },
-            ));
-        }
-
-        if let Some(cart) = self.series_bundles.get_series_cart(uuid) {
-            return Ok(SeriesYoke::attach_to_cart(
-                cart,
-                |data: &AlignedVec| unsafe {
-                    let archived = rkyv::access_unchecked::<
-                        rkyv::Archived<
-                            ferrex_core::player_prelude::SeriesBundleResponse,
-                        >,
-                    >(data);
-                    &archived.series
-                },
-            ));
-        }
-
-        // Look up in archived data using index
-        if let Some(&library_id) = self.media_id_index.get(uuid) {
-            let (lib_idx, media_idx) = self
-                .find_media_position(
-                    library_id,
-                    *uuid,
-                    Some(VideoMediaType::Series),
-                )
-                .ok_or_else(|| RepositoryError::NotFound {
-                    entity_type: "Series".to_string(),
-                    id: uuid.to_string(),
-                })?;
-
-            Ok(SeriesYoke::attach_to_cart(
-                Arc::clone(&self.libraries_buffer),
-                move |data: &AlignedVec| unsafe {
-                    let archived_libraries = rkyv::access_unchecked::<
-                        ArchivedVec<ArchivedLibrary>,
-                    >(data);
-                    let library = archived_libraries
-                        .get(lib_idx)
-                        .expect("validated library index");
-                    let media_list =
-                        library.media().expect("validated media list");
-                    match media_list
-                        .get(media_idx)
-                        .expect("validated media index")
-                    {
-                        ArchivedMedia::Series(series) => series,
-                        _ => unreachable!("validated series type"),
-                    }
-                },
-            ))
-        } else {
-            Err(RepositoryError::NotFound {
-                entity_type: "media".to_string(),
-                id: uuid.to_string(),
-            })
+        match self.legacy_typed_media_internal(MediaID::from((
+            *id.as_uuid(),
+            id.media_type(),
+        )))? {
+            QualifiedMedia::Series(media) => Ok(media),
+            _ => Err(RepositoryError::NotFound {
+                entity_type: "Series".into(),
+                id: id.as_uuid().to_string(),
+            }),
         }
     }
 
@@ -1512,166 +1053,32 @@ impl MediaRepo {
         &self,
         id: &impl MediaIDLike,
     ) -> RepositoryResult<SeasonYoke> {
-        let uuid = id.as_uuid();
-        if self.modifications.is_deleted(uuid) {
-            return Err(RepositoryError::NotFound {
-                entity_type: "media".to_string(),
-                id: uuid.to_string(),
-            });
+        match self.legacy_typed_media_internal(MediaID::from((
+            *id.as_uuid(),
+            id.media_type(),
+        )))? {
+            QualifiedMedia::Season(media) => Ok(media),
+            _ => Err(RepositoryError::NotFound {
+                entity_type: "Season".into(),
+                id: id.as_uuid().to_string(),
+            }),
         }
-
-        if let Some(entry) = self.modifications.get_entry(uuid) {
-            let cart = entry.cart();
-            return Ok(SeasonYoke::attach_to_cart(
-                cart,
-                |data: &AlignedVec| unsafe {
-                    match rkyv::access_unchecked::<ArchivedMedia>(data) {
-                        ArchivedMedia::Season(season) => season,
-                        _ => unreachable!("Overlay entry variant mismatch"),
-                    }
-                },
-            ));
-        }
-
-        if let Some((cart, index)) =
-            self.series_bundles.get_season_locator(uuid)
-        {
-            return Ok(SeasonYoke::attach_to_cart(
-                cart,
-                move |data: &AlignedVec| unsafe {
-                    let archived = rkyv::access_unchecked::<
-                        rkyv::Archived<
-                            ferrex_core::player_prelude::SeriesBundleResponse,
-                        >,
-                    >(data);
-                    archived
-                        .seasons
-                        .get(index as usize)
-                        .expect("validated bundle season index")
-                },
-            ));
-        }
-
-        if let Some(&library_id) = self.media_id_index.get(uuid) {
-            let (lib_idx, media_idx) = self
-                .find_media_position(
-                    library_id,
-                    *uuid,
-                    Some(VideoMediaType::Season),
-                )
-                .ok_or_else(|| RepositoryError::NotFound {
-                    entity_type: "Season".to_string(),
-                    id: uuid.to_string(),
-                })?;
-            return Ok(SeasonYoke::attach_to_cart(
-                Arc::clone(&self.libraries_buffer),
-                move |data: &AlignedVec| unsafe {
-                    let archived_libraries = rkyv::access_unchecked::<
-                        ArchivedVec<ArchivedLibrary>,
-                    >(data);
-                    let library = archived_libraries
-                        .get(lib_idx)
-                        .expect("validated library index");
-                    let media_list =
-                        library.media().expect("validated media list");
-                    match media_list
-                        .get(media_idx)
-                        .expect("validated media index")
-                    {
-                        ArchivedMedia::Season(season) => season,
-                        _ => unreachable!("validated season type"),
-                    }
-                },
-            ));
-        }
-
-        Err(RepositoryError::NotFound {
-            entity_type: "media".to_string(),
-            id: uuid.to_string(),
-        })
     }
 
     pub(super) fn get_episode_yoke_internal(
         &self,
         id: &impl MediaIDLike,
     ) -> RepositoryResult<EpisodeYoke> {
-        let uuid = id.as_uuid();
-        if self.modifications.is_deleted(uuid) {
-            return Err(RepositoryError::NotFound {
-                entity_type: "media".to_string(),
-                id: uuid.to_string(),
-            });
+        match self.legacy_typed_media_internal(MediaID::from((
+            *id.as_uuid(),
+            id.media_type(),
+        )))? {
+            QualifiedMedia::Episode(media) => Ok(media),
+            _ => Err(RepositoryError::NotFound {
+                entity_type: "Episode".into(),
+                id: id.as_uuid().to_string(),
+            }),
         }
-
-        if let Some(entry) = self.modifications.get_entry(uuid) {
-            let cart = entry.cart();
-            return Ok(EpisodeYoke::attach_to_cart(
-                cart,
-                |data: &AlignedVec| unsafe {
-                    match rkyv::access_unchecked::<ArchivedMedia>(data) {
-                        ArchivedMedia::Episode(episode) => episode,
-                        _ => unreachable!("Overlay entry variant mismatch"),
-                    }
-                },
-            ));
-        }
-
-        if let Some((cart, index)) =
-            self.series_bundles.get_episode_locator(uuid)
-        {
-            return Ok(EpisodeYoke::attach_to_cart(
-                cart,
-                move |data: &AlignedVec| unsafe {
-                    let archived = rkyv::access_unchecked::<
-                        rkyv::Archived<
-                            ferrex_core::player_prelude::SeriesBundleResponse,
-                        >,
-                    >(data);
-                    archived
-                        .episodes
-                        .get(index as usize)
-                        .expect("validated bundle episode index")
-                },
-            ));
-        }
-
-        if let Some(&library_id) = self.media_id_index.get(uuid) {
-            let (lib_idx, media_idx) = self
-                .find_media_position(
-                    library_id,
-                    *uuid,
-                    Some(VideoMediaType::Episode),
-                )
-                .ok_or_else(|| RepositoryError::NotFound {
-                    entity_type: "Episode".to_string(),
-                    id: uuid.to_string(),
-                })?;
-            return Ok(EpisodeYoke::attach_to_cart(
-                Arc::clone(&self.libraries_buffer),
-                move |data: &AlignedVec| unsafe {
-                    let archived_libraries = rkyv::access_unchecked::<
-                        ArchivedVec<ArchivedLibrary>,
-                    >(data);
-                    let library = archived_libraries
-                        .get(lib_idx)
-                        .expect("validated library index");
-                    let media_list =
-                        library.media().expect("validated media list");
-                    match media_list
-                        .get(media_idx)
-                        .expect("validated media index")
-                    {
-                        ArchivedMedia::Episode(ep) => ep,
-                        _ => unreachable!("validated episode type"),
-                    }
-                },
-            ));
-        }
-
-        Err(RepositoryError::NotFound {
-            entity_type: "media".to_string(),
-            id: uuid.to_string(),
-        })
     }
 
     /// Internal method to get all media from a library
