@@ -116,7 +116,7 @@ impl AuthenticationService {
             )
             .await?;
         Ok(self
-            .issue_device_password_session_with_policy_inner(
+            .issue_full_device_session_inner(
                 user.user_id(),
                 device.id(),
                 trust_duration,

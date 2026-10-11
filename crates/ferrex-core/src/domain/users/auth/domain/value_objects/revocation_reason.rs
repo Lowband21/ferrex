@@ -6,6 +6,8 @@ use std::fmt;
 /// consistent across repository_ports and services.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RevocationReason {
+    /// Explicit abandonment of a TV authorization credential delivery.
+    TvDeliveryAbandoned,
     /// Session was rotated as part of the normal refresh flow.
     Rotation,
     /// Refresh reuse was detected after issuing a new token.
@@ -25,6 +27,7 @@ pub enum RevocationReason {
 impl RevocationReason {
     pub fn as_str(&self) -> &'static str {
         match self {
+            Self::TvDeliveryAbandoned => "tv_delivery_abandoned",
             Self::Rotation => "rotation",
             Self::ReuseDetected => "reuse_detected",
             Self::DeviceRevoked => "device_revoked",

@@ -1,3 +1,14 @@
+#[cfg(feature = "database")]
+#[path = "tv_authorization.rs"]
+mod tv_authorization;
+#[cfg(feature = "database")]
+pub use tv_authorization::{TvActor, TvAuthError, TvRedemption};
+#[path = "tv_authorization_proof.rs"]
+mod tv_authorization_proof;
+pub use tv_authorization_proof::{
+    tv_action_proof, tv_create_proof, tv_decimal, tv_decode, tv_device_bytes,
+    tv_digest, tv_verify,
+};
 #[path = "device_password_login.rs"]
 mod device_password_login;
 pub use device_password_login::DevicePasswordLoginError;
@@ -519,7 +530,7 @@ impl AuthenticationService {
             let (service, transaction) =
                 self.begin_user_transaction(user_id).await?;
             let result = service
-                .issue_device_password_session_with_policy_inner(
+                .issue_full_device_session_inner(
                     user_id,
                     device_session_id,
                     trust_duration,
@@ -537,7 +548,7 @@ impl AuthenticationService {
             }
             return result;
         }
-        self.issue_device_password_session_with_policy_inner(
+        self.issue_full_device_session_inner(
             user_id,
             device_session_id,
             trust_duration,
@@ -545,7 +556,7 @@ impl AuthenticationService {
         .await
     }
 
-    async fn issue_device_password_session_with_policy_inner(
+    async fn issue_full_device_session_inner(
         &self,
         user_id: Uuid,
         device_session_id: Uuid,

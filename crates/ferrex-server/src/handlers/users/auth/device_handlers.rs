@@ -166,7 +166,7 @@ pub struct RemovePinRequest {
     pub device_signature: String,
 }
 
-async fn load_security_settings(
+pub(super) async fn load_security_settings(
     state: &AppState,
 ) -> AppResult<AuthSecuritySettings> {
     state
@@ -712,7 +712,7 @@ fn map_core_auth_error(err: CoreAuthError) -> AppError {
     }
 }
 
-fn generate_device_fingerprint(
+pub(super) fn generate_device_fingerprint(
     device_info: &DeviceInfo,
     headers: &HeaderMap,
 ) -> Result<DeviceFingerprint, String> {
@@ -784,7 +784,7 @@ fn build_event_context(headers: &HeaderMap) -> AuthEventContext {
     }
 }
 
-fn bundle_to_device_auth_token(
+pub(super) fn bundle_to_device_auth_token(
     bundle: TokenBundle,
     registration: Option<DeviceRegistration>,
     requires_pin_setup: bool,
@@ -816,7 +816,7 @@ fn bundle_to_device_auth_token(
     }
 }
 
-fn device_session_to_device_registration(
+pub(super) fn device_session_to_device_registration(
     session: &DeviceSession,
 ) -> DeviceRegistration {
     DeviceRegistration {

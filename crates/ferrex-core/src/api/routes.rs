@@ -23,6 +23,16 @@ pub mod v1 {
     pub const VERSION: &str = "v1";
 
     pub mod auth {
+        pub mod tv {
+            pub const CAPABILITIES: &str = "/api/v1/auth/tv/capabilities";
+            pub const REQUESTS: &str = "/api/v1/auth/tv/requests";
+            pub const REVIEW: &str = "/api/v1/auth/tv/review";
+            pub const STATUS: &str = "/api/v1/auth/tv/requests/{id}/status";
+            pub const DECISION: &str = "/api/v1/auth/tv/requests/{id}/decision";
+            pub const REDEEM: &str = "/api/v1/auth/tv/requests/{id}/redeem";
+            pub const CANCEL: &str = "/api/v1/auth/tv/requests/{id}/cancel";
+            pub const ABANDON: &str = "/api/v1/auth/tv/requests/{id}/abandon";
+        }
         pub const REGISTER: &str = v1_path!("/auth/register");
         pub const LOGIN: &str = v1_path!("/auth/login");
         pub const REFRESH: &str = v1_path!("/auth/refresh");

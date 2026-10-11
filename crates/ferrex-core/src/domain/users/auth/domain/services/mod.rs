@@ -47,3 +47,10 @@ pub fn create_authentication_service(
     )
     .with_transaction_pool(pool)
 }
+
+#[cfg(feature = "database")]
+pub use authentication_service::{TvActor, TvAuthError, TvRedemption};
+pub use authentication_service::{
+    tv_action_proof, tv_create_proof, tv_decimal, tv_decode, tv_device_bytes,
+    tv_digest, tv_verify,
+};

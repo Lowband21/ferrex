@@ -1,0 +1,33 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE tv_authorization_requests SET state=$2,revision=$3,created_at=$4,expires_at=$5,retained_until=$6,owner_id=$7,approver_session_id=$8,approver_expires_at=$9,decision_id=$10,decision_digest=$11,redeem_id=$12,redeem_digest=$13,issued_session_id=$14,issued_device_id=$15,issued_family_id=$16,recovery_until=$17,terminal_id=$18,terminal_digest=$19,next_poll_at=$20 WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Int8",
+        "Timestamptz",
+        "Timestamptz",
+        "Timestamptz",
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Timestamptz",
+        "Uuid",
+        "Text",
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "8d2dedbf75d3cf6b25cce368989cb41f606955642f2cc1f16b1a3377b2a47bcf"
+}

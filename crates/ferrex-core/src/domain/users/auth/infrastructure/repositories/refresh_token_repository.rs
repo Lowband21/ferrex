@@ -36,6 +36,14 @@ impl PostgresRefreshTokenRepository {
 
 #[async_trait]
 impl RefreshTokenRepository for PostgresRefreshTokenRepository {
+    async fn session_ids_for_family(
+        &self,
+        owner: Uuid,
+        family: Uuid,
+    ) -> Result<Vec<Uuid>> {
+        Ok(sqlx::query_scalar!("SELECT DISTINCT session_id AS \"session_id!\" FROM auth_refresh_tokens WHERE user_id=$1 AND family_id=$2 AND session_id IS NOT NULL",owner,family).fetch_all(&mut *self.pool.acquire().await?).await?)
+    }
+
     async fn insert_refresh_token(
         &self,
         token_hash: &str,

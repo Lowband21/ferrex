@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT DISTINCT session_id AS \"session_id!\" FROM auth_refresh_tokens WHERE user_id=$1 AND family_id=$2 AND session_id IS NOT NULL",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "session_id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "00808ca49a99c4de62a9f107f98dc17dbc557497ab84dc99d8356cfd6506716a"
+}

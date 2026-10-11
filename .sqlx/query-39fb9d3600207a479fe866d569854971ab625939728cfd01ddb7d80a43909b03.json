@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM tv_authorization_requests WHERE id IN (SELECT id FROM tv_authorization_requests WHERE retained_until <= $1 ORDER BY retained_until LIMIT 128 FOR UPDATE SKIP LOCKED)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Timestamptz"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "39fb9d3600207a479fe866d569854971ab625939728cfd01ddb7d80a43909b03"
+}

@@ -1,0 +1,184 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT id, create_id, server_id, device, fingerprint, request_digest, poll_hash, code_nonce, code_hash, state, revision, created_at, expires_at, retained_until, owner_id, approver_session_id, approver_expires_at, decision_id, decision_digest, redeem_id, redeem_digest, issued_session_id, issued_device_id, issued_family_id, recovery_until, terminal_id, terminal_digest, next_poll_at FROM tv_authorization_requests WHERE code_hash=$1 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "create_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "server_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "device",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "fingerprint",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "request_digest",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 6,
+        "name": "poll_hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 7,
+        "name": "code_nonce",
+        "type_info": "Bytea"
+      },
+      {
+        "ordinal": 8,
+        "name": "code_hash",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 9,
+        "name": "state",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 10,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "created_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 12,
+        "name": "expires_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 13,
+        "name": "retained_until",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 14,
+        "name": "owner_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 15,
+        "name": "approver_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 16,
+        "name": "approver_expires_at",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 17,
+        "name": "decision_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 18,
+        "name": "decision_digest",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 19,
+        "name": "redeem_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 20,
+        "name": "redeem_digest",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 21,
+        "name": "issued_session_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 22,
+        "name": "issued_device_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 23,
+        "name": "issued_family_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 24,
+        "name": "recovery_until",
+        "type_info": "Timestamptz"
+      },
+      {
+        "ordinal": 25,
+        "name": "terminal_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 26,
+        "name": "terminal_digest",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 27,
+        "name": "next_poll_at",
+        "type_info": "Timestamptz"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false
+    ]
+  },
+  "hash": "ccb1a71db071ebe09d5cffeaab41b0567db53d2a306d59857a7639c04b56d3cb"
+}

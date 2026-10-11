@@ -642,6 +642,14 @@ mod tests {
 
     #[async_trait]
     impl RefreshTokenRepository for RecordingRefreshRepo {
+        async fn session_ids_for_family(
+            &self,
+            _owner: Uuid,
+            _family: Uuid,
+        ) -> anyhow::Result<Vec<Uuid>> {
+            Ok(Vec::new())
+        }
+
         async fn insert_refresh_token(
             &self,
             _token_hash: &str,

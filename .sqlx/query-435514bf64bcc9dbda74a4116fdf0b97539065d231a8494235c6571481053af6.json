@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO tv_authorization_limits(key,hits,expires_at) VALUES($1,1,$2) ON CONFLICT(key) DO UPDATE SET hits=CASE WHEN tv_authorization_limits.expires_at <= $3 THEN 1 ELSE tv_authorization_limits.hits+1 END, expires_at=CASE WHEN tv_authorization_limits.expires_at <= $3 THEN $2 ELSE tv_authorization_limits.expires_at END RETURNING hits",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "hits",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Text",
+        "Timestamptz",
+        "Timestamptz"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "435514bf64bcc9dbda74a4116fdf0b97539065d231a8494235c6571481053af6"
+}

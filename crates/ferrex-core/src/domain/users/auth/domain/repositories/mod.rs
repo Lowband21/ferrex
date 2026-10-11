@@ -71,6 +71,11 @@ pub struct RefreshTokenRecord {
 
 #[async_trait]
 pub trait RefreshTokenRepository: Send + Sync {
+    async fn session_ids_for_family(
+        &self,
+        owner: Uuid,
+        family: Uuid,
+    ) -> Result<Vec<Uuid>>;
     #[allow(clippy::too_many_arguments)]
     async fn insert_refresh_token(
         &self,
