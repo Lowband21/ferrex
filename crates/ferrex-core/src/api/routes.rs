@@ -90,6 +90,7 @@ pub mod v1 {
     }
 
     pub mod media {
+        pub const RESOLVE_REFERENCES: &str = v1_path!("/media/references:resolve");
         pub const QUERY: &str = v1_path!("/media/query");
         pub const SEARCH: &str = v1_path!("/search");
 
