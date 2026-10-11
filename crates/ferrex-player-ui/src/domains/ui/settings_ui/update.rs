@@ -520,6 +520,7 @@ pub fn update_settings_ui(
         }
 
         // Theme settings sub-router - routes to settings domain
+        SettingsUiMessage::Background(msg) => crate::domains::settings::sections::theme::background::update(state, msg),
         SettingsUiMessage::Theme(msg) => {
             crate::domains::settings::update::update_settings(state, SettingsMessage::Theme(msg))
         }

@@ -3,6 +3,7 @@
 //! Handles theme-related settings including:
 //! - Accent color selection via color picker
 
+pub mod background;
 pub mod messages;
 pub mod state;
 pub mod update;

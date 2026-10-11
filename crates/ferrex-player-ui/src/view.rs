@@ -226,7 +226,13 @@ fn view_content(
             || tenfoot_home_active
             || tenfoot_detail_active);
     let content_with_header = if should_show_header {
-        let header = view_header(state).map(DomainMessage::from);
+        let header = view_header(state).map(|message| {
+            if crate::domains::settings::sections::theme::background::on_appearance(state)
+                && state.background.editor
+                && matches!(message, ui::messages::UiMessage::Shell(crate::domains::ui::shell_ui::UiShellMessage::NavigateBack))
+            { DomainMessage::Ui(crate::domains::settings::sections::theme::background::Message::CloseColor.ui()) }
+            else { DomainMessage::from(message) }
+        });
 
         // Wrap header in a container with opaque background
         let header_container = container(header)
@@ -321,7 +327,26 @@ fn view_content(
     };
 
     // Use ViewState helper methods for cleaner logic
-    let result = if state.domains.ui.state.view.has_background() {
+    let static_background = !state.interface_mode.is_tenfoot()
+        && matches!(
+            state.domains.ui.state.view,
+            ui::types::ViewState::Library
+                | ui::types::ViewState::CollectionDetail { .. }
+                | ui::types::ViewState::Channels
+                | ui::types::ViewState::Search(_)
+                | ui::types::ViewState::UserSettings
+        );
+    let result = if static_background {
+        Stack::new()
+            .push(crate::infra::background::view::layer::<DomainMessage>(
+                &state.background.selected,
+                false,
+            ))
+            .push(content_with_header)
+            .width(Length::Fill)
+            .height(Length::Fill)
+            .into()
+    } else if state.domains.ui.state.view.has_background() {
         // Note: Theme colors and backdrops are now handled in the update function
         // when view changes occur, updating state.background_shader_state
 

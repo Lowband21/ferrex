@@ -614,12 +614,24 @@ fn workspace(
     {
         workspace = workspace.push(shelf);
     }
+    let shared_background = !detached
+        && !state.interface_mode.is_tenfoot()
+        && search.presentation
+            == crate::domains::search::types::SearchPresentation::Page
+        && matches!(
+            state.domains.ui.state.view,
+            crate::domains::ui::types::ViewState::Search(_)
+        );
     container(workspace.width(Length::Fill).height(Length::Fill))
         .id("search-desktop-panel")
         .width(Length::Fill)
         .height(Length::Fill)
         .style(move |_| container::Style {
-            background: Some(surfaces.background(INK).into()),
+            background: if shared_background {
+                None
+            } else {
+                Some(surfaces.background(INK).into())
+            },
             text_color: Some(surfaces.primary(WHITE)),
             ..Default::default()
         })

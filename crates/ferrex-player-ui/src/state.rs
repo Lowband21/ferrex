@@ -89,6 +89,8 @@ impl InterfaceMode {
 /// Application state - refactored to use domain-driven architecture
 #[derive(Debug)]
 pub struct State {
+    pub background:
+        crate::domains::settings::sections::theme::background::Background,
     /// Opt-in development fixture session; absent in ordinary player startup.
     pub design_preview:
         Option<crate::infra::design_preview::DesignPreviewState>,
@@ -383,6 +385,7 @@ impl State {
         );
 
         Self {
+            background: Default::default(),
             domains,
             focus: FocusManager::default(),
             tab_manager,

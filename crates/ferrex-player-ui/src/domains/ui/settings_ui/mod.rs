@@ -189,6 +189,7 @@ pub enum SettingsUiMessage {
 
     // Theme settings (sub-router)
     Theme(ThemeMessage),
+    Background(crate::domains::settings::sections::theme::background::Message),
 
     // Library management proxies
     ShowLibraryForm(Option<Library>), // Proxy for Library::ShowLibraryForm
@@ -340,6 +341,7 @@ impl SettingsUiMessage {
 
             // Theme settings sub-router
             Self::Theme(msg) => msg.name(),
+            Self::Background(_) => "UI::Background",
 
             // Library management proxies
             Self::ShowLibraryForm(_) => "UI::ShowLibraryForm",
@@ -638,6 +640,9 @@ impl std::fmt::Debug for SettingsUiMessage {
             }
             SettingsUiMessage::Display(msg) => {
                 write!(f, "UI::Display({:?})", msg)
+            }
+            SettingsUiMessage::Background(msg) => {
+                write!(f, "UI::Background({:?})", msg)
             }
             SettingsUiMessage::Theme(msg) => {
                 write!(f, "UI::Theme({:?})", msg)

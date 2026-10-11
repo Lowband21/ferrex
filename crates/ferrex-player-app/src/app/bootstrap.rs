@@ -12,6 +12,7 @@ use crate::state::{InterfaceMode, State};
 
 #[derive(Clone, Debug)]
 pub struct AppConfig {
+    pub background_store: Option<std::path::PathBuf>,
     pub design_preview: Option<crate::design_preview::DesignPreviewConfig>,
     pub server_url: Arc<str>,
     pub use_test_stubs: bool,
@@ -25,6 +26,7 @@ pub struct AppConfig {
 impl AppConfig {
     pub fn new(server_url: impl Into<String>) -> Self {
         Self {
+            background_store: None,
             design_preview: None,
             server_url: Arc::from(server_url.into()),
             use_test_stubs: false,
@@ -72,6 +74,7 @@ impl AppConfig {
             );
 
             Self {
+                background_store: None,
                 design_preview: None,
                 server_url: Arc::from(server_url),
                 use_test_stubs: false,
@@ -84,6 +87,7 @@ impl AppConfig {
         #[cfg(not(feature = "demo"))]
         {
             Self {
+                background_store: None,
                 design_preview: None,
                 server_url: Arc::from(server_url),
                 use_test_stubs: false,
@@ -110,6 +114,11 @@ impl AppConfig {
         } else {
             InterfaceMode::Desktop
         }
+    }
+
+    pub fn with_background_store(mut self, path: std::path::PathBuf) -> Self {
+        self.background_store = Some(path);
+        self
     }
 
     pub fn with_test_stubs(mut self, enabled: bool) -> Self {
@@ -162,6 +171,16 @@ pub fn base_state(config: &AppConfig) -> State {
         config.server_url().to_string(),
         config.interface_mode(),
     );
+
+    if let Some(path) = config.background_store.clone().or_else(|| {
+        if config.use_test_stubs() {
+            None
+        } else {
+            crate::infra::background::default_store_path()
+        }
+    }) {
+        state.background.start(path);
+    }
 
     init_registry(state.image_service.clone());
 

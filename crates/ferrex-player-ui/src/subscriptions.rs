@@ -14,6 +14,9 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     profiling::scope!("Application::Subscription::Total");
 
     let subscriptions = vec![
+        crate::domains::settings::sections::theme::background::subscription(
+            state,
+        ),
         // Auth domain subscriptions
         crate::domains::auth::subscriptions::subscription(state),
         // Player domain subscriptions

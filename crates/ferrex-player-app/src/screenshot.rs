@@ -10,6 +10,8 @@ pub mod visual_qa;
 #[cfg(test)]
 mod atmosphere_tests;
 #[cfg(test)]
+mod background_tests;
+#[cfg(test)]
 mod channel_acceptance_tests;
 #[cfg(test)]
 mod channel_decoder_tests;

@@ -22,6 +22,8 @@ use crate::infra::shader_widgets::color_picker::{
 };
 use crate::state::State;
 
+mod background;
+
 /// Render the theme settings section
 pub fn view_theme_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let size_provider = &state.domains.ui.state.size_provider;
@@ -201,17 +203,20 @@ pub fn view_theme_section<'a>(state: &'a State) -> Element<'a, UiMessage> {
         content = content.push(color_row);
     }
 
+    if !state.interface_mode.is_tenfoot() {
+        content = content.push(background::view(state));
+    }
+
     // Wrap in scrollable container
-    let scrollable_content =
-        scrollable(content)
-            .height(Length::Fill)
-            .style(|theme, status| {
-                let mut style = scrollable::default(theme, status);
-                style.container.background = Some(iced::Background::Color(
-                    MediaServerTheme::SURFACE_DIM,
-                ));
-                style
-            });
+    let scrollable_content = scrollable(content)
+        .id("appearance-theme-scroll")
+        .height(Length::Fill)
+        .style(|theme, status| {
+            let mut style = scrollable::default(theme, status);
+            style.container.background =
+                Some(iced::Background::Color(MediaServerTheme::SURFACE_DIM));
+            style
+        });
 
     container(scrollable_content)
         .width(Length::Fill)

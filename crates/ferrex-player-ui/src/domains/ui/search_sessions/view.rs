@@ -363,14 +363,22 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         .width(Length::Fill)
         .into()
     };
-    let content = material_surface(
-        column![
-            material_surface(toolbar, material(MaterialStyle::search(scale))),
-            body
-        ]
-        .height(Length::Fill),
-        material(MaterialStyle::atmosphere()),
-    );
+    let content = column![
+        material_surface(toolbar, material(MaterialStyle::search(scale))),
+        body
+    ]
+    .height(Length::Fill);
+    // The authenticated primary desktop route shares the root's selected B.
+    // Keep the existing atmosphere on other presentations.
+    let content: Element<'_, DomainMessage> =
+        if !state.interface_mode.is_tenfoot()
+            && state.domains.search.state.presentation
+                == crate::domains::search::types::SearchPresentation::Page
+        {
+            content.into()
+        } else {
+            material_surface(content, material(MaterialStyle::atmosphere()))
+        };
     let content = if s.confirm_clear {
         use crate::domains::ui::views::components::primitives::{
             ConfirmationAction, confirmation_panel,
