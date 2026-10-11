@@ -250,7 +250,13 @@ async fn oversized_metadata_is_rejected_without_installation() {
 #[tokio::test]
 async fn queued_read_cannot_capture_replacement_login_when_polled() {
     let (request, _) = request();
-    let client = authenticated_client("http://127.0.0.1:9".into()).await;
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let client = authenticated_client(format!(
+        "http://{}",
+        listener.local_addr().unwrap()
+    ))
+    .await;
     let read = client.hydrate_media_references(request);
     client.set_token(None).await;
     client
@@ -264,6 +270,14 @@ async fn queued_read_cannot_capture_replacement_login_when_polled() {
             scope: Default::default(),
         }))
         .await;
-    let error = read.await.unwrap_err().to_string();
+    let error = tokio::time::timeout(Duration::from_secs(2), read)
+        .await
+        .expect("a stale queued read must fail before HTTP dispatch")
+        .unwrap_err()
+        .to_string();
     assert!(error.contains("Metadata read unavailable"));
+    assert!(
+        matches!(listener.accept(), Err(error) if error.kind() == std::io::ErrorKind::WouldBlock),
+        "replacement login received no queued HTTP request"
+    );
 }
