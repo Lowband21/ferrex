@@ -24,9 +24,44 @@ pub struct CollectionDraft {
     pub(crate) restricted_count: usize,
 }
 
+/// Responsive toolbar overlays are presentation state, never authoring state.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CollectionToolbarPanel {
+    Query,
+    Filters,
+    Sort,
+    Mode,
+    More,
+    Actions,
+    Rename,
+    OriginalSave,
+}
+impl CollectionToolbarPanel {
+    pub fn trigger(self) -> &'static str {
+        match self {
+            Self::Query => "collection-toolbar-query",
+            Self::Filters => "collection-toolbar-filters",
+            Self::Sort => "collection-toolbar-sort",
+            Self::Mode => "collection-toolbar-mode",
+            Self::More => "collection-toolbar-more",
+            Self::Actions | Self::Rename => "collection-toolbar-actions",
+            Self::OriginalSave => "collection-toolbar-check",
+        }
+    }
+}
+#[derive(Debug, Clone)]
+pub enum CollectionToolbarAction {
+    Open(CollectionToolbarPanel),
+    Close,
+    FocusNext(bool),
+    CheckOriginal,
+}
+
 /// Owned by CollectionsTabState; never by a renderer or navigation route.
 #[derive(Debug, Clone, Default)]
 pub struct CollectionWorkspace {
+    pub toolbar_panel: Option<CollectionToolbarPanel>,
+    pub(crate) toolbar_origin: Option<CollectionToolbarPanel>,
     pub(crate) published: Option<PublishedCollection>,
     pub(crate) draft: Option<CollectionDraft>,
     pub(crate) selected: HashSet<CollectionMemberKey>,
@@ -95,6 +130,14 @@ impl CollectionWorkspace {
 
     pub fn published(&self) -> Option<&PublishedCollection> {
         self.published.as_ref()
+    }
+
+    /// Retained immutable original operation, separate from a reopened draft.
+    pub fn original_save(
+        &self,
+    ) -> Option<&ferrex_player_api::collection_authoring::StoredAuthoringWrite>
+    {
+        self.write.as_ref().map(|write| &write.intent)
     }
 
     pub fn is_editing(&self) -> bool {

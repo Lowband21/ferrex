@@ -14,6 +14,7 @@ use ferrex_core::api::types::collections::{
     ManualAddCollectionItemsRequest, UpdateCollectionRequest,
 };
 use ferrex_core::player_prelude::{MediaID, MovieLike};
+use sha2::Digest;
 use std::sync::Arc;
 
 fn message(value: CollectionsMessage) -> Step<'static> {
@@ -785,4 +786,1430 @@ fn offscreen_focus_stage(
     let pixels = emulator.screenshot(&program, &theme, 1.0);
     write_png(output, &pixels).unwrap();
     emulator.into_state().0
+}
+
+/// Same-cache resize checks protect action identity across the responsive plans.
+#[test]
+#[ignore = "requires native renderer and isolated XDG directories"]
+fn native_collection_toolbar026_focus_reflow() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let mut state =
+        PlayerScenario::DesktopCollectionsManualEditor.build(&config);
+    let id = match state.domains.ui.state.view {
+        ViewState::CollectionDetail { collection_id } => collection_id,
+        _ => panic!("collection"),
+    };
+    state = stage(
+        state,
+        &[message(CollectionsMessage::ToggleEditor(id))],
+        &PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap())
+            .join("reflow-seed.png"),
+        Size::new(1280.0, 900.0),
+    );
+    let mut detail = match collections::collections_tab(&state)
+        .unwrap()
+        .detail_state(id)
+    {
+        crate::domains::ui::tabs::CollectionDetailLoadState::Loaded(detail) => {
+            detail
+        }
+        other => panic!("detail: {other:?}"),
+    };
+    detail.summary.owner.owner_type =
+        ferrex_core::api::types::collections::CollectionOwnerType::User;
+    detail.summary.owner.user_id =
+        Some(state.content_access.as_ref().unwrap().account_id);
+    detail.summary.visibility =
+        ferrex_core::api::types::collections::CollectionVisibility::Private;
+    let _ = collections::update_collections_ui(
+        &mut state,
+        CollectionsMessage::DetailLoaded {
+            collection_id: id,
+            result: Ok(detail),
+        },
+    );
+    let program = app::application_with_presets(config, vec![]);
+    toolbar026_reflow_with_program(&program, &state);
+    toolbar026_focus_with_program(
+        &program,
+        &mut state,
+        id,
+        Size::new(800.0, 900.0),
+        collections::state::CollectionToolbarPanel::Mode,
+        Some((
+            Size::new(400.0, 360.0),
+            collections::state::CollectionToolbarPanel::More,
+        )),
+    );
+}
+
+fn toolbar026_reflow_with_program<
+    Pg: Program<State = State, Message = DomainMessage, Theme = Theme>,
+>(
+    program: &Pg,
+    state: &State,
+) {
+    use iced::advanced::renderer::Headless;
+    use iced_test::{
+        core::{clipboard, mouse},
+        runtime::{UserInterface, user_interface},
+    };
+    let window = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+        .unwrap();
+    let mut renderer = executor::block_on(<Pg::Renderer as Headless>::new(
+        iced::Font::with_name("Inter"),
+        iced::Pixels(16.0),
+        None,
+    ))
+    .unwrap();
+    let key = iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter);
+    let enter = iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+        key: key.clone(),
+        modified_key: key,
+        physical_key: iced::keyboard::key::Physical::Unidentified(
+            iced::keyboard::key::NativeCode::Unidentified,
+        ),
+        location: iced::keyboard::Location::Standard,
+        modifiers: iced::keyboard::Modifiers::empty(),
+        text: None,
+        repeat: false,
+    });
+    #[derive(Default)]
+    struct FocusId(Option<iced::widget::Id>);
+    impl iced::advanced::widget::Operation for FocusId {
+        fn traverse(
+            &mut self,
+            children: &mut dyn FnMut(
+                &mut dyn iced::advanced::widget::Operation,
+            ),
+        ) {
+            children(self);
+        }
+        fn focusable(
+            &mut self,
+            id: Option<&iced::widget::Id>,
+            _: iced::Rectangle,
+            state: &mut dyn iced::advanced::widget::operation::Focusable,
+        ) {
+            if state.is_focused() {
+                self.0 = id.cloned();
+            }
+        }
+    }
+    let mut evidence = vec![];
+    let mut failures = vec![];
+    for (target, from, to, retained) in [
+        ("collection-toolbar-sort", 1280.0, 400.0, false),
+        ("collection-toolbar-wide", 1280.0, 800.0, false),
+        ("collection-toolbar-mode", 800.0, 400.0, false),
+        ("collection-toolbar-edit", 1280.0, 400.0, true),
+        ("collection-toolbar-edit", 400.0, 1280.0, true),
+        ("collection-toolbar-more", 400.0, 600.0, true),
+        ("collection-toolbar-more", 400.0, 800.0, false),
+        ("collection-title-filter", 1280.0, 400.0, false),
+        ("collection-toolbar-query", 400.0, 1280.0, false),
+    ] {
+        let mut ui = UserInterface::build(
+            program.view(&state, window),
+            Size::new(from, 900.0),
+            user_interface::Cache::default(),
+            &mut renderer,
+        );
+        let mut focus = iced::advanced::widget::operation::focusable::focus(
+            iced::widget::Id::new(target),
+        );
+        ui.operate(&renderer, &mut focus);
+        let mut before = vec![];
+        ui.update(
+            &[enter.clone()],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut before,
+        );
+        let mut initial = FocusId::default();
+        ui.operate(&renderer, &mut initial);
+        assert_eq!(
+            initial.0,
+            Some(iced::widget::Id::new(target)),
+            "source must be focused"
+        );
+        if target != "collection-title-filter" {
+            assert_eq!(before.len(), 1, "source activation: {target}");
+        }
+        let cache = ui.into_cache();
+        let mut ui = UserInterface::build(
+            program.view(&state, window),
+            Size::new(to, 900.0),
+            cache,
+            &mut renderer,
+        );
+        let mut after = vec![];
+        ui.update(
+            &[enter.clone()],
+            mouse::Cursor::Unavailable,
+            &mut renderer,
+            &mut clipboard::Null,
+            &mut after,
+        );
+        let before_text = format!("{before:?}");
+        let after_text = format!("{after:?}");
+        let mut focused = FocusId::default();
+        ui.operate(&renderer, &mut focused);
+        let expected_id = if retained {
+            target
+        } else {
+            match target {
+                "collection-toolbar-wide" => "collection-toolbar-mode",
+                "collection-toolbar-more" => "collection-toolbar-details",
+                "collection-title-filter" => "collection-toolbar-query",
+                "collection-toolbar-query" => "collection-title-filter",
+                _ => "collection-toolbar-more",
+            }
+        };
+        let safe_focus = focused.0 == Some(iced::widget::Id::new(expected_id));
+        let safe_message = if retained {
+            before_text == after_text
+        } else if expected_id == "collection-title-filter" {
+            after.is_empty()
+        } else if expected_id == "collection-toolbar-details" {
+            matches!(
+                &after[..],
+                [DomainMessage::Ui(
+                    crate::domains::ui::messages::UiMessage::Collections(
+                        CollectionsMessage::ToggleDetails(_)
+                    )
+                )]
+            )
+        } else {
+            let expected = match expected_id {
+                "collection-toolbar-mode" => {
+                    collections::state::CollectionToolbarPanel::Mode
+                }
+                "collection-toolbar-query" => {
+                    collections::state::CollectionToolbarPanel::Query
+                }
+                _ => collections::state::CollectionToolbarPanel::More,
+            };
+            matches!(&after[..],[DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Toolbar {action:collections::state::CollectionToolbarAction::Open(panel),..}))] if *panel==expected)
+        };
+        let safe = safe_focus && safe_message;
+        evidence.push(serde_json::json!({"target":target,"from":from,"to":to,"retained":retained,"before":before_text,"after":after_text,"safe":safe,"expected_focus":expected_id,"focused_after":format!("{:?}",focused.0)}));
+        if !safe {
+            failures.push(evidence.last().unwrap().clone());
+        }
+    }
+    let output = PathBuf::from(
+        std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+            .expect("evidence directory"),
+    );
+    fs::create_dir_all(&output).unwrap();
+    fs::write(
+        output.join("toolbar026-focus-reflow.json"),
+        serde_json::to_vec_pretty(&evidence).unwrap(),
+    )
+    .unwrap();
+    assert!(
+        failures.is_empty(),
+        "responsive action identity changed: {failures:#?}"
+    );
+}
+
+/// Smallest foundation-owned failure: one action changes identity in the same slot.
+#[test]
+#[ignore = "requires native renderer and isolated XDG directories"]
+fn native_collection_toolbar026_shared_focus_identity() {
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    use crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id;
+    use iced::advanced::renderer::Headless;
+    use iced_test::{
+        core::{clipboard, mouse},
+        runtime::{UserInterface, user_interface},
+    };
+    let mut renderer = executor::block_on(<iced::Renderer as Headless>::new(
+        iced::Font::with_name("Inter"),
+        iced::Pixels(16.0),
+        None,
+    ))
+    .unwrap();
+    let control = |id| {
+        keyboard_action_with_id(
+            iced::widget::button(iced::widget::text(id)).on_press(id),
+            id,
+            1.0,
+            id,
+        )
+    };
+    let size = Size::new(400.0, 100.0);
+    let mut ui = UserInterface::build(
+        control("sort"),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    ui.operate(
+        &renderer,
+        &mut iced::advanced::widget::operation::focusable::focus(
+            iced::widget::Id::new("sort"),
+        ),
+    );
+    let cache = ui.into_cache();
+    let mut ui =
+        UserInterface::build(control("edit"), size, cache, &mut renderer);
+    let key = iced::keyboard::Key::Named(iced::keyboard::key::Named::Enter);
+    let mut messages = vec![];
+    ui.update(
+        &[iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: iced::keyboard::key::Physical::Unidentified(
+                iced::keyboard::key::NativeCode::Unidentified,
+            ),
+            location: iced::keyboard::Location::Standard,
+            modifiers: iced::keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })],
+        mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    let output =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    fs::write(output.join("toolbar026-shared-focus-repro.json"),serde_json::to_vec_pretty(&serde_json::json!({"steps":["build keyboard_action_with_id sort","focus sort via native operation","rebuild keyboard_action_with_id edit using the same cache","Enter"],"messages":messages,"expected":[],"dependency":"cb08e0cb21305c0442ab153544f0d8b1bdc76518"})).unwrap()).unwrap();
+    assert!(
+        messages.is_empty(),
+        "replacing a shared action ID must not inherit focus: {messages:?}"
+    );
+}
+
+/// New 026 composition evidence. Pointer messages are inspected before write
+/// dispatch; the only HTTP is two isolated session-qualification GETs.
+#[test]
+#[ignore = "requires native renderer and isolated XDG directories"]
+fn native_collection_toolbar026_responsive_access() {
+    use collections::state::{
+        CollectionToolbarAction as A, CollectionToolbarPanel as P,
+    };
+    use ferrex_core::api::types::collection_authoring::*;
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence = PathBuf::from(
+        std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+            .expect("evidence directory"),
+    );
+    fs::create_dir_all(&evidence).unwrap();
+    let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
+    let mut state =
+        PlayerScenario::DesktopCollectionsManualEditor.build(&config);
+    let id = match state.domains.ui.state.view {
+        ViewState::CollectionDetail { collection_id } => collection_id,
+        _ => panic!("collection"),
+    };
+    let size = Size::new(1280.0, 900.0);
+    state = stage(
+        state,
+        &[message(CollectionsMessage::ToggleEditor(id))],
+        &evidence.join("00-roomy-read.png"),
+        size,
+    );
+    let mut owned_detail = match collections::collections_tab(&state)
+        .unwrap()
+        .detail_state(id)
+    {
+        crate::domains::ui::tabs::CollectionDetailLoadState::Loaded(detail) => {
+            detail
+        }
+        other => panic!("expected seeded detail: {other:?}"),
+    };
+    owned_detail.summary.owner.owner_type =
+        ferrex_core::api::types::collections::CollectionOwnerType::User;
+    owned_detail.summary.owner.user_id =
+        Some(state.content_access.as_ref().unwrap().account_id);
+    owned_detail.summary.visibility =
+        ferrex_core::api::types::collections::CollectionVisibility::Private;
+    let _ = collections::update_collections_ui(
+        &mut state,
+        CollectionsMessage::DetailLoaded {
+            collection_id: id,
+            result: Ok(owned_detail),
+        },
+    );
+    let mut observations = vec![];
+    let cases = [
+        ("roomy", size, 1.0),
+        ("lower", Size::new(1100.0, 900.0), 1.0),
+        ("minimum", Size::new(400.0, 360.0), 1.0),
+        ("large", size, 1.5),
+        ("combined", Size::new(400.0, 360.0), 1.5),
+    ];
+    for (name, size, scale) in cases {
+        state.domains.ui.state.scaling_context.set_user_scale(scale);
+        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        state = stage(
+            state,
+            &[],
+            &evidence.join(format!("01-{name}-read.png")),
+            size,
+        );
+        observations.push(toolbar026_probe(&state, size, false));
+    }
+    let minimum = Size::new(400.0, 360.0);
+    toolbar026_click(&mut state, minimum, "collection-toolbar-query");
+    {
+        let program = app::application_with_presets(config.clone(), vec![]);
+        let window = state
+            .windows
+            .get(crate::domains::ui::windows::WindowKind::Main)
+            .unwrap();
+        let mut ui = iced_test::Simulator::with_size(
+            Program::settings(&program),
+            minimum,
+            program.view(&state, window),
+        );
+        ui.click(iced::widget::Id::new("collection-title-filter"))
+            .unwrap();
+        ui.typewrite("Copper");
+        let messages: Vec<_> = ui.into_messages().collect();
+        assert!(messages.iter().any(|m|matches!(m,DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Workspace {command:collections::commands::CollectionWorkspaceCommand::Query(q),..})) if q=="Copper")));
+        for message in messages {
+            if let DomainMessage::Ui(
+                crate::domains::ui::messages::UiMessage::Collections(m),
+            ) = message
+            {
+                let _ = collections::update_collections_ui(&mut state, m);
+            }
+        }
+    }
+    state = stage(
+        state,
+        &[],
+        &evidence.join("02-combined-query-retained.png"),
+        minimum,
+    );
+    toolbar026_popup_header(&state, minimum, true);
+    toolbar026_focus_return(&mut state, id, minimum, P::Query);
+    assert_eq!(
+        collections::collections_tab(&state).unwrap().workspaces[&id]
+            .view
+            .title_query,
+        "Copper"
+    );
+    let _ = collections::update_collections_ui(
+        &mut state,
+        CollectionsMessage::Toolbar {
+            collection_id: id,
+            action: A::Close,
+        },
+    );
+    toolbar026_click(&mut state, minimum, "collection-toolbar-more");
+    toolbar026_scroll_menu(
+        &state,
+        minimum,
+        &evidence.join("03-combined-more-scrolled.png"),
+    );
+    let _ = collections::update_collections_ui(
+        &mut state,
+        CollectionsMessage::Toolbar {
+            collection_id: id,
+            action: A::Close,
+        },
+    );
+    let _ = collections::update_collections_ui(
+        &mut state,
+        CollectionsMessage::Workspace {
+            collection_id: id,
+            command:
+                collections::commands::CollectionWorkspaceCommand::ResetView,
+        },
+    );
+    let (client, qualification_thread) = toolbar026_client(&state);
+    let grant = state.content_access.as_ref().unwrap();
+    let session = executor::block_on(
+        client.collection_authoring_session(grant.account_id, grant.server_id),
+    )
+    .unwrap();
+    let qualification = qualification_thread.join().unwrap();
+    let published = collections::collections_tab(&state).unwrap().workspaces
+        [&id]
+        .published()
+        .unwrap()
+        .clone();
+    let authority = session.authority().clone();
+    let observation = CollectionEditObservation {
+        definition_revision: published.detail.summary.version.revision,
+        authority: authority.clone(),
+        live_version: None,
+        ordered_membership_hash: "a".repeat(64),
+        member_count: published.members.len(),
+    };
+    let snapshot = CollectionEditableSnapshot {
+        schema_version: 1,
+        state: CollectionAuthoringState {
+            schema_version: 1,
+            collection_id: id,
+            definition_revision: published.detail.summary.version.revision,
+            title: published.detail.summary.title.clone(),
+            duplicate_policy: published.detail.summary.duplicate_policy,
+            definition: CollectionAuthoringDefinition::Manual,
+            authority,
+        },
+        observation,
+        items: published
+            .members
+            .iter()
+            .map(|m| CollectionEditableMember {
+                item_key: m.item_key.clone(),
+                position: m.position,
+                media_id: Some(m.media_id),
+                title: Some(m.title.clone()),
+                availability: CollectionEditableAvailability::Available,
+            })
+            .collect(),
+        complete: true,
+    };
+    let _ = collections::update_collections_ui(
+        &mut state,
+        CollectionsMessage::EditSnapshotLoaded {
+            collection_id: id,
+            result: Ok((session.clone(), snapshot.clone(), None)),
+        },
+    );
+    assert!(
+        collections::collections_tab(&state).unwrap().workspaces[&id]
+            .is_editing()
+    );
+    for (name, size, scale) in cases {
+        state.domains.ui.state.scaling_context.set_user_scale(scale);
+        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        state = stage(
+            state,
+            &[],
+            &evidence.join(format!("04-{name}-ready.png")),
+            size,
+        );
+        observations.push(toolbar026_probe(&state, size, true));
+    }
+    toolbar026_click(&mut state, minimum, "collection-toolbar-actions");
+    state = stage(
+        state,
+        &[],
+        &evidence.join("05-combined-actions.png"),
+        minimum,
+    );
+    toolbar026_scroll_menu(
+        &state,
+        minimum,
+        &evidence.join("06-combined-actions-scrolled.png"),
+    );
+    toolbar026_focus_return(&mut state, id, minimum, P::Actions);
+    let _ = collections::update_collections_ui(
+        &mut state,
+        CollectionsMessage::Toolbar {
+            collection_id: id,
+            action: A::Close,
+        },
+    );
+    let mut request = collections::collections_tab(&state).unwrap().workspaces
+        [&id]
+        .edit_request(uuid::Uuid::now_v7())
+        .unwrap();
+    request.title = Some("Original retained Save name".into());
+    let original = session
+        .prepare_edits(id, request)
+        .unwrap()
+        .stored_intent()
+        .unwrap();
+    let _ = collections::update_collections_ui(
+        &mut state,
+        CollectionsMessage::Workspace {
+            collection_id: id,
+            command:
+                collections::commands::CollectionWorkspaceCommand::CancelEdit,
+        },
+    );
+    let _ = collections::update_collections_ui(
+        &mut state,
+        CollectionsMessage::EditSnapshotLoaded {
+            collection_id: id,
+            result: Ok((session, snapshot, Some(original.clone()))),
+        },
+    );
+    state = stage(
+        state,
+        &[],
+        &evidence.join("07-combined-unknown.png"),
+        minimum,
+    );
+    observations.push(toolbar026_probe(&state, minimum, true));
+    toolbar026_click(&mut state, minimum, "collection-toolbar-check");
+    state = stage(
+        state,
+        &[],
+        &evidence.join("08-combined-original-save.png"),
+        minimum,
+    );
+    assert_eq!(
+        collections::collections_tab(&state).unwrap().workspaces[&id]
+            .original_save(),
+        Some(&original)
+    );
+    toolbar026_popup_header(&state, minimum, false);
+    toolbar026_focus_return(&mut state, id, minimum, P::OriginalSave);
+    assert_eq!(
+        collections::collections_tab(&state).unwrap().workspaces[&id]
+            .original_save(),
+        Some(&original)
+    );
+    fs::write(evidence.join("toolbar026-observations.json"),serde_json::to_vec_pretty(&serde_json::json!({"cases":observations,"qualification_gets":qualification,"write_requests":0,"unknown_fixture":"real qualified immutable request supplied through existing restart completion; no journal or receipt check executed","original_operation":original.operation_id(),"original_body_sha256":format!("{:x}",sha2::Sha256::digest(original.request_bytes()))})).unwrap()).unwrap();
+}
+
+fn toolbar026_click(state: &mut State, size: Size, focus_id: &'static str) {
+    let messages = {
+        let program = app::application_with_presets(
+            AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+            vec![],
+        );
+        let window = state
+            .windows
+            .get(crate::domains::ui::windows::WindowKind::Main)
+            .unwrap();
+        let mut ui = iced_test::Simulator::with_size(
+            Program::settings(&program),
+            size,
+            program.view(state, window),
+        );
+        ui.click(iced::widget::Id::new(focus_id)).unwrap();
+        ui.into_messages().collect::<Vec<_>>()
+    };
+    assert_eq!(messages.len(), 1, "{focus_id}: {messages:?}");
+    for message in messages {
+        if let DomainMessage::Ui(
+            crate::domains::ui::messages::UiMessage::Collections(message),
+        ) = message
+        {
+            let _ = collections::update_collections_ui(state, message);
+        }
+    }
+}
+fn toolbar026_probe(
+    state: &State,
+    size: Size,
+    editing: bool,
+) -> serde_json::Value {
+    let program = app::application_with_presets(
+        AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+        vec![],
+    );
+    let window = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+        .unwrap();
+    let mut controls = vec![];
+    let mut centers = vec![];
+    for key in [
+        "collection-toolbar-query",
+        "collection-title-filter",
+        "collection-toolbar-filters",
+        "collection-toolbar-sort",
+        "collection-toolbar-mode",
+        "collection-toolbar-wide",
+        "collection-toolbar-posters",
+        "collection-toolbar-more",
+        "collection-toolbar-actions",
+        "collection-toolbar-edit",
+        "collection-toolbar-cancel",
+        "collection-toolbar-save",
+        "collection-toolbar-check",
+        "collection-toolbar-details",
+    ] {
+        let mut ui = iced_test::Simulator::with_size(
+            Program::settings(&program),
+            size,
+            program.view(state, window),
+        );
+        let Ok(target) = ui.find(iced::widget::Id::new(key)) else {
+            continue;
+        };
+        let b = target.bounds();
+        assert!(
+            b.x >= 0.0
+                && b.y >= 0.0
+                && b.x + b.width <= size.width + 0.5
+                && b.y + b.height <= size.height + 0.5,
+            "{key} outside {size:?}: {b:?}"
+        );
+        centers.push(b.center_y());
+        ui.point_at(b.center());
+        ui.simulate(iced_test::simulator::click());
+        let messages: Vec<_> = ui.into_messages().collect();
+        controls.push(serde_json::json!({"id":key,"bounds":{"x":b.x,"y":b.y,"width":b.width,"height":b.height},"messages":messages.iter().map(|m|format!("{m:?}")).collect::<Vec<_>>() }));
+        if key == "collection-toolbar-cancel" {
+            let unknown = collections::collections_tab(state)
+                .unwrap()
+                .workspaces
+                .values()
+                .any(|w| w.original_save().is_some());
+            if unknown {
+                assert!(messages.is_empty(), "Unknown must disable Cancel");
+            } else {
+                assert!(matches!(&messages[..],[DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Workspace {command:collections::commands::CollectionWorkspaceCommand::CancelEdit,..}))]));
+            }
+        }
+        if key == "collection-toolbar-check" {
+            assert!(matches!(&messages[..],[DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Toolbar {action:collections::state::CollectionToolbarAction::CheckOriginal,..}))]));
+        }
+        if key == "collection-toolbar-edit" {
+            assert!(matches!(
+                &messages[..],
+                [DomainMessage::Ui(
+                    crate::domains::ui::messages::UiMessage::Collections(
+                        CollectionsMessage::LoadEditSnapshot(_)
+                    )
+                )]
+            ));
+        }
+        if key == "collection-toolbar-wide"
+            || key == "collection-toolbar-posters"
+        {
+            assert!(matches!(
+                &messages[..],
+                [DomainMessage::Ui(
+                    crate::domains::ui::messages::UiMessage::Collections(
+                        CollectionsMessage::ChangeViewMode { .. }
+                    )
+                )]
+            ));
+        }
+        if key == "collection-toolbar-save" {
+            assert!(
+                matches!(
+                    &messages[..],
+                    [DomainMessage::Ui(
+                        crate::domains::ui::messages::UiMessage::Collections(
+                            CollectionsMessage::SubmitEdits(_)
+                        )
+                    )]
+                ),
+                "direct Save must emit original production Submit"
+            );
+        }
+    }
+    assert!(
+        centers.iter().all(|y| (y - centers[0]).abs() < 2.0),
+        "controls must share one row: {centers:?}"
+    );
+    for required in if editing {
+        vec!["collection-toolbar-actions", "collection-toolbar-cancel"]
+    } else {
+        vec!["collection-toolbar-edit"]
+    } {
+        assert!(
+            controls.iter().any(|c| c["id"] == required),
+            "missing {required}"
+        );
+    }
+    assert!(
+        controls.iter().any(|c| c["id"]
+            == if editing {
+                "collection-toolbar-save"
+            } else {
+                "collection-toolbar-query"
+            })
+            || controls.iter().any(|c| c["id"]
+                == if editing {
+                    "collection-toolbar-check"
+                } else {
+                    "collection-title-filter"
+                })
+    );
+    serde_json::json!({"size":[size.width,size.height],"scale":state.domains.ui.state.scaling_context.user_scale,"editing":editing,"controls":controls})
+}
+/// The approved pinned header must leave the query visible before any scroll.
+fn toolbar026_popup_header(state: &State, size: Size, query: bool) {
+    let program = app::application_with_presets(
+        AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+        vec![],
+    );
+    let window = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+        .unwrap();
+    let mut ui = iced_test::Simulator::with_size(
+        Program::settings(&program),
+        size,
+        program.view(state, window),
+    );
+    let header = ui
+        .find(iced::widget::Id::new("collection-toolbar-panel-header"))
+        .unwrap()
+        .bounds();
+    let scroll = ui
+        .find(iced::widget::Id::new("collection-toolbar-panel-scroll"))
+        .unwrap()
+        .bounds();
+    let close = ui
+        .find(iced::widget::Id::new("collection-toolbar-panel-close"))
+        .unwrap()
+        .bounds();
+    let panel = ui
+        .find(iced::widget::Id::new("collection-toolbar-panel"))
+        .unwrap()
+        .bounds();
+    assert!(
+        header.x >= panel.x
+            && header.x + header.width <= panel.x + panel.width + 0.5,
+        "header exceeds panel: {header:?} {panel:?}"
+    );
+    assert!(
+        close.x >= panel.x
+            && close.x + close.width <= panel.x + panel.width + 0.5,
+        "close exceeds panel: {close:?} {panel:?}"
+    );
+    assert!(
+        header.y + header.height <= scroll.y + 0.5,
+        "header must be above body: {header:?} {scroll:?}"
+    );
+    assert!(
+        header.contains(close.center()),
+        "Close stays in pinned header"
+    );
+    assert!(
+        close.width >= 66.0 && close.height >= 66.0,
+        "scaled compact target {close:?}"
+    );
+    if query {
+        let field = ui
+            .find(iced::widget::Id::new("collection-title-filter"))
+            .unwrap()
+            .bounds();
+        assert!(
+            field.y >= scroll.y
+                && field.y + field.height <= scroll.y + scroll.height + 0.5,
+            "query must be fully visible before scrolling: {field:?} {scroll:?}"
+        );
+    }
+    if !query {
+        let back = ui
+            .find(iced::widget::Id::new("collection-toolbar-panel-back"))
+            .unwrap()
+            .bounds();
+        assert!(
+            header.contains(back.center()) && back.width >= 66.0,
+            "Back remains in the pinned header"
+        );
+        let mut back_ui = iced_test::Simulator::with_size(
+            Program::settings(&program),
+            size,
+            program.view(state, window),
+        );
+        back_ui
+            .click(iced::widget::Id::new("collection-toolbar-panel-back"))
+            .unwrap();
+        assert!(matches!(&back_ui.into_messages().collect::<Vec<_>>()[..],[DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Toolbar {action:collections::state::CollectionToolbarAction::Open(collections::state::CollectionToolbarPanel::Actions),..}))]));
+    }
+    ui.click(iced::widget::Id::new("collection-toolbar-panel-close"))
+        .unwrap();
+    assert!(matches!(
+        &ui.into_messages().collect::<Vec<_>>()[..],
+        [DomainMessage::Ui(
+            crate::domains::ui::messages::UiMessage::Collections(
+                CollectionsMessage::Toolbar {
+                    action: collections::state::CollectionToolbarAction::Close,
+                    ..
+                }
+            )
+        )]
+    ));
+}
+
+fn toolbar026_scroll_menu(state: &State, size: Size, output: &Path) {
+    let program = app::application_with_presets(
+        AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+        vec![],
+    );
+    let window = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+        .unwrap();
+    let mut ui = iced_test::Simulator::with_size(
+        Program::settings(&program),
+        size,
+        program.view(state, window),
+    );
+    let panel = ui
+        .find(iced::widget::Id::new("collection-toolbar-panel"))
+        .unwrap()
+        .bounds();
+    assert!(
+        panel.x >= 0.0
+            && panel.y >= 0.0
+            && panel.x + panel.width <= size.width + 0.5
+            && panel.y + panel.height <= size.height + 0.5,
+        "panel clipped {panel:?}"
+    );
+    let header = ui
+        .find(iced::widget::Id::new("collection-toolbar-panel-header"))
+        .unwrap()
+        .bounds();
+    let close = ui
+        .find(iced::widget::Id::new("collection-toolbar-panel-close"))
+        .unwrap()
+        .bounds();
+    assert!(
+        header.x >= panel.x
+            && header.x + header.width <= panel.x + panel.width + 0.5,
+        "header exceeds panel: {header:?} {panel:?}"
+    );
+    assert!(
+        close.x >= panel.x
+            && close.x + close.width <= panel.x + panel.width + 0.5,
+        "close exceeds panel: {close:?} {panel:?}"
+    );
+    let target = ui.find("Collection Details").unwrap();
+    assert!(
+        target.visible_bounds().is_none(),
+        "long menu must start with lower action out of view"
+    );
+    let scroll = ui
+        .find(iced::widget::Id::new("collection-toolbar-panel-scroll"))
+        .unwrap()
+        .bounds();
+    ui.point_at(scroll.center());
+    ui.simulate([iced::Event::Mouse(iced::mouse::Event::WheelScrolled {
+        delta: iced::mouse::ScrollDelta::Lines { x: 0.0, y: -40.0 },
+    })]);
+    assert_eq!(
+        ui.find(iced::widget::Id::new("collection-toolbar-panel-header"))
+            .unwrap()
+            .bounds(),
+        header,
+        "header must remain pinned while scrolling"
+    );
+    assert_eq!(
+        ui.find(iced::widget::Id::new("collection-toolbar-panel-close"))
+            .unwrap()
+            .bounds(),
+        close,
+        "Close must remain pinned while scrolling"
+    );
+    let target = ui.find("Collection Details").unwrap();
+    let visible = target
+        .visible_bounds()
+        .and_then(|b| b.intersection(&iced::Rectangle::with_size(size)))
+        .expect("scrolled action is visible");
+    ui.point_at(visible.center());
+    ui.simulate(iced_test::simulator::click());
+    let theme = crate::domains::ui::theme::MediaServerTheme::theme_for_state(
+        state, None,
+    );
+    assert!(ui.snapshot(&theme).unwrap().matches_image(output).unwrap());
+    assert!(ui.into_messages().any(|m| matches!(
+        m,
+        DomainMessage::Ui(
+            crate::domains::ui::messages::UiMessage::Collections(
+                CollectionsMessage::ToggleDetails(_)
+            )
+        )
+    )));
+}
+
+fn toolbar026_client(
+    state: &State,
+) -> (
+    crate::infra::ApiClient,
+    std::thread::JoinHandle<Vec<String>>,
+) {
+    use ferrex_core::player_prelude::AuthToken;
+    use std::{
+        io::{Read, Write},
+        net::TcpListener,
+    };
+    let grant = state.content_access.as_ref().unwrap().clone();
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let join = std::thread::spawn(move || {
+        let mut requests = vec![];
+        for data in [
+            serde_json::to_value(grant).unwrap(),
+            serde_json::json!({"schema_version":1,"browse_query_v1":true,"atomic_edit_v1":true,"live_order_v1":true,"supported_media_types":[],"supported_sorts":[],"supported_search_modes":[],"max_query_members":1000,"max_batch_edits":1000}),
+        ] {
+            let (mut stream, _) = listener.accept().unwrap();
+            stream
+                .set_read_timeout(Some(Duration::from_secs(10)))
+                .unwrap();
+            let mut bytes = vec![];
+            loop {
+                let mut buf = [0; 2048];
+                let n = stream.read(&mut buf).unwrap();
+                assert!(n > 0);
+                bytes.extend_from_slice(&buf[..n]);
+                if bytes.windows(4).any(|b| b == b"\r\n\r\n") {
+                    break;
+                }
+            }
+            let request = String::from_utf8(bytes).unwrap();
+            assert!(request.starts_with("GET "));
+            requests.push(request.lines().next().unwrap().to_owned());
+            let body =
+                serde_json::json!({"status":"success","data":data}).to_string();
+            write!(stream,"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",body.len()).unwrap();
+        }
+        requests
+    });
+    let client = crate::infra::ApiClient::new(url);
+    executor::block_on(client.set_token(Some(AuthToken {
+        access_token: "toolbar026-fixture".into(),
+        refresh_token: "toolbar026-fixture".into(),
+        expires_in: 3600,
+        session_id: None,
+        device_session_id: None,
+        user_id: None,
+        scope: Default::default(),
+    })));
+    (client, join)
+}
+
+/// Escape and Enter run on one renderer/cache, with actual production focus
+/// operations applied across the closed/open widget-tree transition.
+fn toolbar026_focus_return(
+    state: &mut State,
+    id: ferrex_core::api::types::collections::CollectionId,
+    size: Size,
+    panel: collections::state::CollectionToolbarPanel,
+) {
+    let program = app::application_with_presets(
+        AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+        vec![],
+    );
+    toolbar026_focus_with_program(&program, state, id, size, panel, None);
+}
+fn toolbar026_focus_with_program<
+    Pg: Program<State = State, Message = DomainMessage, Theme = Theme>,
+>(
+    program: &Pg,
+    state: &mut State,
+    id: ferrex_core::api::types::collections::CollectionId,
+    size: Size,
+    panel: collections::state::CollectionToolbarPanel,
+    resize: Option<(Size, collections::state::CollectionToolbarPanel)>,
+) {
+    use collections::state::{
+        CollectionToolbarAction as A, CollectionToolbarPanel as P,
+    };
+    use iced::advanced::renderer::Headless;
+    use iced_test::{
+        core::{clipboard, mouse},
+        runtime::{UserInterface, user_interface},
+    };
+    let mut renderer = executor::block_on(<Pg::Renderer as Headless>::new(
+        iced::Font::with_name("Inter"),
+        iced::Pixels(16.0),
+        None,
+    ))
+    .unwrap();
+    macro_rules! apply_native_operations {
+        ($task:expr,$ui:expr) => {
+            if let Some(mut stream)=iced_test::runtime::task::into_stream($task) {
+                executor::block_on(async {
+                    while let Some(action)=stream.next().await {
+                        if let iced_test::runtime::Action::Widget(mut op)=action {
+                            loop {
+                                $ui.operate(&renderer,op.as_mut());
+                                match op.finish() {
+                                    iced::advanced::widget::operation::Outcome::Chain(next)=>op=next,
+                                    _=>break,
+                                }
+                            }
+                        }
+                    }
+                });
+            }
+        };
+    }
+    let open = collections::update_collections_ui(
+        state,
+        CollectionsMessage::Toolbar {
+            collection_id: id,
+            action: A::Open(panel),
+        },
+    )
+    .task;
+    let window = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+        .unwrap();
+    let mut ui = UserInterface::build(
+        program.view(state, window),
+        size,
+        user_interface::Cache::default(),
+        &mut renderer,
+    );
+    apply_native_operations!(open, ui);
+    if panel == P::Query {
+        let theme =
+            crate::domains::ui::theme::MediaServerTheme::theme_for_state(
+                state, None,
+            );
+        ui.draw(
+            &mut renderer,
+            &theme,
+            &iced::advanced::renderer::Style {
+                text_color: iced::Color::WHITE,
+            },
+            mouse::Cursor::Unavailable,
+        );
+        let pixels = renderer.screenshot(
+            iced::Size::new(size.width as u32, size.height as u32),
+            1.0,
+            iced::Color::BLACK,
+        );
+        let screenshot = iced::window::Screenshot::new(
+            pixels,
+            iced::Size::new(size.width as u32, size.height as u32),
+            1.0,
+        );
+        write_png(
+            &PathBuf::from(
+                std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap(),
+            )
+            .join("02b-query-native-focus.png"),
+            &screenshot,
+        )
+        .unwrap();
+    }
+    let key_event = |named| {
+        let key = iced::keyboard::Key::Named(named);
+        iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: key.clone(),
+            modified_key: key,
+            physical_key: iced::keyboard::key::Physical::Unidentified(
+                iced::keyboard::key::NativeCode::Unidentified,
+            ),
+            location: iced::keyboard::Location::Standard,
+            modifiers: iced::keyboard::Modifiers::empty(),
+            text: None,
+            repeat: false,
+        })
+    };
+    if panel == P::Actions {
+        #[derive(Default)]
+        struct FocusView {
+            focused: Option<(iced::widget::Id, iced::Rectangle)>,
+            scroll: Option<(iced::Rectangle, iced::Vector)>,
+        }
+        impl iced::advanced::widget::Operation for FocusView {
+            fn traverse(
+                &mut self,
+                children: &mut dyn FnMut(
+                    &mut dyn iced::advanced::widget::Operation,
+                ),
+            ) {
+                children(self);
+            }
+            fn focusable(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                bounds: iced::Rectangle,
+                state: &mut dyn iced::advanced::widget::operation::Focusable,
+            ) {
+                if state.is_focused() {
+                    self.focused = id.cloned().map(|id| (id, bounds));
+                }
+            }
+            fn scrollable(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                bounds: iced::Rectangle,
+                _: iced::Rectangle,
+                translation: iced::Vector,
+                _: &mut dyn iced::advanced::widget::operation::Scrollable,
+            ) {
+                if id
+                    == Some(&iced::widget::Id::new(
+                        "collection-toolbar-panel-scroll",
+                    ))
+                {
+                    self.scroll = Some((bounds, translation));
+                }
+            }
+        }
+        let mut reached = false;
+        for _ in 0..24 {
+            let mut navigation = vec![];
+            ui.update(
+                &[key_event(iced::keyboard::key::Named::Tab)],
+                mouse::Cursor::Unavailable,
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut navigation,
+            );
+            assert!(matches!(
+                &navigation[..],
+                [DomainMessage::Ui(
+                    crate::domains::ui::messages::UiMessage::Collections(
+                        CollectionsMessage::Toolbar {
+                            action: A::FocusNext(false),
+                            ..
+                        }
+                    )
+                )]
+            ));
+            let cache = ui.into_cache();
+            let traversal = collections::update_collections_ui(
+                state,
+                CollectionsMessage::Toolbar {
+                    collection_id: id,
+                    action: A::FocusNext(false),
+                },
+            )
+            .task;
+            let window = state
+                .windows
+                .get(crate::domains::ui::windows::WindowKind::Main)
+                .unwrap();
+            ui = UserInterface::build(
+                program.view(state, window),
+                size,
+                cache,
+                &mut renderer,
+            );
+            apply_native_operations!(traversal, ui);
+            let mut focus = FocusView::default();
+            ui.operate(&renderer, &mut focus);
+            if let Some((target, bounds)) = focus.focused {
+                if target
+                    == iced::widget::Id::from(
+                        "collection-toolbar-menu-Collection Details".to_owned(),
+                    )
+                {
+                    let (viewport, offset) = focus.scroll.expect("menu scroll");
+                    let center = bounds.center() - offset;
+                    assert!(
+                        viewport.contains(center),
+                        "Tab must reveal its action: {bounds:?} {viewport:?} {offset:?}"
+                    );
+                    let theme=crate::domains::ui::theme::MediaServerTheme::theme_for_state(state,None);
+                    ui.draw(
+                        &mut renderer,
+                        &theme,
+                        &iced::advanced::renderer::Style {
+                            text_color: iced::Color::WHITE,
+                        },
+                        mouse::Cursor::Unavailable,
+                    );
+                    let pixels = renderer.screenshot(
+                        iced::Size::new(size.width as u32, size.height as u32),
+                        1.0,
+                        iced::Color::BLACK,
+                    );
+                    let screenshot = iced::window::Screenshot::new(
+                        pixels,
+                        iced::Size::new(size.width as u32, size.height as u32),
+                        1.0,
+                    );
+                    write_png(
+                        &PathBuf::from(
+                            std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+                                .unwrap(),
+                        )
+                        .join("06b-keyboard-menu-focus.png"),
+                        &screenshot,
+                    )
+                    .unwrap();
+                    reached = true;
+                    break;
+                }
+            }
+        }
+        assert!(
+            reached,
+            "Tab must reach the lower Collection Details action"
+        );
+        let mut close_reached = false;
+        for _ in 0..24 {
+            let mut navigation = vec![];
+            ui.update(
+                &[key_event(iced::keyboard::key::Named::Tab)],
+                mouse::Cursor::Unavailable,
+                &mut renderer,
+                &mut clipboard::Null,
+                &mut navigation,
+            );
+            let cache = ui.into_cache();
+            let traversal = collections::update_collections_ui(
+                state,
+                CollectionsMessage::Toolbar {
+                    collection_id: id,
+                    action: A::FocusNext(false),
+                },
+            )
+            .task;
+            let window = state
+                .windows
+                .get(crate::domains::ui::windows::WindowKind::Main)
+                .unwrap();
+            ui = UserInterface::build(
+                program.view(state, window),
+                size,
+                cache,
+                &mut renderer,
+            );
+            apply_native_operations!(traversal, ui);
+            let mut focus = FocusView::default();
+            ui.operate(&renderer, &mut focus);
+            if focus.focused.is_some_and(|(target, _)| {
+                target
+                    == iced::widget::Id::new("collection-toolbar-panel-close")
+            }) {
+                let mut activation = vec![];
+                ui.update(
+                    &[key_event(iced::keyboard::key::Named::Enter)],
+                    mouse::Cursor::Unavailable,
+                    &mut renderer,
+                    &mut clipboard::Null,
+                    &mut activation,
+                );
+                assert!(matches!(
+                    &activation[..],
+                    [DomainMessage::Ui(
+                        crate::domains::ui::messages::UiMessage::Collections(
+                            CollectionsMessage::Toolbar {
+                                action: A::Close,
+                                ..
+                            }
+                        )
+                    )]
+                ));
+                let theme=crate::domains::ui::theme::MediaServerTheme::theme_for_state(state,None);
+                ui.draw(
+                    &mut renderer,
+                    &theme,
+                    &iced::advanced::renderer::Style {
+                        text_color: iced::Color::WHITE,
+                    },
+                    mouse::Cursor::Unavailable,
+                );
+                let pixels = renderer.screenshot(
+                    iced::Size::new(size.width as u32, size.height as u32),
+                    1.0,
+                    iced::Color::BLACK,
+                );
+                let screenshot = iced::window::Screenshot::new(
+                    pixels,
+                    iced::Size::new(size.width as u32, size.height as u32),
+                    1.0,
+                );
+                write_png(
+                    &PathBuf::from(
+                        std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap(),
+                    )
+                    .join("06c-pinned-header-close-focus.png"),
+                    &screenshot,
+                )
+                .unwrap();
+                close_reached = true;
+                break;
+            }
+        }
+        assert!(
+            close_reached,
+            "Tab must reach pinned Close and Enter must emit Close"
+        );
+    }
+    let (size, expected_panel) = resize.unwrap_or((size, panel));
+    if resize.is_some() {
+        let cache = ui.into_cache();
+        let window = state
+            .windows
+            .get(crate::domains::ui::windows::WindowKind::Main)
+            .unwrap();
+        ui = UserInterface::build(
+            program.view(state, window),
+            size,
+            cache,
+            &mut renderer,
+        );
+    }
+    let mut messages = vec![];
+    ui.update(
+        &[key_event(iced::keyboard::key::Named::Escape)],
+        mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    assert!(
+        matches!(
+            &messages[..],
+            [DomainMessage::Ui(
+                crate::domains::ui::messages::UiMessage::Collections(
+                    CollectionsMessage::Toolbar {
+                        action: A::Close,
+                        ..
+                    }
+                )
+            )]
+        ),
+        "Escape must close only the panel: {messages:?}"
+    );
+    let cache = ui.into_cache();
+    let close = collections::update_collections_ui(
+        state,
+        CollectionsMessage::Toolbar {
+            collection_id: id,
+            action: A::Close,
+        },
+    )
+    .task;
+    let window = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+        .unwrap();
+    let mut ui = UserInterface::build(
+        program.view(state, window),
+        size,
+        cache,
+        &mut renderer,
+    );
+    apply_native_operations!(close, ui);
+    messages.clear();
+    ui.update(
+        &[key_event(iced::keyboard::key::Named::Enter)],
+        mouse::Cursor::Unavailable,
+        &mut renderer,
+        &mut clipboard::Null,
+        &mut messages,
+    );
+    assert!(
+        matches!(&messages[..],[DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::Toolbar {action:A::Open(p),..}))] if *p==expected_panel)
+            || (panel == P::OriginalSave
+                && matches!(
+                    &messages[..],
+                    [DomainMessage::Ui(
+                        crate::domains::ui::messages::UiMessage::Collections(
+                            CollectionsMessage::Toolbar {
+                                action: A::CheckOriginal,
+                                ..
+                            }
+                        )
+                    )]
+                )),
+        "Enter must return to the exact trigger: {messages:?}"
+    );
+    drop(ui);
+    for message in messages {
+        if let DomainMessage::Ui(
+            crate::domains::ui::messages::UiMessage::Collections(m),
+        ) = message
+        {
+            let _ = collections::update_collections_ui(state, m);
+        }
+    }
 }

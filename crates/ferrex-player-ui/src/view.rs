@@ -982,14 +982,21 @@ fn compose_browse_save<'a>(
     let surfaces = crate::infra::design_tokens::SurfaceTokens::from_sizes(
         &state.domains.ui.state.size_provider,
     );
-    let panel = container(content.map(DomainMessage::from))
-        .style(theme::resolved_modal_style(surfaces));
+    let panel = container(content.map(DomainMessage::from)).style(
+        ui::views::components::primitives::SourceControlPaint::browse_naming_panel,
+    );
     let content: Element<'_, DomainMessage> = container(panel)
         .center_x(Length::Fill)
         .center_y(Length::Fill)
         .padding(state.domains.ui.state.size_provider.spacing.md)
         .style(theme::resolved_modal_backdrop(surfaces))
         .into();
+    // Native Stack creates a renderer layer for its second child. Keep the
+    // opted-in naming surface above the caller's batched artwork primitives;
+    // modal_scope continues to own exactly the same input/focus isolation.
+    let content = Stack::new()
+        .push(Space::new().width(Length::Fill).height(Length::Fill))
+        .push(content);
     ui::widgets::modal_scope(
         background,
         content,

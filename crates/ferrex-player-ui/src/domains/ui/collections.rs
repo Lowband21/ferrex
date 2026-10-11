@@ -212,6 +212,10 @@ fn collection_mutation_pending(state: &State, id: CollectionId) -> bool {
 
 #[derive(Debug, Clone)]
 pub enum CollectionsMessage {
+    Toolbar {
+        collection_id: CollectionId,
+        action: state::CollectionToolbarAction,
+    },
     SubmitEdits(CollectionId),
     CheckEditsResult(CollectionId),
     RetryEditsOriginal(CollectionId),
@@ -330,6 +334,7 @@ impl From<CollectionsMessage> for UiMessage {
 impl CollectionsMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Toolbar { .. } => "UI::CollectionToolbar",
             Self::SubmitEdits(_)
             | Self::CheckEditsResult(_)
             | Self::RetryEditsOriginal(_)
@@ -607,6 +612,128 @@ pub fn update_collections_ui(
 ) -> DomainUpdateResult {
     sync_collection_account(state);
     match message {
+        CollectionsMessage::Toolbar {
+            collection_id,
+            action,
+        } => {
+            use state::{
+                CollectionToolbarAction as A, CollectionToolbarPanel as P,
+            };
+            let mode=crate::domains::ui::views::library_surface::retained(state).preferences.mode(crate::domains::ui::views::library_surface::SurfaceId::Collection(collection_id));
+            let Some(workspace) = collections_tab_mut(state)
+                .workspaces
+                .get_mut(&collection_id)
+            else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            let focus = |target| {
+                iced::advanced::widget::operate(FocusCollectionMember {
+                    target: iced::widget::Id::from(target),
+                    entering: false,
+                    inside: false,
+                    focused: false,
+                })
+                .map(|_| DomainMessage::NoOp)
+            };
+            let task = match action {
+                A::Open(panel) => {
+                    if workspace.toolbar_panel.is_none() {
+                        workspace.toolbar_origin = Some(panel);
+                    }
+                    workspace.toolbar_panel = Some(panel);
+                    let initial = if panel == P::OriginalSave {
+                        iced::widget::operation::focus(iced::widget::Id::new(
+                            "collection-toolbar-panel-close",
+                        ))
+                    } else if matches!(panel, P::Query | P::Rename) {
+                        iced::widget::operation::focus(iced::widget::Id::new(
+                            if panel == P::Query {
+                                "collection-title-filter"
+                            } else {
+                                "collection-draft-title"
+                            },
+                        ))
+                    } else {
+                        focus("collection-toolbar-panel-body")
+                    };
+                    initial.chain(
+                        iced::advanced::widget::operate(
+                            RevealToolbarFocus::default(),
+                        )
+                        .map(|_| DomainMessage::NoOp),
+                    )
+                }
+                A::Close => {
+                    workspace.toolbar_panel = None;
+                    let origin =
+                        workspace.toolbar_origin.take().unwrap_or(P::More);
+                    let mut preferred = vec![origin.trigger()];
+                    if origin == P::Mode {
+                        preferred.push(if mode==crate::domains::ui::views::library_surface::ViewMode::Wide {"collection-toolbar-wide"} else {"collection-toolbar-posters"});
+                    }
+                    if origin == P::Query {
+                        preferred.push("collection-title-filter");
+                    }
+                    preferred.extend([
+                        "collection-toolbar-actions",
+                        "collection-toolbar-more",
+                        "collection-toolbar-query",
+                        "collection-title-filter",
+                        "collection-toolbar-edit",
+                        "collection-toolbar-details",
+                    ]);
+                    iced::advanced::widget::operate(ReturnToolbarFocus {
+                        preferred: preferred
+                            .into_iter()
+                            .map(iced::widget::Id::new)
+                            .collect(),
+                        available: vec![],
+                    })
+                    .map(|_| DomainMessage::NoOp)
+                }
+                A::FocusNext(backwards) => {
+                    if workspace.toolbar_panel.is_none() {
+                        Task::none()
+                    } else {
+                        let traversal = if backwards {
+                            iced::advanced::widget::operate(iced::advanced::widget::operation::scope(iced::widget::Id::new("collection-toolbar-panel"),iced::advanced::widget::operation::focusable::focus_previous()))
+                        } else {
+                            iced::advanced::widget::operate(iced::advanced::widget::operation::scope(iced::widget::Id::new("collection-toolbar-panel"),iced::advanced::widget::operation::focusable::focus_next()))
+                        };
+                        traversal.chain(
+                            iced::advanced::widget::operate(
+                                RevealToolbarFocus::default(),
+                            )
+                            .map(|_| DomainMessage::NoOp),
+                        )
+                    }
+                }
+                A::CheckOriginal => {
+                    if !workspace.write.as_ref().is_some_and(|w| {
+                        matches!(
+                            w.phase,
+                            authoring::CollectionWritePhase::Unknown
+                        )
+                    }) {
+                        return DomainUpdateResult::task(Task::none());
+                    }
+                    if workspace.toolbar_panel.is_none() {
+                        workspace.toolbar_origin = Some(P::OriginalSave);
+                    }
+                    workspace.toolbar_panel = Some(P::OriginalSave);
+                    Task::batch([
+                        iced::widget::operation::focus(iced::widget::Id::new(
+                            "collection-toolbar-panel-close",
+                        )),
+                        Task::done(DomainMessage::Ui(
+                            CollectionsMessage::CheckEditsResult(collection_id)
+                                .into(),
+                        )),
+                    ])
+                }
+            };
+            DomainUpdateResult::task(task)
+        }
         message @ (CollectionsMessage::SubmitEdits(_)
         | CollectionsMessage::CheckEditsResult(_)
         | CollectionsMessage::RetryEditsOriginal(_)
@@ -3182,5 +3309,115 @@ impl iced::advanced::widget::Operation for FocusCollectionMember {
         } else {
             state.unfocus()
         }
+    }
+}
+
+/// Reveal the native focused menu/input from its measured bounds, not an
+/// estimated row index. The second pass uses Iced's existing scroll operation.
+#[derive(Default)]
+struct RevealToolbarFocus {
+    entering: bool,
+    inside: bool,
+    viewport: Option<(iced::Rectangle, iced::Vector)>,
+    focused: Option<iced::Rectangle>,
+}
+impl iced::advanced::widget::Operation for RevealToolbarFocus {
+    fn traverse(
+        &mut self,
+        children: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+    ) {
+        let previous = self.inside;
+        self.inside |= std::mem::take(&mut self.entering);
+        children(self);
+        self.inside = previous;
+    }
+    fn scrollable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        _: iced::Rectangle,
+        translation: iced::Vector,
+        _: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if id == Some(&iced::widget::Id::new("collection-toolbar-panel-scroll"))
+        {
+            self.entering = true;
+            self.viewport = Some((bounds, translation));
+        }
+    }
+    fn focusable(
+        &mut self,
+        _: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if self.inside && state.is_focused() {
+            self.focused = Some(bounds);
+        }
+    }
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<()> {
+        use iced::advanced::widget::operation::{
+            Outcome,
+            scrollable::{self, AbsoluteOffset},
+        };
+        let (Some((viewport, offset)), Some(focus)) =
+            (self.viewport, self.focused)
+        else {
+            return Outcome::None;
+        };
+        let y = if focus.height > viewport.height {
+            focus.center_y() - viewport.center_y()
+        } else if focus.y - offset.y < viewport.y {
+            focus.y - viewport.y
+        } else if focus.y + focus.height - offset.y
+            > viewport.y + viewport.height
+        {
+            focus.y + focus.height - viewport.y - viewport.height
+        } else {
+            return Outcome::None;
+        };
+        Outcome::Chain(Box::new(scrollable::scroll_to(
+            iced::widget::Id::new("collection-toolbar-panel-scroll"),
+            AbsoluteOffset {
+                x: None,
+                y: Some(y.max(0.0)),
+            },
+        )))
+    }
+}
+
+/// Escape prefers its original trigger, then a visible feature-owned safe target.
+struct ReturnToolbarFocus {
+    preferred: Vec<iced::widget::Id>,
+    available: Vec<iced::widget::Id>,
+}
+impl iced::advanced::widget::Operation for ReturnToolbarFocus {
+    fn traverse(
+        &mut self,
+        children: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+    ) {
+        children(self);
+    }
+    fn focusable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        _: iced::Rectangle,
+        _: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if let Some(id) = id {
+            self.available.push(id.clone());
+        }
+    }
+    fn finish(&self) -> iced::advanced::widget::operation::Outcome<()> {
+        self.preferred
+            .iter()
+            .find(|id| self.available.contains(id))
+            .map_or(iced::advanced::widget::operation::Outcome::None, |id| {
+                iced::advanced::widget::operation::Outcome::Chain(Box::new(
+                    iced::advanced::widget::operation::focusable::focus(
+                        id.clone(),
+                    ),
+                ))
+            })
     }
 }

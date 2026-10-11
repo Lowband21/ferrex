@@ -7,7 +7,7 @@
 //! metrics stay unscaled. Geometry corrections require a separate change.
 use iced::{
     Alignment, Border, Color, Theme,
-    widget::{Button, button, canvas, row, text, text_input},
+    widget::{Button, button, canvas, container, row, text, text_input},
 };
 
 #[derive(Debug, Clone, Copy)]
@@ -237,3 +237,19 @@ fn is_hot(status: button::Status) -> bool {
 const WHITE: Color = Color::from_rgb8(242, 242, 235);
 const MUTED: Color = Color::from_rgb8(179, 192, 194);
 const LINE: Color = Color::from_rgb8(82, 101, 107);
+
+impl SourceControlPaint {
+    /// Opt-in approved022 naming wrapper. Other modals keep their existing paint.
+    pub fn browse_naming_panel(_: &Theme) -> container::Style {
+        container::Style {
+            text_color: Some(WHITE),
+            background: Some(Color::from_rgb8(17, 27, 35).into()),
+            border: Border {
+                color: Color::from_rgb8(41, 60, 68),
+                width: 1.0,
+                radius: 0.0.into(),
+            },
+            ..Default::default()
+        }
+    }
+}

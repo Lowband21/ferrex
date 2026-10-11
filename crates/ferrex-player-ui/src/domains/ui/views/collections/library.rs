@@ -8,150 +8,58 @@ use crate::infra::shader_widgets::poster::{PosterFace, PosterInstanceKey};
 use iced::widget::{column, row};
 use rkyv::option::ArchivedOption;
 
+mod toolbar;
+
 pub(super) fn collection_detail_content<'a>(
     state: &'a State,
     detail: &'a CollectionDetail,
     item_state: Option<&'a CollectionItemsState>,
     refresh_state: Option<&'a CollectionRefreshState>,
 ) -> Element<'a, UiMessage> {
-    use collections::commands::CollectionWorkspaceCommand as Command;
+    let scale = state.domains.ui.state.size_provider.scale;
+    container(iced::widget::responsive(move |bounds| {
+        collection_content_at(state, detail, item_state, refresh_state, bounds)
+    }))
+    .padding(iced::Padding {
+        top: 35.0 * scale,
+        right: 16.0 * scale,
+        bottom: 16.0 * scale,
+        left: 16.0 * scale,
+    })
+    .height(Length::Fill)
+    .into()
+}
+
+fn collection_content_at<'a>(
+    state: &'a State,
+    detail: &'a CollectionDetail,
+    item_state: Option<&'a CollectionItemsState>,
+    refresh_state: Option<&'a CollectionRefreshState>,
+    bounds: iced::Size,
+) -> Element<'a, UiMessage> {
     let fonts = &state.domains.ui.state.size_provider.font;
     let scale = state.domains.ui.state.size_provider.scale;
-    let paint = collections::view::source_control_paint(state);
     let id = detail.summary.identity.id;
     let tab = collections::collections_tab(state);
     let workspace = tab.and_then(|tab| tab.workspaces.get(&id));
-    let intent = move |command| {
-        CollectionsMessage::Workspace {
-            collection_id: id,
-            command,
-        }
-        .into()
-    };
-    use crate::domains::ui::views::library_surface::{self, SurfaceId};
-    let mode = library_surface::retained(state)
-        .preferences
-        .mode(SurfaceId::Collection(id));
-    let details_open = tab.is_some_and(|tab| tab.details_are_open(id));
-    let mut toolbar = row![
-        text(detail.summary.title.clone())
-            .size(fonts.title)
-            .width(236.0 * scale)
-    ]
-    .spacing(12)
-    .align_y(iced::Alignment::Center);
     let mut content = column![].spacing(12);
     let mut model =
         collection_items_view_model(item_state, detail.summary.item_count);
     if let Some(workspace) = workspace {
-        toolbar = toolbar
-            .push(
-                text_input("Filter titles", &workspace.view.title_query)
-                    .id("collection-title-filter")
-                    .style(paint.filter_input())
-                    .padding([10.0 * scale, 12.0 * scale])
-                    .size(16.0 * scale)
-                    .on_input(move |value| intent(Command::Query(value)))
-                    .width(260.0 * scale),
-            )
-            .push(collection_view_menus(workspace, id, paint))
-            .push(Space::new().width(Length::Fill));
         if let Some(input) = workspace.library_input() {
             model.rows = input
                 .rows
                 .iter()
-                .filter(|member| is_collection_member_visible(member))
                 .map(|member| collection_member_row(member))
                 .collect();
-        }
-    }
-    toolbar =
-        toolbar.push(library_surface::view::mode_control(mode, move |mode| {
-            CollectionsMessage::ChangeViewMode {
-                collection_id: id,
-                mode,
-            }
-            .into()
-        }));
-    if let Some(workspace) = workspace {
-        if workspace.is_editing() {
-            use collections::authoring::CollectionWritePhase;
-            let busy = workspace.write.as_ref().is_some_and(|write| {
-                matches!(
-                    write.phase,
-                    CollectionWritePhase::Submitting
-                        | CollectionWritePhase::Unknown
-                )
-            });
-            let mut cancel =
-                button("Cancel").style(theme::Button::Text.style());
-            let mut save =
-                button("Save changes").style(theme::Button::Primary.style());
-            if !busy {
-                cancel = cancel.on_press(intent(Command::CancelEdit));
-            }
-            if !busy
-                && !workspace.draft_is_stale()
-                && workspace.authoring_session.as_ref().is_some_and(|session| {
-                    session.capabilities().atomic_edit_v1
-                })
-            {
-                save =
-                    save.on_press(CollectionsMessage::SubmitEdits(id).into());
-            }
-            if !busy {
-                toolbar =
-                    toolbar.push(collection_selection_menu(workspace, id));
-            }
-            toolbar = toolbar.push(cancel).push(save);
-            if workspace.write.as_ref().is_some_and(|write| {
-                matches!(write.phase, CollectionWritePhase::Unknown)
-            }) {
-                content = content.push(
-                    row![
-                        text("Save result unknown"),
-                        button("Check result")
-                            .style(theme::Button::Text.style())
-                            .on_press(
-                                CollectionsMessage::CheckEditsResult(id).into()
-                            )
-                    ]
-                    .spacing(12),
-                );
-            }
-        } else if collections::can_edit_collection(state, &detail.summary) {
-            let mut edit = button(collection_control_label(
-                lucide_icons::Icon::Pencil,
-                if workspace.edit_loading {
-                    "Loading…"
-                } else {
-                    "Edit"
-                },
-            ))
-            .style(theme::Button::Text.style());
-            if !workspace.edit_loading {
-                edit = edit
-                    .on_press(CollectionsMessage::LoadEditSnapshot(id).into());
-            }
-            toolbar = toolbar.push(edit);
         }
         if let Some(error) = workspace.error.as_deref() {
             content = content.push(error_banner(error.to_owned()));
         }
     }
-    toolbar = toolbar
-        .push(
-            button(collection_control_label(
-                lucide_icons::Icon::Info,
-                "Details ▾",
-            ))
-            .style(theme::Button::Text.style())
-            .on_press(CollectionsMessage::ToggleDetails(id).into()),
-        )
-        .push(Space::new().width(88.0 * scale));
     content =
         content.push(collection_items_section(model, item_state, id, state));
-    if details_open {
+    if tab.is_some_and(|tab| tab.details_are_open(id)) {
         content = content.push(
             scrollable(collection_status_cards(
                 collection_status_summary(detail, item_state, refresh_state),
@@ -163,174 +71,17 @@ pub(super) fn collection_detail_content<'a>(
             .height(120),
         );
     }
-    container(
-        column![toolbar, content]
-            .spacing(56.0 * scale)
-            .height(Length::Fill),
-    )
-    .padding(iced::Padding {
-        top: 35.0 * scale,
-        right: 16.0 * scale,
-        bottom: 16.0 * scale,
-        left: 16.0 * scale,
-    })
-    .height(Length::Fill)
-    .into()
-}
-
-fn collection_control_label(
-    icon: lucide_icons::Icon,
-    label: &'static str,
-) -> iced::widget::Row<'static, UiMessage> {
-    row![
-        text(icon.unicode())
-            .font(iced::Font::with_name("lucide"))
-            .size(16),
-        text(label).size(16)
-    ]
-    .spacing(8)
-    .align_y(iced::Alignment::Center)
-}
-
-/// Same native menu widgets and quiet styles as library controls, with only
-/// collection-supported view choices and feature-owned intents.
-fn collection_view_menus(
-    workspace: &collections::state::CollectionWorkspace,
-    id: ferrex_core::api::types::collections::CollectionId,
-    paint: SourceControlPaint,
-) -> Element<'static, UiMessage> {
-    use collections::{
-        commands::CollectionWorkspaceCommand as C,
-        model::CollectionViewOrder as O,
-    };
-    use iced_aw::menu::{Item, Menu, MenuBar};
-    let intent = move |command| {
-        CollectionsMessage::Workspace {
-            collection_id: id,
-            command,
-        }
+    let bar = toolbar::with_panel(
+        toolbar::bar(state, detail, workspace, bounds),
+        state,
+        detail,
+        workspace,
+        bounds,
+    );
+    column![bar, content]
+        .spacing(56.0 * scale)
+        .height(Length::Fill)
         .into()
-    };
-    let item = |label: &'static str, command| {
-        Item::new(
-            button(text(label).size(14))
-                .padding([8, 12])
-                .style(theme::Button::HeaderMenuSecondary.style())
-                .on_press(intent(command)),
-        )
-    };
-    let mut filters = vec![];
-    if !workspace.view.title_query.is_empty() {
-        filters.push(item("Clear title filter", C::Query(String::new())));
-    }
-    if workspace.view != Default::default() {
-        filters.push(item("Reset view", C::ResetView));
-    }
-    if filters.is_empty() {
-        filters.push(Item::new(
-            text("Use Filter titles to narrow this view").size(14),
-        ));
-    }
-    let sort_label = match workspace.view.order {
-        O::Saved => "Saved order",
-        O::TitleAscending => "Title A–Z",
-        O::TitleDescending => "Title Z–A",
-    };
-    let sorts = [
-        (O::Saved, "Saved order"),
-        (O::TitleAscending, "Title A–Z"),
-        (O::TitleDescending, "Title Z–A"),
-    ]
-    .into_iter()
-    .map(|(order, label)| {
-        Item::new(
-            button(
-                row![
-                    text(if order == workspace.view.order {
-                        "✓"
-                    } else {
-                        " "
-                    }),
-                    text(label)
-                ]
-                .spacing(8),
-            )
-            .padding([8, 12])
-            .style(theme::Button::HeaderMenuSecondary.style())
-            .on_press(intent(C::Order(order))),
-        )
-    })
-    .collect();
-    MenuBar::new(vec![
-        Item::with_menu(
-            button(collection_control_label(
-                lucide_icons::Icon::ListFilter,
-                "Filters",
-            ))
-            .style(paint.menu_heading()),
-            Menu::new(filters).max_width(260.0),
-        ),
-        Item::with_menu(
-            button(collection_control_label(
-                lucide_icons::Icon::ArrowUpDown,
-                sort_label,
-            ))
-            .style(paint.menu_heading()),
-            Menu::new(sorts).max_width(200.0),
-        ),
-    ])
-    .spacing(16.0)
-    .style(|theme, status| {
-        let mut style = iced_aw::style::menu_bar::primary(theme, status);
-        style.bar_background = iced::Color::TRANSPARENT.into();
-        style.bar_border = iced::Border::default();
-        style.bar_shadow = iced::Shadow::default();
-        style.menu_background = iced::Color::from_rgb8(17, 27, 35).into();
-        style.menu_border = iced::Border {
-            color: iced::Color::from_rgb8(41, 60, 68),
-            width: 1.0,
-            radius: 3.0.into(),
-        };
-        style.path = crate::infra::theme::accent().scale_alpha(0.08).into();
-        style
-    })
-    .close_on_item_click(true)
-    .into()
-}
-
-fn collection_selection_menu(
-    workspace: &collections::state::CollectionWorkspace,
-    id: ferrex_core::api::types::collections::CollectionId,
-) -> Element<'static, UiMessage> {
-    use collections::commands::CollectionWorkspaceCommand as C;
-    use iced_aw::menu::{Item, Menu, MenuBar};
-    let item = |label: &'static str, command| {
-        Item::new(
-            button(text(label).size(14))
-                .padding([8, 12])
-                .style(theme::Button::HeaderMenuSecondary.style())
-                .on_press(
-                    CollectionsMessage::Workspace {
-                        collection_id: id,
-                        command,
-                    }
-                    .into(),
-                ),
-        )
-    };
-    let mut items = vec![
-        item("Select visible", C::SelectVisible),
-        item("Clear selection", C::ClearSelection),
-    ];
-    if workspace.selected_visible_count() > 0 && !workspace.draft_is_stale() {
-        items.push(item("Remove selected", C::RemoveSelected));
-    }
-    MenuBar::new(vec![Item::with_menu(
-        button("Selection").style(theme::Button::Text.style()),
-        Menu::new(items).max_width(200.0),
-    )])
-    .close_on_item_click(true)
-    .into()
 }
 
 fn collection_items_section<'a>(
