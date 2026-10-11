@@ -12,6 +12,7 @@ use ferrex_core::player_prelude::{
 
 #[derive(Clone)]
 pub enum LibraryUiMessage {
+    BrowseControls(super::views::browse_controls::Message),
     /// Capture the accepted Browse query at click handling, before authoring.
     BeginBrowseSave,
     RetryAllLibraries,
@@ -71,6 +72,7 @@ impl From<LibraryUiMessage> for UiMessage {
 impl LibraryUiMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::BrowseControls(..) => "UI::BrowseControls",
             Self::BeginBrowseSave => "UI::BeginBrowseSave",
             Self::RetryAllLibraries => "UI::RetryAllLibraries",
             Self::RetryAllLibraryReference(..) => {
@@ -107,6 +109,7 @@ impl LibraryUiMessage {
 impl std::fmt::Debug for LibraryUiMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::BrowseControls(..) => write!(f, "UI::BrowseControls"),
             Self::BeginBrowseSave => write!(f, "UI::BeginBrowseSave"),
             Self::RetryAllLibraries => write!(f, "UI::RetryAllLibraries"),
             Self::RetryAllLibraryReference(..) => {

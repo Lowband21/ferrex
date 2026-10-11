@@ -94,6 +94,7 @@ impl ViewPreferences {
 }
 #[derive(Debug, Default)]
 pub struct LibrarySurfaces {
+    pub browse_controls: super::super::browse_controls::BarState,
     pub browse_all:
         crate::domains::ui::library_ui::all_libraries::BrowseAllState,
     pub preferences: ViewPreferences,

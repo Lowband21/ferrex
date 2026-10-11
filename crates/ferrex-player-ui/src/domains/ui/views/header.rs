@@ -929,3 +929,12 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
     .align_y(iced::Alignment::Center)
     .into()
 }
+
+/// Height of the existing native primary header wrapper.
+pub fn actual_height(state: &State) -> f32 {
+    if state.interface_mode.is_tenfoot() {
+        HEIGHT
+    } else {
+        64.0 * state.domains.ui.state.size_provider.scale
+    }
+}

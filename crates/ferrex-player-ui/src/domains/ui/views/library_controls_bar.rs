@@ -36,50 +36,7 @@ pub fn view_library_controls_bar<'a>(
     let current_sort = ui_state.sort_by;
     let current_order = ui_state.sort_order;
 
-    let item_count = match lib_type {
-        LibraryType::Movies => {
-            let movie_num = state
-                .tab_manager
-                .get_tab(TabId::Library(lib_id))
-                .and_then(|tab| match tab {
-                    TabState::Library(lib_state) => {
-                        Some(lib_state.grid_state.total_items)
-                    }
-                    _ => None,
-                })
-                .unwrap_or(0)
-                .to_string();
-            let mut ret = String::with_capacity(12);
-            ret.push_str(&movie_num.to_string());
-            ret.push_str(" Movies");
-            ret
-        }
-        LibraryType::Series => {
-            let series_num = state
-                .tab_manager
-                .get_tab(TabId::Library(lib_id))
-                .and_then(|tab| match tab {
-                    TabState::Library(lib_state) => {
-                        Some(lib_state.grid_state.total_items)
-                    }
-                    _ => None,
-                })
-                .unwrap_or(0);
-            let episode_num = state
-                .domains
-                .ui
-                .state
-                .repo_accessor
-                .episode_len(&lib_id)
-                .ok()?;
-            let mut ret = String::with_capacity(24);
-            ret.push_str(&series_num.to_string());
-            ret.push_str(" Series ");
-            ret.push_str(&episode_num.to_string());
-            ret.push_str(" Episodes");
-            ret
-        }
-    };
+    let item_count = library_item_count(state, lib_id, lib_type)?;
 
     let active_filter_count = ui_state.selected_genres.len()
         + ui_state.selected_decade.iter().count()
@@ -140,4 +97,56 @@ pub fn calculate_top_bars_height(has_library_selected: bool) -> f32 {
     } else {
         HEIGHT // Just header
     }
+}
+
+/// Constant-time accepted per-library count projection.
+pub fn library_item_count(
+    state: &State,
+    lib_id: LibraryId,
+    lib_type: &LibraryType,
+) -> Option<String> {
+    Some(match lib_type {
+        LibraryType::Movies => {
+            let movie_num = state
+                .tab_manager
+                .get_tab(TabId::Library(lib_id))
+                .and_then(|tab| match tab {
+                    TabState::Library(lib_state) => {
+                        Some(lib_state.grid_state.total_items)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(0)
+                .to_string();
+            let mut ret = String::with_capacity(12);
+            ret.push_str(&movie_num.to_string());
+            ret.push_str(" Movies");
+            ret
+        }
+        LibraryType::Series => {
+            let series_num = state
+                .tab_manager
+                .get_tab(TabId::Library(lib_id))
+                .and_then(|tab| match tab {
+                    TabState::Library(lib_state) => {
+                        Some(lib_state.grid_state.total_items)
+                    }
+                    _ => None,
+                })
+                .unwrap_or(0);
+            let episode_num = state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .episode_len(&lib_id)
+                .ok()?;
+            let mut ret = String::with_capacity(24);
+            ret.push_str(&series_num.to_string());
+            ret.push_str(" Series ");
+            ret.push_str(&episode_num.to_string());
+            ret.push_str(" Episodes");
+            ret
+        }
+    })
 }

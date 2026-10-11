@@ -1,6 +1,7 @@
 pub mod admin;
 pub mod atmosphere;
 pub mod auth;
+pub mod browse_controls;
 #[cfg(feature = "debug-cache-overlay")]
 pub mod cache_debug_overlay;
 pub mod error;

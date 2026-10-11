@@ -19,7 +19,6 @@ use crate::domains::ui::views::detail::{
 };
 use crate::domains::ui::views::header::view_header;
 use crate::domains::ui::views::library::view_library;
-use crate::domains::ui::views::library_controls_bar::view_library_controls_bar;
 use crate::domains::ui::views::movies::view_movie_detail;
 use crate::domains::ui::views::settings::view_unified_settings;
 use crate::domains::ui::views::tenfoot::{
@@ -239,27 +238,7 @@ fn view_content(
             .width(Length::Fill)
             .style(theme::Container::Header.style());
 
-        // Check if we need library controls bar. The 10-foot header keeps only
-        // primary navigation/search/fullscreen/mode controls; desktop-only
-        // library filters remain hidden in couch mode.
-        let controls_bar = if state.interface_mode.is_tenfoot() {
-            None
-        } else {
-            match &state.domains.ui.state.view {
-                ViewState::Library => {
-                    if let Some(lib_id) = state.domains.ui.state.scope.lib_id()
-                        && let Some(lib_type) =
-                            state.tab_manager.active_tab_type()
-                    {
-                        view_library_controls_bar(state, lib_id, lib_type)
-                            .map(|bar| bar.map(DomainMessage::from))
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            }
-        };
+        let controls_bar: Option<Element<DomainMessage>> = None;
 
         // Check if this is a desktop detail view that needs scrollable content.
         // 10-foot home/detail surfaces own their scroll state internally so TV
@@ -303,10 +282,13 @@ fn view_content(
         }
 
         // Offset content downward by the height of the header + optional controls bar
-        let top_padding: f32 =
-            crate::domains::ui::views::library_controls_bar::calculate_top_bars_height(
-                has_controls,
-            );
+        let top_padding = if crate::domains::ui::views::browse_controls::active(
+            state,
+        ) {
+            crate::domains::ui::views::header::actual_height(state)
+        } else {
+            crate::domains::ui::views::library_controls_bar::calculate_top_bars_height(has_controls)
+        };
         let content_with_offset = column![
             Space::new().height(Length::Fixed(top_padding)),
             scrollable_content,

@@ -230,7 +230,13 @@ pub fn update(
                 }
                 FocusMessage::Traverse { backwards } => {
                     if !state.focus.allow_traversal() {
-                        Task::none()
+                        if crate::domains::ui::views::browse_controls::active(
+                            state,
+                        ) {
+                            crate::domains::ui::views::browse_controls::traverse_task(state, backwards)
+                        } else {
+                            Task::none()
+                        }
                     } else {
                         let generation = state.focus.generation();
                         let input_generation = state.focus.input_generation();
@@ -374,6 +380,8 @@ pub fn update(
     if collection_before.is_some() && collection_before != collection_after {
         crate::domains::ui::collections::member_media_route_left(state);
     }
+
+    crate::domains::ui::views::browse_controls::synchronize(state);
 
     tasks.push(crate::domains::ui::library_ui::all_libraries::reconcile(
         state,

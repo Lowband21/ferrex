@@ -146,37 +146,33 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
                     None
                 };
 
-            // Create main content with proper spacing
-            let mut main_col = column![error_section];
+            // Only non-scrolling content is inset. Results own a full-width
+            // viewport so its vertical scrollbar remains at the window edge.
+            let inset = desktop_content_inset(state);
+            let side_padding = iced::Padding::ZERO.left(inset).right(inset);
+            let mut main_col = if super::browse_controls::active(state) {
+                column![
+                    container(super::browse_controls::view(state))
+                        .padding(side_padding)
+                        .width(Length::Fill),
+                    container(error_section).padding(side_padding)
+                ]
+            } else {
+                column![error_section]
+            };
             if let Some(panel) = filter_panel {
-                main_col = main_col.push(panel);
+                main_col =
+                    main_col.push(container(panel).padding(side_padding));
             }
-            let main_content = main_col
+            main_col
                 .push(
                     container(library_content)
                         .width(Length::Fill)
                         .height(Length::Fill),
                 )
                 .width(Length::Fill)
-                .height(Length::Fill);
-
-            if !state.interface_mode.is_tenfoot()
-                && matches!(
-                    state.domains.ui.state.scope,
-                    Scope::BrowseAll | Scope::Library(_)
-                )
-            {
-                let inset = library_surface::view::content_inset(
-                    state.window_size.width,
-                    state.domains.ui.state.size_provider.scale,
-                );
-                container(main_content)
-                    .padding(iced::Padding::ZERO.left(inset).right(inset))
-                    .height(Length::Fill)
-                    .into()
-            } else {
-                main_content.into()
-            }
+                .height(Length::Fill)
+                .into()
         }
     }
 }
@@ -367,26 +363,34 @@ pub fn card<'a>(
     view::wide_card_with_poster(state, card, geometry, poster, actions.into())
 }
 
-fn browse_selector(state: &State) -> Element<'_, UiMessage> {
+pub(super) fn browse_selector(state: &State) -> Element<'_, UiMessage> {
     use crate::domains::ui::{
         shell_ui::{Destination, UiShellMessage},
         views::components::primitives::{ControlState, ControlStyle},
     };
     let sizes = &state.domains.ui.state.size_provider;
     let make = |label: String, destination: Destination, selected: bool| {
-        ControlStyle::quiet_choice(
-            label.clone(),
-            format!("browse-library-{label}"),
-            Some(UiMessage::from(UiShellMessage::SelectDestination(
-                destination,
-            ))),
+        let id = format!("browse-library-{label}");
+        let action =
+            UiMessage::from(UiShellMessage::SelectDestination(destination));
+        let choice = ControlStyle::quiet_choice(
+            label,
+            id.clone(),
+            Some(action.clone()),
             ControlState {
                 selected,
                 focused: false,
             },
             sizes,
             crate::infra::theme::accent::accent(),
-        )
+        );
+        if super::browse_controls::active(state) {
+            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+                choice, action, sizes.scale, id,
+            )
+        } else {
+            choice
+        }
     };
     let mut choices = row![make(
         "All libraries".into(),
@@ -409,8 +413,11 @@ fn browse_selector(state: &State) -> Element<'_, UiMessage> {
         ));
     }
     iced::widget::scrollable(choices)
+        .id("browse-library-choices")
         .direction(iced::widget::scrollable::Direction::Horizontal(
-            iced::widget::scrollable::Scrollbar::default(),
+            iced::widget::scrollable::Scrollbar::default()
+                .width(0)
+                .scroller_width(0),
         ))
         .into()
 }
@@ -464,16 +471,20 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
                 .get(&id)
                 .unwrap_or(&default);
             let geometry = geometry(state, mode, size.width);
-            library_surface::view::surface(
+            library_surface::view::surface_inset(
                 &cards,
                 retained,
                 geometry,
+                desktop_content_inset(state),
                 |item, g| card(state, item, g, mode),
                 move |vp| LibraryUiMessage::SurfaceScrolled(id, vp).into(),
             )
         })
         .into()
     };
+    if !state.interface_mode.is_tenfoot() {
+        return content.into();
+    }
     column![
         browse_selector(state),
         library_surface::view::mode_control(mode, move |mode| {
@@ -485,11 +496,25 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
     .height(Length::Fill)
     .into()
 }
-fn geometry(state: &State, mode: ViewMode, width: f32) -> SurfaceGeometry {
+fn desktop_content_inset(state: &State) -> f32 {
+    if super::browse_controls::active(state) {
+        library_surface::view::content_inset(
+            state.window_size.width,
+            state.domains.ui.state.size_provider.scale,
+        )
+    } else {
+        0.0
+    }
+}
+pub(super) fn geometry(
+    state: &State,
+    mode: ViewMode,
+    width: f32,
+) -> SurfaceGeometry {
     let layout = &state.domains.ui.state.scaled_layout;
     SurfaceGeometry::new(
         mode,
-        width,
+        width - 2.0 * desktop_content_inset(state),
         layout.scale,
         layout.container_width,
         layout.poster_total_height + 2.0 * layout.v_animation_padding,
@@ -530,10 +555,11 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
             .snapshot
             .as_ref()
             .expect("applied index has verified authority");
-        let grid = library_surface::view::sections_indexed(
+        let grid = library_surface::view::sections_indexed_inset(
             &[("Movies", groups[0].len()), ("Series", groups[1].len())],
             retained,
             geometry(state, mode, size.width),
+            desktop_content_inset(state),
             |group, index, g| {
                 library_surface::catalogue::visible_card(
                     state,
@@ -561,6 +587,9 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
             grid
         }
     });
+    if !state.interface_mode.is_tenfoot() {
+        return content.into();
+    }
     column![
         browse_selector(state),
         row![
@@ -572,8 +601,6 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
             })
         ]
         .align_y(iced::Alignment::Center),
-        text("Available library titles · More titles may still be loading")
-            .size(state.domains.ui.state.size_provider.font.caption),
         content
     ]
     .spacing(8)

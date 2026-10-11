@@ -11,7 +11,7 @@ use iced::advanced::renderer::Headless;
 use iced_test::runtime::{UserInterface, user_interface};
 use serde_json::json;
 
-fn fixture(count: usize) -> State {
+pub(super) fn fixture(count: usize) -> State {
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let mut state =
         PlayerScenario::DesktopCollectionsManualEditor.build(&config);

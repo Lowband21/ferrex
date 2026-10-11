@@ -16,6 +16,18 @@ pub fn surface<'a, Message: Clone + 'a>(
     render_card: impl Fn(LibraryCard, SurfaceGeometry) -> Element<'a, Message>,
     on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
 ) -> Element<'a, Message> {
+    surface_inset(items, retained, geometry, 0.0, render_card, on_scroll)
+}
+
+/// Keep viewport scrollbars at the window edge while insetting only content.
+pub fn surface_inset<'a, Message: Clone + 'a>(
+    items: &[LibraryCard],
+    retained: &SurfaceState,
+    geometry: SurfaceGeometry,
+    inset: f32,
+    render_card: impl Fn(LibraryCard, SurfaceGeometry) -> Element<'a, Message>,
+    on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
+) -> Element<'a, Message> {
     let visible = geometry.visible(items.len(), retained);
     let first_row = visible.start / geometry.columns;
     let end_row = visible.end.div_ceil(geometry.columns);
@@ -36,27 +48,58 @@ pub fn surface<'a, Message: Clone + 'a>(
                     .height(geometry.card_height),
             );
         }
-        content = content.push(container(cards).height(geometry.row_height));
+        let full_width = geometry.columns as f32 * geometry.card_width
+            + geometry.columns.saturating_sub(1) as f32 * geometry.gap;
+        content = content.push(if inset > 0.0 {
+            container(cards.width(full_width))
+                .width(Length::Fill)
+                .align_x(iced::Alignment::Center)
+                .height(geometry.row_height)
+        } else {
+            container(cards).height(geometry.row_height)
+        });
     }
     content = content.push(Space::new().height(
         total_rows.saturating_sub(end_row) as f32 * geometry.row_height,
     ));
-    scrollable(container(content).padding([8, 0]).width(Length::Fill))
-        .id(retained.scroll_id.clone())
-        .on_scroll(on_scroll)
-        .height(Length::Fill)
-        .into()
+    scrollable(
+        container(content)
+            .padding(iced::Padding::from([8.0, inset]))
+            .width(Length::Fill),
+    )
+    .direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::default(),
+    ))
+    .id(retained.scroll_id.clone())
+    .on_scroll(on_scroll)
+    .height(Length::Fill)
+    .into()
 }
 
 pub fn mode_control<'a, Message: Clone + 'a>(
     mode: ViewMode,
     on_change: impl Fn(ViewMode) -> Message,
 ) -> Element<'a, Message> {
+    mode_control_inner(mode, on_change, None)
+}
+pub fn mode_control_named<'a, Message: Clone + 'a>(
+    mode: ViewMode,
+    on_change: impl Fn(ViewMode) -> Message,
+    scale: f32,
+) -> Element<'a, Message> {
+    mode_control_inner(mode, on_change, Some(scale))
+}
+fn mode_control_inner<'a, Message: Clone + 'a>(
+    mode: ViewMode,
+    on_change: impl Fn(ViewMode) -> Message,
+    named: Option<f32>,
+) -> Element<'a, Message> {
     let accent = crate::infra::theme::accent::accent();
     row([(ViewMode::Wide, "Wide"), (ViewMode::Posters, "Posters")]
         .into_iter()
         .map(|(value, label)| {
-            button(
+            let action = on_change(value);
+            let control = button(
                 column![
                     text(label),
                     container(Space::new().height(2))
@@ -76,10 +119,16 @@ pub fn mode_control<'a, Message: Clone + 'a>(
                 .width(Length::Shrink),
             )
             .width(Length::Shrink)
-            .on_press(on_change(value))
+            .on_press(action.clone())
             .style(theme::Button::Text.style())
-            .padding([8, 12])
-            .into()
+            .padding([8, 12]);
+            if let Some(scale) = named {
+                crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+                    control, action, scale, format!("browse-mode-{label}"),
+                )
+            } else {
+                control.into()
+            }
         }))
     .spacing(4)
     .width(Length::Shrink)
@@ -279,6 +328,25 @@ pub fn sections_indexed<'a, Message: Clone + 'a>(
     render_card: impl Fn(usize, usize, SurfaceGeometry) -> Element<'a, Message>,
     on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
 ) -> Element<'a, Message> {
+    sections_indexed_inset(
+        groups,
+        retained,
+        geometry,
+        0.0,
+        render_card,
+        on_scroll,
+    )
+}
+
+/// Apply desktop side padding inside the full-width scrolling viewport.
+pub fn sections_indexed_inset<'a, Message: Clone + 'a>(
+    groups: &[(&str, usize)],
+    retained: &SurfaceState,
+    geometry: SurfaceGeometry,
+    inset: f32,
+    render_card: impl Fn(usize, usize, SurfaceGeometry) -> Element<'a, Message>,
+    on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
+) -> Element<'a, Message> {
     let mut content = column![].spacing(0);
     let mut top = 0.0;
     let header = 48.0;
@@ -309,19 +377,34 @@ pub fn sections_indexed<'a, Message: Clone + 'a>(
                         .height(geometry.card_height),
                 );
             }
-            content =
-                content.push(container(cards).height(geometry.row_height));
+            let full_width = geometry.columns as f32 * geometry.card_width
+                + geometry.columns.saturating_sub(1) as f32 * geometry.gap;
+            content = content.push(if inset > 0.0 {
+                container(cards.width(full_width))
+                    .width(Length::Fill)
+                    .align_x(iced::Alignment::Center)
+                    .height(geometry.row_height)
+            } else {
+                container(cards).height(geometry.row_height)
+            });
         }
         content = content.push(
             Space::new().height((rows - end) as f32 * geometry.row_height),
         );
         top += rows as f32 * geometry.row_height;
     }
-    scrollable(container(content).padding([8, 0]).width(Length::Fill))
-        .id(retained.scroll_id.clone())
-        .on_scroll(on_scroll)
-        .height(Length::Fill)
-        .into()
+    scrollable(
+        container(content)
+            .padding(iced::Padding::from([8.0, inset]))
+            .width(Length::Fill),
+    )
+    .direction(scrollable::Direction::Vertical(
+        scrollable::Scrollbar::default(),
+    ))
+    .id(retained.scroll_id.clone())
+    .on_scroll(on_scroll)
+    .height(Length::Fill)
+    .into()
 }
 
 fn text<'a>(

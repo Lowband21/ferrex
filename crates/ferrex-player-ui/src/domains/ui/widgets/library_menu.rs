@@ -188,7 +188,7 @@ fn menu_row(
     container(content).padding([4, 12]).width(Length::Fill)
 }
 
-fn sort_summary_label(sort_by: SortBy, order: SortOrder) -> String {
+pub(crate) fn sort_summary_label(sort_by: SortBy, order: SortOrder) -> String {
     let sort_label = SortOption::OPTIONS
         .iter()
         .find(|opt| opt.value == sort_by)

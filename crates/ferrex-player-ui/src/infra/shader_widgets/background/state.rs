@@ -36,6 +36,7 @@ pub struct BackdropDimensions {
 /// Persistent state for the background shader
 #[derive(Debug, Clone)]
 pub struct BackgroundShaderState {
+    pub browse_content_start: Option<f32>,
     pub effect: BackgroundEffect,
     pub primary_color: iced::Color,
     pub secondary_color: iced::Color,
@@ -65,6 +66,7 @@ impl Default for BackgroundShaderState {
         let secondary = MediaServerTheme::LIBRARY_BG_SECONDARY;
         let initial_center = generate_random_gradient_center();
         Self {
+            browse_content_start: None,
             effect: BackgroundEffect::Gradient,
             primary_color: primary,
             secondary_color: secondary,
@@ -171,9 +173,11 @@ impl BackgroundShaderState {
         match view {
             ViewState::Library => {
                 let content_start =
-                    library_controls_bar::calculate_top_bars_height(
-                        current_library_id.is_some(),
-                    );
+                    self.browse_content_start.unwrap_or_else(|| {
+                        library_controls_bar::calculate_top_bars_height(
+                            current_library_id.is_some(),
+                        )
+                    });
 
                 // Content region (flat)
                 self.depth_layout.regions.push(DepthRegion {

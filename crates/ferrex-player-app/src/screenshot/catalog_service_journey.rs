@@ -308,6 +308,44 @@ fn native_catalog_index_cold_details_save_and_return() {
         &output.join("03-complete-all-libraries.png"),
         size,
     );
+    send(
+        &mut emulator,
+        &program,
+        DomainMessage::Ui(
+            LibraryUiMessage::SetViewMode(SurfaceId::BrowseAll, ViewMode::Wide)
+                .into(),
+        ),
+    );
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "complete Wide server index",
+        |s| {
+            s["view_mode"] == "Wide"
+                && s["extra"]["all_count"] == manifest["expected_total"]
+        },
+    );
+    checkpoint(&path, "complete-all-libraries-wide", &latest, &mut trace);
+    capture(
+        &emulator,
+        &program,
+        &output.join("03b-complete-all-libraries-wide.png"),
+        size,
+    );
+    send(
+        &mut emulator,
+        &program,
+        DomainMessage::Ui(
+            LibraryUiMessage::SetViewMode(
+                SurfaceId::BrowseAll,
+                ViewMode::Posters,
+            )
+            .into(),
+        ),
+    );
     for message in [
         LibraryUiMessage::SetSortBy(SortBy::Title),
         LibraryUiMessage::ToggleFilterGenre(UiGenre::Action),
@@ -348,6 +386,34 @@ fn native_catalog_index_cold_details_save_and_return() {
         |s| s["extra"]["all_scroll"].as_f64().unwrap_or(0.0) > 1.0,
     );
     checkpoint(&path, "native-nonzero-scroll", &latest, &mut trace);
+    send(
+        &mut emulator,
+        &program,
+        DomainMessage::Ui(
+            LibraryUiMessage::SetViewMode(SurfaceId::BrowseAll, ViewMode::Wide)
+                .into(),
+        ),
+    );
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "Wide nonzero anchor",
+        |s| {
+            s["view_mode"] == "Wide"
+                && s["extra"]["all_scroll"].as_f64().unwrap_or(0.0) > 1.0
+                && s["extra"]["all_count"] == manifest["expected_filtered"]
+        },
+    );
+    checkpoint(&path, "wide-nonzero-anchor", &latest, &mut trace);
+    capture(
+        &emulator,
+        &program,
+        &output.join("04b-filtered-wide-anchor.png"),
+        size,
+    );
     // Change the unsubmitted draft: Save must still capture the installed Action query.
     send(
         &mut emulator,
@@ -448,6 +514,7 @@ fn native_catalog_index_cold_details_save_and_return() {
         |s| {
             s["library_view"] == true
                 && s["scope"] == caller["scope"]
+                && s["view_mode"] == caller["view_mode"]
                 && s["history"] == caller["history"]
                 && s["extra"]["all_query"] == caller["extra"]["all_query"]
                 && s["extra"]["all_count"] == caller["extra"]["all_count"]

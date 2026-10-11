@@ -1683,3 +1683,6 @@ mod scan_bootstrap_tests;
 
 #[cfg(test)]
 mod browse_performance_tests;
+
+#[cfg(test)]
+mod browse_control_row_tests;

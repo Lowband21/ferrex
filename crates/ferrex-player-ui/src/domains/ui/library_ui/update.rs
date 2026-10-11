@@ -24,6 +24,11 @@ pub fn update_library_ui(
     message: LibraryUiMessage,
 ) -> DomainUpdateResult {
     let result = match message {
+        LibraryUiMessage::BrowseControls(message) => {
+            return crate::domains::ui::views::browse_controls::update(
+                state, message,
+            );
+        }
         LibraryUiMessage::RetryAllLibraryReference(media) => {
             DomainUpdateResult::task(super::all_libraries::hydration::retry(
                 state, media,

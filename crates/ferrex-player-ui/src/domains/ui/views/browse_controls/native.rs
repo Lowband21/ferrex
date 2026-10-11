@@ -1,0 +1,686 @@
+//! Intrinsic two-part row, native horizontal scrolling and detached popups.
+use crate::domains::ui::messages::UiMessage;
+use iced::advanced::{
+    Clipboard, Layout, Shell, Widget,
+    layout::{Limits, Node},
+    mouse, overlay, renderer,
+    widget::{Id, Operation, Tree, tree},
+};
+use iced::{Element, Event, Length, Point, Rectangle, Size, Vector};
+type Renderer = iced::Renderer;
+pub const OUTER: &str = "browse-controls-scroll";
+pub fn row<'a>(
+    left: Element<'a, UiMessage>,
+    right: Element<'a, UiMessage>,
+    width: f32,
+    scale: f32,
+) -> Element<'a, UiMessage> {
+    Element::new(IntrinsicRow {
+        children: vec![left, right],
+        width,
+        scale,
+    })
+}
+struct IntrinsicRow<'a> {
+    children: Vec<Element<'a, UiMessage>>,
+    width: f32,
+    scale: f32,
+}
+impl Widget<UiMessage, iced::Theme, Renderer> for IntrinsicRow<'_> {
+    fn children(&self) -> Vec<Tree> {
+        self.children.iter().map(Tree::new).collect()
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&self.children);
+    }
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Shrink, Length::Shrink)
+    }
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        _: &Limits,
+    ) -> Node {
+        let right = self.children[1].as_widget_mut().layout(
+            &mut tree.children[1],
+            renderer,
+            &Limits::new(Size::ZERO, Size::INFINITE),
+        );
+        let gap = 8.0 * self.scale;
+        let height = right.size().height.max(50.0 * self.scale);
+        let left_width =
+            (self.width - right.size().width - gap).max(96.0 * self.scale);
+        let left = self.children[0].as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            &Limits::new(
+                Size::new(left_width, 0.0),
+                Size::new(left_width, height),
+            ),
+        );
+        let height = height.max(left.size().height);
+        let right_width = right.size().width;
+        let ly = (height - left.size().height) / 2.0;
+        let ry = (height - right.size().height) / 2.0;
+        Node::with_children(
+            Size::new(left_width + gap + right_width, height),
+            vec![
+                left.move_to(Point::new(0.0, ly)),
+                right.move_to(Point::new(left_width + gap, ry)),
+            ],
+        )
+    }
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        operation.traverse(&mut |operation| {
+            for ((child, tree), layout) in self
+                .children
+                .iter_mut()
+                .zip(&mut tree.children)
+                .zip(layout.children())
+            {
+                child
+                    .as_widget_mut()
+                    .operate(tree, layout, renderer, operation);
+            }
+        });
+    }
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, UiMessage>,
+        viewport: &Rectangle,
+    ) {
+        for ((child, tree), layout) in self
+            .children
+            .iter_mut()
+            .zip(&mut tree.children)
+            .zip(layout.children())
+        {
+            child.as_widget_mut().update(
+                tree, event, layout, cursor, renderer, clipboard, shell,
+                viewport,
+            );
+        }
+    }
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        for ((child, tree), layout) in self
+            .children
+            .iter()
+            .zip(&tree.children)
+            .zip(layout.children())
+        {
+            child
+                .as_widget()
+                .draw(tree, renderer, theme, style, layout, cursor, viewport);
+        }
+    }
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.children
+            .iter()
+            .zip(&tree.children)
+            .zip(layout.children())
+            .map(|((child, tree), layout)| {
+                child
+                    .as_widget()
+                    .mouse_interaction(tree, layout, cursor, viewport, renderer)
+            })
+            .max()
+            .unwrap_or_default()
+    }
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, UiMessage, iced::Theme, Renderer>> {
+        overlay::from_children(
+            &mut self.children,
+            tree,
+            layout,
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}
+#[derive(Clone)]
+struct Scroll {
+    id: Option<Id>,
+    bounds: Rectangle,
+    content: Rectangle,
+    translation: Vector,
+}
+struct Target {
+    id: Id,
+    bounds: Rectangle,
+    focused: bool,
+    path: Vec<Scroll>,
+}
+#[derive(Default)]
+struct Query {
+    targets: Vec<Target>,
+    path: Vec<Scroll>,
+    pending: Option<Scroll>,
+}
+impl Operation for Query {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        let pushed = if let Some(scroll) = self.pending.take() {
+            self.path.push(scroll);
+            true
+        } else {
+            false
+        };
+        operate(self);
+        if pushed {
+            self.path.pop();
+        }
+    }
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        content: Rectangle,
+        translation: Vector,
+        _: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        self.pending = Some(Scroll {
+            id: id.cloned(),
+            bounds,
+            content,
+            translation,
+        });
+    }
+    fn focusable(
+        &mut self,
+        id: Option<&Id>,
+        bounds: Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if let Some(id) = id {
+            self.targets.push(Target {
+                id: id.clone(),
+                bounds,
+                focused: state.is_focused(),
+                path: self.path.clone(),
+            });
+        }
+    }
+}
+fn query(
+    content: &mut Element<'_, UiMessage>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+) -> Query {
+    let mut query = Query::default();
+    content
+        .as_widget_mut()
+        .operate(tree, layout, renderer, &mut query);
+    query
+}
+fn focus(
+    content: &mut Element<'_, UiMessage>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+    target: Id,
+) {
+    content.as_widget_mut().operate(
+        tree,
+        layout,
+        renderer,
+        &mut iced::advanced::widget::operation::focusable::focus::<()>(target),
+    );
+}
+fn traverse(
+    content: &mut Element<'_, UiMessage>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+    backwards: bool,
+) {
+    let query = query(content, tree, layout, renderer);
+    let n = query.targets.len();
+    if n == 0 {
+        return;
+    }
+    let next = query
+        .targets
+        .iter()
+        .position(|target| target.focused)
+        .map_or(if backwards { n - 1 } else { 0 }, |i| {
+            if backwards {
+                (i + n - 1) % n
+            } else {
+                (i + 1) % n
+            }
+        });
+    focus(
+        content,
+        tree,
+        layout,
+        renderer,
+        query.targets[next].id.clone(),
+    );
+}
+struct Reveal(Vec<(Id, f32)>);
+impl Operation for Reveal {
+    fn traverse(&mut self, operate: &mut dyn FnMut(&mut dyn Operation)) {
+        operate(self);
+    }
+    fn scrollable(
+        &mut self,
+        id: Option<&Id>,
+        _: Rectangle,
+        _: Rectangle,
+        _: Vector,
+        state: &mut dyn iced::advanced::widget::operation::Scrollable,
+    ) {
+        if let Some((_, x)) =
+            self.0.iter().find(|(target, _)| Some(target) == id)
+        {
+            state.scroll_to(iced::widget::scrollable::AbsoluteOffset {
+                x: Some(*x),
+                y: None,
+            });
+        }
+    }
+}
+fn reveal(
+    content: &mut Element<'_, UiMessage>,
+    tree: &mut Tree,
+    layout: Layout<'_>,
+    renderer: &Renderer,
+) {
+    let query = query(content, tree, layout, renderer);
+    let Some(target) = query.targets.into_iter().find(|target| target.focused)
+    else {
+        return;
+    };
+    let mut bounds = target.bounds;
+    let mut offsets = vec![];
+    for scroll in target.path.into_iter().rev() {
+        let x = if bounds.x < scroll.bounds.x + scroll.translation.x {
+            bounds.x - scroll.bounds.x
+        } else if bounds.x + bounds.width
+            > scroll.bounds.x + scroll.bounds.width + scroll.translation.x
+        {
+            bounds.x + bounds.width - scroll.bounds.x - scroll.bounds.width
+        } else {
+            scroll.translation.x
+        };
+        let x =
+            x.clamp(0.0, (scroll.content.width - scroll.bounds.width).max(0.0));
+        if let Some(id) = scroll.id {
+            offsets.push((id, x));
+        }
+        bounds.x -= x;
+        bounds.y -= scroll.translation.y;
+    }
+    content.as_widget_mut().operate(
+        tree,
+        layout,
+        renderer,
+        &mut Reveal(offsets),
+    );
+}
+fn tab(event: &Event) -> Option<bool> {
+    match event {
+        Event::Keyboard(iced::keyboard::Event::KeyPressed {
+            key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Tab),
+            modifiers,
+            repeat: false,
+            ..
+        }) => Some(modifiers.shift()),
+        _ => None,
+    }
+}
+pub fn host<'a>(
+    content: Element<'a, UiMessage>,
+    popup: Option<Element<'a, UiMessage>>,
+    opener: Option<&'static str>,
+    close: UiMessage,
+    measured: impl Fn(f32) -> UiMessage + 'a,
+) -> Element<'a, UiMessage> {
+    Element::new(Host {
+        content,
+        popup,
+        opener,
+        close,
+        measured: Box::new(measured),
+    })
+}
+struct Host<'a> {
+    content: Element<'a, UiMessage>,
+    popup: Option<Element<'a, UiMessage>>,
+    opener: Option<&'static str>,
+    close: UiMessage,
+    measured: Box<dyn Fn(f32) -> UiMessage + 'a>,
+}
+#[derive(Default)]
+struct HostState {
+    published: f32,
+}
+impl Widget<UiMessage, iced::Theme, Renderer> for Host<'_> {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<HostState>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(HostState::default())
+    }
+    fn children(&self) -> Vec<Tree> {
+        vec![
+            Tree::new(&self.content),
+            self.popup.as_ref().map_or_else(Tree::empty, Tree::new),
+        ]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.children[0].diff(&self.content);
+        if let Some(popup) = &self.popup {
+            tree.children[1].diff(popup)
+        } else {
+            tree.children[1] = Tree::empty()
+        }
+    }
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &Limits,
+    ) -> Node {
+        let node = self.content.as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            limits,
+        );
+        reveal(
+            &mut self.content,
+            &mut tree.children[0],
+            Layout::new(&node),
+            renderer,
+        );
+        node
+    }
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            operation,
+        );
+        reveal(&mut self.content, &mut tree.children[0], layout, renderer);
+    }
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, UiMessage>,
+        viewport: &Rectangle,
+    ) {
+        let height = layout.bounds().height;
+        let state = tree.state.downcast_mut::<HostState>();
+        if (state.published - height).abs() > 0.25 {
+            state.published = height;
+            shell.publish((self.measured)(height));
+        }
+        reveal(&mut self.content, &mut tree.children[0], layout, renderer);
+        self.content.as_widget_mut().update(
+            &mut tree.children[0],
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+    }
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            viewport,
+        )
+    }
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[0],
+            layout,
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &Renderer,
+        _: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, UiMessage, iced::Theme, Renderer>> {
+        let opener = Id::new(self.opener?);
+        let query =
+            query(&mut self.content, &mut tree.children[0], layout, renderer);
+        let target = query
+            .targets
+            .into_iter()
+            .find(|target| target.id == opener)?;
+        let mut position =
+            Point::new(target.bounds.x, target.bounds.y + target.bounds.height);
+        for scroll in target.path {
+            position -= scroll.translation;
+        }
+        position += translation;
+        Some(overlay::Element::new(Box::new(Popup {
+            content: self.popup.as_mut()?,
+            tree: &mut tree.children[1],
+            position,
+            close: self.close.clone(),
+        })))
+    }
+}
+struct Popup<'a, 'b> {
+    content: &'a mut Element<'b, UiMessage>,
+    tree: &'a mut Tree,
+    position: Point,
+    close: UiMessage,
+}
+impl overlay::Overlay<UiMessage, iced::Theme, Renderer> for Popup<'_, '_> {
+    fn layout(&mut self, renderer: &Renderer, bounds: Size) -> Node {
+        let node = self.content.as_widget_mut().layout(
+            self.tree,
+            renderer,
+            &Limits::new(
+                Size::ZERO,
+                Size::new(
+                    (bounds.width - 16.0).max(1.0),
+                    (bounds.height - 16.0).max(1.0),
+                ),
+            ),
+        );
+        let position = Point::new(
+            self.position
+                .x
+                .clamp(8.0, (bounds.width - node.size().width - 8.0).max(8.0)),
+            self.position.y.clamp(
+                8.0,
+                (bounds.height - node.size().height - 8.0).max(8.0),
+            ),
+        );
+        let node = node.move_to(position);
+        let query =
+            query(self.content, self.tree, Layout::new(&node), renderer);
+        if !query.targets.iter().any(|target| target.focused)
+            && let Some(target) = query.targets.first()
+        {
+            focus(
+                self.content,
+                self.tree,
+                Layout::new(&node),
+                renderer,
+                target.id.clone(),
+            );
+        }
+        node
+    }
+    fn operate(
+        &mut self,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        self.content
+            .as_widget_mut()
+            .operate(self.tree, layout, renderer, operation);
+    }
+    fn update(
+        &mut self,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, UiMessage>,
+    ) {
+        use iced::keyboard::{Event as KeyEvent, Key, key::Named};
+        if matches!(
+            event,
+            Event::Keyboard(KeyEvent::KeyPressed {
+                key: Key::Named(Named::Escape),
+                ..
+            })
+        ) || matches!(
+            event,
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left))
+        ) && !cursor.is_over(layout.bounds())
+        {
+            shell.publish(self.close.clone());
+            shell.capture_event();
+            return;
+        }
+        let backwards = tab(event).or_else(|| match event {
+            Event::Keyboard(KeyEvent::KeyPressed {
+                key: Key::Named(Named::ArrowUp),
+                ..
+            }) => Some(true),
+            Event::Keyboard(KeyEvent::KeyPressed {
+                key: Key::Named(Named::ArrowDown),
+                ..
+            }) => Some(false),
+            _ => None,
+        });
+        if let Some(backwards) = backwards {
+            traverse(self.content, self.tree, layout, renderer, backwards);
+            reveal(self.content, self.tree, layout, renderer);
+            shell.capture_event();
+            shell.request_redraw();
+            return;
+        }
+        self.content.as_widget_mut().update(
+            self.tree,
+            event,
+            layout,
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            &layout.bounds(),
+        );
+    }
+    fn draw(
+        &self,
+        renderer: &mut Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+    ) {
+        self.content.as_widget().draw(
+            self.tree,
+            renderer,
+            theme,
+            style,
+            layout,
+            cursor,
+            &layout.bounds(),
+        );
+    }
+    fn mouse_interaction(
+        &self,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            self.tree,
+            layout,
+            cursor,
+            &layout.bounds(),
+            renderer,
+        )
+    }
+}

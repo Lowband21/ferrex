@@ -117,21 +117,11 @@ pub(crate) fn change_browse_mode(
             cards.sort_by_key(|c| order[&c.media.unwrap().media_id.to_uuid()]);
         }
     }
-    let layout = &state.domains.ui.state.scaled_layout;
-    let old = SurfaceGeometry::new(
-        old_mode,
-        state.window_size.width,
-        layout.scale,
-        layout.container_width,
-        layout.poster_total_height + 2.0 * layout.v_animation_padding,
-    );
-    let new = SurfaceGeometry::new(
-        mode,
-        state.window_size.width,
-        layout.scale,
-        layout.container_width,
-        layout.poster_total_height + 2.0 * layout.v_animation_padding,
-    );
+    // Reflow uses the same content width as Browse rendering, including its
+    // internal desktop inset, so mode changes restore the actual card anchor.
+    let old =
+        super::library::geometry(state, old_mode, state.window_size.width);
+    let new = super::library::geometry(state, mode, state.window_size.width);
     let previous = retained(state)
         .surfaces
         .get(&id)
@@ -218,16 +208,8 @@ fn change_all_libraries_mode(
     use iced::widget::{operation::scroll_to, scrollable::AbsoluteOffset};
     let id = SurfaceId::BrowseAll;
     let old_mode = retained(state).preferences.mode(id);
-    let layout = &state.domains.ui.state.scaled_layout;
-    let geometry = |mode| {
-        SurfaceGeometry::new(
-            mode,
-            state.window_size.width,
-            layout.scale,
-            layout.container_width,
-            layout.poster_total_height + 2.0 * layout.v_animation_padding,
-        )
-    };
+    let geometry =
+        |mode| super::library::geometry(state, mode, state.window_size.width);
     let previous = retained(state)
         .surfaces
         .get(&id)
