@@ -1,0 +1,20 @@
+{
+  "schema": 1,
+  "reference_revision": "e5644aa2f509a8339b509ce93bed0065779c47dd",
+  "width": 1536,
+  "height": 1024,
+  "format": "rgba8-srgb-opaque",
+  "seed": "00019919",
+  "hue_turn_u16": 0,
+  "transported_sha256": "08293e68257a642e2b90430449835298baa674b28287a168c49dd34f65dce6ac",
+  "files": {
+    "normal.rgba": {
+      "bytes": 6291456,
+      "sha256": "acae977e1b5f6874689c058af5be6b2106834d1cea209aef14c3e04abe267982"
+    },
+    "reduced.rgba": {
+      "bytes": 6291456,
+      "sha256": "ddb55483c9e4995f808c7207c4fbc455e48a2f7788a79e129feb6558381b1d91"
+    }
+  }
+}

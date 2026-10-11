@@ -10,6 +10,7 @@ import android.view.Display
 import android.view.Window
 import com.ferrex.android.core.di.AndroidAuthDependencies
 import com.ferrex.android.core.di.AndroidSessionRuntime
+import com.ferrex.android.core.appearance.BackgroundRepository
 import com.ferrex.android.BuildConfig
 import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.auth.AuthStorage
@@ -204,6 +205,8 @@ object AndroidDisplayDiagnostics {
 }
 
 class FerrexDiagnosticsApplication : Application() {
+    internal val backgroundRepository by lazy { BackgroundRepository.android(applicationContext) }
+
     internal val sessionRuntime by lazy {
         AndroidSessionRuntime(createServices = { deviceName ->
             AndroidAuthDependencies(applicationContext, deviceName)
@@ -213,5 +216,6 @@ class FerrexDiagnosticsApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         DiagnosticsCrashHandler.install(this)
+        backgroundRepository.start()
     }
 }
