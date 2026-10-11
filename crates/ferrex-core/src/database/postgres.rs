@@ -512,12 +512,9 @@ impl PostgresDatabase {
                 ))
             })?;
 
-        sqlx::migrate!("./migrations")
-            .run(&mut *conn)
-            .await
-            .map_err(|e| {
-                MediaError::Internal(format!("Migration failed: {}", e))
-            })?;
+        crate::MIGRATOR.run(&mut *conn).await.map_err(|e| {
+            MediaError::Internal(format!("Migration failed: {}", e))
+        })?;
 
         Ok(())
     }
