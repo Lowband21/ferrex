@@ -279,6 +279,7 @@ impl CollectionWorkspace {
             duplicate_policy: None,
             edits: draft.edits.clone(),
             order: draft.order_changed.then(|| draft.ordered_keys.clone()),
+            live_order_intent: None,
         })
     }
 }

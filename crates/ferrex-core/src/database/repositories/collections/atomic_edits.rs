@@ -64,12 +64,20 @@ impl PostgresCollectionRepository {
 
     pub(super) fn validate_edits(request: &SaveCollectionEditsRequest) -> Result<()> {
         version(request.schema_version)?;
+        if request.order.is_some() && request.live_order_intent.is_some() {
+            return Err(edit_error("collection_edit_order_modes_conflict"));
+        }
+
         if request.operation_id.is_nil()
             || request.edits.len() > COLLECTION_EDIT_LIMIT
             || request
                 .order
                 .as_ref()
                 .is_some_and(|v| v.len() > BROWSE_MEMBER_LIMIT)
+            || request.live_order_intent.as_ref().is_some_and(|intent| {
+                let LiveOrderIntent::SurvivorsThenAppendV1 { keys } = intent;
+                keys.len() > BROWSE_MEMBER_LIMIT
+            })
             || request
                 .title
                 .as_ref()
@@ -134,6 +142,19 @@ impl PostgresCollectionRepository {
         sqlx::query!("SELECT id FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND kind='manual' AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE", id.0, owner)
             .fetch_optional(&mut **tx).await?.ok_or_else(|| MediaError::NotFound("Editable collection".into()))?;
         let snapshot = Self::editable_snapshot_on(tx, corpus, id).await?;
+        if request.live_order_intent.is_some()
+            && !matches!(
+                &snapshot.state.definition,
+                CollectionAuthoringDefinition::Live {
+                    policy:
+                        crate::api::types::live_collections::LiveCollectionPolicyState::Configured { .. },
+                    ..
+                }
+            )
+        {
+            return Err(edit_error("collection_live_order_intent_unsupported"));
+        }
+
         if snapshot.observation != request.expected_observation {
             return Err(edit_error("collection_edit_observation_changed"));
         }

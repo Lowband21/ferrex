@@ -22,6 +22,7 @@ pub async fn capabilities() -> Json<ApiResponse<CollectionAuthoringCapabilities>
         browse_query_v1: true,
         atomic_edit_v1: true,
         live_order_v1: true,
+        live_order_intent_v1: false,
         terminal_operation_resolution_v1: resolution_enabled(),
         supported_media_types: vec![
             MediaTypeFilter::Movie,

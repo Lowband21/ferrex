@@ -840,6 +840,7 @@ async fn staged_live_edits_keep_overlays_and_saved_survivor_order_across_refresh
         duplicate_policy: None,
         edits: vec![],
         order: None,
+        live_order_intent: None,
     };
     let initial = author
         .collection_editable_snapshot(f.owner, f.id)
@@ -1035,4 +1036,568 @@ async fn staged_live_edits_keep_overlays_and_saved_survivor_order_across_refresh
         1
     );
     single.close().await;
+}
+
+fn intent_request(
+    s: &ferrex_core::api::types::collection_authoring::CollectionEditableSnapshot,
+) -> ferrex_core::api::types::collection_authoring::SaveCollectionEditsRequest {
+    use ferrex_core::api::types::collection_authoring::*;
+    SaveCollectionEditsRequest {
+        schema_version: 1,
+        operation_id: Uuid::now_v7(),
+        expected: CollectionEditVersion::Live {
+            definition_revision: s.state.definition_revision,
+            version: s.observation.live_version.unwrap(),
+        },
+        expected_observation: s.observation.clone(),
+        title: None,
+        duplicate_policy: None,
+        edits: vec![],
+        order: None,
+        live_order_intent: None,
+    }
+}
+fn rank(
+    s: &ferrex_core::api::types::collection_authoring::CollectionEditableSnapshot,
+    ids: &[MediaID],
+) -> Vec<ferrex_core::api::types::collection_authoring::CollectionEditKey> {
+    use ferrex_core::api::types::collection_authoring::CollectionEditKey;
+    ids.iter()
+        .map(|id| CollectionEditKey::Existing {
+            item_key: s
+                .items
+                .iter()
+                .find(|m| m.media_id == Some(*id))
+                .unwrap()
+                .item_key
+                .clone(),
+        })
+        .collect()
+}
+async fn intent_fixture(
+    pool: &PgPool,
+) -> (
+    Fixture,
+    ferrex_core::api::types::collection_authoring::CollectionEditableSnapshot,
+) {
+    let f = fixture(pool).await;
+    let version = accept(&f).await;
+    let generated = [f.movies[0], f.movies[1], f.movies[3]];
+    let mut p = proposal(pool, &f, version, &generated).await;
+    // The shared fixture's evidence arrives in database order; pin the stored
+    // selector choices to this example's explicit G=[A,B,D] order.
+    p.choices.sort_by_key(|choice| {
+        generated
+            .iter()
+            .position(|id| *id == choice.media_id)
+            .unwrap()
+    });
+    sqlx::query("UPDATE semantic_discovery_runs SET proposal=$2 WHERE id=$1")
+        .bind(p.id)
+        .bind(serde_json::to_value(&p).unwrap())
+        .execute(pool)
+        .await
+        .unwrap();
+    f.repo
+        .commit_refresh(&f.corpus, f.id, Uuid::now_v7(), version, &p, None)
+        .await
+        .unwrap();
+    let state = f.repo.state(f.owner, f.id).await.unwrap();
+    f.repo
+        .update_overlay(
+            &f.corpus,
+            f.id,
+            UpdateLiveOverlayRequest {
+                request_id: Uuid::now_v7(),
+                expected: state.version,
+                expected_collection_revision: None,
+                media_id: f.movies[2],
+                action: LiveOverlayAction::Pin,
+            },
+        )
+        .await
+        .unwrap();
+    let author = PostgresCollectionRepository::new(pool.clone());
+    let s = author
+        .collection_editable_snapshot(f.owner, f.id)
+        .await
+        .unwrap();
+    let mut r = intent_request(&s);
+    r.order = Some(rank(&s, &[f.movies[1], f.movies[2], f.movies[0]]));
+    author
+        .save_collection_edits(f.owner, f.id, r)
+        .await
+        .unwrap();
+    let s = author
+        .collection_editable_snapshot(f.owner, f.id)
+        .await
+        .unwrap();
+    (f, s)
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn live_order_intent_mixed_sequences_append_capacity_replacements(pool: PgPool) {
+    use ferrex_core::api::types::collection_authoring::*;
+    for case in 0..6 {
+        let (f, s) = intent_fixture(&pool).await;
+        let a = f.movies[0];
+        let b = f.movies[1];
+        let c = f.movies[2];
+        let d = f.movies[3];
+        let remove_b = CollectionEdit::Remove {
+            item_key: s
+                .items
+                .iter()
+                .find(|m| m.media_id == Some(b))
+                .unwrap()
+                .item_key
+                .clone(),
+        };
+        let clear_b = CollectionEdit::ClearOverlay { media_id: b };
+        let clear_c = CollectionEdit::ClearOverlay { media_id: c };
+        let pin = |id| CollectionEdit::Add {
+            client_key: "pin".into(),
+            media_id: id,
+            title_override: None,
+        };
+        let (edits, ranking, want) = match case {
+            0 => (vec![remove_b], vec![a, c], vec![a, c, d]),
+            1 => (vec![clear_c], vec![a, b, c], vec![a, b, d]),
+            2 => (vec![remove_b, clear_b], vec![a, c, b], vec![a, c, b]),
+            3 => (vec![clear_b, remove_b], vec![a, c, b], vec![a, c, d]),
+            4 => (vec![pin(b)], vec![a, c, b], vec![a, c, b]),
+            _ => (vec![clear_c, pin(c)], vec![b, c, a], vec![b, c, a]),
+        };
+        let author = PostgresCollectionRepository::new(pool.clone());
+        let mut r = intent_request(&s);
+        r.edits = edits;
+        r.title = Some(format!("Ranked {case}"));
+        r.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 {
+            keys: rank(&s, &ranking),
+        });
+        let ack = author
+            .save_collection_edits(f.owner, f.id, r.clone())
+            .await
+            .unwrap();
+        let after = author
+            .collection_editable_snapshot(f.owner, f.id)
+            .await
+            .unwrap();
+        assert_eq!(
+            after
+                .items
+                .iter()
+                .map(|m| m.media_id.unwrap())
+                .collect::<Vec<_>>(),
+            want,
+            "case {case}"
+        );
+        assert_eq!(after.state.title, format!("Ranked {case}"));
+        assert_eq!(after.observation.live_version, ack.live_version);
+        assert_eq!(
+            after.observation.ordered_membership_hash,
+            ack.membership_hash
+        );
+        assert_eq!(after.observation.member_count, ack.member_count);
+        let stored:serde_json::Value=sqlx::query_scalar("SELECT ordered_members FROM live_collection_order_versions WHERE collection_id=$1 AND overlay_revision=$2").bind(f.id.0).bind(ack.live_version.unwrap().overlay).fetch_one(&pool).await.unwrap();
+        assert_eq!(stored, serde_json::to_value(&want).unwrap());
+        assert!(
+            author
+                .save_collection_edits(f.owner, f.id, r)
+                .await
+                .unwrap()
+                .replayed
+        );
+    }
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn live_order_intent_aliases_validate_before_pruning_and_rollback(pool: PgPool) {
+    use ferrex_core::api::types::collection_authoring::*;
+    let (f, s) = intent_fixture(&pool).await;
+    let author = PostgresCollectionRepository::new(pool.clone());
+    let a = f.movies[0];
+    let b = f.movies[1];
+    let c = f.movies[2];
+    let d = f.movies[3];
+    let add = |client: &str, media| CollectionEdit::Add {
+        client_key: client.into(),
+        media_id: media,
+        title_override: None,
+    };
+    let alias = |client: &str| CollectionEditKey::Added {
+        client_key: client.into(),
+    };
+    let base = rank(&s, &[b, a, c]);
+    let mut bads = vec![];
+    let mut unknown = base.clone();
+    unknown.push(alias("never-added"));
+    bads.push((vec![], unknown, "unknown_key"));
+    let mut unknown = base.clone();
+    unknown.push(CollectionEditKey::Existing {
+        item_key: CollectionMemberKey::new("not-original"),
+    });
+    bads.push((vec![], unknown, "unknown_key"));
+    let mut duplicate = base.clone();
+    duplicate.push(alias("same-b"));
+    bads.push((vec![add("same-b", b)], duplicate, "duplicate"));
+    bads.push((vec![], rank(&s, &[a, c]), "missing_survivor"));
+    bads.push((vec![add("d", d)], base.clone(), "missing_survivor"));
+    // D is known through Add, but absent after Clear and capacity truncation.
+    // Duplicate aliases must still fail before pruning D from the ranking.
+    let mut duplicate = base.clone();
+    duplicate.extend([alias("d1"), alias("d2")]);
+    bads.push((
+        vec![
+            add("d1", d),
+            add("d2", d),
+            CollectionEdit::ClearOverlay { media_id: d },
+        ],
+        duplicate,
+        "duplicate",
+    ));
+    // A forged alias is not accepted as an Existing reference, even if it is
+    // the correct opaque key of a title newly pinned within this batch.
+    let d_key = CollectionMemberKey::new(
+        ferrex_core::application::lab_selection::canonical_hash(&(
+            "collection-edit-key-v1",
+            f.id,
+            CollectionMemberKey::for_media(&d),
+        ))
+        .unwrap(),
+    );
+    let mut unknown = base.clone();
+    unknown.push(CollectionEditKey::Existing { item_key: d_key });
+    bads.push((vec![add("d", d)], unknown, "unknown_key"));
+    for (edits, keys, reason) in bads {
+        let mut r = intent_request(&s);
+        r.edits = edits;
+        r.title = Some("Must roll back".into());
+        r.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys });
+        let op = r.operation_id;
+        assert!(
+            author
+                .save_collection_edits(f.owner, f.id, r)
+                .await
+                .unwrap_err()
+                .to_string()
+                .contains(reason)
+        );
+        assert_eq!(
+            author
+                .collection_editable_snapshot(f.owner, f.id)
+                .await
+                .unwrap()
+                .observation,
+            s.observation
+        );
+        assert!(
+            author
+                .collection_authoring_operation(f.owner, op)
+                .await
+                .is_err()
+        );
+    }
+    // Deliberately ranked known D survives; evicted B is valid then pruned.
+    let mut r = intent_request(&s);
+    r.edits = vec![add("d", d)];
+    let mut keys = rank(&s, &[b, a, c]);
+    keys.insert(2, alias("d"));
+    r.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys });
+    author
+        .save_collection_edits(f.owner, f.id, r)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.repo.state(f.owner, f.id).await.unwrap().members,
+        vec![a, d, c]
+    );
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn live_order_intent_cleared_add_scope_drift_and_restricted_state(pool: PgPool) {
+    use ferrex_core::api::types::collection_authoring::*;
+    let (f, s) = intent_fixture(&pool).await;
+    let author = PostgresCollectionRepository::new(pool.clone());
+    // X has an available identity but is not in the generated baseline.
+    let x = Uuid::now_v7();
+    let file = Uuid::now_v7();
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size,is_available) VALUES($1,$2,$3,'movie',$4,'x.mkv',100,true)").bind(file).bind(f.library).bind(x).bind(format!("/tmp/{x}.mkv")).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id) VALUES($1,$2,$3,99999,'X',1)").bind(x).bind(f.library).bind(file).execute(&pool).await.unwrap();
+    let x = MediaID::Movie(MovieID(x));
+    let mut r = intent_request(&s);
+    r.edits = vec![
+        CollectionEdit::Add {
+            client_key: "x".into(),
+            media_id: x,
+            title_override: None,
+        },
+        CollectionEdit::ClearOverlay { media_id: x },
+    ];
+    let mut keys = rank(&s, &[f.movies[0], f.movies[2], f.movies[1]]);
+    keys.insert(
+        1,
+        CollectionEditKey::Added {
+            client_key: "x".into(),
+        },
+    );
+    r.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys });
+    let ack = author
+        .save_collection_edits(f.owner, f.id, r.clone())
+        .await
+        .unwrap();
+    assert_eq!(ack.outcomes.len(), 2);
+    assert_eq!(
+        f.repo.state(f.owner, f.id).await.unwrap().members,
+        vec![f.movies[0], f.movies[2], f.movies[1]]
+    );
+    // A later real overlay publication fences the stale source; original replay
+    // still returns the original receipt without applying its ranking again.
+    let current = f.repo.state(f.owner, f.id).await.unwrap();
+    f.repo
+        .update_overlay(
+            &f.corpus,
+            f.id,
+            UpdateLiveOverlayRequest {
+                request_id: Uuid::now_v7(),
+                expected: current.version,
+                expected_collection_revision: None,
+                media_id: f.movies[0],
+                action: LiveOverlayAction::Exclude,
+            },
+        )
+        .await
+        .unwrap();
+    let later = f.repo.state(f.owner, f.id).await.unwrap();
+    assert_eq!(
+        author
+            .save_collection_edits(f.owner, f.id, r.clone())
+            .await
+            .unwrap()
+            .membership_hash,
+        ack.membership_hash
+    );
+    assert_eq!(
+        f.repo.state(f.owner, f.id).await.unwrap().version,
+        later.version
+    );
+    r.operation_id = Uuid::now_v7();
+    assert!(
+        author
+            .save_collection_edits(f.owner, f.id, r)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("observation_changed")
+    );
+    // Start independently: D is an undisclosed generated replacement. Restrict
+    // access to D's library while preserving every published original identity.
+    let (f, s) = intent_fixture(&pool).await;
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    access
+        .update_policy(
+            f.owner,
+            f.owner,
+            ferrex_core::api::types::content_access::UpdateContentAccessRequest {
+                expected_revision: f.corpus.policy_revision(),
+                all_libraries: false,
+                library_ids: vec![LibraryId(f.library)],
+            },
+        )
+        .await
+        .unwrap();
+    let mut stale = intent_request(&s);
+    stale.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 {
+        keys: rank(&s, &[f.movies[0], f.movies[2], f.movies[1]]),
+    });
+    assert!(
+        author
+            .save_collection_edits(f.owner, f.id, stale)
+            .await
+            .is_err()
+    );
+    let current = author
+        .collection_editable_snapshot(f.owner, f.id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        current.state.definition,
+        CollectionAuthoringDefinition::Live { .. }
+    ));
+    let mut r = intent_request(&current);
+    r.edits = vec![CollectionEdit::Remove {
+        item_key: current
+            .items
+            .iter()
+            .find(|m| m.media_id == Some(f.movies[1]))
+            .unwrap()
+            .item_key
+            .clone(),
+    }];
+    r.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 {
+        keys: rank(&current, &[f.movies[0], f.movies[2]]),
+    });
+    author
+        .save_collection_edits(f.owner, f.id, r)
+        .await
+        .unwrap();
+    assert_eq!(
+        f.repo.state(f.owner, f.id).await.unwrap().members,
+        vec![f.movies[0], f.movies[2]]
+    );
+    // A published restricted identity yields opaque editable keys but the new
+    // intent mode must explicitly refuse LiveRestricted on the server.
+    let (f, _) = intent_fixture(&pool).await;
+    let state = f.repo.state(f.owner, f.id).await.unwrap();
+    f.repo
+        .update_overlay(
+            &f.corpus,
+            f.id,
+            UpdateLiveOverlayRequest {
+                request_id: Uuid::now_v7(),
+                expected: state.version,
+                expected_collection_revision: None,
+                media_id: f.movies[3],
+                action: LiveOverlayAction::Pin,
+            },
+        )
+        .await
+        .unwrap();
+    access
+        .update_policy(
+            f.owner,
+            f.owner,
+            ferrex_core::api::types::content_access::UpdateContentAccessRequest {
+                expected_revision: f.corpus.policy_revision(),
+                all_libraries: false,
+                library_ids: vec![LibraryId(f.library)],
+            },
+        )
+        .await
+        .unwrap();
+    let restricted = author
+        .collection_editable_snapshot(f.owner, f.id)
+        .await
+        .unwrap();
+    assert!(matches!(
+        restricted.state.definition,
+        CollectionAuthoringDefinition::LiveRestricted { .. }
+    ));
+    let mut r = intent_request(&restricted);
+    r.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 {
+        keys: restricted
+            .items
+            .iter()
+            .map(|m| CollectionEditKey::Existing {
+                item_key: m.item_key.clone(),
+            })
+            .collect(),
+    });
+    assert!(
+        author
+            .save_collection_edits(f.owner, f.id, r)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("intent_unsupported")
+    );
+    assert_eq!(
+        author
+            .collection_editable_snapshot(f.owner, f.id)
+            .await
+            .unwrap()
+            .observation,
+        restricted.observation
+    );
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn live_order_intent_late_publication_failure_and_legacy_order_stay_atomic(pool: PgPool) {
+    use ferrex_core::api::types::collection_authoring::*;
+    let (f, s) = intent_fixture(&pool).await;
+    let author = PostgresCollectionRepository::new(pool.clone());
+    let mut r = intent_request(&s);
+    r.edits = vec![CollectionEdit::Remove {
+        item_key: s
+            .items
+            .iter()
+            .find(|m| m.media_id == Some(f.movies[1]))
+            .unwrap()
+            .item_key
+            .clone(),
+    }];
+    // Today's complete order cannot omit the undisclosed replacement D.
+    r.order = Some(rank(&s, &[f.movies[0], f.movies[2]]));
+    assert!(
+        author
+            .save_collection_edits(f.owner, f.id, r.clone())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("order_not_complete")
+    );
+    r.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 {
+        keys: rank(&s, &[f.movies[0], f.movies[2]]),
+    });
+    assert!(
+        author
+            .save_collection_edits(f.owner, f.id, r.clone())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("order_modes_conflict")
+    );
+    r.order = None;
+    r.title = Some("Late failure".into());
+    let before_orders = sqlx::query_scalar::<_, i64>(
+        "SELECT count(*) FROM live_collection_order_versions WHERE collection_id=$1",
+    )
+    .bind(f.id.0)
+    .fetch_one(&pool)
+    .await
+    .unwrap();
+    sqlx::raw_sql("CREATE FUNCTION fail_intent_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture final receipt failure'; END $$; CREATE TRIGGER fail_intent_receipt BEFORE INSERT ON collection_authoring_operations FOR EACH ROW EXECUTE FUNCTION fail_intent_receipt();").execute(&pool).await.unwrap();
+    assert!(
+        author
+            .save_collection_edits(f.owner, f.id, r.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        author
+            .collection_editable_snapshot(f.owner, f.id)
+            .await
+            .unwrap()
+            .observation,
+        s.observation
+    );
+    assert_eq!(
+        author
+            .collection_editable_snapshot(f.owner, f.id)
+            .await
+            .unwrap()
+            .state
+            .title,
+        s.state.title
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM live_collection_order_versions WHERE collection_id=$1"
+        )
+        .bind(f.id.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        before_orders
+    );
+    assert!(
+        author
+            .collection_authoring_operation(f.owner, r.operation_id)
+            .await
+            .is_err()
+    );
+    sqlx::raw_sql("DROP TRIGGER fail_intent_receipt ON collection_authoring_operations")
+        .execute(&pool)
+        .await
+        .unwrap();
+    author
+        .save_collection_edits(f.owner, f.id, r)
+        .await
+        .unwrap();
 }

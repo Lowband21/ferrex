@@ -52,6 +52,7 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
     assert!(cap.browse_query_v1);
     assert!(cap.atomic_edit_v1);
     assert!(cap.live_order_v1);
+    assert!(!cap.live_order_intent_v1);
     let input = json!({ "kind":"library_controls", "library_id":library, "filters":{ "media_type":"movie", "genres":[], "year_range":null, "rating_range":null, "resolution_range":{ "min":961, "max":1344} , "watch_status":null, "search":null, "sort":"file_size", "order":"ascending"} } );
     let request = json!({ "schema_version":1, "input":input} );
     let p = server
@@ -194,6 +195,7 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
             ),
             title_override: None,
         }],
+        live_order_intent: None,
         order: Some(vec![CollectionEditKey::Added {
             client_key: "first".into(),
         }]),
@@ -364,6 +366,169 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
             .await
             .assert_status(StatusCode::NOT_FOUND);
     }
+    // Exercise the unadvertised protocol directly in an isolated router. No UI
+    // preparation or capability activation is involved.
+    let mut unsupported = staged.clone();
+    unsupported.operation_id = Uuid::now_v7();
+    unsupported.order = None;
+    unsupported.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys: vec![] });
+    server
+        .post(&edit_path)
+        .add_header("authorization", &auth)
+        .json(&unsupported)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let live_policy = ferrex_core::api::types::live_collections::LiveCollectionPolicy {
+        discovery: ferrex_core::api::types::semantic_discovery::DiscoveryRequest {
+            pipeline: Default::default(),
+            request_id: Uuid::now_v7(),
+            prompt: "Stored fixture only".into(),
+            library_ids: vec![ferrex_model::LibraryId(library)],
+            filters: Default::default(),
+            reference_media_ids: vec![],
+            pinned_media_ids: vec![],
+            target_count: 3,
+            use_watch_history: false,
+            language: None,
+        },
+        refresh_interval_minutes: 60,
+        automatic: false,
+    };
+    sqlx::query("INSERT INTO live_collection_heads(collection_id,owner_id,policy_revision,membership_revision,overlay_revision,policy,pinned,excluded,members,generated_members,next_refresh_at) VALUES($1,$2,1,1,1,$3,'[]','[]',$4,$4,now())").bind(manual.0).bind(owner).bind(serde_json::to_value(live_policy)?).bind(json!([ferrex_model::MediaID::Movie(ferrex_model::MovieID(media))])).execute(&pool).await?;
+    let author =
+        ferrex_core::database::repositories::collections::PostgresCollectionRepository::new(
+            pool.clone(),
+        );
+    let snapshot = author.collection_editable_snapshot(owner, manual).await?;
+    let mut intent = SaveCollectionEditsRequest {
+        schema_version: 1,
+        operation_id: Uuid::now_v7(),
+        expected: CollectionEditVersion::Live {
+            definition_revision: snapshot.state.definition_revision,
+            version: snapshot.observation.live_version.unwrap(),
+        },
+        expected_observation: snapshot.observation.clone(),
+        title: Some("Live intent HTTP".into()),
+        duplicate_policy: None,
+        edits: vec![CollectionEdit::Add {
+            client_key: "existing-pin".into(),
+            media_id: ferrex_model::MediaID::Movie(ferrex_model::MovieID(media)),
+            title_override: None,
+        }],
+        order: None,
+        live_order_intent: Some(LiveOrderIntent::SurvivorsThenAppendV1 {
+            keys: vec![CollectionEditKey::Added {
+                client_key: "existing-pin".into(),
+            }],
+        }),
+    };
+    let response = server
+        .post(&edit_path)
+        .add_header("authorization", &auth)
+        .json(&intent)
+        .await;
+    response.assert_status_ok();
+    let value: Value = response.json();
+    let receipt: CollectionAuthoringReceipt = serde_json::from_value(value["data"].clone())?;
+    let readback = author.collection_editable_snapshot(owner, manual).await?;
+    assert_eq!(
+        readback.observation.ordered_membership_hash,
+        receipt.membership_hash
+    );
+    assert_eq!(readback.observation.live_version, receipt.live_version);
+    assert_eq!(readback.state.title, "Live intent HTTP");
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM live_collection_order_versions WHERE collection_id=$1"
+        )
+        .bind(manual.0)
+        .fetch_one(&pool)
+        .await?,
+        1
+    );
+    server
+        .post(&edit_path)
+        .add_header("authorization", &auth)
+        .json(&intent)
+        .await
+        .assert_status_ok();
+    // Reproduce the older HTTP extraction boundary using its frozen exact DTO.
+    // A valid old body reaches the writer; adding intent must fail extraction
+    // before even a potentially valid overlay-only mutation can execute.
+    let old_router=Router::new().route("/legacy-edits",axum::routing::post(move |axum::extract::State(pool):axum::extract::State<PgPool>,axum::Json(old):axum::Json<PreIntentHttpSaveRequest>| async move {
+        let request:SaveCollectionEditsRequest=serde_json::from_value(serde_json::to_value(old).unwrap()).unwrap();
+        ferrex_core::database::repositories::collections::PostgresCollectionRepository::new(pool).save_collection_edits(owner,manual,request).await.unwrap();StatusCode::OK
+    })).with_state(pool.clone());
+    let old_server = TestServer::builder()
+        .http_transport()
+        .build(old_router.into_make_service())
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    intent.operation_id = Uuid::now_v7();
+    intent.expected = CollectionEditVersion::Live {
+        definition_revision: readback.state.definition_revision,
+        version: readback.observation.live_version.unwrap(),
+    };
+    intent.expected_observation = readback.observation;
+    intent.title = None;
+    intent.edits = vec![];
+    intent.live_order_intent = None;
+    old_server
+        .post("/legacy-edits")
+        .json(&intent)
+        .await
+        .assert_status_ok();
+    let before = author.collection_editable_snapshot(owner, manual).await?;
+    intent.operation_id = Uuid::now_v7();
+    intent.expected = CollectionEditVersion::Live {
+        definition_revision: before.state.definition_revision,
+        version: before.observation.live_version.unwrap(),
+    };
+    intent.expected_observation = before.observation.clone();
+    intent.edits = vec![CollectionEdit::ClearOverlay {
+        media_id: ferrex_model::MediaID::Movie(ferrex_model::MovieID(media)),
+    }];
+    intent.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 {
+        keys: vec![CollectionEditKey::Existing {
+            item_key: before.items[0].item_key.clone(),
+        }],
+    });
+    old_server
+        .post("/legacy-edits")
+        .json(&intent)
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(
+        author
+            .collection_editable_snapshot(owner, manual)
+            .await?
+            .observation,
+        before.observation
+    );
+    assert!(
+        author
+            .collection_authoring_operation(owner, intent.operation_id)
+            .await
+            .is_err()
+    );
     let _: CollectionId = ack.collection_id;
     Ok(())
+}
+
+
+/// Pre-intent request shape from accepted root8138a6d9, including its strict
+/// unknown-field rule. This boundary fixture uses the real Axum JSON extractor.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreIntentHttpSaveRequest {
+    schema_version: u16,
+    operation_id: Uuid,
+    expected: CollectionEditVersion,
+    expected_observation: CollectionEditObservation,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    duplicate_policy: Option<CollectionDuplicatePolicy>,
+    edits: Vec<CollectionEdit>,
+    #[serde(default)]
+    order: Option<Vec<CollectionEditKey>>,
 }

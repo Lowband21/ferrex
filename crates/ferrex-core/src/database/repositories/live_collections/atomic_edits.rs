@@ -50,6 +50,7 @@ impl LiveCollectionRepository {
             .map(|id| Ok((key_for(id)?, *id)))
             .collect::<Result<HashMap<_, _>>>()?;
         let mut additions = HashMap::new();
+        let mut added_media = HashMap::new();
         let mut outcomes = vec![];
         let mut has_pin = false;
         for (edit_index, edit) in request.edits.iter().enumerate() {
@@ -106,6 +107,7 @@ impl LiveCollectionRepository {
             let key = key_for(&media)?;
             if let Some(client) = &client_key {
                 additions.insert(client.clone(), key.clone());
+                added_media.insert(client.clone(), media);
             }
             outcomes.push(CollectionAuthoringOutcome {
                 edit_index,
@@ -148,13 +150,16 @@ impl LiveCollectionRepository {
                 .map(|key| keyed[&key])
                 .collect();
         }
+        if let Some(intent) = &request.live_order_intent {
+            members = order::apply_intent(intent, &original_keys, &added_media, members)?;
+        }
         version.overlay =
             version.overlay.checked_add(1).ok_or_else(conflict)?;
         version.membership =
             version.membership.checked_add(1).ok_or_else(conflict)?;
         sqlx::query!("UPDATE live_collection_heads SET overlay_revision=$2,membership_revision=$3,pinned=$4,excluded=$5,members=$6,lease_id=NULL,lease_until=NULL,updated_at=now() WHERE collection_id=$1",collection.0,version.overlay,version.membership,serde_json::to_value(&pinned)?,serde_json::to_value(&excluded)?,serde_json::to_value(&members)?).execute(&mut **tx).await?;
         sqlx::query!("INSERT INTO live_collection_overlay_versions(collection_id,revision,pinned,excluded) VALUES($1,$2,$3,$4)",collection.0,version.overlay,serde_json::to_value(&pinned)?,serde_json::to_value(&excluded)?).execute(&mut **tx).await?;
-        if request.order.is_some() {
+        if request.order.is_some() || request.live_order_intent.is_some() {
             order::save_on(tx, collection, version.overlay, &members).await?;
         }
         Self::publish_members(tx, corpus, collection, version, &members, None)

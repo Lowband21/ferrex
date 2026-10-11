@@ -19,6 +19,9 @@ pub struct CollectionAuthoringCapabilities {
     pub browse_query_v1: bool,
     pub atomic_edit_v1: bool,
     pub live_order_v1: bool,
+    /// Conditional ranking is negotiated separately from strict complete order.
+    #[serde(default)]
+    pub live_order_intent_v1: bool,
     /// Requires all older writers to be drained before deployment opt-in.
     #[serde(default)]
     pub terminal_operation_resolution_v1: bool,
@@ -283,6 +286,16 @@ pub struct SaveCollectionEditsRequest {
     pub edits: Vec<CollectionEdit>,
     #[serde(default)]
     pub order: Option<Vec<CollectionEditKey>>,
+    /// Omission preserves existing canonical request hashes and receipt replay.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_order_intent: Option<LiveOrderIntent>,
+}
+
+/// Rank known survivors; membership admission always remains server-owned.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum LiveOrderIntent {
+    SurvivorsThenAppendV1 { keys: Vec<CollectionEditKey> },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

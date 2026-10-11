@@ -28,6 +28,7 @@ fn batch(snapshot: &CollectionEditableSnapshot) -> SaveCollectionEditsRequest {
         duplicate_policy: None,
         edits: vec![],
         order: None,
+        live_order_intent: None,
     }
 }
 fn add(key: &str, media: MediaID) -> CollectionEdit {
@@ -529,6 +530,109 @@ async fn resolution_edit_save_and_both_pre_mutation_rejections(pool: PgPool) -> 
             .await?
             .observation,
         current.observation
+    );
+    Ok(())
+}
+
+// Exact pre-intent request shape from accepted root8138a6d9. Keeping this
+// decoder strict proves a new field cannot become an old overlay-only write.
+#[derive(serde::Serialize, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct PreIntentSaveRequest {
+    schema_version: u16,
+    operation_id: Uuid,
+    expected: CollectionEditVersion,
+    expected_observation: CollectionEditObservation,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    duplicate_policy: Option<CollectionDuplicatePolicy>,
+    edits: Vec<CollectionEdit>,
+    #[serde(default)]
+    order: Option<Vec<CollectionEditKey>>,
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn live_order_intent_legacy_hashes_decoder_and_unsupported_owners(
+    pool: PgPool,
+) -> Result<()> {
+    let user = Uuid::now_v7();
+    let id = CollectionId::new();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Intent compatibility')")
+        .bind(user)
+        .bind(format!("intent-{user}"))
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO collection_definitions(id,stable_key,title,owner_type,owner_user_id,kind,source,visibility) VALUES($1,$2,'Original','user',$3,'manual','manual','private')").bind(id.0).bind(id.stable_key()).bind(user).execute(&pool).await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let s = repo.collection_editable_snapshot(user, id).await?;
+    let mut r = batch(&s);
+    r.title = Some("Legacy bytes".into());
+    let old_value = serde_json::to_value(&r)?;
+    assert!(old_value.get("live_order_intent").is_none());
+    let old: PreIntentSaveRequest = serde_json::from_value(old_value.clone())?;
+    assert_eq!(serde_json::to_vec(&old)?, serde_json::to_vec(&r)?);
+    let old_hash = ferrex_core::application::lab_selection::canonical_hash(&(
+        "collection_edits_v1",
+        id,
+        &old,
+    ))?;
+    assert_eq!(
+        old_hash,
+        ferrex_core::application::lab_selection::canonical_hash(&("collection_edits_v1", id, &r))?
+    );
+    let ack = repo.save_collection_edits(user, id, r.clone()).await?;
+    assert_eq!(ack.payload_hash, old_hash);
+    assert!(
+        repo.save_collection_edits(user, id, serde_json::from_value(old_value)?)
+            .await?
+            .replayed
+    );
+    let current = repo.collection_editable_snapshot(user, id).await?;
+    let mut intent = batch(&current);
+    intent.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys: vec![] });
+    assert!(
+        serde_json::from_value::<PreIntentSaveRequest>(serde_json::to_value(&intent)?).is_err()
+    );
+    assert!(
+        repo.save_collection_edits(user, id, intent)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("intent_unsupported")
+    );
+    assert_eq!(
+        repo.collection_editable_snapshot(user, id)
+            .await?
+            .observation,
+        current.observation
+    );
+    // The live discriminator alone is insufficient: an obsolete/unconfigured
+    // policy must also refuse the new mode instead of creating an order record.
+    sqlx::query("INSERT INTO live_collection_heads(collection_id,owner_id,policy_revision,membership_revision,overlay_revision,policy,pinned,excluded,members,generated_members,next_refresh_at) VALUES($1,$2,1,1,1,'{\"discovery\":{\"library_ids\":[]}}','[]','[]','[]','[]',now())").bind(id.0).bind(user).execute(&pool).await?;
+    let current = repo.collection_editable_snapshot(user, id).await?;
+    let mut intent = batch(&current);
+    intent.expected = CollectionEditVersion::Live {
+        definition_revision: current.state.definition_revision,
+        version: current.observation.live_version.unwrap(),
+    };
+    intent.live_order_intent = Some(LiveOrderIntent::SurvivorsThenAppendV1 { keys: vec![] });
+    assert!(
+        repo.save_collection_edits(user, id, intent)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("intent_unsupported")
+    );
+    let cap: CollectionAuthoringCapabilities = serde_json::from_value(
+        serde_json::json!({"schema_version":1,"browse_query_v1":true,"atomic_edit_v1":true,"live_order_v1":true,"supported_media_types":[],"supported_sorts":[],"supported_search_modes":[],"max_query_members":100000,"max_batch_edits":512}),
+    )?;
+    assert!(!cap.live_order_intent_v1);
+    assert!(!cap.terminal_operation_resolution_v1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM collection_authoring_rejections")
+            .fetch_one(&pool)
+            .await?,
+        0
     );
     Ok(())
 }

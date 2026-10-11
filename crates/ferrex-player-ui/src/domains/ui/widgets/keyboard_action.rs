@@ -7,7 +7,26 @@ pub fn keyboard_action<'a, Message: Clone + 'a>(
     message: Message,
     scale: f32,
 ) -> iced::Element<'a, Message> {
+    keyboard_action_inner(content, message, scale, None)
+}
+
+/// The existing action/focus paint with a stable native focus target.
+pub fn keyboard_action_with_id<'a, Message: Clone + 'a>(
+    content: impl Into<iced::Element<'a, Message>>,
+    message: Message,
+    scale: f32,
+    id: impl Into<iced::advanced::widget::Id>,
+) -> iced::Element<'a, Message> {
+    keyboard_action_inner(content, message, scale, Some(id.into()))
+}
+fn keyboard_action_inner<'a, Message: Clone + 'a>(
+    content: impl Into<iced::Element<'a, Message>>,
+    message: Message,
+    scale: f32,
+    id: Option<iced::advanced::widget::Id>,
+) -> iced::Element<'a, Message> {
     iced::Element::new(KeyboardAction {
+        id,
         content: content.into(),
         message,
         scale: if scale.is_finite() && scale > 0.0 {
@@ -18,6 +37,7 @@ pub fn keyboard_action<'a, Message: Clone + 'a>(
     })
 }
 struct KeyboardAction<'a, Message> {
+    id: Option<iced::advanced::widget::Id>,
     content: iced::Element<'a, Message>,
     message: Message,
     scale: f32,
@@ -74,7 +94,7 @@ impl<Message: Clone>
         operation: &mut dyn iced::advanced::widget::Operation,
     ) {
         operation.focusable(
-            None,
+            self.id.as_ref(),
             layout.bounds(),
             tree.state.downcast_mut::<ActionFocus>(),
         );
