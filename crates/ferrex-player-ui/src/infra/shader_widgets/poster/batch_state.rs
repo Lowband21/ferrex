@@ -240,6 +240,7 @@ pub struct PosterBatchState {
     font_atlas_texture: Option<wgpu::Texture>,
     font_atlas_view: Option<wgpu::TextureView>,
     font_atlas_uploaded: bool,
+    font_metrics_buffer: wgpu::Buffer,
     // Text rendering provider
     shader_text: Arc<wgpu::ShaderModule>,
     render_pipeline_text: Option<Arc<wgpu::RenderPipeline>>,
@@ -922,6 +923,16 @@ impl PrimitiveBatchState for PosterBatchState {
                         ),
                         count: None,
                     },
+                    wgpu::BindGroupLayoutEntry {
+                        binding: 3,
+                        visibility: wgpu::ShaderStages::FRAGMENT,
+                        ty: wgpu::BindingType::Buffer {
+                            ty: wgpu::BufferBindingType::Uniform,
+                            has_dynamic_offset: false,
+                            min_binding_size: wgpu::BufferSize::new(72 * 16),
+                        },
+                        count: None,
+                    },
                     // Font atlas SDF texture for text rendering
                     wgpu::BindGroupLayoutEntry {
                         binding: 2,
@@ -994,6 +1005,23 @@ impl PrimitiveBatchState for PosterBatchState {
                 }
             };
 
+        // vec4 stride matches WGSL uniform-array alignment. Indexed by the
+        // same stable glyph IDs as packed captions and menu labels.
+        let mut font_metrics = [[0.0f32; 4]; 72];
+        if let Some(atlas) = &font_atlas {
+            for (&ch, glyph) in &atlas.glyphs {
+                let index = super::font_atlas::char_to_glyph_index(ch) as usize;
+                font_metrics[index] =
+                    [glyph.advance, glyph.bearing_x, 0.0, 0.0];
+            }
+        }
+        let font_metrics_buffer =
+            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("Poster proportional glyph metrics"),
+                contents: bytemuck::cast_slice(&font_metrics),
+                usage: wgpu::BufferUsages::UNIFORM,
+            });
+
         Self {
             pending_primitives: Vec::new(),
             pending_instances_front: Vec::new(),
@@ -1026,6 +1054,7 @@ impl PrimitiveBatchState for PosterBatchState {
             font_atlas_texture,
             font_atlas_view,
             font_atlas_uploaded: false,
+            font_metrics_buffer,
             shader_text,
             render_pipeline_text: None,
         }
@@ -1589,14 +1618,20 @@ impl PrimitiveBatchState for PosterBatchState {
             if self.globals_bind_group.is_none()
                 && let Some(font_atlas_view) = &self.font_atlas_view
             {
-                self.globals_bind_group =
-                    Some(context.device.create_bind_group(
+                self.globals_bind_group = Some(
+                    context.device.create_bind_group(
                         &wgpu::BindGroupDescriptor {
                             label: Some(
                                 "Rounded Image Globals Bind Group (Batched)",
                             ),
                             layout: &self.globals_bind_group_layout,
                             entries: &[
+                                wgpu::BindGroupEntry {
+                                    binding: 3,
+                                    resource: self
+                                        .font_metrics_buffer
+                                        .as_entire_binding(),
+                                },
                                 wgpu::BindGroupEntry {
                                     binding: 0,
                                     resource: buffer.as_entire_binding(),
@@ -1616,7 +1651,8 @@ impl PrimitiveBatchState for PosterBatchState {
                                 },
                             ],
                         },
-                    ));
+                    ),
+                );
             }
         }
     }

@@ -44,6 +44,8 @@ struct VertexOutput {
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var atlas_sampler: sampler;
 @group(0) @binding(2) var font_atlas: texture_2d<f32>;
+// x: advance, y: padded left bearing, normalized to atlas glyph size.
+@group(0) @binding(3) var<uniform> glyph_metrics: array<vec4<f32>, 72>;
 
 // Font atlas configuration (must match font_atlas.rs)
 // Atlas is 1024 wide, but height is next_power_of_two(rows * cell_size) = 512
@@ -180,8 +182,8 @@ fn unpack_meta_char(chars: vec4<u32>, char_idx: u32) -> u32 {
 // Render a single character, returns coverage (0-1)
 // All positions are in PIXEL coordinates within the text zone
 fn render_char(pixel_pos: vec2<f32>, char_pixel_pos: vec2<f32>, glyph_index: i32, font_size: f32) -> f32 {
-    // Skip invalid glyph indices (71 chars total: 0-70)
-    if glyph_index < 0 || glyph_index > 70 {
+    // Skip invalid glyph indices and the empty space cell.
+    if glyph_index < 0 || glyph_index > 71 || glyph_index == 62 {
         return 0.0;
     }
 
@@ -197,7 +199,7 @@ fn render_char(pixel_pos: vec2<f32>, char_pixel_pos: vec2<f32>, glyph_index: i32
 
     // Convert from glyph-relative to cell-relative (0 to 1 range)
     // X is centered, Y is baseline-aligned (baseline at BASELINE_OFFSET from top)
-    let local_x = rel_x / cell_scale + 0.5;
+    let local_x = (rel_x - glyph_metrics[glyph_index].y) / cell_scale;
     let local_y = rel_y / cell_scale + BASELINE_OFFSET;
 
     // Bounds check - if outside the cell, no coverage
@@ -247,10 +249,10 @@ fn fs_text(input: VertexOutput) -> @location(0) vec4<f32> {
     // Title line configuration (base 14px from FontTokens.caption, scaled)
     let title_font_size = 14.0 * globals.text_scale;
     let title_y = 16.0 * globals.text_scale;  // Baseline Y position from top of zone
-    let title_spacing = title_font_size * 0.65;  // Character spacing (monospace-ish)
     // Scale left padding to accommodate larger glyphs at high scales
     let scaled_left_padding = TEXT_LEFT_PADDING * globals.text_scale;
 
+    var title_x = scaled_left_padding;
     // Render title characters
     for (var i = 0; i < title_len && i < 24; i = i + 1) {
         let glyph_idx = unpack_title_char(input.title_chars_0, input.title_chars_1, u32(i));
@@ -258,7 +260,8 @@ fn fs_text(input: VertexOutput) -> @location(0) vec4<f32> {
             break;  // Null terminator
         }
 
-        let char_x = scaled_left_padding + f32(i) * title_spacing;
+        let char_x = title_x;
+        title_x += glyph_metrics[glyph_idx].x * title_font_size;
         let char_pos = vec2<f32>(char_x, title_y);
         let char_coverage = render_char(pixel_pos, char_pos, i32(glyph_idx), title_font_size);
         coverage = max(coverage, char_coverage);
@@ -267,8 +270,8 @@ fn fs_text(input: VertexOutput) -> @location(0) vec4<f32> {
     // Meta line configuration (base 12px from FontTokens.small, scaled)
     let meta_font_size = 12.0 * globals.text_scale;
     let meta_y = 34.0 * globals.text_scale;  // Baseline Y position from top of zone
-    let meta_spacing = meta_font_size * 0.65;
 
+    var meta_x = scaled_left_padding;
     var meta_coverage = 0.0;
     for (var i = 0; i < meta_len && i < 16; i = i + 1) {
         let glyph_idx = unpack_meta_char(input.meta_chars, u32(i));
@@ -276,7 +279,8 @@ fn fs_text(input: VertexOutput) -> @location(0) vec4<f32> {
             break;
         }
 
-        let char_x = scaled_left_padding + f32(i) * meta_spacing;
+        let char_x = meta_x;
+        meta_x += glyph_metrics[glyph_idx].x * meta_font_size;
         let char_pos = vec2<f32>(char_x, meta_y);
         let char_coverage = render_char(pixel_pos, char_pos, i32(glyph_idx), meta_font_size);
         meta_coverage = max(meta_coverage, char_coverage);

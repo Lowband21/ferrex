@@ -13,17 +13,17 @@ use super::colors::{brighten, lighten, with_alpha};
 // Default Accent Color
 // =============================================================================
 
-/// Default accent color (magenta from original theme)
-pub const DEFAULT_ACCENT: Color = Color::from_rgb(0.867, 0.0, 0.867);
+/// Approved F01/N01 focus accent; saved user preferences still override it.
+pub const DEFAULT_ACCENT: Color = Color::from_rgb8(133, 198, 200);
 
 /// Default accent hover color (slightly lighter)
-pub const DEFAULT_ACCENT_HOVER: Color = Color::from_rgb(0.9, 0.0, 0.9);
+pub const DEFAULT_ACCENT_HOVER: Color = Color::from_rgb8(141, 206, 208);
 
 /// Default accent glow color (with alpha for shadows)
 pub const DEFAULT_ACCENT_GLOW: Color = Color {
-    r: 0.867,
-    g: 0.5,
-    b: 0.867,
+    r: 133.0 / 255.0,
+    g: 198.0 / 255.0,
+    b: 200.0 / 255.0,
     a: 0.3,
 };
 

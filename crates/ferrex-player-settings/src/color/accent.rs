@@ -20,10 +20,12 @@ pub struct AccentColorConfig {
 
 impl Default for AccentColorConfig {
     fn default() -> Self {
+        // F01/N01 focus accent #85C6C8. Deserialized user choices are unchanged.
+        let approved = HsluvColor::from_srgb(Color::from_rgb8(133, 198, 200));
         Self {
-            primary_hue: 300.0,
-            primary_saturation: 100.0,
-            lightness: 50.0,
+            primary_hue: approved.hue,
+            primary_saturation: approved.saturation,
+            lightness: approved.lightness,
             harmony_mode: HarmonyMode::None,
         }
     }

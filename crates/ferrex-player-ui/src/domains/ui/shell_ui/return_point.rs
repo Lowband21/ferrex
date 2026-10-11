@@ -51,11 +51,35 @@ pub fn open_collection(
     state: &mut crate::state::State,
     id: ferrex_core::api::types::collections::CollectionId,
 ) -> crate::common::messages::DomainUpdateResult {
+    let Some(origin) =
+        crate::domains::ui::collection_save::capture_origin(state, None)
+    else {
+        return crate::common::messages::DomainUpdateResult::task(
+            iced::Task::none(),
+        );
+    };
+    enter_collection(state, id, origin, true)
+}
+
+/// Post-Save owns fenced detail/items reads; retain shell Search effects while
+/// replacing only the legacy collection-read task.
+pub(crate) fn open_saved_collection(
+    state: &mut crate::state::State,
+    id: ferrex_core::api::types::collections::CollectionId,
+    origin: crate::domains::ui::collection_save::OriginContext,
+) -> crate::common::messages::DomainUpdateResult {
+    enter_collection(state, id, origin, false)
+}
+
+fn enter_collection(
+    state: &mut crate::state::State,
+    id: ferrex_core::api::types::collections::CollectionId,
+    origin: crate::domains::ui::collection_save::OriginContext,
+    use_collection_reads: bool,
+) -> crate::common::messages::DomainUpdateResult {
     use crate::{
         common::messages::{ContentTaskAuthority, DomainUpdateResult},
-        domains::ui::{
-            collection_save, collections, search_sessions, search_surface,
-        },
+        domains::ui::{collections, search_sessions, search_surface},
     };
     use iced::Task;
     if matches!(state.domains.ui.state.view,ViewState::CollectionDetail { collection_id } if collection_id==id)
@@ -67,9 +91,6 @@ pub fn open_collection(
     else {
         return DomainUpdateResult::task(Task::none());
     };
-    let Some(origin) = collection_save::capture_origin(state, None) else {
-        return DomainUpdateResult::task(Task::none());
-    };
     let retained = if state.domains.search.state.presentation.is_open() {
         search_sessions::remember(state)
     } else {
@@ -77,6 +98,9 @@ pub fn open_collection(
     };
     let suspend = search_surface::suspend_for_child(state);
     let mut result = collections::open_collection_detail(state, id);
+    if !use_collection_reads {
+        result.task = Task::none();
+    }
     state.domains.ui.state.collection_return = Some(CollectionReturn {
         collection: id,
         authority,
@@ -91,7 +115,7 @@ pub fn open_collection(
     result
 }
 
-pub(super) fn return_from_collection(
+pub(crate) fn return_from_collection(
     state: &mut crate::state::State,
 ) -> Option<crate::common::messages::DomainUpdateResult> {
     use crate::{
@@ -102,6 +126,7 @@ pub(super) fn return_from_collection(
     if !matches!(state.domains.ui.state.view,ViewState::CollectionDetail { collection_id } if collection_id==context.collection)
         || state.domains.ui.state.scope != Scope::Collections
         || state.domains.ui.state.navigation_history.len() != context.depth
+        || !context.origin.is_collection_child(state)
     {
         return None;
     }

@@ -39,7 +39,17 @@ pub fn view_header<'a>(state: &'a State) -> Element<'a, UiMessage> {
             d.platform == ferrex_design::Platform::Desktop
                 && !state.interface_mode.is_tenfoot()
         })
-        .and_then(|d| d.dimension("preview.header.contentInset"));
+        .and_then(|d| d.dimension("preview.header.contentInset"))
+        .or_else(|| {
+            (!state.interface_mode.is_tenfoot()).then_some(
+                (super::library_surface::view::content_inset(
+                    state.window_size.width,
+                    sizes.scale,
+                ) / sizes.scale
+                    - 16.0)
+                    .max(0.0),
+            )
+        });
     if let Some(inset) = inset {
         container(content)
             .padding([0.0, inset * sizes.scale])
@@ -69,23 +79,12 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
     let fonts = &state.domains.ui.state.size_provider.font;
 
     match &state.domains.ui.state.view {
-        ViewState::Library | ViewState::Channels | ViewState::Search(_) => {
+        ViewState::Library
+        | ViewState::Channels
+        | ViewState::Search(_)
+        | ViewState::CollectionDetail { .. } => {
             // New header layout: Left (Home, Back if history exists, Library tabs), Center (Search), Right (Controls)
             let mut left_section_items = vec![];
-
-            // Home button
-            left_section_items.push(
-                button(
-                    container(icon_text_with_size(Icon::House, 16.0))
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
-                )
-                .on_press(UiShellMessage::NavigateHome.into())
-                .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
-                .height(HEIGHT)
-                .into(),
-            );
 
             // Back button (only if navigation history exists)
             if !state.domains.ui.state.navigation_history.is_empty() {
@@ -102,8 +101,6 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
                     .into(),
                 );
             }
-
-            left_section_items.push(Space::new().width(20).into()); // Gap between buttons and library tabs
 
             // Library tabs
             left_section_items.push(
@@ -189,13 +186,21 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
             right_section = right_section.push(
                 button(
-                    container(icon_text_with_size(Icon::Settings, 16.0))
-                        .center_x(Length::Fill)
-                        .center_y(Length::Fill),
+                    container(
+                        row![
+                            icon_text_with_size(Icon::User, 16.0),
+                            text("Account")
+                                .font(iced::Font::with_name("Inter"))
+                                .size(fonts.caption)
+                        ]
+                        .spacing(6)
+                        .align_y(iced::Alignment::Center),
+                    )
+                    .center_y(Length::Fill),
                 )
                 .on_press(SettingsUiMessage::ShowSettings.into())
                 .style(theme::Button::HeaderIcon.style())
-                .width(Length::Fixed(HEIGHT))
+                .padding([0, 12])
                 .height(HEIGHT),
             );
             right_section =
@@ -237,8 +242,7 @@ fn view_header_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
         ViewState::MovieDetail { .. }
         | ViewState::SeriesDetail { .. }
         | ViewState::SeasonDetail { .. }
-        | ViewState::EpisodeDetail { .. }
-        | ViewState::CollectionDetail { .. } => {
+        | ViewState::EpisodeDetail { .. } => {
             // Detail views header with global search in the center
             let left_section_items = vec![
                 // Home button
@@ -893,8 +897,11 @@ fn interface_mode_toggle_button<'a>(state: &State) -> Element<'a, UiMessage> {
 }
 
 fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
+    use crate::domains::ui::views::components::primitives::{
+        ControlState, ControlStyle,
+    };
     let active = crate::domains::ui::shell_ui::destinations::active(state);
-    let fonts = &state.domains.ui.state.size_provider.font;
+    let sizes = &state.domains.ui.state.size_provider;
     let items = [
         ("Home", Destination::Home),
         ("Browse", Destination::BrowseAll),
@@ -905,16 +912,20 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
         let selected = active == Some(destination)
             || (destination == Destination::BrowseAll
                 && matches!(active, Some(Destination::Browse(_))));
-        button(text(label).size(fonts.caption))
-            .on_press(UiShellMessage::SelectDestination(destination).into())
-            .style(if selected {
-                theme::Button::HeaderTabActive.style()
-            } else {
-                theme::Button::HeaderIcon.style()
-            })
-            .padding([0, 12])
-            .height(HEIGHT)
-            .into()
+        ControlStyle::quiet_navigation(
+            label,
+            format!("primary-{label}"),
+            Some(UiMessage::from(UiShellMessage::SelectDestination(
+                destination,
+            ))),
+            ControlState {
+                selected,
+                focused: false,
+            },
+            sizes,
+            crate::infra::theme::accent::accent(),
+        )
     }))
+    .align_y(iced::Alignment::Center)
     .into()
 }

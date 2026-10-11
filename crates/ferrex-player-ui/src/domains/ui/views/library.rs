@@ -18,7 +18,7 @@ use crate::{
 };
 use iced::{
     Element, Length,
-    widget::{Space, button, column, container, row, text},
+    widget::{Space, button, column, container, row},
 };
 
 #[cfg_attr(
@@ -160,7 +160,23 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
                 .width(Length::Fill)
                 .height(Length::Fill);
 
-            main_content.into()
+            if !state.interface_mode.is_tenfoot()
+                && matches!(
+                    state.domains.ui.state.scope,
+                    Scope::BrowseAll | Scope::Library(_)
+                )
+            {
+                let inset = library_surface::view::content_inset(
+                    state.window_size.width,
+                    state.domains.ui.state.size_provider.scale,
+                );
+                container(main_content)
+                    .padding(iced::Padding::ZERO.left(inset).right(inset))
+                    .height(Length::Fill)
+                    .into()
+            } else {
+                main_content.into()
+            }
         }
     }
 }
@@ -260,6 +276,39 @@ pub fn card<'a>(
     let Some(media) = card.media else {
         return iced::widget::text(card.title).into();
     };
+    // The legacy cache is ID-keyed. Reject a cached cart from another library
+    // before delegating to its production shader/flip renderer.
+    match media.media_id {
+        MediaID::Movie(id) => {
+            if state
+                .domains
+                .ui
+                .state
+                .movie_yoke_cache
+                .peek_ref(&id.0)
+                .is_some_and(|cached| {
+                    cached.get().library_id.as_uuid() != media.library_id.0
+                })
+            {
+                state.domains.ui.state.movie_yoke_cache.remove(&id.0);
+            }
+        }
+        MediaID::Series(id) => {
+            if state
+                .domains
+                .ui
+                .state
+                .series_yoke_cache
+                .peek_ref(&id.0)
+                .is_some_and(|cached| {
+                    cached.get().library_id.as_uuid() != media.library_id.0
+                })
+            {
+                state.domains.ui.state.series_yoke_cache.remove(&id.0);
+            }
+        }
+        _ => {}
+    }
     let hovered = &state.domains.ui.state.hovered_media_id;
     if mode == ViewMode::Posters {
         return match media.media_id {
@@ -284,24 +333,65 @@ pub fn card<'a>(
         _ => return iced::widget::text("Unavailable").into(),
     };
     let actions = row![
-        button("Details").on_press(details.into()),
+        button(text("Details"))
+            .on_press(details.into())
+            .style(theme::Button::Secondary.style()),
         button(if matches!(media.media_id, MediaID::Series(_)) {
             "Play next"
         } else {
             "Play"
         })
-        .on_press(play.into()),
-        button("Save")
+        .on_press(play.into())
+        .style(theme::Button::Secondary.style()),
+        button(text("Save"))
             .on_press(CollectionSaveMessage::Open(media.media_id).into())
+            .style(theme::Button::Secondary.style())
     ]
     .spacing(8);
-    view::wide_card(state, card, geometry, actions.into())
+    let poster = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .get(&media.media_id)
+        .ok()
+        .and_then(|record| match record {
+            Media::Movie(m) if m.library_id == media.library_id => {
+                m.details.primary_poster_iid
+            }
+            Media::Series(m) if m.library_id == media.library_id => {
+                m.details.primary_poster_iid
+            }
+            _ => None,
+        });
+    view::wide_card_with_poster(state, card, geometry, poster, actions.into())
 }
 
 fn browse_selector(state: &State) -> Element<'_, UiMessage> {
-    use crate::domains::ui::shell_ui::{Destination, UiShellMessage};
-    let mut choices = row![button("All libraries").on_press(
-        UiShellMessage::SelectDestination(Destination::BrowseAll).into()
+    use crate::domains::ui::{
+        shell_ui::{Destination, UiShellMessage},
+        views::components::primitives::{ControlState, ControlStyle},
+    };
+    let sizes = &state.domains.ui.state.size_provider;
+    let make = |label: String, destination: Destination, selected: bool| {
+        ControlStyle::quiet_choice(
+            label.clone(),
+            format!("browse-library-{label}"),
+            Some(UiMessage::from(UiShellMessage::SelectDestination(
+                destination,
+            ))),
+            ControlState {
+                selected,
+                focused: false,
+            },
+            sizes,
+            crate::infra::theme::accent::accent(),
+        )
+    };
+    let mut choices = row![make(
+        "All libraries".into(),
+        Destination::BrowseAll,
+        state.domains.ui.state.scope == Scope::BrowseAll
     )]
     .spacing(8);
     for library in state
@@ -312,14 +402,11 @@ fn browse_selector(state: &State) -> Element<'_, UiMessage> {
         .iter()
         .filter(|l| l.enabled)
     {
-        choices = choices.push(
-            button(text(&library.name)).on_press(
-                UiShellMessage::SelectDestination(Destination::Browse(
-                    library.id,
-                ))
-                .into(),
-            ),
-        );
+        choices = choices.push(make(
+            library.name.clone(),
+            Destination::Browse(library.id),
+            state.domains.ui.state.scope == Scope::Library(library.id),
+        ));
     }
     iced::widget::scrollable(choices)
         .direction(iced::widget::scrollable::Direction::Horizontal(
@@ -465,4 +552,10 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
     .spacing(8)
     .height(Length::Fill)
     .into()
+}
+
+fn text<'a>(
+    value: impl iced::widget::text::IntoFragment<'a>,
+) -> iced::widget::Text<'a> {
+    iced::widget::text(value).font(iced::Font::with_name("Inter"))
 }

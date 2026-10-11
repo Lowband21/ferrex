@@ -21,3 +21,144 @@ fn occurrence_anchors_survive_presentation_change_without_collapsing_duplicate_m
     assert_eq!(wide.offset_for(Some(second), &cards), wide.row_height);
     assert_ne!(cards[0].key, cards[1].key);
 }
+
+async fn signed_in() -> crate::state::State {
+    use ferrex_core::domain::users::rbac::UserPermissions;
+    use ferrex_player_api::{
+        services::api::ApiService, testing::TestApiService,
+    };
+    use ferrex_player_auth::{AuthenticationFlow, types::AuthenticationMode};
+    let api = std::sync::Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    let user = api.fetch_current_user().await.unwrap();
+    let mut state = crate::state::State::new("http://127.0.0.1:9".into());
+    state.api_service = api;
+    state.is_authenticated = true;
+    state.domains.auth.state.is_authenticated = true;
+    state.domains.auth.state.user_permissions = Some(UserPermissions {
+        user_id: user.id,
+        ..Default::default()
+    });
+    state.domains.auth.state.auth_flow = AuthenticationFlow::Authenticated {
+        user,
+        mode: AuthenticationMode::Online,
+    };
+    state
+        .domains
+        .ui
+        .state
+        .library_surfaces
+        .preferences_requested = true;
+    state
+}
+
+#[tokio::test]
+async fn collection_child_keeps_browse_scope_query_and_occurrence_anchor() {
+    use crate::domains::ui::{
+        shell_ui::{Destination, Scope, UiShellMessage, update_shell_ui},
+        tabs::{TabId, TabState},
+        types::ViewState,
+    };
+    use ferrex_core::{
+        api::types::collections::CollectionId,
+        player_prelude::{LibraryId, UiGenre},
+    };
+    let mut state = signed_in().await;
+    let library = LibraryId(uuid::Uuid::new_v4());
+    state
+        .tab_manager
+        .register_library(library, ferrex_model::LibraryType::Movies);
+    drop(update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Browse(library)),
+    ));
+    state.domains.ui.state.selected_genres = vec![UiGenre::Drama];
+    let key = ItemKey("second occurrence".into());
+    let surface = state
+        .domains
+        .ui
+        .state
+        .library_surfaces
+        .surface_mut(SurfaceId::Library(library));
+    surface.anchor = Some(key.clone());
+    surface.scroll_y = 530.0;
+    let collection = CollectionId(uuid::Uuid::new_v4());
+    drop(update_shell_ui(
+        &mut state,
+        UiShellMessage::ViewCollection(collection),
+    ));
+    assert_eq!(state.domains.ui.state.scope, Scope::Collections);
+    assert!(
+        matches!(state.domains.ui.state.view,ViewState::CollectionDetail {collection_id} if collection_id==collection)
+    );
+    drop(update_shell_ui(&mut state, UiShellMessage::NavigateBack));
+    assert_eq!(state.domains.ui.state.scope, Scope::Library(library));
+    assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(library));
+    assert_eq!(
+        state.domains.ui.state.library_surfaces.surfaces
+            [&SurfaceId::Library(library)]
+            .anchor,
+        Some(key)
+    );
+    assert_eq!(state.domains.ui.state.selected_genres.len(), 1);
+    assert!(matches!(
+        state.tab_manager.active_tab(),
+        TabState::Library(_)
+    ));
+}
+
+#[tokio::test]
+async fn replacing_api_while_collection_is_open_never_restores_old_caller() {
+    use crate::domains::ui::shell_ui::{
+        Destination, Scope, UiShellMessage, update_shell_ui,
+    };
+    use ferrex_core::api::types::collections::CollectionId;
+    let mut state = signed_in().await;
+    drop(update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::BrowseAll),
+    ));
+    drop(update_shell_ui(
+        &mut state,
+        UiShellMessage::ViewCollection(CollectionId(uuid::Uuid::new_v4())),
+    ));
+    state.api_service = std::sync::Arc::new(
+        ferrex_player_api::testing::TestApiService::new("http://127.0.0.1:9"),
+    );
+    drop(update_shell_ui(&mut state, UiShellMessage::NavigateBack));
+    assert_eq!(state.domains.ui.state.scope, Scope::Collections);
+    assert!(state.domains.ui.state.collection_return.is_none());
+}
+
+#[tokio::test]
+async fn late_preference_load_does_not_override_new_view_choice() {
+    use crate::domains::ui::library_ui::{LibraryUiMessage, update_library_ui};
+    let mut state = signed_in().await;
+    state
+        .domains
+        .ui
+        .state
+        .library_surfaces
+        .preference_generation = 1;
+    state.domains.ui.state.library_surfaces.preferences.browse = ViewMode::Wide;
+    drop(update_library_ui(
+        &mut state,
+        LibraryUiMessage::ViewPreferencesLoaded(
+            0,
+            Ok(ViewPreferences::default()),
+        ),
+    ));
+    assert_eq!(
+        state.domains.ui.state.library_surfaces.preferences.browse,
+        ViewMode::Wide
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .library_surfaces
+            .preferences
+            .collections,
+        ViewMode::Wide
+    );
+}

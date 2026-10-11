@@ -5,7 +5,7 @@ use crate::{
 };
 use iced::{
     Element, Length,
-    widget::{Space, Stack, button, column, container, row, scrollable, text},
+    widget::{Space, Stack, button, column, container, row, scrollable},
 };
 
 /// Bounded row virtualization shared by ordinary library and collection results.
@@ -41,7 +41,7 @@ pub fn surface<'a, Message: Clone + 'a>(
     content = content.push(Space::new().height(
         total_rows.saturating_sub(end_row) as f32 * geometry.row_height,
     ));
-    scrollable(container(content).padding([8, 16]).width(Length::Fill))
+    scrollable(container(content).padding([8, 0]).width(Length::Fill))
         .id(retained.scroll_id.clone())
         .on_scroll(on_scroll)
         .height(Length::Fill)
@@ -52,20 +52,37 @@ pub fn mode_control<'a, Message: Clone + 'a>(
     mode: ViewMode,
     on_change: impl Fn(ViewMode) -> Message,
 ) -> Element<'a, Message> {
+    let accent = crate::infra::theme::accent::accent();
     row([(ViewMode::Wide, "Wide"), (ViewMode::Posters, "Posters")]
         .into_iter()
         .map(|(value, label)| {
-            button(text(label))
-                .on_press(on_change(value))
-                .style(if mode == value {
-                    theme::Button::HeaderTabActive.style()
-                } else {
-                    theme::Button::HeaderIcon.style()
-                })
-                .padding([8, 12])
-                .into()
+            button(
+                column![
+                    text(label),
+                    container(Space::new().height(2))
+                        .width(Length::Fill)
+                        .style(move |_| container::Style {
+                            background: Some(
+                                if mode == value {
+                                    accent
+                                } else {
+                                    iced::Color::TRANSPARENT
+                                }
+                                .into()
+                            ),
+                            ..Default::default()
+                        })
+                ]
+                .width(Length::Shrink),
+            )
+            .width(Length::Shrink)
+            .on_press(on_change(value))
+            .style(theme::Button::Text.style())
+            .padding([8, 12])
+            .into()
         }))
     .spacing(4)
+    .width(Length::Shrink)
     .into()
 }
 
@@ -76,18 +93,34 @@ pub fn wide_card<'a>(
     geometry: SurfaceGeometry,
     actions: Element<'a, UiMessage>,
 ) -> Element<'a, UiMessage> {
+    wide_card_with_poster(state, card, geometry, None, actions)
+}
+
+/// Additive art seam: the owner supplies an authorized poster IID separately;
+/// None renders an explicit fallback without a second catalogue lookup.
+pub fn wide_card_with_poster<'a>(
+    state: &'a State,
+    card: LibraryCard,
+    geometry: SurfaceGeometry,
+    poster_iid: Option<uuid::Uuid>,
+    actions: Element<'a, UiMessage>,
+) -> Element<'a, UiMessage> {
     use crate::infra::shader_widgets::poster::artwork::{
         ReflectedArtwork, ReflectionAxis,
     };
     use ferrex_core::player_prelude::{
-        BackdropSize, ImageRequest, ImageSize, Priority,
+        BackdropSize, ImageRequest, ImageSize, MediaIDLike, Priority,
     };
     use std::hash::{Hash, Hasher};
     let scale = state.domains.ui.state.size_provider.scale;
-    let art_width = (geometry.card_width * 0.36).max(100.0 * scale);
     let plane = iced::Color::from_rgb8(38, 40, 51);
+    let art_height =
+        (geometry.card_width * 0.41).clamp(130.0 * scale, 220.0 * scale);
+    let poster_width = 76.0 * scale;
+    let poster_height = 114.0 * scale;
     let artwork: Element<'a, UiMessage> = card
         .backdrop
+        .filter(|_| card.media.is_some())
         .and_then(|iid| {
             let request = ImageRequest::new(
                 iid,
@@ -120,8 +153,8 @@ pub fn wide_card<'a>(
                 iced::widget::shader(ReflectedArtwork {
                     handle,
                     id: hash.finish(),
-                    axis: ReflectionAxis::Beside,
-                    extent: art_width,
+                    axis: ReflectionAxis::Below,
+                    extent: art_height,
                     blur_radius: 24.0 * scale,
                     fallback: plane,
                 })
@@ -130,26 +163,68 @@ pub fn wide_card<'a>(
                 .into()
             },
         );
-    let mut copy = column![
-        text(card.title.clone())
-            .font(iced::Font::with_name("Inter"))
-            .size(22.0 * scale),
-        text(card.metadata.clone()).size(14.0 * scale)
-    ]
-    .spacing(8.0 * scale);
-    if let Some(synopsis) = &card.synopsis {
-        let excerpt: String = synopsis.chars().take(160).collect();
-        copy = copy.push(text(excerpt).size(14.0 * scale));
+    let heading = container(
+        column![
+            text(card.title.clone()).size(22.0 * scale),
+            text(card.metadata.clone()).size(14.0 * scale)
+        ]
+        .spacing(6.0 * scale),
+    )
+    .padding(iced::Padding::ZERO.left(poster_width + 14.0 * scale))
+    .height(90.0 * scale);
+    let mut reading = column![heading].spacing(10.0 * scale);
+    if let Some(synopsis) = card.synopsis {
+        reading = reading.push(
+            text(synopsis.chars().take(200).collect::<String>())
+                .size(14.0 * scale),
+        );
     }
-    copy = copy.push(Space::new().height(Length::Fill)).push(actions);
-    let content = row![
-        Space::new().width(art_width),
-        container(copy)
+    reading = reading
+        .push(Space::new().height(Length::Fill))
+        .push(actions);
+    let content = column![
+        Space::new().height(art_height),
+        container(reading)
             .padding(16.0 * scale)
             .width(Length::Fill)
             .height(Length::Fill)
-    ];
-    container(Stack::new().push(content).push_under(artwork).clip(true))
+    ]
+    .width(geometry.card_width)
+    .height(geometry.card_height);
+    let poster: Element<'a, UiMessage> = if let Some(media) = card.media {
+        crate::domains::ui::widgets::image_for(media.media_id.to_uuid())
+            .iid(poster_iid)
+            .skip_request(poster_iid.is_none())
+            .request_size(ImageSize::poster())
+            .display_size(poster_width, poster_height)
+            .radius(4.0)
+            .placeholder(lucide_icons::Icon::Film)
+            .theme_color(plane)
+            .priority(Priority::Visible)
+            .tight_bounds()
+            .no_animation()
+            .hover_scale_enabled(false)
+            .context_menu(false)
+            .item_identity(format!("library-wide:{}", card.key.0))
+            .into()
+    } else {
+        container(text("Unavailable").size(12.0 * scale))
+            .center_x(poster_width)
+            .center_y(poster_height)
+            .into()
+    };
+    let stack = Stack::new()
+        .push(content)
+        .push_under(artwork)
+        .push(
+            container(poster).padding(
+                iced::Padding::ZERO
+                    .top(art_height - 30.0 * scale)
+                    .left(16.0 * scale),
+            ),
+        )
+        .clip(true);
+    container(stack)
         .width(geometry.card_width)
         .height(geometry.card_height)
         .style(theme::Container::Card.style())
@@ -212,9 +287,20 @@ pub fn sections<'a, Message: Clone + 'a>(
         );
         top += rows as f32 * geometry.row_height;
     }
-    scrollable(container(content).padding([8, 16]).width(Length::Fill))
+    scrollable(container(content).padding([8, 0]).width(Length::Fill))
         .id(retained.scroll_id.clone())
         .on_scroll(on_scroll)
         .height(Length::Fill)
         .into()
+}
+
+fn text<'a>(
+    value: impl iced::widget::text::IntoFragment<'a>,
+) -> iced::widget::Text<'a> {
+    iced::widget::text(value).font(iced::Font::with_name("Inter"))
+}
+
+/// Desktop content edge, measured in logical units and responsive at short widths.
+pub fn content_inset(width: f32, scale: f32) -> f32 {
+    ((width / scale) / 30.0).clamp(16.0, 48.0) * scale
 }

@@ -1,17 +1,13 @@
 //! SDF Font Atlas generation using fontdue.
 //!
-//! Generates a Signed Distance Field texture atlas from a monospace font
+//! Generates a Signed Distance Field texture atlas from the shared native font
 //! for high-quality text rendering in the poster backface menu shader.
 
 use std::collections::HashMap;
 
-/// Embedded monospace font (JetBrains Mono Bold)
-/// Available fonts in assets/fonts/:
-///   - JetBrainsMono-Regular.ttf, JetBrainsMono-Bold.ttf
-///   - FiraCode-Regular.ttf, FiraCode-Bold.ttf
-// const EMBEDDED_FONT: &[u8] = include_bytes!("../../../../assets/fonts/JetBrainsMono-Bold.ttf");
+/// Shared native Inter font; GPU placement uses this atlas's proportional metrics.
 const EMBEDDED_FONT: &[u8] =
-    include_bytes!("../../../../assets/fonts/FiraCode-Bold.ttf");
+    include_bytes!("../../../../../../design/assets/fonts/Inter.ttf");
 
 /// Characters to include in the atlas
 /// Layout: A-Z (0-25), a-z (26-51), 0-9 (52-61), space (62), punctuation (63+)

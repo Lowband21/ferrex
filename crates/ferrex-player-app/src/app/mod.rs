@@ -310,7 +310,7 @@ fn daemon_settings() -> Settings {
     Settings {
         id: Some("ferrex-player".to_string()),
         antialiasing: false,
-        default_font: Font::MONOSPACE,
+        default_font: Font::with_name("Inter"),
         #[cfg(not(target_os = "macos"))]
         vsync: false,
         #[cfg(target_os = "macos")]
@@ -399,7 +399,7 @@ fn application_settings() -> Settings {
     Settings {
         id: Some("ferrex-player".to_string()),
         antialiasing: true,
-        default_font: Font::MONOSPACE,
+        default_font: Font::with_name("Inter"),
         ..Default::default()
     }
 }

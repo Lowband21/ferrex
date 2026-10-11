@@ -122,9 +122,9 @@ impl SurfaceGeometry {
         poster_height: f32,
     ) -> Self {
         let gap = 16.0 * scale;
-        let available = (width - 32.0 * scale).max(1.0);
+        let available = width.max(1.0);
         let minimum = match mode {
-            ViewMode::Wide => 460.0 * scale,
+            ViewMode::Wide => 370.0 * scale,
             ViewMode::Posters => poster_width,
         };
         let columns =
@@ -136,7 +136,10 @@ impl SurfaceGeometry {
             ViewMode::Posters => poster_width,
         };
         let card_height = match mode {
-            ViewMode::Wide => 260.0 * scale,
+            ViewMode::Wide => {
+                (card_width * 0.41).clamp(130.0 * scale, 220.0 * scale)
+                    + 290.0 * scale
+            }
             ViewMode::Posters => poster_height,
         };
         Self {

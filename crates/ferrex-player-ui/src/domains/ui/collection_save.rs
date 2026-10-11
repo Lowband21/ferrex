@@ -137,11 +137,6 @@ pub(crate) struct OriginContext {
     search: Option<crate::domains::search::SearchState>,
 }
 #[derive(Debug, Clone)]
-struct ReturnContext {
-    collection: CollectionId,
-    origin: OriginContext,
-}
-#[derive(Debug, Clone)]
 pub struct CollectionSaveState {
     pub visible: bool,
     pub media_id: Option<MediaID>,
@@ -165,7 +160,6 @@ pub struct CollectionSaveState {
     receipt: Option<Receipt>,
     uncertain: Option<WriteKind>,
     origin: Option<OriginContext>,
-    return_context: Option<ReturnContext>,
     revisit_requests: HashMap<CollectionId, RequestIdentity>,
     unresolved: HashMap<(MediaID, CollectionId), WriteKind>,
 }
@@ -193,7 +187,6 @@ impl Default for CollectionSaveState {
             receipt: None,
             uncertain: None,
             origin: None,
-            return_context: None,
             revisit_requests: HashMap::new(),
             unresolved: HashMap::new(),
         }
@@ -1330,6 +1323,20 @@ impl OriginContext {
                 .is_some_and(|view| same_route(view, &self.view))
     }
 
+    pub(crate) fn is_collection_child(&self, state: &State) -> bool {
+        let ui = &state.domains.ui.state;
+        ui.scope == Scope::Collections
+            && ui.current_library_id.is_none()
+            && state.tab_manager.active_tab_id() == TabId::Collections
+            && ui.navigation_history.len() == self.history.len() + 1
+            && self
+                .history_matches(&ui.navigation_history[..self.history.len()])
+            && ui
+                .navigation_history
+                .last()
+                .is_some_and(|view| same_route(view, &self.view))
+    }
+
     pub(crate) fn return_to_origin(
         &self,
         state: &mut State,
@@ -1627,13 +1634,11 @@ fn open(
     let s = &mut state.domains.ui.state.collection_save;
     let revisits = std::mem::take(&mut s.revisit_requests);
     let unresolved = std::mem::take(&mut s.unresolved);
-    let previous_return = s.return_context.take();
     *s = CollectionSaveState {
         visible: true,
         media_id: Some(media),
         account: Some(account),
         origin,
-        return_context: previous_return,
         revisit_requests: revisits,
         unresolved,
         ..Default::default()
@@ -1785,15 +1790,8 @@ fn view_collection(state: &mut State) -> DomainUpdateResult {
         return none();
     };
     state.domains.ui.state.collection_save.visible = false;
-    if !matches!(state.domains.ui.state.view, ViewState::CollectionDetail { collection_id } if collection_id == id)
-    {
-        state.domains.ui.state.collection_save.return_context =
-            Some(ReturnContext {
-                collection: id,
-                origin,
-            });
-    }
-    drop(collections::open_collection_detail(state, id));
+    let entry =
+        super::shell_ui::return_point::open_saved_collection(state, id, origin);
     // Mark existing caches loading, but replace their unfenced effects for this entry path.
     drop(collections::start_collection_detail_load(state, id));
     drop(collections::start_collection_items_load(
@@ -1809,7 +1807,7 @@ fn view_collection(state: &mut State) -> DomainUpdateResult {
     };
     s.revisit_requests.insert(id, request.clone());
     let api = state.api_service.clone();
-    DomainUpdateResult::task(Task::perform(
+    let read = Task::perform(
         async move {
             let detail =
                 collections::load_collection_detail(api.clone(), id).await?;
@@ -1847,50 +1845,16 @@ fn view_collection(state: &mut State) -> DomainUpdateResult {
                 result,
             })
         },
-    ))
+    );
+    DomainUpdateResult::with_events(
+        Task::batch([entry.task, read]),
+        entry.events,
+    )
 }
-/// Only intercept the exact one-level revisit created by this flow.
+/// Compatibility entry for existing callers; shell is the sole return owner.
 pub fn return_from_collection(state: &mut State) -> Option<DomainUpdateResult> {
     sync_account(state);
-    let context = state
-        .domains
-        .ui
-        .state
-        .collection_save
-        .return_context
-        .as_ref()?;
-    let ui = &state.domains.ui.state;
-    let origin = &context.origin;
-    if account(state).as_ref() != Some(&origin.account)
-        || !matches!(ui.view, ViewState::CollectionDetail { collection_id } if collection_id == context.collection)
-        || ui.scope != origin.scope
-        || state.tab_manager.active_tab_id() != origin.active_tab
-        || ui.current_library_id != origin.current_library
-        || ui.navigation_history.len() != origin.history.len() + 1
-        || !origin
-            .history_matches(&ui.navigation_history[..origin.history.len()])
-        || !ui
-            .navigation_history
-            .last()
-            .is_some_and(|view| same_route(view, &origin.view))
-    {
-        return None;
-    }
-    let context = state
-        .domains
-        .ui
-        .state
-        .collection_save
-        .return_context
-        .take()
-        .unwrap();
-    state.domains.ui.state.navigation_history.pop();
-    state.domains.ui.state.view = context.origin.view.clone();
-    state.domains.ui.state.scope = context.origin.scope;
-    Some(DomainUpdateResult::task(restore_origin(
-        state,
-        &context.origin,
-    )))
+    super::shell_ui::return_point::return_from_collection(state)
 }
 
 #[cfg(test)]
@@ -2679,6 +2643,9 @@ mod tests {
             },
         ));
         drop(update(&mut state, CollectionSaveMessage::ViewCollection));
+        assert_eq!(state.domains.ui.state.scope, Scope::Collections);
+        assert_eq!(state.tab_manager.active_tab_id(), TabId::Collections);
+        assert!(state.domains.ui.state.current_library_id.is_none());
         assert!(
             matches!(state.domains.ui.state.view, ViewState::CollectionDetail { collection_id } if collection_id == summary.identity.id)
         );
@@ -2727,6 +2694,9 @@ mod tests {
             Some(CollectionSaveOutcome::Added);
         drop(update(&mut state, CollectionSaveMessage::Open(media)));
         drop(update(&mut state, CollectionSaveMessage::ViewCollection));
+        assert_eq!(state.domains.ui.state.scope, Scope::Collections);
+        assert_eq!(state.tab_manager.active_tab_id(), TabId::Collections);
+        assert!(state.domains.ui.state.current_library_id.is_none());
         drop(update_shell_ui(&mut state, UiShellMessage::NavigateBack));
         assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(other));
         assert_eq!(state.domains.ui.state.current_library_id, Some(other));
@@ -2803,6 +2773,9 @@ mod tests {
             },
         ));
         drop(update(&mut state, CollectionSaveMessage::ViewCollection));
+        assert_eq!(state.domains.ui.state.scope, Scope::Library(other));
+        assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(other));
+        assert_eq!(state.domains.ui.state.current_library_id, Some(other));
         assert!(matches!(state.domains.ui.state.view, ViewState::Library));
         assert!(state.domains.ui.state.collection_save.error.is_some());
         drop(update(&mut state, CollectionSaveMessage::Dismiss));
@@ -3176,6 +3149,9 @@ mod tests {
             "closing/reopening the same title must preserve its receipt"
         );
         drop(update(&mut state, CollectionSaveMessage::ViewCollection));
+        assert_eq!(state.domains.ui.state.scope, Scope::Collections);
+        assert_eq!(state.tab_manager.active_tab_id(), TabId::Collections);
+        assert!(state.domains.ui.state.current_library_id.is_none());
         let request = state.domains.ui.state.collection_save.revisit_requests
             [&summary.identity.id]
             .clone();

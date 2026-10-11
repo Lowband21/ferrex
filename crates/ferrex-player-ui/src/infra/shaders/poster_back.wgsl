@@ -40,6 +40,8 @@ struct VertexOutput {
 @group(0) @binding(0) var<uniform> globals: Globals;
 @group(0) @binding(1) var atlas_sampler: sampler;
 @group(0) @binding(2) var font_atlas: texture_2d<f32>;
+// x: advance, y: padded left bearing, normalized to atlas glyph size.
+@group(0) @binding(3) var<uniform> glyph_metrics: array<vec4<f32>, 72>;
 @group(1) @binding(0) var atlas_texture: texture_2d_array<f32>;
 
 // ============================================================================
@@ -96,7 +98,7 @@ fn render_char(pos: vec2<f32>, char_pos: vec2<f32>, glyph_index: i32, char_scale
 
     // Map to UV space (centered in cell)
     let uv = vec2<f32>(
-        mix(glyph_uv.x, glyph_uv.z, local.x + 0.5),
+        mix(glyph_uv.x, glyph_uv.z, local.x - glyph_metrics[glyph_index].y / (FONT_CELL_SIZE / 64.0)),
         mix(glyph_uv.y, glyph_uv.w, local.y + 0.5)
     );
 
@@ -123,57 +125,30 @@ fn render_atlas_label(pos: vec2<f32>, btn_index: i32, size: f32, aspect: f32) ->
     let btn_y_center = BUTTON_Y_START + (f32(btn_index) + 0.5) * BUTTON_HEIGHT;
     let label_right = 0.9; // 0.85; // Right edge anchor for text alignment
 
-    var coverage = 0.0;
     let char_scale = size * 1.5;
-    let char_spacing = size * 0.9;  // Spacing between character centers
-
-    // Character indices: A=0..Z=25 (menu only uses uppercase)
-    // Right-aligned: last character positioned at label_right
-    // PLAY (4 chars)
-    if btn_index == BTN_PLAY {
-        let start_x = label_right - 3.0 * char_spacing; // 4 chars: positions 0,1,2,3
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x, btn_y_center), 15, char_scale, aspect)); // P
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing, btn_y_center), 11, char_scale, aspect)); // L
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 2.0, btn_y_center), 0, char_scale, aspect)); // A
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 3.0, btn_y_center), 24, char_scale, aspect)); // Y
+    let advance_scale = char_scale / (FONT_CELL_SIZE / 64.0) / aspect;
+    var label = array<i32, 7>(15, 11, 0, 24, 62, 62, 62); // PLAY
+    var length = 4;
+    if btn_index == BTN_DETAILS {
+        label = array<i32, 7>(3, 4, 19, 0, 8, 11, 18);
+        length = 7;
+    } else if btn_index == BTN_WATCHED {
+        label = array<i32, 7>(22, 0, 19, 2, 7, 4, 3);
+        length = 7;
+    } else if btn_index == BTN_SAVE {
+        label = array<i32, 7>(18, 0, 21, 4, 62, 62, 62);
+    } else if btn_index == BTN_EDIT {
+        label = array<i32, 7>(4, 3, 8, 19, 62, 62, 62);
     }
-    // DETAILS (7 chars)
-    else if btn_index == BTN_DETAILS {
-        let start_x = label_right - 6.0 * char_spacing; // 7 chars: positions 0-6
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x, btn_y_center), 3, char_scale, aspect)); // D
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing, btn_y_center), 4, char_scale, aspect)); // E
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 2.0, btn_y_center), 19, char_scale, aspect)); // T
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 3.0, btn_y_center), 0, char_scale, aspect)); // A
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 4.0, btn_y_center), 8, char_scale, aspect)); // I
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 5.0, btn_y_center), 11, char_scale, aspect)); // L
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 6.0, btn_y_center), 18, char_scale, aspect)); // S
+    var width = 0.0;
+    for (var i = 0; i < length; i += 1) {
+        width += glyph_metrics[label[i]].x * advance_scale;
     }
-    // WATCHED (7 chars)
-    else if btn_index == BTN_WATCHED {
-        let start_x = label_right - 6.0 * char_spacing; // 7 chars: positions 0-6
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x, btn_y_center), 22, char_scale, aspect)); // W
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing, btn_y_center), 0, char_scale, aspect)); // A
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 2.0, btn_y_center), 19, char_scale, aspect)); // T
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 3.0, btn_y_center), 2, char_scale, aspect)); // C
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 4.0, btn_y_center), 7, char_scale, aspect)); // H
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 5.0, btn_y_center), 4, char_scale, aspect)); // E
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 6.0, btn_y_center), 3, char_scale, aspect)); // D
-    }
-    // SAVE (4 chars)
-    else if btn_index == BTN_SAVE {
-        let start_x = label_right - 3.0 * char_spacing; // 4 chars: positions 0-3
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x, btn_y_center), 18, char_scale, aspect)); // S
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing, btn_y_center), 0, char_scale, aspect)); // A
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 2.0, btn_y_center), 21, char_scale, aspect)); // V
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 3.0, btn_y_center), 4, char_scale, aspect)); // E
-    }
-    // EDIT (4 chars)
-    else if btn_index == BTN_EDIT {
-        let start_x = label_right - 3.0 * char_spacing; // 4 chars: positions 0-3
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x, btn_y_center), 4, char_scale, aspect)); // E
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing, btn_y_center), 3, char_scale, aspect)); // D
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 2.0, btn_y_center), 8, char_scale, aspect)); // I
-        coverage = max(coverage, render_char(pos, vec2<f32>(start_x + char_spacing * 3.0, btn_y_center), 19, char_scale, aspect)); // T
+    var pen_x = label_right - width;
+    var coverage = 0.0;
+    for (var i = 0; i < length; i += 1) {
+        coverage = max(coverage, render_char(pos, vec2<f32>(pen_x, btn_y_center), label[i], char_scale, aspect));
+        pen_x += glyph_metrics[label[i]].x * advance_scale;
     }
 
     return coverage;

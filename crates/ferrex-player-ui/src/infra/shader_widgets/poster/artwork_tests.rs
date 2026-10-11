@@ -100,6 +100,10 @@ impl Probe {
                 layout: &batch.globals_bind_group_layout,
                 entries: &[
                     wgpu::BindGroupEntry {
+                        binding: 3,
+                        resource: batch.font_metrics_buffer.as_entire_binding(),
+                    },
+                    wgpu::BindGroupEntry {
                         binding: 0,
                         resource: globals.as_entire_binding(),
                     },
