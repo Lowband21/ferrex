@@ -52,7 +52,7 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
     assert!(cap.browse_query_v1);
     assert!(cap.atomic_edit_v1);
     assert!(cap.live_order_v1);
-    assert!(!cap.live_order_intent_v1);
+    assert!(cap.live_order_intent_v1);
     let input = json!({ "kind":"library_controls", "library_id":library, "filters":{ "media_type":"movie", "genres":[], "year_range":null, "rating_range":null, "resolution_range":{ "min":961, "max":1344} , "watch_status":null, "search":null, "sort":"file_size", "order":"ascending"} } );
     let request = json!({ "schema_version":1, "input":input} );
     let p = server
@@ -366,8 +366,8 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
             .await
             .assert_status(StatusCode::NOT_FOUND);
     }
-    // Exercise the unadvertised protocol directly in an isolated router. No UI
-    // preparation or capability activation is involved.
+    // Exercise the advertised protocol through the isolated production router.
+    // Native UI preparation and running-service activation are separate gates.
     let mut unsupported = staged.clone();
     unsupported.operation_id = Uuid::now_v7();
     unsupported.order = None;
@@ -430,7 +430,26 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
     response.assert_status_ok();
     let value: Value = response.json();
     let receipt: CollectionAuthoringReceipt = serde_json::from_value(value["data"].clone())?;
-    let readback = author.collection_editable_snapshot(owner, manual).await?;
+    let response = server
+        .get(&members_path)
+        .add_header("authorization", &auth)
+        .await;
+    response.assert_status_ok();
+    let value: Value = response.json();
+    let readback: CollectionEditableSnapshot =
+        serde_json::from_value(value["data"].clone())?;
+    assert!(readback.complete);
+    assert_eq!(receipt.operation_id, intent.operation_id);
+    assert_eq!(receipt.collection_id, manual);
+    assert_eq!(
+        receipt.payload_hash,
+        ferrex_core::application::lab_selection::canonical_hash(&(
+            "collection_edits_v1", manual, &intent
+        ))?
+    );
+    assert_eq!(readback.state.definition_revision, receipt.result_revision);
+    assert_eq!(readback.observation.member_count, receipt.member_count);
+    assert_eq!(readback.observation.authority, snapshot.observation.authority);
     assert_eq!(
         readback.observation.ordered_membership_hash,
         receipt.membership_hash
@@ -446,12 +465,20 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
         .await?,
         1
     );
-    server
-        .post(&edit_path)
-        .add_header("authorization", &auth)
-        .json(&intent)
-        .await
-        .assert_status_ok();
+    for response in [
+        server.post(&edit_path).add_header("authorization", &auth).json(&intent).await,
+        server.get(&v1::collections::AUTHORING_OPERATION.replace(
+            "{operation_id}", &intent.operation_id.to_string()
+        )).add_header("authorization", &auth).await,
+    ] {
+        response.assert_status_ok();
+        let value: Value = response.json();
+        let mut replay: CollectionAuthoringReceipt =
+            serde_json::from_value(value["data"].clone())?;
+        assert!(replay.replayed);
+        replay.replayed = receipt.replayed;
+        assert_eq!(serde_json::to_value(replay)?, serde_json::to_value(&receipt)?);
+    }
     // Reproduce the older HTTP extraction boundary using its frozen exact DTO.
     // A valid old body reaches the writer; adding intent must fail extraction
     // before even a potentially valid overlay-only mutation can execute.
