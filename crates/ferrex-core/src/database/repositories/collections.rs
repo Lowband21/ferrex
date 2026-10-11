@@ -3669,12 +3669,10 @@ impl CollectionRepository for PostgresCollectionRepository {
 
     async fn manual_reorder_collection_items(
         &self,
-        _id: CollectionId,
-        _request: ManualReorderCollectionItemsRequest,
+        id: CollectionId,
+        request: ManualReorderCollectionItemsRequest,
     ) -> Result<ManualReorderCollectionItemsResponse> {
-        // The former pooled multi-write reorder could commit only a prefix.
-        // Full order, observation and receipt now belong to one staged Save.
-        Err(MediaError::Conflict("collection_atomic_edit_required".into()))
+        self.legacy_manual_reorder_atomic(id, request).await
     }
 
     async fn validate_collection_rule(

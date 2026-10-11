@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE collection_definitions SET revision=revision+1,etag=concat('collection:',id::text,':v',revision+1),updated_at=now() WHERE id=$1 RETURNING contract_version,revision,etag",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "contract_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 1,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "etag",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "bbebaab9c95a7059a82a06ad3c651d2bfba5c84fc45dd04cf62d1d5753a2ac37"
+}

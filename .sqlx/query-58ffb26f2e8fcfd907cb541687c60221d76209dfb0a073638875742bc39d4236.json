@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT item_key,position_key::text AS \"position!\" FROM collection_manual_memberships WHERE collection_id=$1 ORDER BY position_key,id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "position!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      null
+    ]
+  },
+  "hash": "58ffb26f2e8fcfd907cb541687c60221d76209dfb0a073638875742bc39d4236"
+}

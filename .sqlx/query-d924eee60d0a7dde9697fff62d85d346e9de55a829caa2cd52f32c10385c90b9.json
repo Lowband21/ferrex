@@ -1,0 +1,48 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT kind::text AS \"kind!\",definition_engine,contract_version,revision,etag FROM collection_definitions WHERE id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR owner_user_id=$2 OR visibility<>'private') AND ($3::uuid[] IS NULL OR library_id IS NULL OR library_id=ANY($3)) FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "definition_engine",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "contract_version",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 3,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "etag",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      null,
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "d924eee60d0a7dde9697fff62d85d346e9de55a829caa2cd52f32c10385c90b9"
+}

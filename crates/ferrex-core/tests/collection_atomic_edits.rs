@@ -205,13 +205,9 @@ async fn manual_batch_is_atomic_complete_and_recoverable_on_one_connection(
         expected_revision: Some(before.state.definition_revision),
         ordering: vec![],
     };
-    assert!(
-        repo.manual_reorder_collection_items(id, legacy)
-            .await
-            .unwrap_err()
-            .to_string()
-            .contains("atomic_edit_required")
-    );
+    let legacy_noop = repo.manual_reorder_collection_items(id, legacy).await?;
+    assert_eq!(legacy_noop.version.revision, before.state.definition_revision);
+
     // A policy writer already in flight wins its authority boundary. The
     // waiting Save must retry/reject, leaving membership and title untouched.
     let mut policy_tx = pool.begin().await?;
@@ -250,6 +246,173 @@ async fn manual_batch_is_atomic_complete_and_recoverable_on_one_connection(
             .len(),
         2
     );
+    single.close().await;
+    Ok(())
+}
+
+fn legacy_order(
+    revision: Option<u64>,
+    pairs: &[(&str, u32)],
+) -> ManualReorderCollectionItemsRequest {
+    ManualReorderCollectionItemsRequest {
+        expected_revision: revision,
+        ordering: pairs
+            .iter()
+            .map(|(key, position)| CollectionManualOrder {
+                item_key: CollectionMemberKey::new(*key),
+                position: *position,
+            })
+            .collect(),
+    }
+}
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn legacy_manual_reorder_preserves_partial_semantics_and_rolls_back_atomically(
+    pool: PgPool,
+) -> Result<()> {
+    let user = Uuid::now_v7();
+    let id = CollectionId::new();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Legacy reorder')").bind(user).bind(format!("legacy-{user}")).execute(&pool).await?;
+    sqlx::query("INSERT INTO collection_definitions(id,stable_key,title,owner_type,owner_user_id,kind,source,visibility) VALUES($1,$2,'Fail revision','user',$3,'manual','manual','private')").bind(id.0).bind(id.stable_key()).bind(user).execute(&pool).await?;
+    for (key, position) in [("a", 0_i64), ("b", 1)] {
+        sqlx::query("INSERT INTO collection_manual_memberships(collection_id,item_key,media_type,media_id,position_key) VALUES($1,$2,'movie',$3,$4::bigint::numeric)").bind(id.0).bind(key).bind(Uuid::now_v7()).bind(position).execute(&pool).await?;
+    }
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
+    let repo = PostgresCollectionRepository::new(single.clone());
+    let read_positions = || async {
+        sqlx::query_as::<_,(String,String)>("SELECT item_key,position_key::text FROM collection_manual_memberships WHERE collection_id=$1 ORDER BY item_key").bind(id.0).fetch_all(&pool).await
+    };
+    let before = read_positions().await?;
+    let outsider = Uuid::now_v7();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Foreign reorder')").bind(outsider).bind(format!("foreign-{outsider}")).execute(&pool).await?;
+    let foreign = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(outsider)
+        .await?;
+    assert!(
+        repo.authorized(&foreign)?
+            .manual_reorder_collection_items(
+                id,
+                legacy_order(None, &[("a", 2)])
+            )
+            .await
+            .is_err()
+    );
+
+    assert!(
+        repo.manual_reorder_collection_items(
+            id,
+            legacy_order(Some(0), &[("a", 2), ("missing", 3)])
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(read_positions().await?, before);
+    assert!(
+        repo.manual_reorder_collection_items(
+            id,
+            legacy_order(Some(0), &[("a", 1)])
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(read_positions().await?, before);
+    sqlx::raw_sql("CREATE FUNCTION reject_legacy_revision_fixture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF OLD.title='Fail revision' AND NEW.revision>OLD.revision THEN RAISE EXCEPTION 'late legacy failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_legacy_revision_fixture BEFORE UPDATE ON collection_definitions FOR EACH ROW EXECUTE FUNCTION reject_legacy_revision_fixture();").execute(&pool).await?;
+    assert!(
+        repo.manual_reorder_collection_items(
+            id,
+            legacy_order(Some(0), &[("a", 1), ("b", 0)])
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(read_positions().await?, before);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT revision FROM collection_definitions WHERE id=$1"
+        )
+        .bind(id.0)
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    sqlx::query(
+        "UPDATE collection_definitions SET title='Compatible' WHERE id=$1",
+    )
+    .bind(id.0)
+    .execute(&pool)
+    .await?;
+    let saved = repo
+        .manual_reorder_collection_items(
+            id,
+            legacy_order(Some(0), &[("a", 1), ("b", 0)]),
+        )
+        .await?;
+    assert_eq!(saved.version.revision, 1);
+    let concurrent = PostgresCollectionRepository::new(pool.clone());
+    let (a, b) = tokio::join!(
+        concurrent.manual_reorder_collection_items(
+            id,
+            legacy_order(Some(1), &[("a", 0), ("b", 1)])
+        ),
+        concurrent.manual_reorder_collection_items(
+            id,
+            legacy_order(Some(1), &[("a", 2), ("b", 3)])
+        )
+    );
+    assert_eq!(usize::from(a.is_ok()) + usize::from(b.is_ok()), 1);
+    let partial_before = read_positions().await?;
+    let partial = repo
+        .manual_reorder_collection_items(id, legacy_order(None, &[("a", 42)]))
+        .await?;
+    let partial_after = read_positions().await?;
+    assert_eq!(partial_after[0].1, "42.0000000000000000000");
+    assert_eq!(partial_after[1], partial_before[1]);
+    let no_op = repo
+        .manual_reorder_collection_items(
+            id,
+            legacy_order(Some(partial.version.revision), &[]),
+        )
+        .await?;
+    assert_eq!(no_op.version, partial.version);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM collection_authoring_operations"
+        )
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    // Live ownership is checked under the same definition lock and rejected.
+    sqlx::query("INSERT INTO live_collection_heads(collection_id,owner_id,policy_revision,membership_revision,overlay_revision,policy) VALUES($1,$2,1,0,0,'{}')").bind(id.0).bind(user).execute(&pool).await?;
+    assert!(
+        repo.manual_reorder_collection_items(
+            id,
+            legacy_order(None, &[("a", 2)])
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("live_overlay_edit_required")
+    );
+    assert_eq!(read_positions().await?, partial_after);
+    sqlx::query("DELETE FROM live_collection_heads WHERE collection_id=$1")
+        .bind(id.0)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE collection_definitions SET kind='dynamic_rule',definition_engine='browse_query_v1' WHERE id=$1").bind(id.0).execute(&pool).await?;
+    assert!(
+        repo.manual_reorder_collection_items(
+            id,
+            legacy_order(None, &[("a", 2)])
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("owner_aware_edit_required")
+    );
+    assert_eq!(read_positions().await?, partial_after);
     single.close().await;
     Ok(())
 }

@@ -378,3 +378,69 @@ impl PostgresCollectionRepository {
         Ok(outcomes)
     }
 }
+
+impl PostgresCollectionRepository {
+    /// Compatibility for older MoveItem callers: partial position assignments,
+    /// optional legacy CAS, no invented client operation/receipt identity.
+    pub(super) async fn legacy_manual_reorder_atomic(
+        &self,
+        id: CollectionId,
+        request: ManualReorderCollectionItemsRequest,
+    ) -> Result<ManualReorderCollectionItemsResponse> {
+        bounded(async {
+            // READ COMMITTED lets a waiter check the winning writer's revision
+            // after taking the definition lock, including callers without CAS.
+            let mut tx = self.pool.begin().await?;
+            sqlx::query!("SET TRANSACTION ISOLATION LEVEL READ COMMITTED").execute(&mut *tx).await?;
+            sqlx::query!("SET LOCAL statement_timeout = '5s'").execute(&mut *tx).await?;
+            if let Some(expected) = &self.corpus {
+                let current = super::channel_source::corpus_on(&mut tx, expected.account_id()).await?;
+                if authority(expected) != authority(&current) { return Err(edit_error("collection_authority_changed")); }
+            }
+            let scope_account = self.corpus.as_ref().map(|v| v.account_id());
+            let scope_libraries = self.authorized_libraries();
+            let row = sqlx::query!("SELECT kind::text AS \"kind!\",definition_engine,contract_version,revision,etag FROM collection_definitions WHERE id=$1 AND deleted_at IS NULL AND ($2::uuid IS NULL OR owner_user_id=$2 OR visibility<>'private') AND ($3::uuid[] IS NULL OR library_id IS NULL OR library_id=ANY($3)) FOR UPDATE",id.0,scope_account,scope_libraries.as_deref())
+                .fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::NotFound("Collection".into()))?;
+            if row.kind != "manual" || row.definition_engine != "legacy" {
+                return Err(edit_error("collection_owner_aware_edit_required"));
+            }
+            // Read after acquiring the definition lock. Live creation and all
+            // publication writers use that same lock, so ownership cannot race.
+            let live=sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM live_collection_heads WHERE collection_id=$1) AS \"live!\"",id.0).fetch_one(&mut *tx).await?;
+            if live { return Err(edit_error("collection_live_overlay_edit_required")); }
+            let current=Self::version_from_parts(row.contract_version,row.revision,row.etag)?;
+            if request.expected_revision.is_some_and(|v| v!=current.revision) {
+                return Err(edit_error("collection_revision_changed"));
+            }
+            if request.ordering.is_empty() {
+                tx.commit().await?;
+                return Ok(ManualReorderCollectionItemsResponse { collection_id:id,version:current });
+            }
+            let mut planned=HashMap::new();
+            let mut requested_positions=HashSet::new();
+            for entry in &request.ordering {
+                if planned.insert(entry.item_key.as_str().to_string(),entry.position.to_string()).is_some()
+                    || !requested_positions.insert(entry.position) {
+                    return Err(MediaError::InvalidMedia("collection_reorder_duplicate_key_or_position".into()));
+                }
+            }
+            let rows=sqlx::query!("SELECT item_key,position_key::text AS \"position!\" FROM collection_manual_memberships WHERE collection_id=$1 ORDER BY position_key,id",id.0).fetch_all(&mut *tx).await?;
+            let found=rows.iter().map(|v|v.item_key.as_str()).collect::<HashSet<_>>();
+            if planned.keys().any(|v| !found.contains(v.as_str())) {
+                return Err(MediaError::InvalidMedia("collection_reorder_unknown_member".into()));
+            }
+            let final_positions=rows.iter().map(|v| planned.get(&v.item_key).cloned().unwrap_or_else(||v.position.clone())).collect::<Vec<_>>();
+            let duplicate=sqlx::query_scalar!("SELECT EXISTS(SELECT 1 FROM unnest($1::text[]) AS planned(position) GROUP BY position::numeric HAVING count(*)>1) AS \"duplicate!\"",&final_positions).fetch_one(&mut *tx).await?;
+            if duplicate { return Err(edit_error("collection_reorder_position_collision")); }
+            let max_requested=i64::from(*requested_positions.iter().max().unwrap());
+            sqlx::query!("WITH shifted AS (SELECT id,GREATEST(MAX(position_key) OVER(),$2::bigint::numeric)+ROW_NUMBER() OVER(ORDER BY position_key,id) AS position FROM collection_manual_memberships WHERE collection_id=$1) UPDATE collection_manual_memberships m SET position_key=s.position FROM shifted s WHERE m.id=s.id",id.0,max_requested).execute(&mut *tx).await?;
+            for (entry,position) in rows.iter().zip(final_positions) {
+                sqlx::query!("UPDATE collection_manual_memberships SET position_key=$3::text::numeric,updated_at=now() WHERE collection_id=$1 AND item_key=$2",id.0,entry.item_key,position).execute(&mut *tx).await?;
+            }
+            let updated=sqlx::query!("UPDATE collection_definitions SET revision=revision+1,etag=concat('collection:',id::text,':v',revision+1),updated_at=now() WHERE id=$1 RETURNING contract_version,revision,etag",id.0).fetch_one(&mut *tx).await?;
+            let version=Self::version_from_parts(updated.contract_version,updated.revision,updated.etag)?;
+            tx.commit().await?;
+            Ok(ManualReorderCollectionItemsResponse { collection_id:id,version })
+        }).await
+    }
+}

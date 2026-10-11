@@ -244,12 +244,11 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
         .json(&stale)
         .await
         .assert_status(StatusCode::CONFLICT);
-    server
-        .post(&format!("/api/v1/collections/{manual}/items:reorder"))
+    server.post(&format!("/api/v1/collections/{manual}/items:reorder"))
         .add_header("authorization", &auth)
-        .json(&json!({"ordering":[],"expected_revision":1}))
-        .await
-        .assert_status(StatusCode::CONFLICT);
+        .json(&json!({"ordering":[{"item_key":format!("movie:{media}"),"position":5}],"expected_revision":1}))
+        .await.assert_status_ok();
+    assert_eq!(sqlx::query_scalar::<_,i64>("SELECT position_key::bigint FROM collection_manual_memberships WHERE collection_id=$1").bind(manual.0).fetch_one(&pool).await?,5);
     let final_snapshot = server
         .get(&members_path)
         .add_header("authorization", &auth)
