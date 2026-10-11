@@ -7,10 +7,10 @@ fn native_catalog_index_cold_details_save_and_return() {
         manager::DeviceIdentity, messages::AuthMessage,
     };
     use crate::domains::ui::library_ui::all_libraries;
+    use crate::infra::repository::QualifiedMediaQuery;
     use collections::CollectionsMessage as C;
     use ferrex_core::api::types::collections::CollectionId;
     use ferrex_core::player_prelude::{LibraryId, SortBy, UiGenre};
-    use ferrex_player_repository::QualifiedMediaQuery;
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
@@ -265,7 +265,7 @@ fn native_catalog_index_cold_details_save_and_return() {
         &output.join("02-cold-member-details.png"),
         size,
     );
-    input(&mut emulator, &program, &mut receiver, "click (52, 32)");
+    input(&mut emulator, &program, &mut receiver, "click (102, 32)");
     until(
         &mut emulator,
         &program,

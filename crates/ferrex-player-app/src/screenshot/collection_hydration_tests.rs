@@ -6,16 +6,18 @@ use crate::domains::ui::{
     collections::{self, CollectionsMessage},
     types::ViewState,
 };
+use crate::infra::{
+    ApiClient,
+    adapters::ApiClientAdapter,
+    repository::{
+        CatalogueOrigin, CatalogueReceipt, MediaRepo, QualifiedMediaQuery,
+    },
+    services::api::ApiService,
+    testing::stubs::TestApiService,
+};
 use ferrex_core::{
     api::types::{collections::*, media_references::*},
     player_prelude::{AuthToken, MediaID, MediaOps},
-};
-use ferrex_player_api::{
-    ApiClient, ApiClientAdapter, services::api::ApiService,
-    testing::TestApiService,
-};
-use ferrex_player_repository::{
-    CatalogueOrigin, CatalogueReceipt, MediaRepo, QualifiedMediaQuery,
 };
 use std::{
     io::{Read, Write},
@@ -36,6 +38,14 @@ impl Drop for FixtureServer {
         self.stop.store(true, Ordering::SeqCst);
         if let Some(join) = self.join.take() {
             join.join().unwrap();
+        }
+        if let Some(path) = std::env::var_os("FERREX_DESIGN_CAPTURE_DIR") {
+            fs::write(
+                PathBuf::from(path).join("requests.json"),
+                serde_json::to_vec_pretty(&*self.requests.lock().unwrap())
+                    .unwrap(),
+            )
+            .unwrap();
         }
     }
 }
@@ -134,6 +144,12 @@ fn server(
                             .to_string(),
                     )
                 }
+            } else if line.starts_with("GET /api/v1/users/me/content-access ") {
+                (
+                    200,
+                    serde_json::json!({"status":"success","data":grant})
+                        .to_string(),
+                )
             } else {
                 assert!(
                     line.starts_with("GET "),
@@ -286,6 +302,11 @@ fn native_collection_missing_metadata_retry_details_and_back() {
     state.domains.ui.state.view = ViewState::CollectionDetail {
         collection_id: collection,
     };
+    state.domains.ui.state.scope =
+        crate::domains::ui::shell_ui::Scope::Collections;
+    state
+        .tab_manager
+        .set_active_tab(crate::domains::ui::tabs::TabId::Collections);
     let size = Size::new(1280.0, 900.0);
     state = stage(
         state,
@@ -352,7 +373,7 @@ fn native_collection_missing_metadata_retry_details_and_back() {
     assert_eq!(resolved.key, target.key);
     state = stage(
         state,
-        &[Step::Input("click (52,32)")],
+        &[Step::Input("click (102,32)")],
         &evidence.join("03-returned-collection-artwork.png"),
         size,
     );
