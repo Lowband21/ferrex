@@ -3,8 +3,9 @@ use std::collections::{HashMap, HashSet};
 
 use chrono::{DateTime, Datelike, NaiveDate, Utc};
 use ferrex_model::{EpisodeID, MediaID, MovieID, SeriesID};
+use futures::TryStreamExt;
 use ordered_float::OrderedFloat;
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use uuid::Uuid;
 
 use crate::api::types::collections::{
@@ -14,9 +15,10 @@ use crate::api::types::collections::{
     CollectionMemberAvailabilityStatus, CollectionMemberKey,
     CollectionPageInfo, CollectionPagination, CollectionPersonRole,
     CollectionRuleField, CollectionRuleOperator, CollectionRulePredicate,
-    CollectionRuleValue, CollectionSortDirection, CollectionSortField,
-    CollectionSortKey, CollectionSortNulls, CollectionSortPolicy,
-    CollectionSortTieBreaker, CollectionWatchStatus, DynamicCollectionRule,
+    CollectionRuleValidationReport, CollectionRuleValue,
+    CollectionSortDirection, CollectionSortField, CollectionSortKey,
+    CollectionSortNulls, CollectionSortPolicy, CollectionSortTieBreaker,
+    CollectionWatchStatus, DynamicCollectionRule,
     PreviewCollectionRuleResponse,
 };
 use crate::database::repository_ports::collections::{
@@ -205,6 +207,61 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         &self,
         rule: &DynamicCollectionRule,
     ) -> Result<DynamicCollectionEvaluation> {
+        let (normalized, report) = self.checked_rule(rule)?;
+        let candidates = self
+            .load_candidates(report.watch_user_ids.first().copied())
+            .await?;
+        Self::finish_evaluation(normalized, report, candidates)
+    }
+
+    /// Evaluate against the caller's coherent transaction without acquiring a
+    /// second pool connection. Retention is bounded while scanning, using the
+    /// same canonical predicate, limit-window and ordering implementation.
+    pub(super) async fn evaluate_on(
+        &self,
+        connection: &mut PgConnection,
+        rule: &DynamicCollectionRule,
+        max_members: usize,
+    ) -> Result<DynamicCollectionEvaluation> {
+        let (normalized, report) = self.checked_rule(rule)?;
+        let mut candidates = Vec::new();
+        self.load_candidates_on(
+            connection,
+            report.watch_user_ids.first().copied(),
+            &mut |candidate| {
+                if predicate_matches(&normalized.predicate, &candidate) {
+                    candidates.push(candidate);
+                    if candidates.len() > max_members {
+                        if matches!(
+                            normalized.limit.window,
+                            CollectionLimitWindow::All
+                        ) {
+                            sort_candidates(&mut candidates, &normalized.sort);
+                            apply_limit(&mut candidates, &normalized.limit);
+                        } else {
+                            apply_limit_window(
+                                &mut candidates,
+                                &normalized.limit,
+                            );
+                        }
+                        if candidates.len() > max_members {
+                            return Err(MediaError::Conflict(
+                                "channel_source_too_large".into(),
+                            ));
+                        }
+                    }
+                }
+                Ok(())
+            },
+        )
+        .await?;
+        Self::finish_evaluation(normalized, report, candidates)
+    }
+
+    fn checked_rule(
+        &self,
+        rule: &DynamicCollectionRule,
+    ) -> Result<(DynamicCollectionRule, CollectionRuleValidationReport)> {
         let normalized = rule.normalized();
         let report = normalized.validation_report();
         if !report.valid {
@@ -224,8 +281,14 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 return Err(MediaError::NotFound("Home rule".into()));
             }
         }
-        let watch_user_id = report.watch_user_ids.first().copied();
-        let candidates = self.load_candidates(watch_user_id).await?;
+        Ok((normalized, report))
+    }
+
+    fn finish_evaluation(
+        normalized: DynamicCollectionRule,
+        report: CollectionRuleValidationReport,
+        candidates: Vec<DynamicCollectionCandidate>,
+    ) -> Result<DynamicCollectionEvaluation> {
         let mut matched = candidates
             .into_iter()
             .filter(|candidate| {
@@ -302,25 +365,49 @@ impl<'a> DynamicCollectionEvaluator<'a> {
         &self,
         watch_user_id: Option<Uuid>,
     ) -> Result<Vec<DynamicCollectionCandidate>> {
-        if self.corpus.is_some_and(|c| c.library_ids().is_empty()) {
-            return Ok(Vec::new());
-        }
+        let mut connection = self.pool.acquire().await?;
         let mut candidates = Vec::new();
-        candidates.extend(self.load_movie_candidates(watch_user_id).await?);
-        candidates.extend(self.load_series_candidates(watch_user_id).await?);
-        candidates.extend(self.load_episode_candidates(watch_user_id).await?);
+        self.load_candidates_on(
+            &mut connection,
+            watch_user_id,
+            &mut |candidate| {
+                candidates.push(candidate);
+                Ok(())
+            },
+        )
+        .await?;
         Ok(candidates)
+    }
+
+    async fn load_candidates_on(
+        &self,
+        connection: &mut PgConnection,
+        watch_user_id: Option<Uuid>,
+        accept: &mut impl FnMut(DynamicCollectionCandidate) -> Result<()>,
+    ) -> Result<()> {
+        if self.corpus.is_some_and(|c| c.library_ids().is_empty()) {
+            return Ok(());
+        }
+        self.load_movie_candidates(connection, watch_user_id, accept)
+            .await?;
+        self.load_series_candidates(connection, watch_user_id, accept)
+            .await?;
+        self.load_episode_candidates(connection, watch_user_id, accept)
+            .await?;
+        Ok(())
     }
 
     async fn load_movie_candidates(
         &self,
+        connection: &mut PgConnection,
         watch_user_id: Option<Uuid>,
-    ) -> Result<Vec<DynamicCollectionCandidate>> {
+        accept: &mut impl FnMut(DynamicCollectionCandidate) -> Result<()>,
+    ) -> Result<()> {
         let libraries = self
             .corpus
             .map(|c| c.library_ids().iter().map(|id| id.0).collect::<Vec<_>>());
         let movie_media_type = CollectionMediaKind::Movie.media_type_code();
-        let rows = sqlx::query_as!(
+        let query = sqlx::query_as!(
             MovieCandidateRow,
             r#"
             SELECT
@@ -404,27 +491,25 @@ impl<'a> DynamicCollectionEvaluator<'a> {
             watch_user_id,
             movie_media_type,
             libraries.as_deref(),
-        )
-        .fetch_all(self.pool)
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "failed to load dynamic collection movie candidates: {e}"
-            ))
-        })?;
-
-        Ok(rows.into_iter().map(movie_candidate_from_row).collect())
+        );
+        let mut rows = query.fetch(&mut *connection);
+        while let Some(row) = rows.try_next().await? {
+            accept(movie_candidate_from_row(row))?;
+        }
+        Ok(())
     }
 
     async fn load_series_candidates(
         &self,
+        connection: &mut PgConnection,
         watch_user_id: Option<Uuid>,
-    ) -> Result<Vec<DynamicCollectionCandidate>> {
+        accept: &mut impl FnMut(DynamicCollectionCandidate) -> Result<()>,
+    ) -> Result<()> {
         let libraries = self
             .corpus
             .map(|c| c.library_ids().iter().map(|id| id.0).collect::<Vec<_>>());
         let episode_media_type = CollectionMediaKind::Episode.media_type_code();
-        let rows = sqlx::query_as!(
+        let query = sqlx::query_as!(
             SeriesCandidateRow,
             r#"
             SELECT
@@ -554,27 +639,25 @@ impl<'a> DynamicCollectionEvaluator<'a> {
             watch_user_id,
             episode_media_type,
             libraries.as_deref(),
-        )
-        .fetch_all(self.pool)
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "failed to load dynamic collection series candidates: {e}"
-            ))
-        })?;
-
-        Ok(rows.into_iter().map(series_candidate_from_row).collect())
+        );
+        let mut rows = query.fetch(&mut *connection);
+        while let Some(row) = rows.try_next().await? {
+            accept(series_candidate_from_row(row))?;
+        }
+        Ok(())
     }
 
     async fn load_episode_candidates(
         &self,
+        connection: &mut PgConnection,
         watch_user_id: Option<Uuid>,
-    ) -> Result<Vec<DynamicCollectionCandidate>> {
+        accept: &mut impl FnMut(DynamicCollectionCandidate) -> Result<()>,
+    ) -> Result<()> {
         let libraries = self
             .corpus
             .map(|c| c.library_ids().iter().map(|id| id.0).collect::<Vec<_>>());
         let episode_media_type = CollectionMediaKind::Episode.media_type_code();
-        let rows = sqlx::query_as!(
+        let query = sqlx::query_as!(
             EpisodeCandidateRow,
             r#"
             SELECT
@@ -674,16 +757,12 @@ impl<'a> DynamicCollectionEvaluator<'a> {
             watch_user_id,
             episode_media_type,
             libraries.as_deref(),
-        )
-        .fetch_all(self.pool)
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "failed to load dynamic collection episode candidates: {e}"
-            ))
-        })?;
-
-        Ok(rows.into_iter().map(episode_candidate_from_row).collect())
+        );
+        let mut rows = query.fetch(&mut *connection);
+        while let Some(row) = rows.try_next().await? {
+            accept(episode_candidate_from_row(row))?;
+        }
+        Ok(())
     }
 }
 

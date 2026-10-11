@@ -588,3 +588,956 @@ async fn cross_library_series_interleave_and_locked_proposal_provenance(
     );
     Ok(())
 }
+
+async fn collection_source(
+    pool: &PgPool,
+    user: Uuid,
+    ids: &[MediaID],
+) -> Result<ferrex_core::api::types::collections::CollectionId> {
+    use ferrex_core::{
+        api::types::collections::*,
+        database::{
+            repositories::collections::PostgresCollectionRepository,
+            repository_ports::collections::CollectionRepository,
+        },
+    };
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let request: CreateCollectionRequest = serde_json::from_value(
+        serde_json::json!({"title":"Shared source","owner":{"owner_type":"user","user_id":user}}),
+    )?;
+    let collection = repo.create_collection(request).await?;
+    let id = collection.summary.identity.id;
+    if !ids.is_empty() {
+        repo.manual_add_collection_items(
+            id,
+            ManualAddCollectionItemsRequest {
+                items: ids
+                    .iter()
+                    .map(|id| CollectionManualAddItem {
+                        media_id: *id,
+                        title_override: None,
+                        position: None,
+                    })
+                    .collect(),
+                expected_revision: None,
+                duplicate_policy: None,
+            },
+            Some(user),
+        )
+        .await?;
+    }
+    Ok(id)
+}
+fn collection_request(
+    id: ferrex_core::api::types::collections::CollectionId,
+    limit: u16,
+) -> CollectionChannelPreviewRequest {
+    CollectionChannelPreviewRequest {
+        title: "Collection channel".into(),
+        collection_id: id,
+        policy: ChannelPolicy {
+            max_entries: limit,
+            ..Default::default()
+        },
+    }
+}
+async fn accept_collection(
+    repo: &PostgresChannelRepository,
+    user: Uuid,
+    preview: &ChannelPreview,
+) -> Result<ChannelDefinition> {
+    Ok(repo
+        .save_qualified(
+            user,
+            SaveChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+            Some(1),
+        )
+        .await?)
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn collection_complete_evidence_detects_late_window_changes_and_shared_identity(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::home::*,
+        database::{
+            repositories::{
+                content_access::PostgresContentAccessRepository,
+                home::HomeRepository,
+            },
+            repository_ports::content_access::ContentAccessRepository,
+        },
+        domain::home::{HomeCatalog, collection_row_key},
+    };
+    let user = owner(&pool).await?;
+    let mut ids = vec![];
+    for _ in 0..61 {
+        ids.push(media(&pool, false).await?);
+    }
+    let source = collection_source(&pool, user, &ids).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let started = std::time::Instant::now();
+    let a = repo
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    let b = repo
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    eprintln!(
+        "H3B_MEASUREMENT logical=61 expansion=61 window=2 two_previews_ms={}",
+        started.elapsed().as_millis()
+    );
+    assert_eq!(a.entries.len(), 2);
+    let evidence = a.collection_source.as_ref().unwrap();
+    assert!(evidence.complete);
+    assert_eq!(evidence.logical_count, 61);
+    assert_eq!(evidence.expanded_count, 61);
+    assert!(evidence.same_observation(b.collection_source.as_ref().unwrap()));
+    assert_ne!(a.entries[0].occurrence_id, b.entries[0].occurrence_id);
+    sqlx::query(
+        "UPDATE movie_references SET title='Late source edit' WHERE id=$1",
+    )
+    .bind(ids[60].as_uuid())
+    .execute(&pool)
+    .await?;
+    let rejected = repo
+        .save_qualified(
+            user,
+            SaveChannelRequest {
+                preview_id: a.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+            Some(1),
+        )
+        .await;
+    assert!(
+        rejected
+            .unwrap_err()
+            .to_string()
+            .contains("channel_source_changed")
+    );
+    assert!(repo.list_qualified(user, Some(1)).await?.is_empty());
+    let c = repo
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    assert_eq!(
+        evidence.definition_revision,
+        c.collection_source.as_ref().unwrap().definition_revision
+    );
+    assert_ne!(
+        evidence.logical_hash,
+        c.collection_source.as_ref().unwrap().logical_hash
+    );
+    let first = accept_collection(&repo, user, &c).await?;
+    let d = repo
+        .collection_preview(user, collection_request(source, 3), Some(1))
+        .await?;
+    let second = accept_collection(&repo, user, &d).await?;
+    for channel in [&first, &second] {
+        assert_eq!(
+            channel.preview.request.source,
+            ChannelSource::Collection {
+                collection_id: source
+            }
+        );
+    }
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(user)
+        .await?;
+    let home = HomeRepository::new(
+        pool.clone(),
+        std::sync::Arc::new(HomeCatalog::production()),
+    );
+    let (revision, mut rows, _) = home.snapshot(&corpus).await?;
+    rows.push(HomePreference {
+        row_key: collection_row_key(source),
+        position: rows.len() as u32,
+        pinned: false,
+        hidden: false,
+    });
+    home.attach(
+        &corpus,
+        HomeAttachRequest {
+            schema_version: 1,
+            mutation_id: Uuid::now_v7(),
+            expected_revision: revision,
+            expected_catalog_revision: home.catalog().revision().into(),
+            collection_id: source,
+            rows,
+        },
+    )
+    .await?;
+    assert_eq!(
+        home.collection_snapshot(&corpus, source, Some(2))
+            .await?
+            .unwrap()
+            .collection_id,
+        source
+    );
+    assert!(
+        repo.list(user)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("upgrade_required")
+    );
+    assert_eq!(repo.list_qualified(user, Some(1)).await?.len(), 2);
+    // A one-off watch update changes no collection membership or channel definition.
+    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,0,5,100,100,100)").bind(user).bind(ids[0].as_uuid()).execute(&pool).await?;
+    assert_eq!(
+        repo.get_qualified(user, first.id, Some(1)).await?.revision,
+        first.revision
+    );
+    assert_eq!(
+        repo.get_qualified(user, second.id, Some(1)).await?.revision,
+        second.revision
+    );
+    assert_eq!(
+        home.collection_snapshot(&corpus, source, Some(2))
+            .await?
+            .unwrap()
+            .definition_revision,
+        evidence.definition_revision
+    );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn collection_updates_preserve_playback_until_explicit_inactive_start(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::collections::*,
+        database::{
+            repositories::collections::PostgresCollectionRepository,
+            repository_ports::collections::CollectionRepository,
+        },
+    };
+    let user = owner(&pool).await?;
+    let ids = vec![media(&pool, false).await?, media(&pool, false).await?];
+    let source = collection_source(&pool, user, &ids).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let preview = repo
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    let definition = accept_collection(&repo, user, &preview).await?;
+    let device = Uuid::now_v7();
+    let initial = repo.mode(user).await?;
+    let session = repo.session(user, definition.id).await?;
+    let start = command(
+        &initial.mode,
+        &session,
+        device,
+        ChannelCommand::Start {
+            channel_id: definition.id,
+        },
+    );
+    assert!(
+        repo.command(user, start.clone())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("upgrade_required")
+    );
+    let playing = repo.command_qualified(user, start, Some(1)).await?;
+    let before = playing.session.as_ref().unwrap().clone();
+    let collections = PostgresCollectionRepository::new(pool.clone());
+    collections
+        .manual_remove_collection_items(
+            source,
+            ManualRemoveCollectionItemsRequest {
+                item_keys: vec![CollectionMemberKey::for_media(&ids[1])],
+                expected_revision: None,
+            },
+        )
+        .await?;
+    let revised = repo
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    let updated = repo
+        .update_qualified(
+            user,
+            definition.id,
+            UpdateChannelRequest {
+                preview_id: revised.preview_id,
+                command_id: Uuid::now_v7(),
+                expected_revision: definition.revision,
+            },
+            Some(1),
+        )
+        .await?;
+    assert_eq!(repo.session(user, definition.id).await?, before);
+    let exit = repo
+        .command(
+            user,
+            command(
+                &playing.mode,
+                &before,
+                device,
+                ChannelCommand::Exit { observation: None },
+            ),
+        )
+        .await?;
+    let paused = exit.session.as_ref().unwrap();
+    let mut adopt = command(
+        &exit.mode,
+        paused,
+        device,
+        ChannelCommand::Start {
+            channel_id: definition.id,
+        },
+    );
+    assert!(
+        repo.command_qualified(user, adopt.clone(), Some(1))
+            .await
+            .is_err()
+    );
+    adopt.expected_definition_revision = Some(updated.revision);
+    let adopted = repo.command_qualified(user, adopt, Some(1)).await?;
+    let active = adopted.session.as_ref().unwrap();
+    assert_eq!(active.lineup.definition_revision, updated.revision);
+    assert_eq!(active.lineup.entries.len(), 1);
+    assert_ne!(active.lineup.id, before.lineup.id);
+    sqlx::query("UPDATE collection_definitions SET archived_at=now(),revision=revision+1 WHERE id=$1").bind(source.0).execute(&pool).await?;
+    assert_eq!(
+        repo.get_qualified(user, definition.id, Some(1))
+            .await?
+            .collection_source_state,
+        Some(CollectionSourceState::Unavailable)
+    );
+    let paused = repo
+        .command(
+            user,
+            command(
+                &adopted.mode,
+                active,
+                device,
+                ChannelCommand::Pause {
+                    observation: observed(active.ticket.clone().unwrap(), 0, 1),
+                },
+            ),
+        )
+        .await?;
+    assert_eq!(paused.session.as_ref().unwrap().lineup, active.lineup);
+    let exited = repo
+        .command(
+            user,
+            command(
+                &paused.mode,
+                paused.session.as_ref().unwrap(),
+                device,
+                ChannelCommand::Exit { observation: None },
+            ),
+        )
+        .await?;
+    assert!(exited.mode.active_channel_id.is_none());
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn collection_one_connection_empty_authority_and_replay_fences(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::content_access::UpdateContentAccessRequest,
+        database::{
+            repositories::content_access::PostgresContentAccessRepository,
+            repository_ports::content_access::ContentAccessRepository,
+        },
+    };
+    let user = owner(&pool).await?;
+    let source = collection_source(&pool, user, &[]).await?;
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
+    let repo = PostgresChannelRepository::new(single.clone());
+    assert!(repo.list_qualified(user, Some(2)).await.is_err());
+    let started = std::time::Instant::now();
+    let empty = repo
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    assert!(empty.entries.is_empty());
+    assert_eq!(empty.collection_source.as_ref().unwrap().logical_count, 0);
+    assert!(empty.request.additional_library_ids.is_empty());
+    let request = SaveChannelRequest {
+        preview_id: empty.preview_id,
+        command_id: Uuid::now_v7(),
+    };
+    let saved = repo.save_qualified(user, request.clone(), Some(1)).await?;
+    assert_eq!(
+        repo.save_qualified(user, request.clone(), Some(1))
+            .await?
+            .id,
+        saved.id
+    );
+    assert!(
+        repo.save(user, request.clone())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("upgrade_required")
+    );
+    assert_eq!(
+        repo.get_qualified(user, saved.id, Some(1)).await?.id,
+        saved.id
+    );
+    eprintln!(
+        "H3B_MEASUREMENT one_connection_empty_preview_save_replay_read_ms={}",
+        started.elapsed().as_millis()
+    );
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let corpus = access.resolve_corpus(user).await?;
+    access
+        .update_policy(
+            user,
+            user,
+            UpdateContentAccessRequest {
+                expected_revision: corpus.policy_revision(),
+                all_libraries: false,
+                library_ids: vec![],
+            },
+        )
+        .await?;
+    assert!(
+        repo.collection_preview(user, collection_request(source, 2), Some(1))
+            .await
+            .is_err()
+    );
+    assert!(repo.save_qualified(user, request, Some(1)).await.is_err());
+    let ack = repo
+        .archive_qualified(
+            user,
+            saved.id,
+            ArchiveChannelRequest {
+                expected_revision: saved.revision,
+                archived: true,
+            },
+            Some(1),
+        )
+        .await?;
+    assert!(ack.archived);
+    single.close().await;
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn collection_dynamic_watch_changes_and_foreign_owner_are_fenced(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        database::{
+            repositories::collections::PostgresCollectionRepository,
+            repository_ports::collections::CollectionRepository,
+        },
+        domain::home::HomeCatalog,
+    };
+    let user = owner(&pool).await?;
+    let outsider = owner(&pool).await?;
+    let first = media(&pool, false).await?;
+    let second = media(&pool, false).await?;
+    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,0,50,100,100,100)").bind(user).bind(first.as_uuid()).execute(&pool).await?;
+    let cat = HomeCatalog::production();
+    let request = cat.definition("resume_progress").unwrap().copy_request(
+        user,
+        "Resume source".into(),
+        cat.revision(),
+    )?;
+    let collections = PostgresCollectionRepository::new(pool.clone());
+    let source = collections
+        .create_collection(request)
+        .await?
+        .summary
+        .identity
+        .id;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    assert!(
+        repo.collection_preview(
+            outsider,
+            collection_request(source, 2),
+            Some(1)
+        )
+        .await
+        .is_err()
+    );
+    let preview = repo
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    assert_eq!(preview.entries[0].media_id, first);
+    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,0,50,100,200,200)").bind(user).bind(second.as_uuid()).execute(&pool).await?;
+    assert!(
+        accept_collection(&repo, user, &preview)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("channel_source_changed")
+    );
+    let fresh = repo
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    assert_eq!(
+        fresh
+            .collection_source
+            .as_ref()
+            .unwrap()
+            .definition_revision,
+        preview
+            .collection_source
+            .as_ref()
+            .unwrap()
+            .definition_revision
+    );
+    assert_eq!(fresh.entries[0].media_id, second);
+    let saved = accept_collection(&repo, user, &fresh).await?;
+    sqlx::query("UPDATE user_watch_progress SET position=80 WHERE user_id=$1 AND media_uuid=$2").bind(user).bind(second.as_uuid()).execute(&pool).await?;
+    let mode = repo.mode(user).await?;
+    let session = repo.session(user, saved.id).await?;
+    let start = command(
+        &mode.mode,
+        &session,
+        Uuid::now_v7(),
+        ChannelCommand::Start {
+            channel_id: saved.id,
+        },
+    );
+    assert!(
+        repo.command_qualified(user, start, Some(1))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("channel_source_changed")
+    );
+    assert!(repo.mode(user).await?.mode.active_channel_id.is_none());
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn collection_series_expansion_is_complete_and_cross_library_ordered(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    let episode = media(&pool, true).await?;
+    let series: Uuid = sqlx::query_scalar(
+        "SELECT series_id FROM episode_references WHERE id=$1",
+    )
+    .bind(episode.as_uuid())
+    .fetch_one(&pool)
+    .await?;
+    let season: Uuid = sqlx::query_scalar(
+        "SELECT season_id FROM episode_references WHERE id=$1",
+    )
+    .bind(episode.as_uuid())
+    .fetch_one(&pool)
+    .await?;
+    sqlx::query(r#"WITH ids AS MATERIALIZED (SELECT uuidv7() mid,uuidv7() fid,n FROM generate_series(2,61)n),
+        files AS(INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size)
+          SELECT fid,$1,mid,'episode','/fixture/'||fid::text,fid::text,10 FROM ids RETURNING id)
+        INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id)
+          SELECT mid,$2,$3,fid,1,n,999 FROM ids JOIN files ON files.id=ids.fid"#).bind(library().0).bind(series).bind(season).execute(&pool).await?;
+    let movie = media(&pool, false).await?;
+    let other = Uuid::now_v7();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Other movies','movies',ARRAY['/other'])").bind(other).execute(&pool).await?;
+    sqlx::query("UPDATE movie_references SET library_id=$2 WHERE id=$1")
+        .bind(movie.as_uuid())
+        .bind(other)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE media_files SET library_id=$2 WHERE media_id=$1")
+        .bind(movie.as_uuid())
+        .bind(other)
+        .execute(&pool)
+        .await?;
+    let source = collection_source(
+        &pool,
+        user,
+        &[MediaID::Series(ferrex_model::SeriesID(series)), movie],
+    )
+    .await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let p = repo
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    assert_eq!(p.collection_source.as_ref().unwrap().logical_count, 2);
+    assert_eq!(p.collection_source.as_ref().unwrap().expanded_count, 62);
+    assert_eq!(p.collection_source.as_ref().unwrap().libraries.len(), 2);
+    assert_eq!(
+        p.entries.iter().map(|e| e.media_id).collect::<Vec<_>>(),
+        vec![episode, movie]
+    );
+    let last:Uuid=sqlx::query_scalar("SELECT id FROM episode_references WHERE series_id=$1 AND episode_number=61").bind(series).fetch_one(&pool).await?;
+    sqlx::query("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) VALUES($1,$2,3,100)").bind(user).bind(last).execute(&pool).await?;
+    assert!(
+        accept_collection(&repo, user, &p)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("channel_source_changed")
+    );
+    let fresh = repo
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    assert_eq!(
+        fresh.collection_source.as_ref().unwrap().logical_hash,
+        p.collection_source.as_ref().unwrap().logical_hash
+    );
+    assert_ne!(
+        fresh.collection_source.as_ref().unwrap().expansion_hash,
+        p.collection_source.as_ref().unwrap().expansion_hash
+    );
+    let season_source = collection_source(
+        &pool,
+        user,
+        &[MediaID::Season(ferrex_model::SeasonID(season))],
+    )
+    .await?;
+    assert!(
+        repo.collection_preview(
+            user,
+            collection_request(season_source, 2),
+            Some(1)
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("season_unsupported")
+    );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn collection_coherent_snapshot_and_concurrent_acceptance_use_one_connection(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        database::{
+            repositories::collections::PostgresCollectionRepository,
+            repository_ports::collections::CollectionRepository,
+        },
+        domain::home::HomeCatalog,
+    };
+    let user = owner(&pool).await?;
+    let first = media(&pool, false).await?;
+    let second = media(&pool, false).await?;
+    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,0,50,100,100,100)").bind(user).bind(first.as_uuid()).execute(&pool).await?;
+    let cat = HomeCatalog::production();
+    let source = PostgresCollectionRepository::new(pool.clone())
+        .create_collection(
+            cat.definition("resume_progress").unwrap().copy_request(
+                user,
+                "Coherent source".into(),
+                cat.revision(),
+            )?,
+        )
+        .await?
+        .summary
+        .identity
+        .id;
+    let name = format!("h3b-coherent-{user}");
+    let options = (*pool.connect_options()).clone().application_name(&name);
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with(options)
+        .await?;
+    let repo = PostgresChannelRepository::new(single.clone());
+    let mut lock = pool.begin().await?;
+    sqlx::query("SELECT id FROM collection_definitions WHERE id=$1 FOR UPDATE")
+        .bind(source.0)
+        .fetch_one(&mut *lock)
+        .await?;
+    let worker = repo.clone();
+    let task = tokio::spawn(async move {
+        worker
+            .collection_preview(user, collection_request(source, 2), Some(1))
+            .await
+    });
+    // Synchronize on the actual database row-lock wait, not a guessed delay.
+    tokio::time::timeout(std::time::Duration::from_secs(3),async {
+        loop {
+            let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE application_name=$1 AND wait_event_type='Lock')").bind(&name).fetch_one(&pool).await?;
+            if waiting {return Ok::<_,sqlx::Error>(());}
+            tokio::task::yield_now().await;
+        }
+    }).await??;
+    sqlx::query("DELETE FROM user_watch_progress WHERE user_id=$1")
+        .bind(user)
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,0,50,100,200,200)").bind(user).bind(second.as_uuid()).execute(&pool).await?;
+    lock.commit().await?;
+    let old = task.await??;
+    assert_eq!(
+        old.entries.iter().map(|e| e.media_id).collect::<Vec<_>>(),
+        vec![first]
+    );
+    assert!(
+        accept_collection(&repo, user, &old)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("channel_source_changed")
+    );
+    let current = repo
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    assert_eq!(current.entries[0].media_id, second);
+    let saved = accept_collection(&repo, user, &current).await?;
+    // Separate actors race on the same owner/definition. Exactly one update can
+    // win; the other must report CAS/serialization conflict without another write.
+    let actor = PostgresChannelRepository::new(pool.clone());
+    let a = actor
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    let b = actor
+        .collection_preview(user, collection_request(source, 2), Some(1))
+        .await?;
+    let ra = UpdateChannelRequest {
+        preview_id: a.preview_id,
+        command_id: Uuid::now_v7(),
+        expected_revision: saved.revision,
+    };
+    let rb = UpdateChannelRequest {
+        preview_id: b.preview_id,
+        command_id: Uuid::now_v7(),
+        expected_revision: saved.revision,
+    };
+    let (a, b) = tokio::join!(
+        actor.update_qualified(user, saved.id, ra.clone(), Some(1)),
+        actor.update_qualified(user, saved.id, rb.clone(), Some(1))
+    );
+    assert_ne!(a.is_ok(), b.is_ok());
+    let winning = if a.is_ok() { ra } else { rb };
+    let replay = actor
+        .update_qualified(user, saved.id, winning, Some(1))
+        .await?;
+    assert_eq!(replay.revision, saved.revision + 1);
+    assert_eq!(
+        repo.session(user, saved.id)
+            .await?
+            .lineup
+            .definition_revision,
+        saved.revision
+    );
+    single.close().await;
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn collection_expansion_ceiling_and_timeout_leave_no_preview_or_receipt(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    let episode = media(&pool, true).await?;
+    let series: Uuid = sqlx::query_scalar(
+        "SELECT series_id FROM episode_references WHERE id=$1",
+    )
+    .bind(episode.as_uuid())
+    .fetch_one(&pool)
+    .await?;
+    for number in 2_i32..=6 {
+        sqlx::query("INSERT INTO season_references(id,series_id,season_number,tmdb_series_id,library_id) VALUES($1,$2,$3,999,$4)").bind(Uuid::now_v7()).bind(series).bind(number).bind(library().0).execute(&pool).await?;
+    }
+    sqlx::query(r#"WITH ids AS MATERIALIZED (SELECT uuidv7() mid,uuidv7() fid,n FROM generate_series(2,100001)n),
+        files AS(INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size)
+          SELECT fid,$1,mid,'episode','/fixture/'||fid::text,fid::text,10 FROM ids RETURNING id)
+        INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id)
+          SELECT mid,$2,s.id,fid,((n-1)/20000)+1,((n-1)%20000)+1,999 FROM ids JOIN files ON files.id=ids.fid
+          JOIN season_references s ON s.series_id=$2 AND s.season_number=((n-1)/20000)+1"#).bind(library().0).bind(series).execute(&pool).await?;
+    let source = collection_source(
+        &pool,
+        user,
+        &[MediaID::Series(ferrex_model::SeriesID(series))],
+    )
+    .await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let started = std::time::Instant::now();
+    let error = repo
+        .collection_preview(user, collection_request(source, 1), Some(1))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("channel_source_too_large"),
+        "{error}"
+    );
+    eprintln!(
+        "H3B_MEASUREMENT expansion_candidates=100001 overflow_ms={}",
+        started.elapsed().as_millis()
+    );
+    let mut lock = pool.begin().await?;
+    sqlx::query("SELECT id FROM collection_definitions WHERE id=$1 FOR UPDATE")
+        .bind(source.0)
+        .fetch_one(&mut *lock)
+        .await?;
+    let started = std::time::Instant::now();
+    let error = repo
+        .collection_preview(user, collection_request(source, 1), Some(1))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("channel_source_timeout"),
+        "{error}"
+    );
+    assert!(started.elapsed() < std::time::Duration::from_secs(7));
+    lock.rollback().await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM channel_previews WHERE owner_id=$1"
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM channel_receipts WHERE owner_id=$1"
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM channels WHERE owner_id=$1"
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn collection_media_revocation_allows_fenced_exit_without_disclosure(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::content_access::UpdateContentAccessRequest,
+        database::{
+            repositories::content_access::PostgresContentAccessRepository,
+            repository_ports::content_access::ContentAccessRepository,
+        },
+    };
+    let user = owner(&pool).await?;
+    let item = media(&pool, false).await?;
+    let source = collection_source(&pool, user, &[item]).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let preview = repo
+        .collection_preview(user, collection_request(source, 1), Some(1))
+        .await?;
+    let saved = accept_collection(&repo, user, &preview).await?;
+    let session = repo.session(user, saved.id).await?;
+    let mode = repo.mode(user).await?;
+    let device = Uuid::now_v7();
+    let start = command(
+        &mode.mode,
+        &session,
+        device,
+        ChannelCommand::Start {
+            channel_id: saved.id,
+        },
+    );
+    let active = repo.command_qualified(user, start.clone(), Some(1)).await?;
+    let session = active.session.as_ref().unwrap();
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let corpus = access.resolve_corpus(user).await?;
+    access
+        .update_policy(
+            user,
+            user,
+            UpdateContentAccessRequest {
+                expected_revision: corpus.policy_revision(),
+                all_libraries: false,
+                library_ids: vec![],
+            },
+        )
+        .await?;
+    assert!(repo.get_qualified(user, saved.id, Some(1)).await.is_err());
+    assert!(repo.command_qualified(user, start, Some(1)).await.is_err());
+    let exit = command(
+        &active.mode,
+        session,
+        device,
+        ChannelCommand::Exit { observation: None },
+    );
+    let mut stale = exit.clone();
+    stale.expected_session_revision =
+        stale.expected_session_revision.map(|v| v + 1);
+    assert!(repo.command_qualified(user, stale, Some(1)).await.is_err());
+    let persisted_mode: serde_json::Value = sqlx::query_scalar(
+        "SELECT document FROM channel_modes WHERE owner_id=$1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        persisted_mode["active_channel_id"],
+        serde_json::to_value(saved.id)?
+    );
+    let result = repo.command_qualified(user, exit.clone(), Some(1)).await?;
+    assert!(result.mode.active_channel_id.is_none());
+    assert!(result.session.is_none());
+    assert!(result.directive.is_none());
+    let replay = repo.command_qualified(user, exit, Some(1)).await?;
+    assert_eq!(replay, result);
+    let document: serde_json::Value =
+        sqlx::query_scalar("SELECT document FROM channels WHERE id=$1")
+            .bind(saved.id)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        document["session"]["lineup"],
+        serde_json::to_value(&session.lineup)?
+    );
+    assert!(document["session"]["ticket"].is_null());
+    let watches: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM user_watch_progress WHERE user_id=$1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(watches, 0);
+    assert!(
+        repo.archive_qualified(
+            user,
+            saved.id,
+            ArchiveChannelRequest {
+                expected_revision: saved.revision,
+                archived: true
+            },
+            Some(1)
+        )
+        .await?
+        .archived
+    );
+    Ok(())
+}

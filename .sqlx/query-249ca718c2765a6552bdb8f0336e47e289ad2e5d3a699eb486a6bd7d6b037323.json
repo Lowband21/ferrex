@@ -1,0 +1,66 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH candidates AS (\n        SELECT mr.id,mr.library_id,'movie'::text AS kind,COALESCE(mm.title,mr.title)::text AS title,\n          (mf.is_available AND mf.tombstoned_at IS NULL) AS available,mm.runtime,0::smallint AS media_code\n          FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id\n          LEFT JOIN movie_metadata mm ON mm.movie_id=mr.id WHERE mr.id=ANY($1) AND mr.library_id=ANY($2)\n        UNION ALL SELECT s.id,s.library_id,'series',s.title::text,\n          EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id WHERE er.series_id=s.id AND mf.library_id=s.library_id AND mf.is_available AND mf.tombstoned_at IS NULL),NULL::integer,1::smallint\n          FROM series s WHERE s.id=ANY($1) AND s.library_id=ANY($2)\n        UNION ALL SELECT sr.id,s.library_id,'season',COALESCE(sm.name,'Season '||sr.season_number::text),false,NULL::integer,2::smallint\n          FROM season_references sr JOIN series s ON s.id=sr.series_id AND sr.library_id=s.library_id LEFT JOIN season_metadata sm ON sm.season_id=sr.id WHERE sr.id=ANY($1) AND s.library_id=ANY($2)\n        UNION ALL SELECT er.id,s.library_id,'episode',COALESCE(em.name,'Episode '||er.episode_number::text),\n          (mf.is_available AND mf.tombstoned_at IS NULL),em.runtime,3::smallint\n          FROM episode_references er JOIN series s ON s.id=er.series_id JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id\n          LEFT JOIN episode_metadata em ON em.episode_id=er.id WHERE er.id=ANY($1) AND s.library_id=ANY($2)\n        ) SELECT c.id AS \"id!\",c.library_id AS \"library_id!\",c.kind AS \"kind!\",c.title AS \"title!\",\n          c.available AS \"available!\",c.runtime,wp.position AS \"position?\",wp.duration AS \"duration?\"\n          FROM candidates c LEFT JOIN user_watch_progress wp ON wp.user_id=$3 AND wp.media_uuid=c.id AND wp.media_type=c.media_code\n          ORDER BY c.kind,c.id",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "title!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "available!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 5,
+        "name": "runtime",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "position?",
+        "type_info": "Float4"
+      },
+      {
+        "ordinal": 7,
+        "name": "duration?",
+        "type_info": "Float4"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      false,
+      false
+    ]
+  },
+  "hash": "249ca718c2765a6552bdb8f0336e47e289ad2e5d3a699eb486a6bd7d6b037323"
+}

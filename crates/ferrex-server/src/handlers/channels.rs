@@ -2,7 +2,7 @@
 use crate::infra::{app_state::AppState, errors::AppError};
 use axum::{
     Extension, Json,
-    extract::{Path, State},
+    extract::{Path, Query, State},
 };
 use ferrex_core::{
     api::{ApiResponse, types::channels::*},
@@ -18,24 +18,31 @@ fn repo(state: &AppState) -> PostgresChannelRepository {
 pub async fn capabilities() -> Json<ApiResponse<ChannelCapabilities>> {
     Json(ApiResponse::success(ChannelCapabilities {
         proposal_authoring: true,
+        collection_source: Some(CollectionSourceCapability::default()),
         ..ChannelCapabilities::default()
     }))
 }
 pub async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Query(negotiation): Query<CollectionSourceNegotiation>,
 ) -> Result<Json<ApiResponse<Vec<ChannelDefinition>>>, AppError> {
     Ok(Json(ApiResponse::success(
-        repo(&state).list(user.id).await?,
+        repo(&state)
+            .list_qualified(user.id, negotiation.collection_source_version)
+            .await?,
     )))
 }
 pub async fn get(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Query(negotiation): Query<CollectionSourceNegotiation>,
     Path(id): Path<Uuid>,
 ) -> Result<Json<ApiResponse<ChannelDefinition>>, AppError> {
     Ok(Json(ApiResponse::success(
-        repo(&state).get(user.id, id).await?,
+        repo(&state)
+            .get_qualified(user.id, id, negotiation.collection_source_version)
+            .await?,
     )))
 }
 pub async fn preview(
@@ -85,31 +92,60 @@ pub async fn preview(
 pub async fn save(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Query(negotiation): Query<CollectionSourceNegotiation>,
     Json(request): Json<SaveChannelRequest>,
 ) -> Result<Json<ApiResponse<ChannelDefinition>>, AppError> {
     Ok(Json(ApiResponse::success(
-        repo(&state).save(user.id, request).await?,
+        repo(&state)
+            .save_qualified(
+                user.id,
+                request,
+                negotiation.collection_source_version,
+            )
+            .await?,
     )))
 }
 pub async fn update(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Query(negotiation): Query<CollectionSourceNegotiation>,
     Path(id): Path<Uuid>,
     Json(request): Json<UpdateChannelRequest>,
 ) -> Result<Json<ApiResponse<ChannelDefinition>>, AppError> {
     Ok(Json(ApiResponse::success(
-        repo(&state).update(user.id, id, request).await?,
+        repo(&state)
+            .update_qualified(
+                user.id,
+                id,
+                request,
+                negotiation.collection_source_version,
+            )
+            .await?,
     )))
 }
 pub async fn archive(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Query(negotiation): Query<CollectionSourceNegotiation>,
     Path(id): Path<Uuid>,
     Json(request): Json<ArchiveChannelRequest>,
-) -> Result<Json<ApiResponse<ChannelDefinition>>, AppError> {
-    Ok(Json(ApiResponse::success(
-        repo(&state).archive(user.id, id, request).await?,
-    )))
+) -> Result<Json<ApiResponse<serde_json::Value>>, AppError> {
+    let value = if negotiation.collection_source_version.is_some() {
+        serde_json::to_value(
+            repo(&state)
+                .archive_qualified(
+                    user.id,
+                    id,
+                    request,
+                    negotiation.collection_source_version,
+                )
+                .await?,
+        )
+    } else {
+        serde_json::to_value(repo(&state).archive(user.id, id, request).await?)
+    }
+    .map_err(|e| AppError::internal(e.to_string()))?;
+    Ok(Json(ApiResponse::success(value)))
 }
 pub async fn mode(
     State(state): State<AppState>,
@@ -131,6 +167,7 @@ pub async fn session(
 pub async fn command(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Query(negotiation): Query<CollectionSourceNegotiation>,
     Extension(device_session_id): Extension<Option<Uuid>>,
     Json(request): Json<ChannelCommandRequest>,
 ) -> Result<Json<ApiResponse<ChannelCommandResponse>>, AppError> {
@@ -153,6 +190,29 @@ pub async fn command(
         ));
     }
     Ok(Json(ApiResponse::success(
-        repo(&state).command(user.id, request).await?,
+        repo(&state)
+            .command_qualified(
+                user.id,
+                request,
+                negotiation.collection_source_version,
+            )
+            .await?,
+    )))
+}
+
+pub async fn collection_preview(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(negotiation): Query<CollectionSourceNegotiation>,
+    Json(request): Json<CollectionChannelPreviewRequest>,
+) -> Result<Json<ApiResponse<ChannelPreview>>, AppError> {
+    Ok(Json(ApiResponse::success(
+        repo(&state)
+            .collection_preview(
+                user.id,
+                request,
+                negotiation.collection_source_version,
+            )
+            .await?,
     )))
 }

@@ -252,6 +252,7 @@ pub(crate) fn acceptance_fixture(
         })
         .collect::<Vec<_>>();
     let mut preview = ChannelPreview {
+        collection_source: None,
         preview_id: identity(1),
         schema_version: CHANNEL_SCHEMA_VERSION,
         expires_at: Utc::now().timestamp() + 1800,
@@ -289,6 +290,7 @@ pub(crate) fn acceptance_fixture(
     };
     hash(&mut guide_preview);
     let guide = ChannelDefinition {
+        collection_source_state: None,
         id: identity(3),
         schema_version: CHANNEL_SCHEMA_VERSION,
         revision: 1,

@@ -2230,3 +2230,150 @@ async fn home_manual_source_filters_before_limit_and_hides_foreign_metadata(
     assert!(repo.home_source_snapshot(&c, id, None).await?.is_none());
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn channel_complete_source_bounds_filter_authority_before_counting(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::types::{channels::*, content_access::UpdateContentAccessRequest},
+        database::{
+            repositories::{
+                channels::PostgresChannelRepository,
+                content_access::PostgresContentAccessRepository,
+            },
+            repository_ports::content_access::ContentAccessRepository,
+        },
+        domain::home::HomeCatalog,
+    };
+    let user = Uuid::now_v7();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,$2)")
+        .bind(user)
+        .bind(user.to_string())
+        .execute(&pool)
+        .await?;
+    // One more than the complete logical ceiling; fixture generation is outside
+    // the measured resolution budget and does not invoke channel authoring.
+    sqlx::query(r#"WITH ids AS MATERIALIZED (SELECT uuidv7() mid,uuidv7() fid,n FROM generate_series(1,10001)n),
+        files AS (INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size)
+            SELECT fid,$1,mid,'movie','/fixture/'||fid::text,fid::text,10 FROM ids RETURNING id)
+        INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id)
+            SELECT mid,$1,fid,n,'Bound '||lpad(n::text,5,'0'),1 FROM ids JOIN files ON files.id=ids.fid"#).bind(movie_library_id().0).execute(&pool).await?;
+    let collections = PostgresCollectionRepository::new(pool.clone());
+    let mut request = create_request("Complete bound source");
+    request.owner = CollectionOwner {
+        owner_type:
+            ferrex_core::api::types::collections::CollectionOwnerType::User,
+        user_id: Some(user),
+        ..Default::default()
+    };
+    let source = collections
+        .create_collection(request)
+        .await?
+        .summary
+        .identity
+        .id;
+    sqlx::query("INSERT INTO collection_manual_memberships(collection_id,item_key,media_type,media_id,position_key) SELECT $1,'movie:'||id::text,'movie',id,row_number() OVER(ORDER BY title,id) FROM movie_references WHERE library_id=$2").bind(source.0).bind(movie_library_id().0).execute(&pool).await?;
+    let channels = PostgresChannelRepository::new(pool.clone());
+    let preview = |collection_id| CollectionChannelPreviewRequest {
+        title: "Bounded programming".into(),
+        collection_id,
+        policy: ChannelPolicy {
+            max_entries: 1,
+            ..Default::default()
+        },
+    };
+    let started = std::time::Instant::now();
+    let error = channels
+        .collection_preview(user, preview(source), Some(1))
+        .await
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("channel_source_too_large"),
+        "{error}"
+    );
+    eprintln!(
+        "H3B_MEASUREMENT manual_10001_overflow_ms={}",
+        started.elapsed().as_millis()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM channel_previews WHERE owner_id=$1"
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    // Canonical dynamic max_items=40 is a source rule, not transport truncation:
+    // stream >10k candidates while retaining a bounded working set, then prove
+    // completeness for all 40 members of that rule.
+    let cat = HomeCatalog::production();
+    let dynamic = collections
+        .create_collection(
+            cat.definition("recently_added_movies")
+                .unwrap()
+                .copy_request(
+                    user,
+                    "Capped rule source".into(),
+                    cat.revision(),
+                )?,
+        )
+        .await?
+        .summary
+        .identity
+        .id;
+    let started = std::time::Instant::now();
+    let complete = channels
+        .collection_preview(user, preview(dynamic), Some(1))
+        .await?;
+    assert_eq!(
+        complete.collection_source.as_ref().unwrap().logical_count,
+        40
+    );
+    assert!(complete.collection_source.as_ref().unwrap().complete);
+    eprintln!(
+        "H3B_MEASUREMENT dynamic_candidates=10001 canonical_members=40 window=1 elapsed_ms={}",
+        started.elapsed().as_millis()
+    );
+    let permitted = Uuid::now_v7();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Permitted','movies',ARRAY['/fixture/permitted'])").bind(permitted).execute(&pool).await?;
+    let id = Uuid::now_v7();
+    let file = Uuid::now_v7();
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,$3,'movie',$4,$4,10)").bind(file).bind(permitted).bind(id).bind(file.to_string()).execute(&pool).await?;
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id) VALUES($1,$2,$3,10002,'Only authorized member',1)").bind(id).bind(permitted).bind(file).execute(&pool).await?;
+    sqlx::query("INSERT INTO collection_manual_memberships(collection_id,item_key,media_type,media_id,position_key) VALUES($1,$2,'movie',$3,10002)").bind(source.0).bind(format!("movie:{id}")).bind(id).execute(&pool).await?;
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let corpus = access.resolve_corpus(user).await?;
+    access
+        .update_policy(
+            user,
+            user,
+            UpdateContentAccessRequest {
+                expected_revision: corpus.policy_revision(),
+                all_libraries: false,
+                library_ids: vec![LibraryId(permitted)],
+            },
+        )
+        .await?;
+    let permitted_preview = channels
+        .collection_preview(user, preview(source), Some(1))
+        .await?;
+    assert_eq!(
+        permitted_preview
+            .collection_source
+            .as_ref()
+            .unwrap()
+            .logical_count,
+        1
+    );
+    assert_eq!(
+        permitted_preview.entries[0].media_id,
+        MediaID::Movie(MovieID(id))
+    );
+    assert_eq!(permitted_preview.request.library_id, LibraryId(permitted));
+    Ok(())
+}

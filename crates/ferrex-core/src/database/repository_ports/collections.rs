@@ -64,6 +64,27 @@ impl CollectionReadMode {
     }
 }
 
+/// Complete authorized logical source, independent of Home's bounded window.
+#[derive(Debug, Clone)]
+pub struct CollectionProgrammingSnapshot {
+    pub collection_id: CollectionId,
+    pub library_id: Option<crate::types::LibraryId>,
+    pub definition_revision: u64,
+    pub kind: crate::api::types::collections::CollectionKind,
+    pub rule_hash: Option<String>,
+    pub published_revision: Option<u64>,
+    pub members: Vec<CollectionProgrammingMember>,
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct CollectionProgrammingMember {
+    pub item_key: String,
+    pub media_id: MediaID,
+    pub position: u32,
+    pub title: String,
+    pub available: bool,
+}
+
 /// Logical collection item input accepted by the shared availability resolver.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct CollectionItemIdentity {

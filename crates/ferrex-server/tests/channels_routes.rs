@@ -319,3 +319,200 @@ async fn channel_routes_require_auth_preserve_preview_and_do_not_start_on_read(
     assert_eq!(replay.json::<serde_json::Value>(), started_body);
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn collection_channel_http_negotiates_source_and_fences_disclosure(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        api::{ApiResponse, types::collections::*},
+        database::{
+            repositories::collections::PostgresCollectionRepository,
+            repository_ports::collections::CollectionRepository,
+        },
+    };
+    let id = Uuid::now_v7();
+    seed_movie(
+        &pool,
+        id,
+        Uuid::now_v7(),
+        998,
+        "Authorized collection movie",
+        true,
+    )
+    .await?;
+    let (server, state, _temp) = build_server(pool.clone()).await?;
+    let account =
+        authenticated_account(&pool, &state, "collection_channel_owner")
+            .await?;
+    let other =
+        authenticated_account(&pool, &state, "collection_channel_other")
+            .await?;
+    let token = bearer(&account.token);
+    let collections = PostgresCollectionRepository::new(pool.clone());
+    let create: CreateCollectionRequest = serde_json::from_value(
+        json!({"title":"Private collection source","owner":{"owner_type":"user","user_id":account.user_id}}),
+    )?;
+    let source = collections
+        .create_collection(create)
+        .await?
+        .summary
+        .identity
+        .id;
+    collections
+        .manual_add_collection_items(
+            source,
+            ManualAddCollectionItemsRequest {
+                items: vec![CollectionManualAddItem {
+                    media_id: MediaID::Movie(MovieID(id)),
+                    title_override: None,
+                    position: None,
+                }],
+                expected_revision: None,
+                duplicate_policy: None,
+            },
+            Some(account.user_id),
+        )
+        .await?;
+    let request = CollectionChannelPreviewRequest {
+        title: "Derived channel".into(),
+        collection_id: source,
+        policy: ChannelPolicy::default(),
+    };
+    let endpoint = "/api/v1/channels/collection-preview";
+    server
+        .post(endpoint)
+        .json(&request)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    server
+        .post(endpoint)
+        .add_header("authorization", token.as_str())
+        .json(&request)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    server
+        .post(&format!("{endpoint}?collection_source_version=2"))
+        .add_header("authorization", token.as_str())
+        .json(&request)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    server
+        .post(&format!("{endpoint}?collection_source_version=1"))
+        .add_header("authorization", bearer(&other.token))
+        .json(&request)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    let capabilities = server
+        .get("/api/v1/channels/capabilities")
+        .add_header("authorization", token.as_str())
+        .await
+        .json::<ApiResponse<ChannelCapabilities>>()
+        .data
+        .unwrap();
+    assert_eq!(capabilities.collection_source.unwrap().version, 1);
+    let preview = server
+        .post(&format!("{endpoint}?collection_source_version=1"))
+        .add_header("authorization", token.as_str())
+        .json(&request)
+        .await;
+    preview.assert_status_ok();
+    let preview = preview.json::<ApiResponse<ChannelPreview>>().data.unwrap();
+    assert_eq!(preview.entries[0].title, "Authorized collection movie");
+    assert!(preview.collection_source.as_ref().unwrap().complete);
+    let save = SaveChannelRequest {
+        preview_id: preview.preview_id,
+        command_id: Uuid::now_v7(),
+    };
+    server
+        .post("/api/v1/channels")
+        .add_header("authorization", token.as_str())
+        .json(&save)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let saved = server
+        .post("/api/v1/channels?collection_source_version=1")
+        .add_header("authorization", token.as_str())
+        .json(&save)
+        .await;
+    saved.assert_status_ok();
+    let saved = saved.json::<ApiResponse<ChannelDefinition>>().data.unwrap();
+    server
+        .get("/api/v1/channels")
+        .add_header("authorization", token.as_str())
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    server
+        .get(&format!("/api/v1/channels/{}", saved.id))
+        .add_header("authorization", token.as_str())
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let read = server
+        .get(&format!(
+            "/api/v1/channels/{}?collection_source_version=1",
+            saved.id
+        ))
+        .add_header("authorization", token.as_str())
+        .await;
+    read.assert_status_ok();
+    assert_eq!(
+        read.json::<ApiResponse<ChannelDefinition>>()
+            .data
+            .unwrap()
+            .preview
+            .request
+            .source,
+        ChannelSource::Collection {
+            collection_id: source
+        }
+    );
+    // Changing source ownership cannot expose its new owner's metadata, and a
+    // replay acknowledges the historical channel without resurrecting a source.
+    sqlx::query("UPDATE collection_definitions SET owner_user_id=$2,title='FOREIGN SECRET',revision=revision+1 WHERE id=$1").bind(source.0).bind(other.user_id).execute(&pool).await?;
+    let replay = server
+        .post("/api/v1/channels?collection_source_version=1")
+        .add_header("authorization", token.as_str())
+        .json(&save)
+        .await;
+    replay.assert_status_ok();
+    let value: serde_json::Value = replay.json();
+    assert!(!value.to_string().contains("FOREIGN SECRET"));
+    let replay: ApiResponse<ChannelDefinition> = serde_json::from_value(value)?;
+    let replay = replay.data.unwrap();
+    assert_eq!(replay.id, saved.id);
+    assert_eq!(
+        replay.collection_source_state,
+        Some(CollectionSourceState::Unavailable)
+    );
+    let archived = server
+        .post(&format!(
+            "/api/v1/channels/{}/archive?collection_source_version=1",
+            saved.id
+        ))
+        .add_header("authorization", token.as_str())
+        .json(&ArchiveChannelRequest {
+            expected_revision: saved.revision,
+            archived: true,
+        })
+        .await;
+    archived.assert_status_ok();
+    let ack = archived
+        .json::<ApiResponse<CollectionChannelArchiveReceipt>>()
+        .data
+        .unwrap();
+    assert_eq!(ack.channel_id, saved.id);
+    assert!(ack.archived);
+    assert!(
+        server
+            .get("/api/v1/channel-mode")
+            .add_header("authorization", token.as_str())
+            .await
+            .json::<ApiResponse<ChannelModeResponse>>()
+            .data
+            .unwrap()
+            .mode
+            .active_channel_id
+            .is_none()
+    );
+    Ok(())
+}

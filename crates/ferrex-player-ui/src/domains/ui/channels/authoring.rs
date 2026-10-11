@@ -194,6 +194,7 @@ mod tests {
             original_source: None,
         };
         let preview = ChannelPreview {
+            collection_source: None,
             preview_id: Uuid::new_v4(),
             schema_version: CHANNEL_SCHEMA_VERSION,
             expires_at: 1,
@@ -219,6 +220,7 @@ mod tests {
             ..Default::default()
         };
         let definition = ChannelDefinition {
+            collection_source_state: None,
             id: Uuid::new_v4(),
             schema_version: CHANNEL_SCHEMA_VERSION,
             revision: 1,

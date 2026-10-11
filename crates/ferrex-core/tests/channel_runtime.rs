@@ -9,6 +9,7 @@ fn definition(media: &[MediaID]) -> ChannelDefinition {
         schema_version: 1,
         revision: 0,
         archived: false,
+        collection_source_state: None,
         preview: ChannelPreview {
             preview_id: Uuid::now_v7(),
             schema_version: 1,
@@ -38,6 +39,7 @@ fn definition(media: &[MediaID]) -> ChannelDefinition {
                 .collect(),
             warnings: vec![],
             authoring_provenance: None,
+            collection_source: None,
         },
     }
 }
@@ -640,4 +642,18 @@ fn paused_user_skip_advances_without_observation_but_decoder_events_stay_fenced(
     assert_eq!(next.resume_position_ms, 0);
     assert_eq!(sessions[0].cursor, 1);
     assert_eq!(sessions[0].status, ChannelSessionStatus::Playing);
+}
+
+#[test]
+fn collection_source_capability_absence_and_unknown_versions_disable_authoring()
+{
+    let legacy = serde_json::to_value(ChannelCapabilities::default()).unwrap();
+    assert!(legacy.get("collection_source").is_none());
+    let mut future = legacy.clone();
+    future["collection_source"] = serde_json::json!({"version":2,"max_logical_members":{"future":"shape"}});
+    let decoded: ChannelCapabilities = serde_json::from_value(future).unwrap();
+    assert!(!decoded.collection_source.unwrap().supports_v1());
+    assert!(CollectionSourceCapability::default().supports_v1());
+    let old: ChannelCapabilities = serde_json::from_value(legacy).unwrap();
+    assert!(old.collection_source.is_none());
 }

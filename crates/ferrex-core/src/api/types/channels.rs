@@ -1,5 +1,7 @@
 //! Versioned private channels: authoring has no playback side effects.
-use super::collections::DynamicCollectionRule;
+pub mod collection_source;
+use super::collections::{CollectionId, DynamicCollectionRule};
+pub use collection_source::*;
 pub use ferrex_model::channels::{
     ChannelPlaybackObservation, ChannelPlaybackTicket,
 };
@@ -16,6 +18,7 @@ pub enum ChannelSource {
     Manual { media_ids: Vec<MediaID> },
     Filter { rule: DynamicCollectionRule },
     Proposal { proposal_id: Uuid },
+    Collection { collection_id: CollectionId },
 }
 #[derive(
     Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq,
@@ -77,6 +80,8 @@ pub struct ChannelPreview {
     pub warnings: Vec<String>,
     #[serde(default)]
     pub authoring_provenance: Option<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_source: Option<CollectionSourceEvidence>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -104,6 +109,8 @@ pub struct ChannelDefinition {
     pub revision: u64,
     pub preview: ChannelPreview,
     pub archived: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_source_state: Option<CollectionSourceState>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct ChannelLineup {
@@ -220,6 +227,8 @@ pub struct ChannelCapabilities {
     pub proposal_authoring: bool,
     pub multiple_active_devices: bool,
     pub takeover_supported: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection_source: Option<CollectionSourceCapability>,
 }
 impl Default for ChannelCapabilities {
     fn default() -> Self {
@@ -231,6 +240,7 @@ impl Default for ChannelCapabilities {
             proposal_authoring: false,
             multiple_active_devices: false,
             takeover_supported: false,
+            collection_source: None,
         }
     }
 }

@@ -1,4 +1,5 @@
 //! Private durable channels. One owner row lock serializes switches and watch writes.
+mod collection_source;
 use crate::database::repositories::content_access::PostgresContentAccessRepository;
 use crate::database::repository_ports::content_access::ContentAccessRepository;
 use crate::{
@@ -105,6 +106,9 @@ impl PostgresChannelRepository {
                     .map(|item| item.media_id)
                     .collect()
             }
+            ChannelSource::Collection { .. } => {
+                return Err(invalid("use negotiated collection-preview"));
+            }
             ChannelSource::Proposal { .. } => {
                 return Err(invalid(
                     "proposal authoring is not enabled; use validated proposal adapter",
@@ -126,6 +130,9 @@ impl PostgresChannelRepository {
         locked_media_ids: Vec<MediaID>,
         authoring_provenance: Option<Value>,
     ) -> Result<ChannelPreview> {
+        if matches!(request.source, ChannelSource::Collection { .. }) {
+            return Err(conflict("channel_source_upgrade_required"));
+        }
         let access = PostgresContentAccessRepository::new(self.pool.clone());
         let corpus = access.resolve_corpus(owner).await?;
         if !corpus.permits_library(request.library_id)
@@ -298,6 +305,7 @@ impl PostgresChannelRepository {
             entries,
             warnings,
             authoring_provenance,
+            collection_source: None,
         };
         let mut tx = self.pool.begin().await?;
         // Bounded expiring artifacts; do not retain a user's old previews forever.
@@ -327,24 +335,14 @@ impl PostgresChannelRepository {
     }
 
     pub async fn list(&self, owner: Uuid) -> Result<Vec<ChannelDefinition>> {
-        Ok(self
-            .load_all(owner, None)
-            .await?
-            .into_iter()
-            .map(|c| c.definition)
-            .collect())
+        self.list_qualified(owner, None).await
     }
     pub async fn get(
         &self,
         owner: Uuid,
         id: Uuid,
     ) -> Result<ChannelDefinition> {
-        self.load_all(owner, None)
-            .await?
-            .into_iter()
-            .find(|c| c.definition.id == id)
-            .map(|c| c.definition)
-            .ok_or_else(not_found)
+        self.get_qualified(owner, id, None).await
     }
     pub async fn mode(&self, owner: Uuid) -> Result<ChannelModeResponse> {
         // Read only: opening the app never acquires a device or starts a player.
@@ -389,15 +387,7 @@ impl PostgresChannelRepository {
         owner: Uuid,
         request: SaveChannelRequest,
     ) -> Result<ChannelDefinition> {
-        self.save_inner(
-            owner,
-            None,
-            request.preview_id,
-            request.command_id,
-            None,
-            json!({"save":request}),
-        )
-        .await
+        self.save_qualified(owner, request, None).await
     }
     pub async fn update(
         &self,
@@ -405,15 +395,7 @@ impl PostgresChannelRepository {
         id: Uuid,
         request: UpdateChannelRequest,
     ) -> Result<ChannelDefinition> {
-        self.save_inner(
-            owner,
-            Some(id),
-            request.preview_id,
-            request.command_id,
-            Some(request.expected_revision),
-            json!({"update":request,"id":id}),
-        )
-        .await
+        self.update_qualified(owner, id, request, None).await
     }
     async fn save_inner(
         &self,
@@ -423,24 +405,35 @@ impl PostgresChannelRepository {
         command_id: Uuid,
         expected: Option<u64>,
         request: Value,
+        source_version: Option<u16>,
     ) -> Result<ChannelDefinition> {
-        let mut tx = self.pool.begin().await?;
+        let mut tx = self.source_transaction().await?;
         self.lock_mode(owner, &mut tx).await?;
         if let Some(response) =
             receipt(owner, command_id, &request, &mut tx).await?
         {
-            return Ok(serde_json::from_value(response)?);
+            let definition = serde_json::from_value(response)?;
+            let corpus = crate::database::repositories::collections::channel_source::corpus_on(&mut tx, owner).await?;
+            return self
+                .disclose_definition_on(
+                    &mut tx,
+                    &corpus,
+                    definition,
+                    source_version,
+                )
+                .await;
         }
         let value: Value = sqlx::query_scalar!(r#"SELECT document FROM channel_previews WHERE id=$1 AND owner_id=$2 AND expires_at>now() AND content_account_can_read_channel_preview($2, document) FOR UPDATE"#, preview_id, owner).fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::Conflict("preview expired or is unavailable; preview again".into()))?;
         let preview: ChannelPreview = serde_json::from_value(value)?;
-        self.require_available(
-            &preview
-                .entries
-                .iter()
-                .map(|e| e.media_id)
-                .collect::<Vec<_>>(),
+        let corpus = crate::database::repositories::collections::channel_source::corpus_on(&mut tx, owner).await?;
+        self.verify_collection_preview(
+            &mut tx,
+            &corpus,
+            &preview,
+            source_version,
         )
         .await?;
+        Self::require_available_on(&mut tx, &corpus, &preview.entries).await?;
         let stored = if let Some(id) = id {
             let mut stored = self
                 .load_all(owner, Some(&mut tx))
@@ -452,6 +445,11 @@ impl PostgresChannelRepository {
                 return Err(conflict("channel revision changed"));
             }
             stored.definition.revision += 1;
+            stored.definition.collection_source_state = matches!(
+                preview.request.source,
+                ChannelSource::Collection { .. }
+            )
+            .then_some(CollectionSourceState::Available);
             stored.definition.preview = preview;
             // Existing playback stays pinned to its accepted lineup.
             stored
@@ -460,6 +458,11 @@ impl PostgresChannelRepository {
                 id: Uuid::now_v7(),
                 schema_version: CHANNEL_SCHEMA_VERSION,
                 revision: 1,
+                collection_source_state: matches!(
+                    preview.request.source,
+                    ChannelSource::Collection { .. }
+                )
+                .then_some(CollectionSourceState::Available),
                 preview,
                 archived: false,
             };
@@ -501,6 +504,10 @@ impl PostgresChannelRepository {
         if stored.definition.revision != request.expected_revision {
             return Err(conflict("channel revision changed"));
         }
+        collection_source::negotiation_for(
+            &stored.definition.preview.request.source,
+            None,
+        )?;
         stored.definition.archived = request.archived;
         stored.definition.revision += 1;
         self.store(owner, &stored, &mut tx).await?;
@@ -528,6 +535,17 @@ impl PostgresChannelRepository {
         owner: Uuid,
         request: ChannelCommandRequest,
     ) -> Result<ChannelCommandResponse> {
+        self.command_with_source_in_transaction(tx, owner, request, None)
+            .await
+    }
+
+    async fn command_with_source_in_transaction(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        owner: Uuid,
+        request: ChannelCommandRequest,
+        source_version: Option<u16>,
+    ) -> Result<ChannelCommandResponse> {
         let mut mode = self.lock_mode(owner, tx).await?;
         let request_value = json!({"command":request});
         if let Some(response) =
@@ -540,9 +558,22 @@ impl PostgresChannelRepository {
                     "command already committed but playback state has advanced; reload current mode",
                 ));
             }
+            Self::disclose_command_on(tx, owner, &response).await?;
             return Ok(response);
         }
         let mut stored = self.load_all(owner, Some(tx)).await?;
+        // A revoked lineup cannot be disclosed, but its owner must still be
+        // able to release playback using the existing reducer and CAS checks.
+        let hidden_exit = self
+            .load_revoked_exit_on(
+                tx,
+                owner,
+                &mode,
+                &request,
+                source_version,
+                &mut stored,
+            )
+            .await?;
         let target = match &request.command {
             ChannelCommand::Start { channel_id }
             | ChannelCommand::Resume { channel_id }
@@ -556,6 +587,26 @@ impl PostgresChannelRepository {
                 .ok_or_else(not_found)?;
             if item.definition.archived {
                 return Err(conflict("archived channels cannot start"));
+            }
+            let adopts_source =
+                matches!(&request.command, ChannelCommand::Start { .. })
+                    && mode.active_channel_id != Some(id)
+                    && (!item.session.has_started
+                        || item.session.status
+                            == ChannelSessionStatus::Exhausted
+                        || (item.session.status
+                            == ChannelSessionStatus::Paused
+                            && item.session.lineup.definition_revision
+                                != item.definition.revision));
+            if adopts_source {
+                let corpus = crate::database::repositories::collections::channel_source::corpus_on(tx, owner).await?;
+                self.verify_collection_preview(
+                    tx,
+                    &corpus,
+                    &item.definition.preview,
+                    source_version,
+                )
+                .await?;
             }
             if matches!(&request.command, ChannelCommand::Start { .. })
                 && mode.active_channel_id != Some(id)
@@ -588,7 +639,7 @@ impl PostgresChannelRepository {
             ..
         } = &request.command
         {
-            if self.is_available(ticket.media_id).await? {
+            if Self::is_available_on(tx, owner, ticket.media_id).await? {
                 return Err(invalid("item is available; use explicit skip"));
             }
         }
@@ -600,7 +651,7 @@ impl PostgresChannelRepository {
         // A newly unavailable next occurrence stays visible for explicit recovery.
         // Retain its scoped ticket for Skip, but do not instruct the engine to load it.
         if let Some(ticket) = transition.response.directive.clone() {
-            if !self.is_available(ticket.media_id).await? {
+            if !Self::is_available_on(tx, owner, ticket.media_id).await? {
                 if let Some(session) =
                     sessions.iter_mut().find(|s| s.id == ticket.session_id)
                 {
@@ -652,6 +703,9 @@ impl PostgresChannelRepository {
             }
         }
         sqlx::query!("UPDATE channel_modes SET document=$2,updated_at=now() WHERE owner_id=$1" , owner, serde_json::to_value(&mode)?).execute(&mut **tx).await?;
+        if hidden_exit {
+            transition.response.session = None;
+        }
         write_receipt(
             owner,
             request.command_id,
@@ -743,34 +797,6 @@ impl PostgresChannelRepository {
         Ok(())
     }
 
-    async fn is_available(&self, media: MediaID) -> Result<bool> {
-        let resolved = PostgresCollectionRepository::new(self.pool.clone())
-            .resolve_collection_items(&[CollectionItemIdentity::new(media)])
-            .await?;
-        Ok(resolved.first().is_some_and(|r| {
-            r.availability.status
-                == CollectionMemberAvailabilityStatus::Available
-        }))
-    }
-    async fn require_available(&self, media: &[MediaID]) -> Result<()> {
-        let resolved = PostgresCollectionRepository::new(self.pool.clone())
-            .resolve_collection_items(
-                &media
-                    .iter()
-                    .map(|m| CollectionItemIdentity::new(*m))
-                    .collect::<Vec<_>>(),
-            )
-            .await?;
-        if resolved.iter().any(|r| {
-            r.availability.status
-                != CollectionMemberAvailabilityStatus::Available
-        }) {
-            return Err(conflict(
-                "lineup contains unavailable media; refresh preview or skip unavailable item",
-            ));
-        }
-        Ok(())
-    }
     async fn lock_mode(
         &self,
         owner: Uuid,

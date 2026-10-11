@@ -6,6 +6,10 @@ macro_rules! v1_path {
 
 /// Versioned API route definitions shared across Ferrex services
 pub mod v1 {
+    pub mod channels {
+        pub const COLLECTION_PREVIEW: &str =
+            "/api/v1/channels/collection-preview";
+    }
     pub mod home {
         pub const ATTACH: &str = v1_path!("/home/rows:attach");
         pub const DETACH: &str = v1_path!("/home/rows:detach");

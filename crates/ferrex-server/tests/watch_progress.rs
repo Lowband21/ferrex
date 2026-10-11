@@ -815,3 +815,112 @@ async fn continue_watching_returns_display_action_ready_rows(
 
     Ok(())
 }
+
+/// Production auth middleware rejects these writes before the watch handler.
+/// This does not make the same claim for 5xx responses after a committed write.
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn protected_watch_progress_auth_rejections_preserve_existing_cursor(
+    pool: PgPool,
+) -> Result<()> {
+    async fn cursor(pool: &PgPool, user: Uuid) -> Result<serde_json::Value> {
+        Ok(sqlx::query_scalar(
+            "SELECT to_jsonb(p) FROM user_watch_progress p WHERE user_id=$1",
+        )
+        .bind(user)
+        .fetch_one(pool)
+        .await?)
+    }
+
+    let app =
+        build_test_app_with_hooks(pool.clone(), &NoopStartupHooks).await?;
+    let (router, state, _tempdir) = app.into_parts();
+    let router: Router<()> = router.with_state(state.clone());
+    let server = TestServer::builder()
+        .http_transport()
+        .build(router.into_make_service_with_connect_info::<SocketAddr>())
+        .map_err(|err| anyhow::anyhow!(err.to_string()))?;
+    let username = "watch_auth_fence";
+    let (user_id, access_token) =
+        common::create_test_account(&server, &state, username).await?;
+    let library_id = Uuid::new_v4();
+    let movie_id = Uuid::new_v4();
+    let file_id = Uuid::new_v4();
+    seed_library(&pool, library_id, "movies").await;
+    seed_movie(
+        &pool,
+        library_id,
+        movie_id,
+        file_id,
+        901,
+        "Auth fence movie",
+    )
+    .await;
+    let progress = |position| {
+        json!({
+            "media_id": file_id,
+            "position": position,
+            "duration": 300.0,
+        })
+    };
+    server
+        .post(v1::watch::UPDATE_PROGRESS)
+        .add_header("Authorization", bearer(&access_token))
+        .json(&progress(30.0))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let before = cursor(&pool, user_id).await?;
+    assert_eq!(before["media_uuid"], json!(movie_id));
+    assert_eq!(before["position"].as_f64(), Some(30.0));
+
+    server
+        .post(v1::watch::UPDATE_PROGRESS)
+        .add_header("Authorization", bearer("invalid-session-token"))
+        .json(&progress(90.0))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    assert_eq!(cursor(&pool, user_id).await?, before);
+
+    // Use a real persisted session and the production session-store lookup.
+    // Only fixture scope changes; neither auth nor the protected route is stubbed.
+    let restricted = sqlx::query(
+        "UPDATE auth_sessions SET scope='playback' WHERE user_id=$1 AND NOT revoked",
+    ).bind(user_id).execute(&pool).await?;
+    assert_eq!(restricted.rows_affected(), 1);
+    server
+        .post(v1::watch::UPDATE_PROGRESS)
+        .add_header("Authorization", bearer(&access_token))
+        .json(&progress(100.0))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    assert_eq!(cursor(&pool, user_id).await?, before);
+
+    let login = server
+        .post(v1::auth::LOGIN)
+        .json(&json!({"username":username,"password":"Password#123"}))
+        .await;
+    login.assert_status_ok();
+    let body: serde_json::Value = login.json();
+    let fresh_token = extract_token_field(&body, "access_token");
+    assert_ne!(fresh_token, access_token);
+    server
+        .post(v1::watch::UPDATE_PROGRESS)
+        .add_header("Authorization", bearer(fresh_token))
+        .json(&progress(60.0))
+        .await
+        .assert_status(StatusCode::NO_CONTENT);
+    let after = cursor(&pool, user_id).await?;
+    assert_eq!(after["media_uuid"], json!(movie_id));
+    assert_eq!(after["position"].as_f64(), Some(60.0));
+    assert_eq!(after["duration"], before["duration"]);
+    assert_eq!(
+        count_rows(&pool, "user_watch_progress", user_id, vec![movie_id])
+            .await?,
+        1
+    );
+    assert_eq!(
+        count_rows(&pool, "user_completed_media", user_id, vec![movie_id])
+            .await?,
+        0
+    );
+    Ok(())
+}

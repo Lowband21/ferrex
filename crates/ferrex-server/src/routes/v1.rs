@@ -204,6 +204,7 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .route("/api/v1/channels", get(channels::list).post(channels::save))
         .route("/api/v1/channels/capabilities", get(channels::capabilities))
         .route("/api/v1/channels/preview", post(channels::preview))
+        .route(v1::channels::COLLECTION_PREVIEW, post(channels::collection_preview))
         .route("/api/v1/channels/{id}", get(channels::get).put(channels::update))
         .route("/api/v1/channels/{id}/archive", post(channels::archive))
         .route("/api/v1/channels/{id}/session", get(channels::session))

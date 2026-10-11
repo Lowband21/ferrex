@@ -1,0 +1,42 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT cd.revision, cd.library_id, cd.kind AS \"kind!\", r.rule_json AS \"rule_json?\"\n            FROM collection_definitions cd LEFT JOIN collection_dynamic_rules r ON r.collection_id=cd.id AND r.enabled\n            WHERE cd.id=$1 AND cd.owner_type='user' AND cd.owner_user_id=$2 AND cd.visibility='private'\n            AND cd.kind<>'system' AND cd.archived_at IS NULL AND cd.deleted_at IS NULL\n            AND (cd.library_id IS NULL OR cd.library_id=ANY($3)) FOR SHARE OF cd",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "kind!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "rule_json?",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": [
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "258aa8309e080642be27d7dadc8afca0da66af04c9db33ee70a4915bd72096f2"
+}

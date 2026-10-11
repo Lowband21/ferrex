@@ -296,6 +296,7 @@ impl ChannelAcceptanceFixture {
             warnings.push("This channel has no playable entries; adjust its selection before starting.".into());
         }
         let mut preview = ChannelPreview {
+            collection_source: None,
             preview_id: Uuid::now_v7(),
             schema_version: CHANNEL_SCHEMA_VERSION,
             expires_at: Utc::now().timestamp() + 30 * 60,
@@ -370,6 +371,7 @@ impl ChannelAcceptanceFixture {
         let definition = match &request {
             ChannelAcceptanceWriteRequest::Save(_) => {
                 let definition = ChannelDefinition {
+                    collection_source_state: None,
                     id: Uuid::now_v7(),
                     schema_version: CHANNEL_SCHEMA_VERSION,
                     revision: 1,
@@ -678,6 +680,7 @@ mod tests {
             MediaID::Movie(MovieID(Uuid::new_v4())),
         ];
         let mut preview = ChannelPreview {
+            collection_source: None,
             preview_id: Uuid::new_v4(),
             schema_version: CHANNEL_SCHEMA_VERSION,
             expires_at: Utc::now().timestamp() + 1800,

@@ -61,6 +61,7 @@ pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
         policy: ChannelPolicy::default(),
     };
     let preview = ChannelPreview {
+        collection_source: None,
         preview_id: id(10),
         schema_version: CHANNEL_SCHEMA_VERSION,
         expires_at: 1_900_000_000,
@@ -80,6 +81,7 @@ pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
     s.available = true;
     s.definitions = vec![
         ChannelDefinition {
+            collection_source_state: None,
             id: id(1),
             schema_version: CHANNEL_SCHEMA_VERSION,
             revision: 1,
@@ -87,6 +89,7 @@ pub(super) fn state(config: &AppConfig, scenario: PlayerScenario) -> State {
             archived: false,
         },
         ChannelDefinition {
+            collection_source_state: None,
             id: id(2),
             schema_version: CHANNEL_SCHEMA_VERSION,
             revision: 1,
