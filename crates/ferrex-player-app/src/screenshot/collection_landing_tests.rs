@@ -2537,10 +2537,22 @@ mod edit035_service {
         latest: Rc<RefCell<Value>>,
         events: Rc<RefCell<Vec<Value>>>,
         scrolls: RefCell<Vec<(iced::widget::Id, f32)>>,
+        library: ferrex_core::player_prelude::LibraryId,
+        evidence: PathBuf,
     }
     fn event(message: &DomainMessage) -> Option<Value> {
         match message {
             DomainMessage::ContentScoped { message, .. } => event(message),
+            DomainMessage::Ui(
+                crate::domains::ui::messages::UiMessage::Shell(
+                    UiShellMessage::NavigateBack,
+                ),
+            ) => Some(json!({"kind":"native_back"})),
+            DomainMessage::Ui(
+                crate::domains::ui::messages::UiMessage::Shell(
+                    UiShellMessage::ViewCollection(id),
+                ),
+            ) => Some(json!({"kind":"native_collection_entry","id":id})),
             DomainMessage::Ui(
                 crate::domains::ui::messages::UiMessage::Collections(m),
             ) => collection_event(m),
@@ -2600,6 +2612,30 @@ mod edit035_service {
                 .values()
                 .map(|s| (s.scroll_id.clone(), s.scroll_y))
                 .collect();
+            let directory = collections::collections_tab(state);
+            let directory_scroll = state
+                .domains
+                .ui
+                .state
+                .scroll_manager
+                .get_tab_scroll(&TabId::Collections)
+                .map_or(0.0, |s| s.position);
+            if let Some(tab) = directory {
+                self.scrolls
+                    .borrow_mut()
+                    .push((tab.scrollable_id.clone(), directory_scroll));
+            }
+            let browse = surfaces
+                .surfaces
+                .get(&library_surface::SurfaceId::Library(self.library));
+            let origin_context = json!({
+                "route":format!("{:?}",state.domains.ui.state.view),
+                "scope":format!("{:?}",state.domains.ui.state.scope),
+                "active_tab":format!("{:?}",state.tab_manager.active_tab_id()),
+                "history":format!("{:?}",state.domains.ui.state.navigation_history),
+                "directory":{"scroll_y":directory_scroll,"query":null,"order":"server summary order","mode":"fixed collection cards","anchor":null,"focus":null,"limitation":"Directory has no query/sort/mode controls or retained anchor/focus identity; null is unavailable, not a verified widget focus."},
+                "retained_browse":{"query":crate::domains::ui::library_ui::browse_query_view(state),"search_draft":state.domains.search.state.query,"sort_by":format!("{:?}",state.domains.ui.state.sort_by),"sort_order":format!("{:?}",state.domains.ui.state.sort_order),"mode":surfaces.preferences.mode(library_surface::SurfaceId::Library(self.library)),"scroll_y":browse.map_or(0.0,|s|s.scroll_y),"anchor":browse.and_then(|s|s.anchor.as_ref()).map(|k|k.0.clone()),"focus":browse.and_then(|s|s.focused.as_ref()).map(|k|k.0.clone())}
+            });
             let collection = match state.domains.ui.state.view {
                 ViewState::CollectionDetail { collection_id } => {
                     Some(collection_id)
@@ -2616,7 +2652,7 @@ mod edit035_service {
             let catalogue =
                 crate::domains::ui::views::library::catalogue_cards(state)
                     .map_or(0, |v| v.len());
-            *self.latest.borrow_mut() = json!({"authenticated":state.is_authenticated,"preauth":matches!(state.domains.auth.state.auth_flow,crate::domains::auth::types::AuthenticationFlow::PreAuthLogin {..}),"grant":state.content_access.as_ref().map(|g|json!({"account_id":g.account_id,"server_id":g.server_id})),"libraries":state.domains.library.state.libraries.len(),"catalogue":catalogue,"collection":collection,"editing":w.is_some_and(|w|w.is_editing()),"loading":w.is_some_and(|w|w.edit_loading),"error":w.and_then(|w|w.error.as_ref()),"rows":rows,"original_request":request,"published":w.and_then(|w|w.published()).map(|p|json!({"revision":p.detail.summary.version.revision,"complete":p.complete,"members":p.members.iter().map(|m|m.media_id).collect::<Vec<_>>()}))});
+            *self.latest.borrow_mut() = json!({"origin_context":origin_context,"directory":directory.map(|t|t.summaries.iter().map(|c|json!({"id":c.identity.id,"title":c.title})).collect::<Vec<_>>()),"authenticated":state.is_authenticated,"preauth":matches!(state.domains.auth.state.auth_flow,crate::domains::auth::types::AuthenticationFlow::PreAuthLogin {..}),"grant":state.content_access.as_ref().map(|g|json!({"account_id":g.account_id,"server_id":g.server_id})),"libraries":state.domains.library.state.libraries.len(),"catalogue":catalogue,"collection":collection,"editing":w.is_some_and(|w|w.is_editing()),"loading":w.is_some_and(|w|w.edit_loading),"error":w.and_then(|w|w.error.as_ref()),"rows":rows,"original_request":request,"original_body":w.and_then(|w|w.original_save()).map(|s|String::from_utf8(s.request_bytes().to_vec()).expect("JSON request bytes")),"published":w.and_then(|w|w.published()).map(|p|json!({"revision":p.detail.summary.version.revision,"complete":p.complete,"members":p.members.iter().map(|m|m.media_id).collect::<Vec<_>>()}))});
         }
     }
     impl<P: Program<State = State, Message = DomainMessage, Theme = Theme>>
@@ -2654,6 +2690,52 @@ mod edit035_service {
             if let Some(mut e) = e {
                 e["state_after"] = self.latest.borrow().clone();
                 self.events.borrow_mut().push(e);
+                fs::write(
+                    self.evidence.join("035-events.json"),
+                    serde_json::to_vec_pretty(&*self.events.borrow()).unwrap(),
+                )
+                .unwrap();
+            }
+            // The prepared body/operation is captured synchronously before its
+            // returned production Task may send HTTP. No credentials are logged.
+            fs::write(
+                self.evidence.join("035-latest-state.json"),
+                serde_json::to_vec_pretty(&*self.latest.borrow()).unwrap(),
+            )
+            .unwrap();
+            if let Some(request) = self
+                .latest
+                .borrow()
+                .get("original_request")
+                .filter(|r| !r.is_null())
+            {
+                let operation = request["operation_id"]
+                    .as_str()
+                    .expect("prepared operation UUID");
+                let path = self
+                    .evidence
+                    .join(format!("035-operation-{operation}.json"));
+                let bytes = self.latest.borrow()["original_body"]
+                    .as_str()
+                    .expect("exact prepared JSON bytes")
+                    .as_bytes()
+                    .to_vec();
+                if path.exists() {
+                    assert_eq!(
+                        fs::read(path).unwrap(),
+                        bytes,
+                        "same operation must retain its exact request"
+                    );
+                } else {
+                    use std::io::Write;
+                    let mut file = fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .open(path)
+                        .unwrap();
+                    file.write_all(&bytes).unwrap();
+                    file.sync_all().unwrap();
+                }
             }
             task
         }
@@ -2746,6 +2828,77 @@ mod edit035_service {
         .unwrap();
     }
 
+    fn capture<
+        P: Program<State = State, Message = DomainMessage, Theme = Theme>
+            + 'static,
+    >(
+        emulator: &Emulator<Harness<P>>,
+        program: &Harness<P>,
+        path: &Path,
+        size: Size,
+    ) where
+        P::Renderer: 'static,
+    {
+        use iced_test::{
+            core::{clipboard, mouse, renderer::Headless},
+            runtime::{UserInterface, user_interface},
+        };
+        let settings = program.settings();
+        let mut renderer = executor::block_on(P::Renderer::new(
+            settings.default_font,
+            settings.default_text_size,
+            None,
+        ))
+        .expect("native capture renderer");
+        let theme = emulator.theme(program).unwrap();
+        let style = iced_test::core::theme::Base::base(&theme);
+        let mut ui = UserInterface::build(
+            emulator.view(program),
+            size,
+            user_interface::Cache::default(),
+            &mut renderer,
+        );
+        for (id, y) in program.scrolls.borrow().iter() {
+            let mut operation=iced_test::core::widget::operation::scrollable::scroll_to(id.clone(),iced_test::core::widget::operation::scrollable::AbsoluteOffset{x:Some(0.0),y:Some(*y)});
+            ui.operate(&renderer, &mut operation);
+        }
+        let mut clipboard = clipboard::Null;
+        let physical_size =
+            iced_test::core::Size::new(size.width as u32, size.height as u32);
+        let mut rgba = vec![];
+        for _ in 0..3 {
+            ui.update(
+                &[iced_test::core::Event::Window(
+                    window::Event::RedrawRequested(Instant::now()),
+                )],
+                mouse::Cursor::Unavailable,
+                &mut renderer,
+                &mut clipboard,
+                &mut vec![],
+            );
+            ui.draw(
+                &mut renderer,
+                &theme,
+                &iced_test::core::renderer::Style {
+                    text_color: style.text_color,
+                },
+                mouse::Cursor::Unavailable,
+            );
+            rgba =
+                renderer.screenshot(physical_size, 1.0, style.background_color);
+            thread::sleep(Duration::from_millis(40));
+        }
+        write_png(
+            path,
+            &window::Screenshot {
+                rgba: rgba.into(),
+                size: physical_size,
+                scale_factor: 1.0,
+            },
+        )
+        .unwrap();
+    }
+
     #[test]
     #[ignore = "requires root-released composed035 source and frozen fresh035 service; two explicit Saves"]
     fn native_collection_edit035_real_service() {
@@ -2788,6 +2941,10 @@ mod edit035_service {
         );
         assert!(output.starts_with(root));
         fs::create_dir_all(&output).unwrap();
+        assert!(
+            fs::read_dir(&output).unwrap().next().is_none(),
+            "fresh evidence directory required; never overwrite an attempted journey"
+        );
         for name in [
             "XDG_CONFIG_HOME",
             "XDG_DATA_HOME",
@@ -2864,6 +3021,8 @@ mod edit035_service {
             latest: latest.clone(),
             events: events.clone(),
             scrolls: RefCell::new(vec![]),
+            library,
+            evidence: output.clone(),
         };
         {
             let mut fonts =
@@ -2939,10 +3098,69 @@ mod edit035_service {
             "authorized catalogue",
             |s| s["catalogue"].as_u64().unwrap_or(0) >= 7,
         );
+        input(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            "click \"Collections\"",
+        );
+        until(
+            &mut emulator,
+            &program,
+            &mut receiver,
+            &latest,
+            "normal Collections directory",
+            |s| {
+                s["origin_context"]["active_tab"] == "Collections"
+                    && s["directory"].as_array().is_some_and(|rows| {
+                        rows.iter().any(|r| r["id"] == json!(live))
+                            && rows.iter().any(|r| r["id"] == json!(manual))
+                    })
+            },
+        );
         for (id, is_live) in [(live, true), (manual, false)] {
-            emulator.update(
+            let origin_context = latest.borrow()["origin_context"].clone();
+            let title = latest.borrow()["directory"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|r| r["id"] == json!(id))
+                .unwrap()["title"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            checkpoint(
+                &path,
+                "recorded directory origin",
+                &latest,
+                &events,
+                &mut trace,
+            );
+            capture(
+                &emulator,
                 &program,
-                DomainMessage::Ui(UiShellMessage::ViewCollection(id).into()),
+                &output.join(format!("035-{id}-origin.png")),
+                size,
+            );
+            let entries = events
+                .borrow()
+                .iter()
+                .filter(|e| e["kind"] == "native_collection_entry")
+                .count();
+            input(
+                &mut emulator,
+                &program,
+                &mut receiver,
+                &format!("click {:?}", title),
+            );
+            assert_eq!(
+                events
+                    .borrow()
+                    .iter()
+                    .filter(|e| e["kind"] == "native_collection_entry")
+                    .count(),
+                entries + 1,
+                "actual card must dispatch production entry"
             );
             until(
                 &mut emulator,
@@ -3164,6 +3382,12 @@ mod edit035_service {
                 &events,
                 &mut trace,
             );
+            capture(
+                &emulator,
+                &program,
+                &output.join(format!("035-{id}-staged.png")),
+                size,
+            );
             input(
                 &mut emulator,
                 &program,
@@ -3241,6 +3465,20 @@ mod edit035_service {
                 &events,
                 &mut trace,
             );
+            assert!(
+                latest.borrow()["error"].is_null(),
+                "readback event must actually install without error"
+            );
+            assert_eq!(
+                latest.borrow()["published"]["revision"],
+                r["result_revision"]
+            );
+            capture(
+                &emulator,
+                &program,
+                &output.join(format!("035-{id}-matched-readback.png")),
+                size,
+            );
             input(&mut emulator, &program, &mut receiver, "click \"Edit\"");
             until(
                 &mut emulator,
@@ -3263,6 +3501,45 @@ mod edit035_service {
                 &events,
                 &mut trace,
             );
+            let backs = events
+                .borrow()
+                .iter()
+                .filter(|e| e["kind"] == "native_back")
+                .count();
+            // The production header's leading Back icon is 64px wide. No
+            // NavigateBack message is injected; route/event assertions fail if
+            // layout changes and this native pointer target no longer hits Back.
+            input(&mut emulator, &program, &mut receiver, "click (25,25)");
+            until(
+                &mut emulator,
+                &program,
+                &mut receiver,
+                &latest,
+                "exact originating view return",
+                |s| s["origin_context"] == origin_context,
+            );
+            assert_eq!(
+                events
+                    .borrow()
+                    .iter()
+                    .filter(|e| e["kind"] == "native_back")
+                    .count(),
+                backs + 1
+            );
+            assert_eq!(latest.borrow()["origin_context"], origin_context);
+            checkpoint(
+                &path,
+                "native Back restored exact recorded origin",
+                &latest,
+                &events,
+                &mut trace,
+            );
+            capture(
+                &emulator,
+                &program,
+                &output.join(format!("035-{id}-final-return.png")),
+                size,
+            );
         }
         let theme = emulator.theme(&program).unwrap();
         write_png(
@@ -3277,6 +3554,17 @@ mod edit035_service {
                 .filter(|e| e["kind"] == "receipt")
                 .count(),
             2
+        );
+        let operations: std::collections::HashSet<_> = events
+            .borrow()
+            .iter()
+            .filter(|e| e["kind"] == "receipt")
+            .map(|e| e["operation"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(
+            operations.len(),
+            2,
+            "exactly two independent explicit Save identities"
         );
     }
 }
