@@ -3,8 +3,8 @@
 //! specialized namespaces instead of the entire API layer.
 
 pub mod admin;
-pub mod channels;
 pub mod catalog_indices;
+pub mod channels;
 mod collection_rule_validation;
 pub mod collections;
 pub mod demo;
@@ -140,10 +140,10 @@ pub mod content_access;
 pub mod live_collections;
 pub mod semantic_discovery;
 
-pub mod history;
-pub mod native_capabilities;
 pub mod companion;
+pub mod history;
 pub mod home;
+pub mod native_capabilities;
 
 pub mod tv_authorization;
 

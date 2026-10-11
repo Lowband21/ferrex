@@ -334,7 +334,6 @@ pub enum CollectionEditKey {
     Added { client_key: String },
 }
 
-
 /// Explicit resolution carries the retained request, not a reconstructed draft.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

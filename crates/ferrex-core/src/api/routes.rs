@@ -90,7 +90,8 @@ pub mod v1 {
     }
 
     pub mod media {
-        pub const RESOLVE_REFERENCES: &str = v1_path!("/media/references:resolve");
+        pub const RESOLVE_REFERENCES: &str =
+            v1_path!("/media/references:resolve");
         pub const QUERY: &str = v1_path!("/media/query");
         pub const SEARCH: &str = v1_path!("/search");
 
@@ -125,8 +126,10 @@ pub mod v1 {
     }
 
     pub mod collections {
-        pub const AUTHORING_EDITS: &str = v1_path!("/collections/{collection_id}/edits");
-        pub const AUTHORING_MEMBERS: &str = v1_path!("/collections/{collection_id}/authoring-members");
+        pub const AUTHORING_EDITS: &str =
+            v1_path!("/collections/{collection_id}/edits");
+        pub const AUTHORING_MEMBERS: &str =
+            v1_path!("/collections/{collection_id}/authoring-members");
         pub const AUTHORING_CAPABILITIES: &str =
             v1_path!("/collections/authoring-capabilities");
         pub const BROWSE_PREVIEW: &str =
@@ -138,10 +141,12 @@ pub mod v1 {
             v1_path!("/collections/{collection_id}/authoring");
         pub const AUTHORING_OPERATION: &str =
             v1_path!("/collections/authoring-operations/{operation_id}");
-        pub const AUTHORING_OUTCOME: &str =
-            v1_path!("/collections/authoring-operations/{operation_id}/outcome");
-        pub const AUTHORING_RESOLVE: &str =
-            v1_path!("/collections/authoring-operations/{operation_id}/resolve");
+        pub const AUTHORING_OUTCOME: &str = v1_path!(
+            "/collections/authoring-operations/{operation_id}/outcome"
+        );
+        pub const AUTHORING_RESOLVE: &str = v1_path!(
+            "/collections/authoring-operations/{operation_id}/resolve"
+        );
         pub const LIVE_CREATE_FROM_PROPOSAL: &str =
             v1_path!("/collections/live:create-from-proposal");
         pub const LIVE_CREATION_REQUEST: &str =
@@ -244,7 +249,8 @@ pub mod v1 {
         pub const DISCOVERY: &str = v1_path!("/libraries/{id}/discovery");
         pub const MEDIA: &str = v1_path!("/libraries/{id}/media");
         pub const SORTED_IDS: &str = v1_path!("/libraries/{id}/sorted-ids");
-        pub const INDEX_CAPABILITIES: &str = v1_path!("/libraries/indices/capabilities");
+        pub const INDEX_CAPABILITIES: &str =
+            v1_path!("/libraries/indices/capabilities");
         pub const ALL_INDICES: &str = v1_path!("/libraries/indices/all");
         pub const SORTED_INDICES: &str =
             v1_path!("/libraries/{id}/indices/sorted");
