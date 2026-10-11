@@ -44,6 +44,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
 import androidx.compose.ui.platform.testTag
 import com.ferrex.android.core.collections.*
 import com.ferrex.android.ui.collections.CollectionSaveDialog
@@ -152,6 +153,7 @@ import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
 import com.ferrex.android.ui.theaterplate.TheaterPlateBackdropAdaptation
 import com.ferrex.android.ui.theaterplate.TheaterPlateResolvedBackdrop
 import com.ferrex.android.ui.theaterplate.TheaterPlateStage
+import com.ferrex.android.ui.theaterplate.TheaterPlateStateLabel
 import com.ferrex.android.ui.theaterplate.rememberTheaterPlateResolvedBackdropState
 import com.ferrex.android.ui.theaterplate.toTheaterPlateBackdropAdaptation
 import com.ferrex.android.ui.theaterplate.tokens
@@ -874,6 +876,7 @@ private fun HomeDestinationContent(
         )
 
         TheaterPlateStage(
+            showStateLabel = false,
             paintBackground = !LocalSelectedBackground.current,
             analysis = resolvedBackdropState.analysis,
             adaptation = adaptation,
@@ -899,6 +902,7 @@ private fun HomeDestinationContent(
                         connectionStatus = connectionStatus,
                         playbackNotice = playbackNotice,
                         density = density,
+                        artState = { TheaterPlateStateLabel(resolvedBackdropState.analysis, adaptation = adaptation) },
                     )
                 }
                 if (phoneHomeShouldShowStatusNotices(connectionStatus.visible, freshness)) {
@@ -1548,6 +1552,7 @@ private fun HomeHeader(
     connectionStatus: AuthenticatedConnectionUi,
     playbackNotice: String?,
     density: FerrexStageDensityFamily,
+    artState: @Composable () -> Unit,
 ) {
     val typographyDensity = density.toTheaterPlateDensityRole()
     Column(
@@ -1556,17 +1561,20 @@ private fun HomeHeader(
             .testTag(FerrexQaTags.Phone.HomeHeader),
         verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
     ) {
-        TheaterPlateText(
-            text = phoneHomeSignedInLine(
-                displayName = state.user.displayName,
-                username = state.user.username,
-                connectionTitle = connectionStatus.title,
-                serverUrl = state.serverUrl,
-            ),
-            role = TheaterPlateTypographyRole.Metadata,
-            densityRole = typographyDensity,
-            maxLines = 2,
-        )
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            TheaterPlateText(
+                text = phoneHomeSignedInLine(
+                    displayName = state.user.displayName,
+                    username = state.user.username,
+                    connectionTitle = connectionStatus.title,
+                    serverUrl = state.serverUrl,
+                ),
+                role = TheaterPlateTypographyRole.Metadata,
+                densityRole = typographyDensity,
+                maxLines = 2,
+            )
+            artState()
+        }
         if (state.requiresPinSetup) {
             HomeStageStatusBand(
                 title = "PIN setup required",

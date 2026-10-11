@@ -663,6 +663,17 @@ private fun BoxScope.TheaterPlateBackgroundLayers(
     }
 }
 
+/** The same resolved status treatment, available to a caller's normal content flow. */
+@Composable
+fun TheaterPlateStateLabel(
+    analysis: TheaterPlateAnalysis,
+    modifier: Modifier = Modifier,
+    adaptation: TheaterPlateBackdropAdaptation = TheaterPlateBackdropAdaptation.fromAnalysis(analysis),
+) {
+    val visuals = remember(analysis, adaptation) { TheaterPlateStageVisuals.fromAnalysis(analysis, adaptation) }
+    visuals.explicitStateLabel?.let { TheaterPlateStateLabel(label = it, modifier = modifier) }
+}
+
 @Composable
 private fun TheaterPlateStateLabel(
     label: String,
