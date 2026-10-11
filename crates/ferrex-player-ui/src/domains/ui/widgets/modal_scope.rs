@@ -1,0 +1,221 @@
+//! Native modal input and focus isolation; callers own content and decisions.
+use iced::advanced::{
+    Clipboard, Layout, Shell, Widget, input_method, layout, overlay, renderer,
+    widget::{Operation, Tree, tree},
+};
+use iced::{
+    Element, Event, Length, Rectangle, Renderer, Size, Theme, Vector, keyboard,
+    mouse,
+};
+
+/// Construct only while visible. Background draws normally but never receives
+/// input or focus operations. The key handler receives repeat and IME state.
+pub fn modal_scope<'a, Message: 'a>(
+    background: impl Into<Element<'a, Message>>,
+    content: impl Into<Element<'a, Message>>,
+    key_handler: impl Fn(
+        &keyboard::Key,
+        keyboard::Modifiers,
+        bool,
+        bool,
+    ) -> Option<Message>
+    + 'a,
+) -> Element<'a, Message> {
+    Element::new(Scope {
+        background: background.into(),
+        content: content.into(),
+        key_handler,
+    })
+}
+
+struct Scope<'a, Message, KeyHandler> {
+    key_handler: KeyHandler,
+    background: Element<'a, Message>,
+    content: Element<'a, Message>,
+}
+#[derive(Default)]
+struct Local {
+    composing: bool,
+}
+impl<Message, KeyHandler> Widget<Message, Theme, Renderer>
+    for Scope<'_, Message, KeyHandler>
+where
+    KeyHandler:
+        Fn(&keyboard::Key, keyboard::Modifiers, bool, bool) -> Option<Message>,
+{
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Local>()
+    }
+    fn state(&self) -> tree::State {
+        tree::State::new(Local::default())
+    }
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.background), Tree::new(&self.content)]
+    }
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(&[&self.background, &self.content]);
+    }
+    fn layout(
+        &mut self,
+        tree: &mut Tree,
+        renderer: &Renderer,
+        limits: &layout::Limits,
+    ) -> layout::Node {
+        let background = self.background.as_widget_mut().layout(
+            &mut tree.children[0],
+            renderer,
+            limits,
+        );
+        let content = self.content.as_widget_mut().layout(
+            &mut tree.children[1],
+            renderer,
+            limits,
+        );
+        layout::Node::with_children(
+            background.size(),
+            vec![background, content],
+        )
+    }
+    fn operate(
+        &mut self,
+        tree: &mut Tree,
+        layout: Layout<'_>,
+        renderer: &Renderer,
+        operation: &mut dyn Operation,
+    ) {
+        // Traversal and text-input probing see only the active modal.
+        self.content.as_widget_mut().operate(
+            &mut tree.children[1],
+            layout.children().nth(1).unwrap(),
+            renderer,
+            operation,
+        );
+    }
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        if let Event::InputMethod(event) = event {
+            tree.state.downcast_mut::<Local>().composing = matches!(event, input_method::Event::Preedit(text, _) if !text.is_empty());
+        }
+        if let Event::Keyboard(keyboard::Event::KeyPressed {
+            key,
+            modifiers,
+            repeat,
+            ..
+        }) = event
+        {
+            if let Some(message) = (self.key_handler)(
+                key,
+                *modifiers,
+                *repeat,
+                tree.state.downcast_ref::<Local>().composing,
+            ) {
+                shell.publish(message);
+                shell.capture_event();
+                return;
+            }
+        }
+        self.content.as_widget_mut().update(
+            &mut tree.children[1],
+            event,
+            layout.children().nth(1).unwrap(),
+            cursor,
+            renderer,
+            clipboard,
+            shell,
+            viewport,
+        );
+        if matches!(
+            event,
+            Event::Mouse(_)
+                | Event::Touch(_)
+                | Event::Keyboard(_)
+                | Event::InputMethod(_)
+        ) {
+            shell.capture_event();
+        } else {
+            self.background.as_widget_mut().update(
+                &mut tree.children[0],
+                event,
+                layout.children().next().unwrap(),
+                mouse::Cursor::Unavailable,
+                renderer,
+                clipboard,
+                shell,
+                viewport,
+            );
+        }
+    }
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut Renderer,
+        theme: &Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        self.background.as_widget().draw(
+            &tree.children[0],
+            renderer,
+            theme,
+            style,
+            layout.children().next().unwrap(),
+            mouse::Cursor::Unavailable,
+            viewport,
+        );
+        self.content.as_widget().draw(
+            &tree.children[1],
+            renderer,
+            theme,
+            style,
+            layout.children().nth(1).unwrap(),
+            cursor,
+            viewport,
+        );
+    }
+    fn mouse_interaction(
+        &self,
+        tree: &Tree,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+        renderer: &Renderer,
+    ) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(
+            &tree.children[1],
+            layout.children().nth(1).unwrap(),
+            cursor,
+            viewport,
+            renderer,
+        )
+    }
+    fn overlay<'a>(
+        &'a mut self,
+        tree: &'a mut Tree,
+        layout: Layout<'a>,
+        renderer: &Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'a, Message, Theme, Renderer>> {
+        self.content.as_widget_mut().overlay(
+            &mut tree.children[1],
+            layout.children().nth(1).unwrap(),
+            renderer,
+            viewport,
+            translation,
+        )
+    }
+}

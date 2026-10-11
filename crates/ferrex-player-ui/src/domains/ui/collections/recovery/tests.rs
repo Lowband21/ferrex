@@ -209,3 +209,62 @@ fn successful_saves_continue_past_capacity_without_retiring_uncertain_work() {
                 && matches!(r.phase, Phase::Dispatching))
     );
 }
+
+#[test]
+fn readback_reconciles_ack_rename_then_directory_sync_failure_and_later_deletion()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let intent = intent();
+    let store = Journal::at(root.path().into(), Scope::of(&intent)).unwrap();
+    let prepared = store.prepare(intent.clone()).unwrap();
+    let dispatched = store.advance(&prepared, Phase::Dispatching).unwrap();
+    let mut receipt:CollectionAuthoringReceipt=serde_json::from_value(json!({"schema_version":1,"operation_id":intent.operation_id(),"payload_hash":intent.expected_payload_hash().unwrap().unwrap(),"collection_id":Uuid::new_v4(),"base_revision":null,"result_revision":1,"definition_hash":"definition","membership_hash":"members","member_count":2,"outcomes":[],"available":true,"replayed":false})).unwrap();
+    store
+        .0
+        .fail_after_rename
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    assert!(
+        store
+            .advance(
+                &dispatched,
+                Phase::Acknowledged {
+                    receipt: receipt.clone()
+                }
+            )
+            .is_err()
+    );
+    assert!(
+        matches!(
+            store.records().unwrap()[0].phase,
+            Phase::Acknowledged { .. }
+        ),
+        "renamed receipt is visible although directory durability failed"
+    );
+    let current = store.ticket(intent.operation_id()).unwrap();
+    receipt.replayed = true;
+    let reconciled = store
+        .advance(
+            &current,
+            Phase::Acknowledged {
+                receipt: receipt.clone(),
+            },
+        )
+        .unwrap();
+    receipt.available = false;
+    let deleted = store
+        .advance(
+            &reconciled,
+            Phase::Acknowledged {
+                receipt: receipt.clone(),
+            },
+        )
+        .unwrap();
+    receipt.available = true;
+    assert!(
+        store
+            .advance(&deleted, Phase::Acknowledged { receipt })
+            .is_err(),
+        "deleted result must never be resurrected"
+    );
+    assert!(store.advance(&deleted, Phase::Dispatching).is_err());
+}

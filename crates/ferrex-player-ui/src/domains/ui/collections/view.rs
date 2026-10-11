@@ -85,7 +85,7 @@ pub fn browse_save_view(
             if !draft.title.trim().is_empty() {save=save.on_press(M::SubmitBrowseSave.into());}
             let save:iced::Element<'_,_>=if draft.title.trim().is_empty() {save.into()} else {keyboard_action(save,M::SubmitBrowseSave.into(), state.domains.ui.state.size_provider.scale)};
             content=content.push(text(format!("{} matching titles. This collection follows the applied Browse filters.",preview.observation.member_count)))
-                .push(text_input("Collection name",&draft.title).style(theme::TextInput::style()).on_input(|value|M::BrowseSaveTitleChanged(value).into()).on_submit(M::SubmitBrowseSave.into()))
+                .push(text_input("Collection name",&draft.title).id("collection-browse-name").style(theme::TextInput::style()).on_input(|value|M::BrowseSaveTitleChanged(value).into()).on_submit(M::SubmitBrowseSave.into()))
                 .push(row![close,save].spacing(12));
         }
         P::Submitting {..} => content=content.push(text("Saving… You can close this window; the result will remain available.")).push(close),
@@ -99,6 +99,7 @@ pub fn browse_save_view(
     }
     Some(
         container(scrollable(content).height(iced::Length::Shrink))
+            .id("collection-browse-modal-content")
             .padding(24)
             .width(460)
             .max_height((state.window_size.height - 48.0).max(160.0))

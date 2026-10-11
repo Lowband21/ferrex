@@ -81,6 +81,26 @@ pub(crate) struct BrowseSaveCapture {
     pub request: uuid::Uuid,
 }
 
+/// Read-only query projection for consumers that must distinguish editing from
+/// accepted results. This does not grant membership or write authority.
+#[derive(Debug, Clone, serde::Serialize)]
+pub struct BrowseQueryView {
+    pub applied:
+        Option<ferrex_player_api::collection_authoring::BrowseCollectionInput>,
+    pub draft: FilterIndicesRequest,
+}
+
+pub fn browse_query_view(state: &State) -> Option<BrowseQueryView> {
+    let TabState::Library(tab) = state.tab_manager.active_tab() else {
+        return None;
+    };
+    let (sort, order) = tab.sort();
+    Some(BrowseQueryView {
+        applied: capture_browse_save(state).map(|capture| capture.input),
+        draft: tab.query.draft.spec(tab.library_type, sort, order),
+    })
+}
+
 /// A local caller/query capture, never membership or write authority.
 pub(crate) fn capture_browse_save(state: &State) -> Option<BrowseSaveCapture> {
     use crate::domains::ui::{shell_ui::Scope, types::ViewState};

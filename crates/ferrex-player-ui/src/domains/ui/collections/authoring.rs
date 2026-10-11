@@ -290,7 +290,13 @@ pub fn update_browse(
                 ),
                 Err(error) => P::Failed(error),
             };
-            Task::none()
+            if draft.visible && matches!(draft.phase, P::Ready { .. }) {
+                iced::widget::operation::focus(iced::widget::Id::new(
+                    "collection-browse-name",
+                ))
+            } else {
+                Task::none()
+            }
         }
         M::CancelBrowseSave => {
             if let Some(d) =
@@ -371,7 +377,8 @@ pub fn update_browse(
                 )
             })
         }
-        M::CheckBrowseSaveResult => {
+        message @ (M::CheckBrowseSaveResult | M::RetryBrowseSaveOriginal) => {
+            let retry = matches!(message, M::RetryBrowseSaveOriginal);
             if !browse_save_visible(state) {
                 return DomainUpdateResult::task(Task::none());
             }
@@ -411,9 +418,13 @@ pub fn update_browse(
                             super::commands::authoring_error_message(e),
                         )
                     })?;
-                    check_result(fresh, intent)
-                        .await
-                        .map_err(SubmitFailure::Uncertain)
+                    if retry {
+                        retry_original(fresh, intent).await
+                    } else {
+                        check_result(fresh, intent)
+                            .await
+                            .map_err(SubmitFailure::Uncertain)
+                    }
                 },
                 move |result| {
                     DomainMessage::Ui(
@@ -464,19 +475,16 @@ pub fn update_browse(
             let id = receipt.collection_id;
             let origin = d.origin.clone();
             d.visible = false;
-            let mut result=crate::domains::ui::shell_ui::return_point::open_saved_collection(state,id,origin);
-            result.task = Task::batch([
-                result.task,
-                super::ensure_collection_detail_loaded(state, id),
-            ]);
-            return result;
+            return crate::domains::ui::shell_ui::return_point::open_collection_from_origin(
+                state, id, origin,
+            );
         }
         M::BrowseSaveFocusNext(backwards) => {
             if browse_save_visible(state) {
                 if backwards {
-                    iced::widget::operation::focus_previous()
+                    iced::advanced::widget::operate(iced::advanced::widget::operation::scope(iced::widget::Id::new("collection-browse-modal-content"),iced::advanced::widget::operation::focusable::focus_previous()))
                 } else {
-                    iced::widget::operation::focus_next()
+                    iced::advanced::widget::operate(iced::advanced::widget::operation::scope(iced::widget::Id::new("collection-browse-modal-content"),iced::advanced::widget::operation::focusable::focus_next()))
                 }
             } else {
                 Task::none()
@@ -631,7 +639,8 @@ pub fn update_edits(
                 )
             })
         }
-        M::CheckEditsResult(id) => {
+        M::CheckEditsResult(id) | M::RetryEditsOriginal(id) => {
+            let retry = matches!(message, M::RetryEditsOriginal(_));
             let Some(write) = super::collections_tab(state)
                 .and_then(|t| t.workspaces.get(&id))
                 .and_then(|w| w.write.as_ref())
@@ -667,9 +676,13 @@ pub fn update_edits(
                             super::commands::authoring_error_message(e),
                         )
                     })?;
-                    check_result(fresh, write.intent)
-                        .await
-                        .map_err(SubmitFailure::Uncertain)
+                    if retry {
+                        retry_original(fresh, write.intent).await
+                    } else {
+                        check_result(fresh, write.intent)
+                            .await
+                            .map_err(SubmitFailure::Uncertain)
+                    }
                 },
                 move |result| {
                     DomainMessage::Ui(
@@ -734,7 +747,8 @@ pub fn update_edits(
             }
             write.phase = phase;
             if saved {
-                workspace.cancel_edit();
+                workspace.draft = None;
+                workspace.selected.clear();
                 Task::batch([
                     super::start_collection_detail_load(state, id),
                     super::start_collection_items_load(state, id, None, false),
@@ -746,4 +760,70 @@ pub fn update_edits(
         _ => Task::none(),
     };
     DomainUpdateResult::task(task)
+}
+
+/// Explicit user retry only. The original record remains locked through readback,
+/// durable attempt increment and dispatch; no modal callback can replace it.
+pub async fn retry_original(
+    session: CollectionAuthoringSession,
+    intent: StoredAuthoringWrite,
+) -> Result<WriteOutcome, SubmitFailure> {
+    let scope = Scope::of(&intent);
+    let storage_scope = scope.clone();
+    let journal = disk(move || Journal::open(storage_scope))
+        .await
+        .map_err(SubmitFailure::Uncertain)?;
+    retry_original_in(journal, session, intent).await
+}
+async fn retry_original_in(
+    journal: Journal,
+    session: CollectionAuthoringSession,
+    intent: StoredAuthoringWrite,
+) -> Result<WriteOutcome, SubmitFailure> {
+    use ferrex_player_api::history::HistoryFailure;
+    let scope = Scope::of(&intent);
+    let operation = intent.operation_id();
+    let reader = journal.clone();
+    let original = intent.clone();
+    let (record,ticket)=disk(move ||{
+        let record=reader.records()?.into_iter().find(|r|r.intent.operation_id()==operation).ok_or("The original Save record is missing. Nothing was sent.".to_owned())?;
+        if record.intent!=original {return Err("The saved request does not match this operation. Nothing was sent.".into());}
+        Ok((record,reader.ticket(operation)?))
+    }).await.map_err(SubmitFailure::Uncertain)?;
+    match session.receipt_for(&intent).await {
+        Ok(receipt)=>{
+            let saved=receipt.clone();
+            disk(move ||journal.advance(&ticket,Phase::Acknowledged {receipt:saved})).await.map_err(SubmitFailure::Uncertain)?;
+            return Ok(WriteOutcome {scope,operation,result:WriteResult::Saved(receipt)});
+        }
+        Err(error) if error.failure==HistoryFailure::Missing && error.status==Some(404) && matches!(record.phase,Phase::Prepared|Phase::Dispatching)=>{},
+        Err(_)=>return Ok(WriteOutcome {scope,operation,result:WriteResult::Unknown("The original result could not be checked. Nothing was sent again.".into())}),
+    }
+    let prepared =
+        session.prepare_original_retry(&intent).map_err(|error| {
+            SubmitFailure::Uncertain(super::commands::authoring_error_message(
+                error,
+            ))
+        })?;
+    let writer = journal.clone();
+    let ticket = disk(move || writer.advance(&ticket, Phase::Dispatching))
+        .await
+        .map_err(SubmitFailure::Uncertain)?;
+    let result = match prepared.send().await {
+        Ok(receipt) => {
+            let saved = receipt.clone();
+            match disk(move ||journal.advance(&ticket,Phase::Acknowledged {receipt:saved})).await {
+                Ok(_)=>WriteResult::Saved(receipt),Err(_)=>WriteResult::Unknown("The retry result could not be saved on this device. Check result before continuing.".into()),
+            }
+        }
+        // A rejected new attempt is not proof of what happened to the original.
+        Err(error) => WriteResult::Unknown(
+            super::commands::authoring_error_message(error),
+        ),
+    };
+    Ok(WriteOutcome {
+        scope,
+        operation,
+        result,
+    })
 }

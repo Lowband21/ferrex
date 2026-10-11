@@ -11,7 +11,7 @@ use ferrex_core::player_prelude::{LibraryId, UiResolution, UiWatchStatus};
 use ferrex_model::LibraryType;
 use iced::{
     Element, Length,
-    widget::{button, container, row},
+    widget::{container, row},
 };
 
 /// Creates the library controls bar that appears below the header
@@ -106,15 +106,20 @@ pub fn view_library_controls_bar<'a>(
     .width(Length::Fill)
     .align_y(iced::Alignment::Center);
 
-    let mut save = button("Save as collection")
-        .style(super::super::theme::Button::Secondary.style());
-    if super::super::library_ui::query_state::capture_browse_save(state)
-        .is_some()
-    {
-        save = save.on_press(
-            super::super::library_ui::LibraryUiMessage::BeginBrowseSave.into(),
-        );
-    }
+    let message = super::super::library_ui::query_state::capture_browse_save(
+        state,
+    )
+    .map(|_| {
+        super::super::library_ui::LibraryUiMessage::BeginBrowseSave.into()
+    });
+    let save = super::components::primitives::icon_action(
+        lucide_icons::Icon::BookmarkPlus,
+        "Save as collection",
+        "browse-save-as-collection",
+        message,
+        super::components::primitives::ControlState::default(),
+        &ui_state.size_provider,
+    );
     let controls = row![controls, save]
         .spacing(ui_state.size_provider.spacing.sm)
         .align_y(iced::Alignment::Center);

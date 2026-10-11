@@ -208,10 +208,15 @@ pub fn wide_card_with_poster<'a>(
             .item_identity(format!("library-wide:{}", card.key.0))
             .into()
     } else {
-        container(text("Unavailable").size(12.0 * scale))
-            .center_x(poster_width)
-            .center_y(poster_height)
-            .into()
+        // Missing local metadata/artwork is not an availability verdict.
+        // The caller's metadata and actions carry that presentation policy.
+        container(crate::common::ui_utils::icon_text_with_size(
+            lucide_icons::Icon::Film,
+            24.0 * scale,
+        ))
+        .center_x(poster_width)
+        .center_y(poster_height)
+        .into()
     };
     let stack = Stack::new()
         .push(content)

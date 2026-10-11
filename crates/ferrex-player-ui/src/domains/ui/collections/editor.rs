@@ -156,15 +156,27 @@ impl CollectionWorkspace {
         use ferrex_player_api::collection_authoring::{
             CollectionEdit, CollectionEditKey,
         };
+        let live = matches!(
+            draft.authoring.as_ref().map(|source| &source.definition),
+            Some(ferrex_player_api::collection_authoring::CollectionAuthoringDefinition::Live { .. })
+        );
+        // Pin changes the overlay of an existing live member, not its identity.
+        let existing_live_member = live
+            && draft
+                .members
+                .iter()
+                .any(|existing| existing.media_id == member.media_id);
         draft.edits.push(CollectionEdit::Add {
             client_key: member.item_key.as_str().into(),
             media_id: member.media_id,
-            title_override: Some(member.title.clone()),
+            title_override: (!live).then(|| member.title.clone()),
         });
-        draft.ordered_keys.push(CollectionEditKey::Added {
-            client_key: member.item_key.as_str().into(),
-        });
-        draft.members.push(member);
+        if !existing_live_member {
+            draft.ordered_keys.push(CollectionEditKey::Added {
+                client_key: member.item_key.as_str().into(),
+            });
+            draft.members.push(member);
+        }
         Ok(())
     }
 

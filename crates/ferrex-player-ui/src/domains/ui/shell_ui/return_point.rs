@@ -61,6 +61,16 @@ pub fn open_collection(
     enter_collection(state, id, origin, true)
 }
 
+/// Authored collections use the ordinary guarded collection reads while keeping
+/// the exact Browse caller captured before naming and commit.
+pub(crate) fn open_collection_from_origin(
+    state: &mut crate::state::State,
+    id: ferrex_core::api::types::collections::CollectionId,
+    origin: crate::domains::ui::collection_save::OriginContext,
+) -> crate::common::messages::DomainUpdateResult {
+    enter_collection(state, id, origin, true)
+}
+
 /// Post-Save owns fenced detail/items reads; retain shell Search effects while
 /// replacing only the legacy collection-read task.
 pub(crate) fn open_saved_collection(

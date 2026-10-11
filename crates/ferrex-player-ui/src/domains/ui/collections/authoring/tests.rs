@@ -18,6 +18,12 @@ fn fixture(
     enabled: bool,
     last: Option<Option<(u16, Value)>>,
 ) -> (String, thread::JoinHandle<Vec<String>>) {
+    fixture_many(enabled, last.into_iter().collect())
+}
+fn fixture_many(
+    enabled: bool,
+    last: Vec<Option<(u16, Value)>>,
+) -> (String, thread::JoinHandle<Vec<String>>) {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
@@ -36,9 +42,7 @@ fn fixture(
         Some((200, json!({"status":"success","data":identity}))),
         Some((200, json!({"status":"success","data":capabilities}))),
     ];
-    if let Some(last) = last {
-        replies.push(last);
-    }
+    replies.extend(last);
     let join = thread::spawn(move || {
         let mut requests = Vec::new();
         for reply in replies {
@@ -230,5 +234,100 @@ async fn filesystem_failure_prevents_submit_and_account_switch_cannot_retarget_i
         http.join().unwrap().len(),
         2,
         "only qualification reads; no POST"
+    );
+}
+
+#[tokio::test]
+async fn explicit_retry_checks_receipt_then_reuses_exact_bytes_and_never_recreates_deleted_result()
+ {
+    let root = tempfile::tempdir().unwrap();
+    // Temporary XDG mutation is deliberately avoided: exercise the same consumed
+    // lifecycle with an explicitly scoped real journal below.
+    let expected = CreateBrowseCollectionRequest {
+        schema_version: 1,
+        operation_id: Uuid::from_u128(3),
+        title: "Applied query".into(),
+        input: BrowseCollectionInput::Expression {
+            query: CollectionBrowseQuery {
+                filters: MediaFilters::default(),
+                search: None,
+                expression: None,
+                sort: SortCriteria::default(),
+            },
+        },
+        expected_observation: BrowseCollectionObservation {
+            query_hash: "query".into(),
+            authority: CollectionAuthoringAuthority {
+                server_id: SERVER,
+                policy_revision: 1,
+                corpus_revision: 2,
+            },
+            ordered_membership_hash: "ordered".into(),
+            member_count: 2,
+        },
+    };
+    let hash = ferrex_core::application::lab_selection::canonical_hash(&(
+        "create_browse",
+        &expected,
+    ))
+    .unwrap();
+    let mut receipt = json!({"schema_version":1,"operation_id":expected.operation_id,"payload_hash":hash,"collection_id":Uuid::new_v4(),"base_revision":null,"result_revision":1,"definition_hash":"definition","membership_hash":"members","member_count":2,"outcomes":[],"available":true,"replayed":false});
+    let saved = receipt.clone();
+    receipt["available"] = json!(false);
+    receipt["replayed"] = json!(true);
+    let (url, http) = fixture_many(
+        true,
+        vec![
+            None,
+            Some((404, json!({"error":"missing"}))),
+            Some((200, json!({"status":"success","data":saved}))),
+            Some((200, json!({"status":"success","data":receipt}))),
+        ],
+    );
+    let client = client(url).await;
+    let session = client
+        .collection_authoring_session(ACCOUNT, SERVER)
+        .await
+        .unwrap();
+    let prepared = session.prepare_create(expected).unwrap();
+    let intent = prepared.stored_intent().unwrap();
+    let scope = Scope::of(&intent);
+    let journal = Journal::at(root.path().into(), scope.clone()).unwrap();
+    assert!(matches!(
+        submit_to(journal, prepared, intent.clone())
+            .await
+            .unwrap()
+            .result,
+        WriteResult::Unknown(_)
+    ));
+    let journal = Journal::at(root.path().into(), scope.clone()).unwrap();
+    let saved = retry_original_in(journal, session.clone(), intent.clone())
+        .await
+        .unwrap();
+    assert!(matches!(saved.result, WriteResult::Saved(_)));
+    let journal = Journal::at(root.path().into(), scope).unwrap();
+    let deleted = retry_original_in(journal, session, intent.clone())
+        .await
+        .unwrap();
+    assert!(matches!(deleted.result,WriteResult::Saved(r) if !r.available));
+    let requests = http.join().unwrap();
+    assert_eq!(requests.len(), 6);
+    assert!(
+        requests[3]
+            .starts_with("GET /api/v1/collections/authoring-operations/")
+            || requests[3]
+                .starts_with("GET /api/v1/collections/authoring-operations/")
+    );
+    assert_eq!(
+        requests[2].split_once("\r\n\r\n").unwrap().1.as_bytes(),
+        intent.request_bytes()
+    );
+    assert_eq!(
+        requests[4].split_once("\r\n\r\n").unwrap().1.as_bytes(),
+        intent.request_bytes()
+    );
+    assert!(
+        requests[5].starts_with("GET "),
+        "deleted receipt must not trigger POST"
     );
 }

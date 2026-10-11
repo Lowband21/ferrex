@@ -68,6 +68,8 @@ struct Inner {
     writer: Mutex<()>,
     #[cfg(test)]
     fail_before_publish: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    fail_after_rename: std::sync::atomic::AtomicBool,
 }
 #[derive(Debug, Clone)]
 pub struct Journal(Arc<Inner>);
@@ -170,6 +172,8 @@ impl Journal {
             writer: Mutex::new(()),
             #[cfg(test)]
             fail_before_publish: std::sync::atomic::AtomicBool::new(false),
+            #[cfg(test)]
+            fail_after_rename: std::sync::atomic::AtomicBool::new(false),
         })))
     }
     pub fn records(&self) -> Result<Vec<Record>, String> {
@@ -256,6 +260,14 @@ impl Journal {
             }
             fs::rename(&tmp, self.path(record.intent.operation_id()))
                 .map_err(|_| error())?;
+            #[cfg(test)]
+            if self
+                .0
+                .fail_after_rename
+                .swap(false, std::sync::atomic::Ordering::SeqCst)
+            {
+                return Err(error());
+            }
             File::open(&self.0.directory)
                 .and_then(|dir| dir.sync_all())
                 .map_err(|_| error())?;
@@ -373,10 +385,29 @@ impl Journal {
             (Phase::Prepared, Phase::Dispatching | Phase::Rejected { .. })
                 | (
                     Phase::Dispatching,
-                    Phase::Acknowledged { .. } | Phase::Rejected { .. }
+                    Phase::Acknowledged { .. }
+                        | Phase::Rejected { .. }
+                        | Phase::Dispatching
                 )
         );
-        if !allowed {
+        let reconcile = if let (
+            Phase::Acknowledged { receipt: old },
+            Phase::Acknowledged { receipt: new },
+        ) = (&record.phase, &phase)
+        {
+            let mut old_body =
+                serde_json::to_value(old).map_err(|_| error())?;
+            let mut new_body =
+                serde_json::to_value(new).map_err(|_| error())?;
+            for field in ["available", "replayed"] {
+                old_body.as_object_mut().ok_or_else(error)?.remove(field);
+                new_body.as_object_mut().ok_or_else(error)?.remove(field);
+            }
+            old_body == new_body && (old.available || !new.available)
+        } else {
+            false
+        };
+        if !allowed && !reconcile {
             return Err(error());
         }
         if let Phase::Acknowledged { receipt } = &phase {

@@ -301,6 +301,67 @@ impl CollectionAuthoringSession {
         })
     }
 
+    /// Rebind exact stored bytes only for the caller's explicit, journaled retry.
+    /// The caller must check the receipt first; this method never dispatches.
+    pub fn prepare_original_retry(
+        &self,
+        intent: &StoredAuthoringWrite,
+    ) -> Result<PreparedBrowseWrite, AuthoringError> {
+        intent.validate()?;
+        self.client
+            .check_native_lineage(&self.lineage, Delivery::NotDispatched)?;
+        if intent.account_id != self.account_id
+            || intent.server_id != self.authority.server_id
+            || intent.origin != self.storage_origin()?
+        {
+            return Err(HistoryError::local(HistoryFailure::IdentityChanged));
+        }
+        let (path, method) = match intent.kind {
+            AuthoringWriteKind::Create if self.capabilities.browse_query_v1 => {
+                (v1::collections::BROWSE_CREATE.to_owned(), Method::POST)
+            }
+            AuthoringWriteKind::Update if self.capabilities.browse_query_v1 => {
+                (
+                    v1::collections::BROWSE_UPDATE.replace(
+                        "{collection_id}",
+                        &intent
+                            .collection_id
+                            .ok_or_else(|| {
+                                HistoryError::local(
+                                    HistoryFailure::InvalidRequest,
+                                )
+                            })?
+                            .to_string(),
+                    ),
+                    Method::PUT,
+                )
+            }
+            AuthoringWriteKind::Edits if self.capabilities.atomic_edit_v1 => (
+                v1::collections::AUTHORING_EDITS.replace(
+                    "{collection_id}",
+                    &intent
+                        .collection_id
+                        .ok_or_else(|| {
+                            HistoryError::local(HistoryFailure::InvalidRequest)
+                        })?
+                        .to_string(),
+                ),
+                Method::POST,
+            ),
+            _ => return Err(HistoryError::local(HistoryFailure::Unsupported)),
+        };
+        Ok(PreparedBrowseWrite {
+            session: self.clone(),
+            kind: intent.kind,
+            path,
+            method,
+            operation_id: intent.operation_id,
+            collection_id: intent.collection_id,
+            base_revision: intent.base_revision,
+            body: intent.body.clone(),
+        })
+    }
+
     /// Explicit readback only. Reopening a saved intent never dispatches it.
     pub async fn receipt_for(
         &self,

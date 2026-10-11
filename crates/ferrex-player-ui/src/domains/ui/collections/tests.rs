@@ -306,3 +306,40 @@ async fn live_remove_is_exclude_and_clear_is_only_an_explicit_undo() {
         "unexposed policy/order fields remain untouched"
     );
 }
+
+#[tokio::test]
+async fn live_pin_preserves_existing_identity_and_sends_no_title_override() {
+    use ferrex_player_api::collection_authoring::{
+        CollectionEdit, CollectionEditKey,
+    };
+    let published = fixture().await;
+    let mut workspace = CollectionWorkspace::default();
+    workspace.observe(published.clone()).unwrap();
+    workspace.edit_source = Some(edit_source(&published, false, true));
+    workspace.begin_edit().unwrap();
+    let mut picked = published.members[0].clone();
+    picked.item_key = CollectionMemberKey::new("added:pin-existing");
+    workspace.stage_add(picked).unwrap();
+    workspace
+        .stage_move(&published.members[0].item_key, false)
+        .unwrap();
+    let request = workspace.edit_request(uuid::Uuid::new_v4()).unwrap();
+    assert!(matches!(
+        request.edits.as_slice(),
+        [CollectionEdit::Add {
+            title_override: None,
+            ..
+        }]
+    ));
+    let order = request.order.unwrap();
+    assert_eq!(order.len(), published.members.len());
+    assert!(
+        order
+            .iter()
+            .all(|key| matches!(key, CollectionEditKey::Existing { .. }))
+    );
+    assert_eq!(
+        workspace.draft.as_ref().unwrap().members.len(),
+        published.members.len()
+    );
+}

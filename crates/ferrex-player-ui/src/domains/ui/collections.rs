@@ -214,6 +214,7 @@ fn collection_mutation_pending(state: &State, id: CollectionId) -> bool {
 pub enum CollectionsMessage {
     SubmitEdits(CollectionId),
     CheckEditsResult(CollectionId),
+    RetryEditsOriginal(CollectionId),
     StagePickerItem { collection_id: CollectionId, item: CollectionPickerItem },
     EditsCompleted {collection_id:CollectionId,generation:Uuid,operation:Uuid,result:Result<authoring::WriteOutcome,authoring::SubmitFailure>},
     BeginBrowseSave(ferrex_player_api::collection_authoring::BrowseCollectionInput),
@@ -221,6 +222,7 @@ pub enum CollectionsMessage {
     CancelBrowseSave,
     SubmitBrowseSave,
     CheckBrowseSaveResult,
+    RetryBrowseSaveOriginal,
     OpenBrowseSaved,
     BrowseSaveFocusNext(bool),
     BrowseSaveLoaded { generation: Uuid, result: Result<authoring::BrowseReady, String> },
@@ -330,6 +332,7 @@ impl CollectionsMessage {
         match self {
             Self::SubmitEdits(_)
             | Self::CheckEditsResult(_)
+            | Self::RetryEditsOriginal(_)
             | Self::EditsCompleted { .. }
             | Self::StagePickerItem { .. } => "UI::CollectionStagedSave",
             Self::BeginBrowseSave(_)
@@ -337,6 +340,7 @@ impl CollectionsMessage {
             | Self::CancelBrowseSave
             | Self::SubmitBrowseSave
             | Self::CheckBrowseSaveResult
+            | Self::RetryBrowseSaveOriginal
             | Self::OpenBrowseSaved
             | Self::BrowseSaveFocusNext(_)
             | Self::BrowseSaveLoaded { .. }
@@ -605,6 +609,7 @@ pub fn update_collections_ui(
     match message {
         message @ (CollectionsMessage::SubmitEdits(_)
         | CollectionsMessage::CheckEditsResult(_)
+        | CollectionsMessage::RetryEditsOriginal(_)
         | CollectionsMessage::EditsCompleted { .. }) => {
             authoring::update_edits(state, message)
         }
@@ -637,6 +642,7 @@ pub fn update_collections_ui(
         | CollectionsMessage::CancelBrowseSave
         | CollectionsMessage::SubmitBrowseSave
         | CollectionsMessage::CheckBrowseSaveResult
+        | CollectionsMessage::RetryBrowseSaveOriginal
         | CollectionsMessage::OpenBrowseSaved
         | CollectionsMessage::BrowseSaveFocusNext(_)
         | CollectionsMessage::BrowseSaveLoaded { .. }

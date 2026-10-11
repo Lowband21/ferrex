@@ -4,7 +4,7 @@ use super::*;
 use crate::{
     domains::ui::{
         collections::{self, CollectionsMessage},
-        tabs::{TabId, TabState},
+        tabs::TabId,
         types::ViewState,
     },
     infra::{services::api::ApiService, testing::stubs::TestApiService},
@@ -13,7 +13,7 @@ use ferrex_core::api::types::collections::{
     CollectionManualAddItem, CollectionMediaScope, ListCollectionsRequest,
     ManualAddCollectionItemsRequest, UpdateCollectionRequest,
 };
-use ferrex_core::player_prelude::{MediaID, MovieLike, SeriesID, SeriesLike};
+use ferrex_core::player_prelude::{MediaID, MovieLike};
 use std::sync::Arc;
 
 fn message(value: CollectionsMessage) -> Step<'static> {
@@ -188,19 +188,23 @@ fn native_collection_shared_library_read_and_return() {
             .unwrap()
             .editor_is_open(collection)
     );
-    // Add one real seeded series through the isolated API so the gallery must
-    // render both production movie and series poster requests, plus the two
-    // existing unknown-metadata sample members. No live service is used.
-    let series = match state.tab_manager.get_tab(TabId::Home).unwrap() {
-        TabState::Home(home) => SeriesID(home.recent_series[0]),
-        _ => panic!("expected seeded Home series"),
-    };
-    let series_title = state
+    // Reuse a second curated local movie plus the two deliberate missing-details
+    // members. This visual run uses no network assets or live service.
+    let additional_movie =
+        crate::domains::ui::views::library::catalogue_cards(&state)
+            .unwrap()
+            .iter()
+            .find_map(|card| match card.media?.media_id {
+                MediaID::Movie(id) if id != movie => Some(id),
+                _ => None,
+            })
+            .expect("second curated movie fixture");
+    let additional_title = state
         .domains
         .ui
         .state
         .repo_accessor
-        .get_series_yoke(&MediaID::Series(series))
+        .get_movie_yoke(&MediaID::Movie(additional_movie))
         .unwrap()
         .get()
         .title()
@@ -217,8 +221,8 @@ fn native_collection_shared_library_read_and_return() {
         collection,
         ManualAddCollectionItemsRequest {
             items: vec![CollectionManualAddItem {
-                media_id: MediaID::Series(series),
-                title_override: Some(series_title.clone()),
+                media_id: MediaID::Movie(additional_movie),
+                title_override: Some(additional_title.clone()),
                 position: None,
             }],
             duplicate_policy: None,
@@ -346,7 +350,7 @@ fn native_collection_shared_library_read_and_return() {
             Step::Message(DomainMessage::Ui(
                 UiShellMessage::NavigateBack.into(),
             )),
-            I("press Enter"),
+            I("type enter"),
         ],
         &evidence.join("06b-keyboard-details-return.png"),
         size,
@@ -373,8 +377,8 @@ fn native_collection_shared_library_read_and_return() {
     );
     assert_eq!(format!("{:?}", state.domains.ui.state.view), origin);
     fs::write(evidence.join("collection-library-acceptance.json"), serde_json::to_vec_pretty(&serde_json::json!({
-        "fixture":"isolated TestApiService with seeded movie and series",
-        "verified":["visible Collections tab and collection card open", "shared Wide and shader Posters", "filter/reset preserve published identity and order", "short window", "series detail Back restores collection", "Back restores original caller", "view actions add no create/add calls", "legacy pages remain read-only"],
+        "fixture":"isolated TestApiService with curated local cinema assets and deliberate missing-detail rows",
+        "verified":["visible Collections tab and collection card open", "shared Wide and shader Posters", "filter/reset preserve published identity and order", "short window", "movie Details Back restores one exact action; Enter emits Details only", "Back restores original caller", "view actions add no create/add calls", "legacy pages remain read-only"],
         "not_established":["atomic server Save", "coherent editable read", "live service", "physical input", "phone/TV"]
     })).unwrap()).unwrap();
 }

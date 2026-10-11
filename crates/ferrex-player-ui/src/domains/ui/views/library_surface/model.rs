@@ -27,8 +27,10 @@ pub struct MediaKey {
 #[derive(Debug, Clone)]
 pub struct LibraryCard {
     pub key: ItemKey,
+    /// Hydrated local media identity, not a server availability decision.
     pub media: Option<MediaKey>,
     pub title: String,
+    /// Caller-owned metadata/status, including availability when relevant.
     pub metadata: String,
     pub synopsis: Option<String>,
     pub backdrop: Option<uuid::Uuid>,

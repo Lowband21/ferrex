@@ -1,5 +1,6 @@
 pub(crate) mod query_state;
 pub mod update;
+pub use query_state::{BrowseQueryView, browse_query_view};
 
 use crate::domains::ui::messages::UiMessage;
 pub use update::update_library_ui;
