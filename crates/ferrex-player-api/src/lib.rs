@@ -33,3 +33,6 @@ pub mod discovery_events;
 pub mod history;
 /// Verified native-service capability negotiation.
 pub mod native_capabilities;
+
+/// Session-bound companion transport; no playback executor or automatic replay.
+pub mod companion;

@@ -106,6 +106,7 @@ pub struct ApiClient {
     refresh_callback: RefreshTokenCallback,
     refresh_gate: Arc<Mutex<()>>,
     session_generation: Arc<AtomicU64>,
+    companion_epoch: Arc<AtomicU64>,
 }
 
 /// Process-local login capture. No credentials or caller-supplied identity.
@@ -202,7 +203,38 @@ impl ApiClient {
             refresh_callback: Arc::new(parking_lot::RwLock::new(None)),
             refresh_gate: Arc::new(Mutex::new(())),
             session_generation: Arc::new(AtomicU64::new(0)),
+            companion_epoch: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    /// Capture the companion epoch before the returned future can be queued.
+    /// Token and all session identity are read under their publication lock.
+    pub fn companion_session(
+        &self,
+    ) -> impl std::future::Future<
+        Output = std::result::Result<
+            crate::companion::CompanionSession,
+            crate::companion::CompanionError,
+        >,
+    > + Send
+    + 'static {
+        let epoch = self.companion_epoch.load(Ordering::SeqCst);
+        let client = self.clone();
+        async move {
+            let token = client.token_store.read().await;
+            crate::companion::CompanionSession::capture(
+                client.base_url.clone(),
+                token.as_ref(),
+                client.companion_epoch.clone(),
+                epoch,
+            )
+        }
+    }
+
+    /// Fence retained companion work before the shell switches server/client.
+    /// Login/logout/refresh publication also invokes this fence automatically.
+    pub fn invalidate_companion_sessions(&self) {
+        self.companion_epoch.fetch_add(1, Ordering::SeqCst);
     }
 
     // Capture outside an async body: polling later must never recapture login.
@@ -455,12 +487,15 @@ impl ApiClient {
     pub async fn set_token(&self, token: Option<AuthToken>) {
         let mut store = self.token_store.write().await;
         self.session_generation.fetch_add(1, Ordering::SeqCst);
+        self.invalidate_companion_sessions();
         *store = token;
     }
 
     /// Publish a rotation after the session owner has fenced it against logout.
     pub async fn set_refreshed_token(&self, token: AuthToken) {
-        *self.token_store.write().await = Some(token);
+        let mut store = self.token_store.write().await;
+        self.invalidate_companion_sessions();
+        *store = Some(token);
     }
 
     /// Get the current authentication token

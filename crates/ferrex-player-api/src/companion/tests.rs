@@ -1,0 +1,564 @@
+//! Real loopback HTTP; no service/database or playback executor.
+use super::*;
+use crate::ApiClient;
+use chrono::Utc;
+use serde_json::json;
+use std::{
+    io::{Read, Write},
+    net::TcpListener,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicUsize},
+    },
+    thread,
+    time::Instant,
+};
+#[derive(Debug, Clone)]
+struct Request {
+    method: String,
+    target: String,
+    bearer: String,
+    body: Vec<u8>,
+}
+struct Reply {
+    status: u16,
+    body: String,
+    headers: String,
+    truncate: bool,
+    body_gate:
+        Option<(Arc<tokio::sync::Notify>, std::sync::mpsc::Receiver<()>)>,
+}
+impl Reply {
+    fn data(data: impl serde::Serialize) -> Self {
+        Self::raw(200, json!({"status":"success", "data":data}).to_string())
+    }
+    fn raw(status: u16, body: String) -> Self {
+        Self {
+            status,
+            body,
+            headers: String::new(),
+            truncate: false,
+            body_gate: None,
+        }
+    }
+    fn error(status: u16, message: &str) -> Self {
+        Self::raw(
+            status,
+            json!({"error":{"message":message,"status":status}}).to_string(),
+        )
+    }
+}
+struct Http {
+    url: String,
+    requests: Arc<Mutex<Vec<Request>>>,
+    stop: Arc<AtomicBool>,
+    join: Option<thread::JoinHandle<()>>,
+}
+impl Http {
+    fn new(
+        handler: impl Fn(&Request) -> Reply + Send + Sync + 'static,
+    ) -> Self {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let requests = Arc::new(Mutex::new(vec![]));
+        let stop = Arc::new(AtomicBool::new(false));
+        let (saved, stopping) = (requests.clone(), stop.clone());
+        let handler = Arc::new(handler);
+        let join = thread::spawn(move || {
+            let mut workers = vec![];
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while !stopping.load(Ordering::SeqCst) {
+                assert!(Instant::now() < deadline, "HTTP test did not finish");
+                let (mut socket, _) = match listener.accept() {
+                    Ok(s) => s,
+                    Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(1));
+                        continue;
+                    }
+                    Err(e) => panic!("{e}"),
+                };
+                let (saved, handler) = (saved.clone(), handler.clone());
+                workers.push(thread::spawn(move || {
+                    socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+                    let mut bytes = vec![];
+                    let mut buf = [0; 4096];
+                    let end = loop {
+                        let n = socket.read(&mut buf).unwrap();
+                        assert!(n > 0);
+                        bytes.extend_from_slice(&buf[..n]);
+                        if let Some(end) = bytes.windows(4).position(|b| b == b"\r\n\r\n") {
+                            let header = String::from_utf8_lossy(&bytes[..end]);
+                            let len = header.lines().find_map(|l| l.to_ascii_lowercase().strip_prefix("content-length: ").and_then(|v| v.parse::<usize>().ok())).unwrap_or(0);
+                            if bytes.len() >= end + 4 + len { break end; }
+                        }
+                    };
+                    let header = String::from_utf8_lossy(&bytes[..end]);
+                    let mut first = header.lines().next().unwrap().split_whitespace();
+                    let request = Request {
+                        method: first.next().unwrap().into(), target: first.next().unwrap().into(),
+                        bearer: header.lines().find_map(|l| l.split_once(':').filter(|(k,_)| k.eq_ignore_ascii_case("authorization")).map(|(_,v)| v.trim().to_owned())).unwrap_or_default(),
+                        body: bytes[end+4..].to_vec(),
+                    };
+                    saved.lock().unwrap().push(request.clone());
+                    let reply = handler(&request);
+                    let extra = usize::from(reply.truncate) * 20;
+                    let _ = write!(socket, "HTTP/1.1 {} Test\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n{}\r\n", reply.status, reply.body.len() + extra, reply.headers);
+                    if let Some((signal, wait)) = reply.body_gate {
+                        socket.flush().unwrap();
+                        signal.notify_one();
+                        wait.recv_timeout(Duration::from_secs(5)).unwrap();
+                    }
+                    let _ = socket.write_all(reply.body.as_bytes());
+                }));
+            }
+            for worker in workers {
+                worker.join().unwrap();
+            }
+        });
+        Self {
+            url,
+            requests,
+            stop,
+            join: Some(join),
+        }
+    }
+    fn seen(&self) -> Vec<Request> {
+        self.requests.lock().unwrap().clone()
+    }
+    async fn session(&self) -> (ApiClient, CompanionSession) {
+        let client = ApiClient::new(self.url.clone());
+        client.set_token(Some(token("initial"))).await;
+        let s = client.companion_session().await.unwrap();
+        (client, s)
+    }
+}
+impl Drop for Http {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(j) = self.join.take() {
+            if !thread::panicking() {
+                j.join().unwrap();
+            }
+        }
+    }
+}
+
+fn token(access: &str) -> AuthToken {
+    AuthToken {
+        access_token: access.into(),
+        refresh_token: "fixture-private-refresh".into(),
+        expires_in: 3600,
+        session_id: Some(Uuid::from_u128(1)),
+        device_session_id: Some(Uuid::from_u128(2)),
+        user_id: Some(Uuid::from_u128(3)),
+        scope: Default::default(),
+    }
+}
+fn registration() -> RegisterReceiver {
+    RegisterReceiver {
+        request_id: Uuid::now_v7(),
+        issued_at: Utc::now(),
+        expected_incarnation: None,
+        platform: ReceiverPlatform::Iced,
+        protocol_version: 1,
+        supported_actions: vec![],
+    }
+}
+fn presence() -> ReceiverPresence {
+    ReceiverPresence {
+        incarnation: Uuid::from_u128(4),
+        device_session_id: Uuid::from_u128(2),
+        client_device_id: Uuid::from_u128(5),
+        device_name: "Fixture".into(),
+        platform: ReceiverPlatform::Iced,
+        sequence: 0,
+        expires_at: Utc::now() + chrono::Duration::seconds(30),
+        state: PresenceState::Fresh,
+    }
+}
+#[tokio::test]
+async fn queued_capture_cannot_adopt_rotation_or_replacement() {
+    let http = Http::new(|_| panic!("stale capture dispatched"));
+    let (client, _) = http.session().await;
+    for refresh in [true, false] {
+        let future = client.companion_session();
+        let mut next = token("replacement");
+        next.session_id = Some(Uuid::now_v7());
+        if refresh {
+            client.set_refreshed_token(next).await
+        } else {
+            client.set_token(Some(next)).await
+        };
+        let e = future.await.unwrap_err();
+        assert_eq!(
+            (e.failure, e.delivery),
+            (Failure::BindingChanged, Delivery::NotDispatched)
+        );
+    }
+    assert!(http.seen().is_empty());
+}
+#[tokio::test]
+async fn queued_send_is_fenced_by_refresh_logout_and_server_switch() {
+    let first = Http::new(|_| panic!("old queued request dispatched"));
+    let second = Http::new(|_| Reply::data(None::<ReceiverPresence>));
+    for kind in 0..3 {
+        let (client, s) = first.session().await;
+        let queued = s.register(&registration()).unwrap().send();
+        match kind {
+            0 => client.set_refreshed_token(token("rotated")).await,
+            1 => client.set_token(None).await,
+            _ => client.invalidate_companion_sessions(),
+        };
+        assert_eq!(queued.await.unwrap_err().delivery, Delivery::NotDispatched);
+    }
+    let (_, new) = second.session().await;
+    assert!(
+        new.current_receiver()
+            .unwrap()
+            .send()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    assert!(first.seen().is_empty());
+    assert_eq!(second.seen().len(), 1);
+}
+#[tokio::test]
+async fn actual_publication_identity_and_original_bytes_are_captured() {
+    let http = Http::new(|_| Reply::data(presence()));
+    let (client, s) = http.session().await;
+    assert_eq!(s.identity().auth_session_id, Uuid::from_u128(1));
+    assert_eq!(s.identity().device_session_id, Uuid::from_u128(2));
+    assert_eq!(s.identity().account_id, Uuid::from_u128(3));
+    assert_eq!(s.identity().origin, http.url);
+    let mut r = registration();
+    let original = r.request_id;
+    let prepared = s.register(&r).unwrap();
+    let bytes = prepared.body().unwrap().to_vec();
+    r.request_id = Uuid::now_v7();
+    r.protocol_version = 999;
+    let p = prepared.send().await.unwrap();
+    assert_eq!(p.device_session_id, s.identity().device_session_id);
+    let seen = http.seen();
+    assert_eq!(seen[0].body, bytes);
+    assert_eq!(seen[0].bearer, "Bearer initial");
+    assert_eq!(seen[0].method, "POST");
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&seen[0].body).unwrap()["request_id"],
+        original.to_string()
+    );
+    client.set_refreshed_token(token("rotated")).await;
+    assert_eq!(
+        s.check_current().unwrap_err().failure,
+        Failure::BindingChanged
+    );
+}
+#[tokio::test]
+async fn absent_actual_identity_and_playback_scope_are_unavailable() {
+    let http = Http::new(|_| panic!("missing identity dispatched"));
+    let c = ApiClient::new(http.url.clone());
+    for field in 0..5 {
+        let mut t = token("initial");
+        match field{0=>t.user_id=None,1=>t.session_id=None,2=>t.device_session_id=None,3=>t.scope=ferrex_core::domain::users::auth::domain::value_objects::SessionScope::Playback,_=>t.access_token.clear()};
+        c.set_token(Some(t)).await;
+        assert_eq!(
+            c.companion_session().await.unwrap_err().failure,
+            Failure::MissingIdentity
+        );
+    }
+    assert!(http.seen().is_empty());
+}
+#[tokio::test]
+async fn unauthorized_is_one_request_without_refresh_or_resend() {
+    let http = Http::new(|_| Reply::error(401, "private server echo"));
+    let (client, s) = http.session().await;
+    let count = Arc::new(AtomicUsize::new(0));
+    let hits = count.clone();
+    client
+        .set_refresh_callback(move |_| {
+            hits.fetch_add(1, Ordering::SeqCst);
+            async { Ok(token("must-not-publish")) }
+        })
+        .await;
+    let e = s
+        .register(&registration())
+        .unwrap()
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!((e.status, e.delivery), (Some(401), Delivery::Rejected));
+    assert_eq!(count.load(Ordering::SeqCst), 0);
+    assert_eq!(http.seen().len(), 1);
+    assert_eq!(client.get_token().await.unwrap().access_token, "initial");
+    assert!(!format!("{e:?} {e}").contains("private server echo"));
+}
+#[tokio::test]
+async fn dropped_ack_is_uncertain_and_never_automatically_replayed() {
+    let http = Http::new(|_| {
+        let mut r = Reply::data(presence());
+        r.truncate = true;
+        r
+    });
+    let (_, s) = http.session().await;
+    let e = s
+        .register(&registration())
+        .unwrap()
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (e.failure, e.delivery),
+        (Failure::Transport, Delivery::Uncertain)
+    );
+    assert_eq!(http.seen().len(), 1);
+}
+#[tokio::test]
+async fn late_mutation_ack_after_rotation_is_uncertain_and_uses_old_bearer() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let signal = entered.clone();
+    let (release, wait) = std::sync::mpsc::channel();
+    let wait = Mutex::new(wait);
+    let http = Http::new(move |_| {
+        signal.notify_one();
+        wait.lock()
+            .unwrap()
+            .recv_timeout(Duration::from_secs(5))
+            .unwrap();
+        Reply::data(presence())
+    });
+    let (client, s) = http.session().await;
+    let request = s.register(&registration()).unwrap();
+    let task = tokio::spawn(request.send());
+    entered.notified().await;
+    client.set_refreshed_token(token("new-bearer")).await;
+    release.send(()).unwrap();
+    let e = task.await.unwrap().unwrap_err();
+    assert_eq!(
+        (e.failure, e.delivery),
+        (Failure::BindingChanged, Delivery::Uncertain)
+    );
+    assert_eq!(http.seen().len(), 1);
+    assert_eq!(http.seen()[0].bearer, "Bearer initial");
+}
+#[tokio::test]
+async fn rotation_during_body_does_not_deliver_stale_read() {
+    let entered = Arc::new(tokio::sync::Notify::new());
+    let signal = entered.clone();
+    let (release, wait) = std::sync::mpsc::channel();
+    let wait = Mutex::new(Some(wait));
+    let http = Http::new(move |_| {
+        let mut r = Reply::data(vec![presence()]);
+        r.body_gate =
+            Some((signal.clone(), wait.lock().unwrap().take().unwrap()));
+        r
+    });
+    let (client, s) = http.session().await;
+    let task = tokio::spawn(s.targets().unwrap().send());
+    entered.notified().await;
+    client.set_token(None).await;
+    release.send(()).unwrap();
+    let e = task.await.unwrap().unwrap_err();
+    assert_eq!(
+        (e.failure, e.delivery),
+        (Failure::BindingChanged, Delivery::ReadOnly)
+    );
+}
+#[tokio::test]
+async fn redirect_never_forwards_credentials_or_request_body() {
+    let target = Http::new(|_| panic!("redirect followed"));
+    let location = target.url.clone();
+    let http = Http::new(move |_| {
+        let mut r = Reply::raw(307, String::new());
+        r.headers = format!("Location: {location}/stolen\r\n");
+        r
+    });
+    let (_, s) = http.session().await;
+    let e = s
+        .register(&registration())
+        .unwrap()
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (e.failure, e.delivery),
+        (Failure::RedirectRefused, Delivery::Uncertain)
+    );
+    assert_eq!(http.seen().len(), 1);
+    assert!(target.seen().is_empty());
+}
+#[tokio::test]
+async fn error_bodies_are_redacted_and_success_bodies_bounded() {
+    let http = Http::new(|_| {
+        Reply::error(500, "initial fixture-private-refresh secret-body")
+    });
+    let (_, s) = http.session().await;
+    let e = s
+        .register(&registration())
+        .unwrap()
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(e.delivery, Delivery::Uncertain);
+    let debug =
+        format!("{e:?} {e} {s:?} {:?}", s.register(&registration()).unwrap());
+    for secret in ["initial", "fixture-private-refresh", "secret-body"] {
+        assert!(!debug.contains(secret));
+    }
+    let huge = Http::new(|_| Reply::raw(200, "x".repeat(RESPONSE_LIMIT + 1)));
+    let (_, s) = huge.session().await;
+    assert_eq!(
+        s.targets().unwrap().send().await.unwrap_err().failure,
+        Failure::ResponseTooLarge
+    );
+    let mut r = registration();
+    r.supported_actions = vec!["x".repeat(REQUEST_LIMIT)];
+    assert_eq!(
+        s.register(&r).unwrap_err().delivery,
+        Delivery::NotDispatched
+    );
+}
+#[tokio::test]
+async fn null_success_and_exact_receipt_read_routes_are_supported() {
+    let http = Http::new(|r| {
+        if r.method == "GET" {
+            Reply::data(None::<ReceiverPresence>)
+        } else {
+            Reply::data(())
+        }
+    });
+    let (_, s) = http.session().await;
+    assert!(
+        s.current_receiver()
+            .unwrap()
+            .send()
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let id = Uuid::now_v7();
+    s.withdraw(id).unwrap().send().await.unwrap();
+    let seen = http.seen();
+    assert_eq!(seen[1].method, "DELETE");
+    assert_eq!(seen[1].target, format!("/api/v1/companion/receivers/{id}"));
+}
+fn pause_context() -> PauseContext {
+    use ferrex_core::api::types::channels::ChannelPlaybackTicket;
+    PauseContext {
+        control_epoch: 1,
+        mode_revision: 2,
+        session_revision: 3,
+        ticket: ChannelPlaybackTicket {
+            directive_id: Uuid::from_u128(10),
+            channel_id: Uuid::from_u128(11),
+            session_id: Uuid::from_u128(12),
+            occurrence_id: Uuid::from_u128(13),
+            server_generation: 1,
+            lease_epoch: None,
+            media_id: ferrex_model::MediaID::Movie(ferrex_model::MovieID(
+                Uuid::from_u128(14),
+            )),
+            resume_position_ms: 0,
+        },
+    }
+}
+fn receipt(id: Uuid) -> PauseReceipt {
+    PauseReceipt {
+        operation_id: id,
+        sequence: 2,
+        accepted_at: Utc::now(),
+        authorized_at: Some(Utc::now()),
+        observed_at: None,
+        acceptance: Acceptance::Accepted,
+        delivery:
+            ferrex_core::api::types::companion::operations::Delivery::Received,
+        execution: Execution::Authorized,
+        execution_id: Some(Uuid::from_u128(15)),
+        expires_at: Utc::now() + chrono::Duration::seconds(15),
+        context: pause_context(),
+        context_current: true,
+        reason: None,
+        observation: None,
+    }
+}
+#[tokio::test]
+async fn lost_pause_authorization_is_not_reissued_and_get_is_only_receipt() {
+    let id = Uuid::now_v7();
+    let http = Http::new(move |r| {
+        if r.target.ends_with("/authorize") {
+            let mut reply = Reply::data(PauseAuthorization {
+                execution_id: Uuid::from_u128(15),
+                operation_id: id,
+                incarnation: Uuid::from_u128(4),
+                expires_at: Utc::now() + chrono::Duration::seconds(15),
+                context: pause_context(),
+            });
+            reply.truncate = true;
+            reply
+        } else {
+            assert_eq!(r.method, "GET");
+            Reply::data(receipt(id))
+        }
+    });
+    let (_, s) = http.session().await;
+    let request = AuthorizePause {
+        observation:
+            ferrex_core::api::types::channels::ChannelPlaybackObservation {
+                ticket: pause_context().ticket,
+                local_engine_generation: 1,
+                event_sequence: 5,
+                position_ms: 1000,
+                duration_ms: Some(100000),
+            },
+    };
+    let prepared = s.authorize_pause(id, &request).unwrap();
+    let expected = prepared.body().unwrap().to_vec();
+    let error = prepared.send().await.unwrap_err();
+    assert_eq!(error.delivery, Delivery::Uncertain);
+    let facts = s.receipt(id).unwrap().send().await.unwrap();
+    assert_eq!(facts.execution, Execution::Authorized);
+    assert_eq!(facts.operation_id, id);
+    let seen = http.seen();
+    assert_eq!(seen.len(), 2);
+    assert_eq!(
+        seen[0].target,
+        format!("/api/v1/companion/operations/{id}/authorize")
+    );
+    assert_eq!(seen[0].body, expected);
+    assert!(seen[1].body.is_empty());
+}
+#[tokio::test]
+async fn foreign_operation_and_receiver_acknowledgements_are_rejected() {
+    let http = Http::new(|r| {
+        if r.target.ends_with("/delivered") {
+            Reply::data(receipt(Uuid::new_v4()))
+        } else {
+            let mut p = presence();
+            p.device_session_id = Uuid::new_v4();
+            Reply::data(p)
+        }
+    });
+    let (_, s) = http.session().await;
+    let error = s
+        .delivered(
+            Uuid::now_v7(),
+            &DeliveryAck {
+                payload_digest: "digest".into(),
+            },
+        )
+        .unwrap()
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(
+        (error.failure, error.delivery),
+        (Failure::InvalidResponse, Delivery::Uncertain)
+    );
+    let error = s
+        .register(&registration())
+        .unwrap()
+        .send()
+        .await
+        .unwrap_err();
+    assert_eq!(error.failure, Failure::InvalidResponse);
+}
