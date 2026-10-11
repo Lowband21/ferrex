@@ -1,6 +1,8 @@
 package com.ferrex.android.core.appearance
 
 import com.ferrex.android.core.appearance.background.*
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.ByteBuffer
@@ -175,7 +177,7 @@ class BackgroundWorkerTest {
             val reduced = runtimeAsset("background-default/source-flow-fixed-v1/reduced.rgba", BACKGROUND_RGBA_BYTES)
             store.writeBlob(ByteBuffer.wrap(normal), DEFAULT_NORMAL); store.writeBlob(ByteBuffer.wrap(reduced), DEFAULT_REDUCED)
             val record = BackgroundWorker.defaultRecord(TEST_SCOPE).copy(structure = StructureRecipe.create(7).copy(algorithm = "historical-flow"), transported = DEFAULT_NORMAL)
-            assertEquals(BackgroundSaveStatus.Durable, store.commitPattern(record, 0).status)
+            seedPattern(root, record)
             val probe = RuntimeProbe()
             RuntimeFixture(root = root, probe = probe, deleteRoot = false).use { fixture ->
                 val repo = fixture.repository
@@ -217,6 +219,92 @@ class BackgroundWorkerTest {
                 assertEquals(DEFAULT_TRANSPORTED, backgroundSha256(store.readBlob(DEFAULT_TRANSPORTED)))
                 assertEquals(27307, store.restore().hue!!.hue)
                 assertEquals(1, store.restore().pattern!!.revision)
+            }
+        } finally { deleteTree(root) }
+    }
+
+    @Test fun legacyAfterAndCorruptJournalUseMarkedFallbackWithoutNumericalWorkOrHueRollback() {
+        val root = Files.createTempDirectory("background-unavailable-prior")
+        try {
+            val original = interruptedPattern(root)
+            val before = backgroundTestJson.decodeFromString<BackgroundPatternRecord>(original.beforeRecord!!)
+            val after = backgroundTestJson.decodeFromString<BackgroundPatternRecord>(original.record)
+            for (corrupt in listOf(false, true)) {
+                writeLegacyPattern(root, before, after, afterVisible = true)
+                if (corrupt) writeBackgroundText(root.resolve("pattern-operation.json"), "{\"schema\":99}")
+                val evidence = Files.readAllBytes(root.resolve("pattern-operation.json"))
+                val probe = RuntimeProbe()
+                RuntimeFixture(root = root, probe = probe, deleteRoot = false).use { fixture ->
+                    val repo = fixture.repository
+                    repo.start(); eventually { repo.state.value.selectedImage != null }
+                    assertTrue(repo.state.value.priorSelectionUnavailable)
+                    assertTrue(repo.state.value.selectedFallback)
+                    assertNull(repo.state.value.selected)
+                    assertNull(repo.state.value.displayedPattern)
+                    assertNull(repo.state.value.selectedRenderedHue)
+                    assertEquals(DEFAULT_NORMAL, repo.state.value.selectedImage!!.identity.substringAfterLast(':'))
+                    assertEquals(after.structureIdentity, repo.state.value.observedSelection!!.identity)
+                    repo.setHue(if (corrupt) 27307 else 14564)
+                    eventually { repo.state.value.hueSave?.status == BackgroundSaveStatus.Durable }
+                    repo.retryWork()
+                    repo.checkOperation(BackgroundRecordKind.Pattern, after.operationId)
+                    eventually { repo.state.value.patternSave?.message != null }
+                    assertArrayEquals(evidence, Files.readAllBytes(root.resolve("pattern-operation.json")))
+                    assertTrue(probe.structureSeeds.isEmpty())
+                    assertTrue(probe.materialHues.isEmpty())
+                    assertEquals(0, fixture.draws.get())
+                    assertEquals(1, fixture.threadIds.size)
+                    if (!corrupt) {
+                        repo.retryOperation(BackgroundRecordKind.Pattern, after.operationId)
+                        eventually { repo.state.value.patternSave?.status == BackgroundSaveStatus.Durable && repo.state.value.selectedRenderedHue == 14564 }
+                        assertEquals(after.structureIdentity, repo.state.value.displayedPattern!!.identity)
+                        assertFalse(repo.state.value.priorSelectionUnavailable)
+                        assertTrue(probe.structureSeeds.isEmpty())
+                    } else assertEquals(BackgroundSaveStatus.Blocked, repo.state.value.patternSave!!.status)
+                }
+            }
+        } finally { deleteTree(root) }
+    }
+
+    @Test fun legacyBeforeRecolorsExactPriorAndUpgradesSameOperationBeforeRepublishing() {
+        val root = Files.createTempDirectory("background-legacy-before")
+        try {
+            val original = interruptedPattern(root)
+            val before = backgroundTestJson.decodeFromString<BackgroundPatternRecord>(original.beforeRecord!!)
+            val after = backgroundTestJson.decodeFromString<BackgroundPatternRecord>(original.record)
+            writeLegacyPattern(root, before, after, afterVisible = false)
+            val legacy = Files.readAllBytes(root.resolve("pattern-operation.json"))
+            val files = FaultFiles()
+            val probe = RuntimeProbe()
+            RuntimeFixture(root = root, probe = probe, files = files, deleteRoot = false).use { fixture ->
+                val repo = fixture.repository
+                repo.start(); eventually { repo.state.value.selectedImage != null }
+                assertEquals(before.structureIdentity, repo.state.value.displayedPattern!!.identity)
+                assertTrue(repo.state.value.recovery!!.legacy)
+                assertTrue(repo.state.value.issue!!.contains("did not record"))
+                repo.checkOperation(BackgroundRecordKind.Pattern, original.operationId)
+                eventually { repo.state.value.patternSave?.message?.contains("Prior record") == true }
+                assertArrayEquals(legacy, Files.readAllBytes(root.resolve("pattern-operation.json")))
+                assertTrue(probe.structureSeeds.isEmpty())
+                repo.setHue(14564)
+                eventually { repo.state.value.selectedRenderedHue == 14564 && repo.state.value.hueSave?.status == BackgroundSaveStatus.Durable }
+                assertEquals(listOf(104729L), probe.structureSeeds.toList())
+                assertEquals(0, fixture.draws.get())
+                val actualPreview = repo.state.value.selectedImage!!.identity.substringAfterLast(':')
+                files.fail.set("Pattern:upgrade")
+                repo.retryOperation(BackgroundRecordKind.Pattern, original.operationId)
+                eventually { repo.state.value.patternSave?.message?.contains("Pattern:upgrade") == true }
+                val upgraded = backgroundTestJson.decodeFromString<BackgroundPatternPendingRecord>(readBackgroundText(root.resolve("pattern-operation.json")))
+                assertEquals(original.operationId, upgraded.operationId)
+                assertEquals(original.after, upgraded.after)
+                assertEquals(actualPreview, upgraded.beforeDisplay.image)
+                assertEquals(14564, upgraded.beforeDisplay.material.hueTurnU16)
+                assertEquals(before.structureIdentity, repo.state.value.selected!!.identity)
+                assertFalse(repo.state.value.recovery!!.legacy)
+                repo.retryOperation(BackgroundRecordKind.Pattern, original.operationId)
+                eventually { repo.state.value.patternSave?.status == BackgroundSaveStatus.Durable && repo.state.value.displayedPattern?.identity == after.structureIdentity && repo.state.value.selectedRenderedHue == 14564 }
+                assertEquals(listOf(104729L), probe.structureSeeds.toList())
+                assertEquals(1, fixture.threadIds.size)
             }
         } finally { deleteTree(root) }
     }
@@ -330,4 +418,17 @@ internal class RuntimeFixture(
     ) }, seed = { 6L + draws.incrementAndGet() })
     fun stop() { repository.close(); check(repository.awaitStopped()) }
     override fun close() { stop(); if (deleteRoot) deleteTree(root) }
+}
+
+internal fun interruptedPattern(root: Path): BackgroundPatternPendingRecord {
+    val files = FaultFiles()
+    RuntimeFixture(root = root, files = files, deleteRoot = false).use { fixture ->
+        val repo = fixture.repository
+        repo.start(); eventually { repo.state.value.selectedImage != null }
+        repo.regenerate(); eventually { repo.state.value.candidateRenderedHue == 0 }
+        files.fail.set("Pattern:publish")
+        check(repo.useCandidate(repo.state.value.candidate!!.pattern.identity))
+        eventually { repo.state.value.recovery != null }
+    }
+    return backgroundTestJson.decodeFromString(readBackgroundText(root.resolve("pattern-operation.json")))
 }

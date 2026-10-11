@@ -50,7 +50,10 @@ internal class BackgroundWorker(
     private var candidate: BackgroundPatternRecord? = null
     private var candidateEpoch: Long = -1
     private var selectedRenderedHue: Int? = null
-    private var selectedMaterialIdentity: String? = null
+    private var selectedDisplay: BackgroundDisplayRecord? = null
+    private var heldBeforeDisplay: BackgroundDisplayRecord? = null
+    private var patternOperationPending = false
+    private var pendingPatternOperation: String? = null
     private var candidateRenderedHue: Int? = null
     private var storedHue: BackgroundHueRecord? = null
     private var persistedHueEpoch = -1L
@@ -137,9 +140,9 @@ internal class BackgroundWorker(
     private fun initialize() {
         var restore = store.restore()
         storedHue = restore.hue
-        invalidPattern = restore.issues.any { it.startsWith("Pattern record:") }
+        invalidPattern = restore.patternWorkBlocked
         selected = restore.pattern ?: defaultRecord(store.scope).copy(revision = 0)
-        if (restore.pattern == null && !invalidPattern && restore.pending.none { it.kind == BackgroundRecordKind.Pattern }) {
+        if (restore.pattern == null && !restore.priorUnavailable && !invalidPattern && restore.pending.none { it.kind == BackgroundRecordKind.Pattern }) {
             val normal = defaultPixels(BackgroundVariant.Normal); val reduced = defaultPixels(BackgroundVariant.Reduced)
             store.protect(setOf(DEFAULT_NORMAL, DEFAULT_REDUCED, DEFAULT_TRANSPORTED))
             store.writeBlob(ByteBuffer.wrap(normal), DEFAULT_NORMAL); store.writeBlob(ByteBuffer.wrap(reduced), DEFAULT_REDUCED)
@@ -151,17 +154,40 @@ internal class BackgroundWorker(
             }
             if (outcome.status != BackgroundSaveStatus.Durable) restore = restore.copy(issues = restore.issues + "Default publication: ${outcome.message}")
         }
+        refreshPattern(restore, publish = false)
         events(BackgroundEvent.Restored(restore, selected.info()))
+        val display = restore.recovery?.display
+        val variant = display?.variant ?: BackgroundVariant.Normal
         val cache = restore.cache
-        val hash = cache?.normal ?: selected.normal
-        val hue = cache?.material?.hueTurnU16 ?: selected.material.hueTurnU16
-        val pixels = try { store.readBlob(hash) } catch (failure: Exception) {
-            events(BackgroundEvent.Failure(BackgroundTarget.Selected, 0, "Saved image unavailable; bundled fallback displayed: ${failure.message}"))
-            defaultPixels(BackgroundVariant.Normal)
+        val choices = buildList {
+            if (cache != null) add(BackgroundDisplayRecord(selected.structureIdentity, selected.revision,
+                if (variant == BackgroundVariant.Normal) cache.normal else cache.reduced, cache.material, variant))
+            add(display ?: BackgroundDisplayRecord(selected.structureIdentity, selected.revision, selected.normal, selected.material))
         }
-        val displayHash = backgroundSha256(pixels)
-        val actualHue = if (displayHash == hash) hue else 0
-        render(BackgroundTarget.Selected, pixels, displayHash, actualHue, desired.get(), fallback = true, bundledFallback = displayHash != hash)
+        var pixels: ByteArray? = null
+        var restoredDisplay: BackgroundDisplayRecord? = null
+        if (!restore.priorUnavailable) for (choice in choices) {
+            val verified = runCatching { store.readBlob(choice.image) }.getOrNull() ?: continue
+            pixels = verified; restoredDisplay = choice; break
+        }
+        if (pixels == null) {
+            events(BackgroundEvent.Failure(BackgroundTarget.Selected, 0, "Saved prior image unavailable; bundled fallback displayed"))
+            pixels = defaultPixels(BackgroundVariant.Normal)
+        }
+        val restored = restoredDisplay
+        val bundled = restored == null || restored.bundledFallback
+        render(BackgroundTarget.Selected, pixels, restored?.image ?: DEFAULT_NORMAL, if (bundled) 0 else restored!!.material.hueTurnU16, desired.get(),
+            fallback = true, bundledFallback = bundled, variant = restored?.variant ?: BackgroundVariant.Normal,
+            materialAlgorithm = if (bundled) BACKGROUND_MATERIAL_ALGORITHM else restored!!.material.algorithm)
+        updateProtection()
+    }
+
+    private fun refreshPattern(restore: BackgroundRestore, publish: Boolean = true) {
+        invalidPattern = restore.patternWorkBlocked
+        pendingPatternOperation = restore.recovery?.operationId
+        patternOperationPending = restore.pending.any { it.kind == BackgroundRecordKind.Pattern && it.status != BackgroundSaveStatus.Durable }
+        restore.recovery?.let { heldUse = it.candidate }
+        if (publish) events(BackgroundEvent.PatternRecovery(restore))
     }
 
     private fun step(): Boolean {
@@ -193,13 +219,16 @@ internal class BackgroundWorker(
                 events(BackgroundEvent.Saved(BackgroundSaveOutcome(BackgroundRecordKind.Pattern, operation(), BackgroundSaveStatus.NotPublished, message = "Candidate changed before acceptance")))
             } else {
                 heldUse = record.copy(revision = Math.addExact(selected.revision, 1), operationId = operation())
-                val outcome = store.commitPattern(heldUse!!, selected.revision)
+                heldBeforeDisplay = selectedDisplay
+                updateProtection()
+                val outcome = commitHeldPattern()
                 if (outcome.status == BackgroundSaveStatus.Durable) applySelection(heldUse!!, outcome)
-                else events(BackgroundEvent.Saved(outcome))
+                else { events(BackgroundEvent.Saved(outcome)); refreshPattern(store.restore()) }
+
             }
             return true
         }
-        if (value.patternEpoch != lastPatternEpoch && heldUse == null) {
+        if (value.patternEpoch != lastPatternEpoch && heldUse == null && !patternOperationPending) {
             if (active?.target == BackgroundTarget.Candidate) cancelActive()
             candidate = null; candidateSource = null; candidateRenderedHue = null; candidateEpoch = value.pattern?.epoch ?: -1
             bitmaps.drop(BackgroundTarget.Candidate); lastPatternEpoch = value.patternEpoch
@@ -235,7 +264,7 @@ internal class BackgroundWorker(
             return true
         }
         val pattern = value.pattern
-        if (pattern != null && heldUse == null && failedCandidate != candidateKey) {
+        if (pattern != null && heldUse == null && !patternOperationPending && failedCandidate != candidateKey) {
             if (candidateSource == null) loadOrStart(BackgroundTarget.Candidate, pattern.structure, null, value, hue)
             else if (candidateRenderedHue != hue) startMaterial(BackgroundTarget.Candidate, candidateSource!!, value, hue)
             else return false
@@ -297,16 +326,18 @@ internal class BackgroundWorker(
             if (!events(BackgroundEvent.Candidate(task.epoch, candidate!!.info(), hue))) return
         } else {
             runCatching { store.cacheMaterial(BackgroundMaterialCache(scope = store.scope, selectionRevision = selected.revision,
-                structureIdentity = selected.structureIdentity, material = MaterialRecipe.create(hue), normal = pixels.normalHash, reduced = pixels.reducedHash), hue, ::current) }
+                structureIdentity = selected.structureIdentity, material = MaterialRecipe.create(hue), normal = pixels.normalHash, reduced = pixels.reducedHash), hue, pendingPatternOperation, ::current) }
                 .onFailure { if (current()) events(BackgroundEvent.Failure(task.target, task.epoch, "Material cache not saved: ${it.message}")) }
         }
         if (!current()) return
-        render(task.target, pixels.normal, pixels.normalHash, hue, value, start = task.start)
+        val variant = if (task.target == BackgroundTarget.Selected) selectedDisplay?.variant ?: BackgroundVariant.Normal else BackgroundVariant.Normal
+        render(task.target, if (variant == BackgroundVariant.Normal) pixels.normal else pixels.reduced,
+            if (variant == BackgroundVariant.Normal) pixels.normalHash else pixels.reducedHash, hue, value, start = task.start, variant = variant)
         updateProtection()
     }
 
     private fun checkDeadline(start: Long) { check(clock() - start < deadlineNanos) { "Background publication deadline exceeded" } }
-    private fun render(target: BackgroundTarget, bytes: ByteArray, hash: String, hue: Int, value: BackgroundDesired, fallback: Boolean = false, bundledFallback: Boolean = false, start: Long? = null) {
+    private fun render(target: BackgroundTarget, bytes: ByteArray, hash: String, hue: Int, value: BackgroundDesired, fallback: Boolean = false, bundledFallback: Boolean = false, start: Long? = null, variant: BackgroundVariant = BackgroundVariant.Normal, materialAlgorithm: String = BACKGROUND_MATERIAL_ALGORITHM) {
         val patternId = if (target == BackgroundTarget.Selected) selected.structureIdentity else candidate!!.structureIdentity
         fun current(): Boolean {
             start?.let(::checkDeadline)
@@ -317,7 +348,11 @@ internal class BackgroundWorker(
         val handle = bitmaps.make(ByteBuffer.wrap(bytes), "$patternId:$hash", ::current) ?: return
         if (events(BackgroundEvent.Image(target, value.pattern?.epoch ?: 0, value.hueEpoch, patternId, hue, handle, fallback, bundledFallback))) {
             bitmaps.adopt(target, handle)
-            if (target == BackgroundTarget.Selected) { selectedRenderedHue = hue.takeUnless { bundledFallback }; selectedMaterialIdentity = hash }
+            if (target == BackgroundTarget.Selected) {
+                selectedRenderedHue = hue.takeUnless { bundledFallback }
+                selectedDisplay = BackgroundDisplayRecord(selected.structureIdentity, selected.revision, hash,
+                    MaterialRecipe(materialAlgorithm, hue), variant, bundledFallback)
+            }
             else candidateRenderedHue = hue
         } else bitmaps.discard()
     }
@@ -329,17 +364,19 @@ internal class BackgroundWorker(
         candidateSource = null; candidate = null
         val hue = candidateRenderedHue
         candidateRenderedHue = null; selectedRenderedHue = null
-        heldUse = null
+        heldUse = null; heldBeforeDisplay = null
+        patternOperationPending = false; pendingPatternOperation = null; invalidPattern = false
         events(BackgroundEvent.Saved(outcome, pattern = record, selectionChanged = true))
         val handle = bitmaps.promoteCandidate()
         if (handle != null && hue != null) {
             events(BackgroundEvent.Image(BackgroundTarget.Selected, 0, desired.get().hueEpoch, record.structureIdentity, hue, handle, fallback = true))
             selectedRenderedHue = hue
+            selectedDisplay = BackgroundDisplayRecord(record.structureIdentity, record.revision, record.normal, record.material)
         } else {
             // A restored journal has no RAM candidate. Display its verified saved pixels even
             // when a historical algorithm cannot be generated by this version.
             val pixels = runCatching { store.readBlob(record.normal) }.getOrNull()
-            if (pixels != null) render(BackgroundTarget.Selected, pixels, record.normal, record.material.hueTurnU16, desired.get(), fallback = true)
+            if (pixels != null) render(BackgroundTarget.Selected, pixels, record.normal, record.material.hueTurnU16, desired.get(), fallback = true, materialAlgorithm = record.material.algorithm)
             else {
                 events(BackgroundEvent.Failure(BackgroundTarget.Selected, 0, "Selected image unavailable; bundled fallback displayed"))
                 render(BackgroundTarget.Selected, defaultPixels(BackgroundVariant.Normal), DEFAULT_NORMAL, 0, desired.get(), fallback = true, bundledFallback = true)
@@ -348,19 +385,38 @@ internal class BackgroundWorker(
         updateProtection()
     }
 
+    private fun commitHeldPattern(): BackgroundSaveOutcome {
+        val record = requireNotNull(heldUse)
+        return try {
+            val display = requireNotNull(heldBeforeDisplay) { "Actual prior displayed image is unavailable" }
+            if (display.bundledFallback) {
+                requireMemory(2L * BACKGROUND_RGBA_BYTES)
+                store.writeBlob(ByteBuffer.wrap(defaultPixels(display.variant)), display.image)
+            }
+            store.commitPattern(record, record.revision - 1, beforeDisplay = display)
+        } catch (failure: Exception) {
+            BackgroundSaveOutcome(BackgroundRecordKind.Pattern, record.operationId, BackgroundSaveStatus.NotPublished, message = failure.message)
+        }
+    }
+
     private fun reconcileOperation(request: BackgroundReconcile) {
         val hueAttempt = heldHue?.takeIf { request.kind == BackgroundRecordKind.Hue && it.operationId == request.operationId }
-        val outcome = if (hueAttempt != null && store.restore().pending.none { it.kind == BackgroundRecordKind.Hue }) {
+        var outcome = if (hueAttempt != null && store.restore().pending.none { it.kind == BackgroundRecordKind.Hue }) {
             if (request.retry) store.persistHue(hueAttempt.hue, hueAttempt.expectedRevision, hueAttempt.operationId)
             else BackgroundSaveOutcome(BackgroundRecordKind.Hue, request.operationId, BackgroundSaveStatus.NotPublished,
                 message = "Exact hue operation was not published; explicit retry is available")
-        } else if (request.retry && heldUse?.operationId == request.operationId && store.restore().pending.none { it.kind == BackgroundRecordKind.Pattern } && request.kind == BackgroundRecordKind.Pattern) {
-            store.commitPattern(heldUse!!, heldUse!!.revision - 1)
-        } else store.reconcile(request.kind, request.operationId, request.retry)
+        } else store.reconcile(request.kind, request.operationId, request.retry, selectedDisplay)
+        if (request.kind == BackgroundRecordKind.Pattern && request.retry && outcome.status == BackgroundSaveStatus.Blocked &&
+            outcome.message in listOf("Operation is not pending", "Operation identity changed") && heldUse?.operationId == request.operationId) outcome = commitHeldPattern()
         if (outcome.status == BackgroundSaveStatus.Durable) {
             val restore = store.restore()
-            if (request.kind == BackgroundRecordKind.Pattern && restore.pattern != null) applySelection(restore.pattern, outcome)
-            else {
+            if (request.kind == BackgroundRecordKind.Pattern && restore.observedPattern?.operationId == request.operationId) {
+                if (selected != restore.observedPattern) applySelection(restore.observedPattern, outcome)
+                // Cleanup of an already selected operation must never promote or clear
+                // a later candidate, especially an accepted Use held behind cleanup.
+                else if (heldUse == null) events(BackgroundEvent.Saved(outcome))
+            }
+            else if (request.kind == BackgroundRecordKind.Hue) {
                 if (heldHue?.operationId == request.operationId) heldHue = null
                 storedHue = restore.hue
                 val current = desired.get()
@@ -370,6 +426,7 @@ internal class BackgroundWorker(
         } else {
             if (hueAttempt != null && outcome.status != BackgroundSaveStatus.NotPublished) heldHue = null
             events(BackgroundEvent.Saved(outcome, hueEpoch = if (request.kind == BackgroundRecordKind.Hue) desired.get().hueEpoch else null))
+            if (request.kind == BackgroundRecordKind.Pattern) refreshPattern(store.restore())
         }
     }
 
@@ -383,6 +440,7 @@ internal class BackgroundWorker(
     private fun updateProtection(extra: Set<String> = emptySet()) {
         val hashes = extra.toMutableSet()
         hashes.addAll(listOf(selected.transported, selected.normal, selected.reduced))
+        selectedDisplay?.let { hashes.add(it.image) }; heldBeforeDisplay?.let { hashes.add(it.image) }
         candidateSource?.let { hashes.add(it.sha256) }
         candidate?.let { hashes.addAll(listOf(it.transported, it.normal, it.reduced)) }
         heldUse?.let { hashes.addAll(listOf(it.transported, it.normal, it.reduced)) }
@@ -390,7 +448,7 @@ internal class BackgroundWorker(
     }
     private fun requireMemory(extra: Long) {
         val raw = (if (selectedSource != null) BACKGROUND_RGBA_BYTES else 0).toLong() + (if (candidateSource != null) BACKGROUND_RGBA_BYTES else 0)
-        val accounted = raw + BACKGROUND_RGBA_BYTES + BackgroundTables.RETAINED_BYTES + extra + bitmaps.trackedBytes + 2L * BACKGROUND_RGBA_BYTES
+        val accounted = raw + BACKGROUND_RGBA_BYTES + BackgroundTables.RETAINED_BYTES + extra + bitmaps.trackedBytes + 2L * BACKGROUND_RGBA_BYTES + BackgroundStore.METADATA_RESERVE_BYTES
         require(accounted <= 96L * 1024 * 1024) { "Background live allocation admission failed" }
         val runtime = Runtime.getRuntime()
         require(runtime.maxMemory() - (runtime.totalMemory() - runtime.freeMemory()) >= extra + 8L * 1024 * 1024) { "Application heap headroom unavailable" }

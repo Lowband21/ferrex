@@ -1,5 +1,6 @@
 package com.ferrex.android.core.appearance
 
+import com.ferrex.android.core.appearance.background.*
 import org.junit.Assert.*
 import org.junit.Test
 import java.nio.file.Files
@@ -174,46 +175,175 @@ class BackgroundRepositoryTest {
         }
     }
 
-    @Test fun uncertainPatternAllowsDurableHueThenExactRetryAndProcessRestore() {
+    @Test fun uncertainPatternRestartsOnPriorPreviewAndRetainsItUntilExactReplacementIsDisplayed() {
         val root = Files.createTempDirectory("background-repository-restart")
         try {
             val files = FaultFiles()
-            val probe = RuntimeProbe()
-            var identity = ""
-            RuntimeFixture(root, probe, files, deleteRoot = false).use { fixture ->
+            var identity = ""; var prior = ""; var exactOperation = ""
+            RuntimeFixture(root = root, files = files, deleteRoot = false).use { fixture ->
                 val repo = fixture.repository
                 repo.start(); eventually { repo.state.value.selectedImage != null }
+                prior = repo.state.value.selected!!.identity
                 repo.regenerate(); eventually { repo.state.value.candidateRenderedHue == 0 }
                 identity = repo.state.value.candidate!!.pattern.identity
                 files.fail.set("Pattern:publish")
                 assertTrue(repo.useCandidate(identity))
-                eventually { repo.state.value.patternSave?.status == BackgroundSaveStatus.Uncertain }
-                val exactOperation = repo.state.value.patternSave!!.operationId
+                eventually { repo.state.value.patternSave?.status == BackgroundSaveStatus.Uncertain && repo.state.value.recovery != null }
+                exactOperation = repo.state.value.patternSave!!.operationId
                 repo.setHue(14564)
                 eventually { repo.state.value.hueSave?.status == BackgroundSaveStatus.Durable && repo.state.value.selectedRenderedHue == 14564 }
+                assertEquals(prior, repo.state.value.displayedPattern!!.identity)
+                assertEquals(identity, repo.state.value.observedSelection!!.identity)
                 assertTrue(repo.state.value.acceptedUse)
                 assertFalse(repo.cancelCandidate())
-                repo.checkOperation(BackgroundRecordKind.Pattern, exactOperation)
-                eventually { repo.state.value.patternSave?.message?.contains("visible") == true }
-                repo.retryOperation(BackgroundRecordKind.Pattern, exactOperation)
-                eventually { repo.state.value.selected!!.identity == identity && repo.state.value.selectedRenderedHue == 14564 && !repo.state.value.acceptedUse }
-                assertEquals(exactOperation, repo.state.value.patternSave!!.operationId)
-                assertEquals(BackgroundSaveStatus.Durable, repo.state.value.patternSave!!.status)
-                assertEquals(1, fixture.draws.get())
             }
+            val journalBytes = Files.readAllBytes(root.resolve("pattern-operation.json"))
+            val failBitmap = AtomicBoolean(false)
             val restoredProbe = RuntimeProbe()
-            RuntimeFixture(root = root, probe = restoredProbe, deleteRoot = false).use { fixture ->
+            RuntimeFixture(root = root, probe = restoredProbe, deleteRoot = false, beforeBitmap = {
+                if (failBitmap.compareAndSet(true, false)) throw java.io.IOException("Replacement bitmap allocation failed")
+            }).use { fixture ->
                 val repo = fixture.repository
                 repo.start(); eventually { repo.state.value.selectedRenderedHue == 14564 }
-                assertEquals(identity, repo.state.value.selected!!.identity)
-                assertEquals(14564, repo.state.value.hue)
+                assertEquals(prior, repo.state.value.selected!!.identity)
+                assertEquals(prior, repo.state.value.displayedPattern!!.identity)
+                assertEquals(identity, repo.state.value.observedSelection!!.identity)
+                assertEquals(exactOperation, repo.state.value.recovery!!.operationId)
+                assertTrue(repo.state.value.recovery!!.priorAvailable)
+                assertTrue(repo.state.value.acceptedUse)
                 assertNull(repo.state.value.candidate)
-                assertFalse(repo.state.value.acceptedUse)
+                val oldHandle = repo.state.value.selectedImage
+                repo.retryWork()
+                repo.checkOperation(BackgroundRecordKind.Pattern, exactOperation)
+                eventually { repo.state.value.patternSave?.message?.contains("visible") == true }
+                assertEquals(prior, repo.state.value.selected!!.identity)
+                assertArrayEquals(journalBytes, Files.readAllBytes(root.resolve("pattern-operation.json")))
                 assertTrue(restoredProbe.structureSeeds.isEmpty())
                 assertTrue(restoredProbe.materialHues.isEmpty())
+                failBitmap.set(true)
+                repo.retryOperation(BackgroundRecordKind.Pattern, exactOperation)
+                eventually { repo.state.value.patternSave?.status == BackgroundSaveStatus.Durable && repo.state.value.issue?.contains("bitmap allocation") == true }
+                assertEquals(identity, repo.state.value.selected!!.identity)
+                assertEquals(prior, repo.state.value.displayedPattern!!.identity)
+                assertSame(oldHandle, repo.state.value.selectedImage)
+                assertFalse(repo.state.value.acceptedUse)
+                assertEquals(14564, repo.state.value.hue)
+                repo.retryWork()
+                eventually { repo.state.value.displayedPattern?.identity == identity && repo.state.value.selectedRenderedHue == 14564 }
+                assertEquals(exactOperation, repo.state.value.patternSave!!.operationId)
+                assertEquals(0, fixture.draws.get())
+                assertTrue(restoredProbe.structureSeeds.isEmpty())
+                assertEquals(listOf(14564), restoredProbe.materialHues.toList())
+            }
+            assertEquals(14564, BackgroundStore({ root }, TEST_SCOPE).restore().hue!!.hue)
+        } finally { deleteTree(root) }
+    }
+
+    @Test fun journalCapturesDisplayedHueEvenWhenCacheWriteFailedAndCorruptLatestCacheFallsBackToIt() {
+        val root = Files.createTempDirectory("background-captured-display")
+        try {
+            val rejectCache = AtomicBoolean(true)
+            val failUse = AtomicBoolean(false)
+            val files = object : BackgroundFileOps() {
+                override fun write(path: Path, bytes: java.nio.ByteBuffer, checkpoint: () -> Unit) {
+                    if (path.fileName.toString() == "material-cache.json.next" && rejectCache.get()) throw java.io.IOException("No derived cache")
+                    super.write(path, bytes, checkpoint)
+                }
+                override fun syncDirectory(path: Path, phase: String) {
+                    if (phase == "Pattern:publish" && failUse.compareAndSet(true, false)) throw java.io.IOException("Interrupted Use")
+                    super.syncDirectory(path, phase)
+                }
+            }
+            var operation = ""; var preview = ""; var prior = ""
+            RuntimeFixture(root = root, files = files, deleteRoot = false).use { fixture ->
+                val repo = fixture.repository
+                repo.start(); eventually { repo.state.value.selectedImage != null }
+                prior = repo.state.value.selected!!.identity
+                repo.setHue(14564); eventually { repo.state.value.selectedRenderedHue == 14564 }
+                preview = repo.state.value.selectedImage!!.identity.substringAfterLast(':')
+                assertNotEquals(DEFAULT_NORMAL, preview)
+                assertFalse(Files.exists(root.resolve("material-cache.json")))
+                repo.regenerate(); eventually { repo.state.value.candidateRenderedHue == 14564 }
+                failUse.set(true)
+                assertTrue(repo.useCandidate(repo.state.value.candidate!!.pattern.identity))
+                eventually { repo.state.value.recovery != null }
+                operation = repo.state.value.patternSave!!.operationId
+                val journal = backgroundTestJson.decodeFromString<BackgroundPatternPendingRecord>(readBackgroundText(root.resolve("pattern-operation.json")))
+                assertEquals(preview, journal.beforeDisplay.image)
+                assertEquals(14564, journal.beforeDisplay.material.hueTurnU16)
+            }
+            // A newer cache manifest exists, but its pixels are corrupt. Capture startup
+            // before numerical repair to prove the exact recorded preview is used first.
+            val corrupt = opaquePixels(91); val corruptHash = backgroundSha256(corrupt)
+            Files.write(root.resolve("objects/$corruptHash.rgba"), byteArrayOf(0))
+            val cache = BackgroundMaterialCache(scope = TEST_SCOPE, selectionRevision = 1, structureIdentity = prior,
+                material = MaterialRecipe.create(14564), normal = corruptHash, reduced = corruptHash)
+            writeBackgroundText(root.resolve("material-cache.json"), backgroundTestJson.encodeToString(BackgroundMaterialCache.serializer(), cache))
+            RuntimeFixture(root = root, deleteRoot = false).use { fixture ->
+                val repo = fixture.repository
+                repo.start(); eventually { repo.state.value.selectedImage != null }
+                assertEquals(prior, repo.state.value.selected!!.identity)
+                assertEquals(preview, repo.state.value.selectedImage!!.identity.substringAfterLast(':'))
+                assertEquals(14564, repo.state.value.selectedRenderedHue)
+                assertEquals(operation, repo.state.value.recovery!!.operationId)
+                assertFalse(repo.state.value.selectedFallback)
+                repo.setHue(27307)
+                eventually { repo.state.value.selectedRenderedHue == 27307 && repo.state.value.hueSave?.status == BackgroundSaveStatus.Durable }
+                assertEquals(prior, repo.state.value.displayedPattern!!.identity)
+                assertEquals(operation, repo.state.value.recovery!!.operationId)
                 assertEquals(0, fixture.draws.get())
             }
         } finally { deleteTree(root) }
+    }
+
+    @Test fun durableCleanupFailureCannotReplaceTheNextAcceptedUseWithTheOldSelection() {
+        val failCleanup = AtomicBoolean(false)
+        val cleanupAttempts = java.util.concurrent.atomic.AtomicInteger()
+        val files = object : BackgroundFileOps() {
+            override fun delete(path: Path) {
+                if (path.fileName.toString() == "pattern-operation.json" && failCleanup.get()) {
+                    cleanupAttempts.incrementAndGet()
+                    throw java.io.IOException("Saved pattern cleanup held")
+                }
+                super.delete(path)
+            }
+        }
+        RuntimeFixture(files = files).use { fixture ->
+            val repo = fixture.repository
+            repo.start(); eventually { repo.state.value.selectedImage != null }
+            repo.regenerate(); eventually { repo.state.value.candidateRenderedHue == 0 }
+            val first = repo.state.value.candidate!!.pattern.identity
+            failCleanup.set(true)
+            assertTrue(repo.useCandidate(first))
+            eventually { repo.state.value.patternSave?.status == BackgroundSaveStatus.Durable && !repo.state.value.acceptedUse }
+            val oldOperation = repo.state.value.patternSave!!.operationId
+            assertEquals(first, repo.state.value.selected!!.identity)
+            assertTrue(Files.exists(fixture.root.resolve("pattern-operation.json")))
+            repo.regenerate(); eventually { repo.state.value.candidateRenderedHue == 0 }
+            val next = repo.state.value.candidate!!.pattern.identity
+            assertNotEquals(first, next)
+            assertTrue(repo.useCandidate(next))
+            eventually { repo.state.value.patternSave?.status == BackgroundSaveStatus.Blocked }
+            val reportedOperation = repo.state.value.patternSave!!.operationId
+            repo.setHue(14564)
+            eventually { repo.state.value.hueSave?.status == BackgroundSaveStatus.Durable && repo.state.value.selectedRenderedHue == 14564 }
+            assertTrue(repo.state.value.acceptedUse)
+            val attempts = cleanupAttempts.get()
+            // A stale cleanup Retry is also safe while the new Use is accepted.
+            // Its known-Durable outcome cannot adopt the next candidate as old pixels.
+            repo.retryOperation(BackgroundRecordKind.Pattern, oldOperation)
+            eventually { cleanupAttempts.get() > attempts }
+            failCleanup.set(false)
+            // Retry exactly the operation reported for this accepted Use, including on
+            // the faulty runtime where that identity belongs to the preceding cleanup.
+            repo.retryOperation(BackgroundRecordKind.Pattern, reportedOperation)
+            eventually { repo.state.value.patternSave?.status == BackgroundSaveStatus.Durable && !repo.state.value.acceptedUse }
+            assertEquals("Retry of $reportedOperation must retain the new accepted candidate; old operation was $oldOperation", next, repo.state.value.selected!!.identity)
+            eventually { repo.state.value.selectedRenderedHue == 14564 }
+            assertTrue(repo.state.value.selectedImage!!.identity.startsWith("$next:"))
+            assertEquals(14564, repo.state.value.hue)
+            assertEquals(2, fixture.draws.get())
+        }
     }
 
     @Test fun processRestartDoesNotRestoreUnacceptedCandidate() {

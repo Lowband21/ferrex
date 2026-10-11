@@ -14,6 +14,8 @@ internal const val DEFAULT_REDUCED = "ddb55483c9e4995f808c7207c4fbc455e48a2f7788
 data class BackgroundPatternInfo(
     val structure: StructureRecipe, val identity: String, val transported: String, val selectionRevision: Long,
 )
+data class BackgroundRecoveryInfo(val operationId: String, val candidate: BackgroundPatternInfo,
+    val priorAvailable: Boolean, val location: BackgroundManifestLocation, val legacy: Boolean)
 data class BackgroundCandidateInfo(val epoch: Long, val pattern: BackgroundPatternInfo, val renderedHue: Int? = null)
 data class BackgroundRuntimeState(
     val scope: String, val initialized: Boolean = false, val hue: Int = 0, val huePending: Boolean = false,
@@ -22,6 +24,8 @@ data class BackgroundRuntimeState(
     val selectedRenderedHue: Int? = null, val candidateRenderedHue: Int? = null,
     val selectedFallback: Boolean = false,
     val initializationRetryAvailable: Boolean = false,
+    val displayedPattern: BackgroundPatternInfo? = null, val observedSelection: BackgroundPatternInfo? = null,
+    val recovery: BackgroundRecoveryInfo? = null, val priorSelectionUnavailable: Boolean = false,
     val hueSave: BackgroundSaveOutcome? = null, val patternSave: BackgroundSaveOutcome? = null,
     val acceptedUse: Boolean = false, val completedRows: Int = 0, val totalRows: Int = 0, val issue: String? = null,
 )
@@ -33,6 +37,7 @@ internal data class BackgroundReconcile(val kind: BackgroundRecordKind, val oper
 
 internal sealed interface BackgroundEvent {
     data class InitializationFailed(val selected: BackgroundPatternInfo, val message: String) : BackgroundEvent
+    data class PatternRecovery(val restore: BackgroundRestore) : BackgroundEvent
     data class Restored(val restore: BackgroundRestore, val selected: BackgroundPatternInfo) : BackgroundEvent
     data class Candidate(val epoch: Long, val pattern: BackgroundPatternInfo, val hue: Int) : BackgroundEvent
     data class Image(val target: BackgroundTarget, val patternEpoch: Long, val hueEpoch: Long, val patternIdentity: String, val hue: Int, val handle: BackgroundImageHandle, val fallback: Boolean = false, val bundledFallback: Boolean = false) : BackgroundEvent
@@ -95,6 +100,7 @@ internal class BackgroundRepository(
         check(!closed)
         val current = mutable.value
         val candidate = current.candidate ?: return false
+        if (current.displayedPattern?.identity != current.selected?.identity || current.displayedPattern?.selectionRevision != current.selected?.selectionRevision) return false
         if (current.acceptedUse || candidate.pattern.identity != expectedIdentity || candidate.renderedHue != current.hue) return false
         if (!worker.acceptUse(BackgroundUse(candidate.epoch, expectedIdentity, current.selected?.selectionRevision ?: 0))) return false
         mutable.value = current.copy(acceptedUse = true, patternSave = null)
@@ -119,23 +125,28 @@ internal class BackgroundRepository(
                 selectedImage = current.selectedImage.takeIf { current.selected?.identity == event.selected.identity },
                 selectedRenderedHue = current.selectedRenderedHue.takeIf { current.selected?.identity == event.selected.identity }, issue = event.message)
             is BackgroundEvent.Restored -> current.copy(initialized = true, initializationRetryAvailable = false,
-                hue = desired.hue ?: event.restore.hue?.hue ?: 0, selected = event.selected,
+                hue = desired.hue ?: event.restore.hue?.hue ?: 0, selected = event.selected.takeUnless { event.restore.priorUnavailable },
+                observedSelection = event.restore.observedPattern?.info(), recovery = event.restore.recovery?.info(),
+                priorSelectionUnavailable = event.restore.priorUnavailable,
                 selectedImage = current.selectedImage.takeIf { current.selected?.identity == event.selected.identity },
                 selectedRenderedHue = current.selectedRenderedHue.takeIf { current.selected?.identity == event.selected.identity },
                 hueSave = event.restore.pending.firstOrNull { it.kind == BackgroundRecordKind.Hue },
                 patternSave = event.restore.pending.firstOrNull { it.kind == BackgroundRecordKind.Pattern },
-                acceptedUse = event.restore.pending.any { it.kind == BackgroundRecordKind.Pattern },
+                acceptedUse = event.restore.pending.any { it.kind == BackgroundRecordKind.Pattern && it.status != BackgroundSaveStatus.Durable },
                 issue = event.restore.issues.firstOrNull())
+            is BackgroundEvent.PatternRecovery -> current.copy(observedSelection = event.restore.observedPattern?.info(),
+                recovery = event.restore.recovery?.info(), priorSelectionUnavailable = event.restore.priorUnavailable)
             is BackgroundEvent.Candidate -> {
                 if (desired.pattern?.epoch != event.epoch || event.hue != current.hue) return false
                 current.copy(candidate = BackgroundCandidateInfo(event.epoch, event.pattern), completedRows = 0, totalRows = 0)
             }
             is BackgroundEvent.Image -> {
                 val identity = if (event.target == BackgroundTarget.Selected) current.selected?.identity else current.candidate?.pattern?.identity
-                if (identity != event.patternIdentity || (!event.fallback && (event.hueEpoch != desired.hueEpoch || event.hue != current.hue))) return false
+                if ((identity != event.patternIdentity && !(current.priorSelectionUnavailable && event.bundledFallback && event.target == BackgroundTarget.Selected)) || (!event.fallback && (event.hueEpoch != desired.hueEpoch || event.hue != current.hue))) return false
                 if (event.target == BackgroundTarget.Candidate && event.patternEpoch != desired.pattern?.epoch) return false
                 if (event.target == BackgroundTarget.Selected) current.copy(selectedImage = event.handle,
-                    selectedRenderedHue = event.hue.takeUnless { event.bundledFallback }, selectedFallback = event.bundledFallback)
+                    selectedRenderedHue = event.hue.takeUnless { event.bundledFallback }, selectedFallback = event.bundledFallback,
+                    displayedPattern = current.selected)
                 else current.copy(candidateImage = event.handle, candidateRenderedHue = event.hue,
                     candidate = current.candidate?.copy(renderedHue = event.hue))
             }
@@ -146,7 +157,8 @@ internal class BackgroundRepository(
                 } else if (event.selectionChanged && event.outcome.status == BackgroundSaveStatus.Durable && event.pattern != null) {
                     desired = desired.copy(pattern = null)
                     worker.submit(desired)
-                    current.copy(selected = event.pattern.info(), selectedImage = null, selectedRenderedHue = null, candidate = null, candidateImage = null,
+                    current.copy(selected = event.pattern.info(), observedSelection = event.pattern.info(), recovery = null,
+                        priorSelectionUnavailable = false, candidate = null, candidateImage = null,
                         candidateRenderedHue = null, patternSave = event.outcome, acceptedUse = false)
                 } else current.copy(patternSave = event.outcome)
             }
@@ -182,3 +194,5 @@ internal class BackgroundRepository(
 }
 
 internal fun BackgroundPatternRecord.info() = BackgroundPatternInfo(structure, structureIdentity, transported, revision)
+
+internal fun BackgroundPatternRecovery.info() = BackgroundRecoveryInfo(operationId, candidate.info(), !priorUnavailable, location, legacy)
