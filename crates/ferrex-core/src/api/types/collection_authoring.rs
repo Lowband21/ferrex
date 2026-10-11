@@ -258,3 +258,58 @@ pub enum CollectionEditableAvailability {
     Unavailable,
     Restricted,
 }
+
+pub const COLLECTION_EDIT_LIMIT: usize = 512;
+
+/// A staged Save always starts from a complete server-issued edit observation.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SaveCollectionEditsRequest {
+    pub schema_version: u16,
+    pub operation_id: Uuid,
+    pub expected: CollectionEditVersion,
+    pub expected_observation: CollectionEditObservation,
+    #[serde(default)]
+    pub title: Option<String>,
+    #[serde(default)]
+    pub duplicate_policy: Option<CollectionDuplicatePolicy>,
+    pub edits: Vec<CollectionEdit>,
+    #[serde(default)]
+    pub order: Option<Vec<CollectionEditKey>>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CollectionEditVersion {
+    Manual {
+        definition_revision: u64,
+    },
+    Live {
+        definition_revision: u64,
+        version: LiveCollectionVersion,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CollectionEdit {
+    Add {
+        client_key: String,
+        media_id: MediaID,
+        #[serde(default)]
+        title_override: Option<String>,
+    },
+    Remove {
+        item_key: CollectionMemberKey,
+    },
+    ClearOverlay {
+        media_id: MediaID,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Hash)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum CollectionEditKey {
+    Existing { item_key: CollectionMemberKey },
+    Added { client_key: String },
+}

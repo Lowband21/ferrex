@@ -72,3 +72,23 @@ impl CollectionWorkspace {
         }
     }
 }
+
+/// Safe, feature-specific copy; transport diagnostics are never UI instructions.
+pub(crate) fn authoring_error_message(
+    error: ferrex_player_api::collection_authoring::AuthoringError,
+) -> String {
+    use ferrex_player_api::history::{Delivery, HistoryFailure};
+    if error.delivery == Delivery::Uncertain {
+        return "The save result is unknown. Check this operation before trying again.".into();
+    }
+    match error.failure {
+        HistoryFailure::Unsupported => "This server does not support collection editing yet.",
+        HistoryFailure::IdentityChanged | HistoryFailure::Reauthentication => "Your session changed. Reopen the collection before editing.",
+        HistoryFailure::AccessDenied => "You no longer have access to edit this collection.",
+        HistoryFailure::Conflict => "The collection changed. Reload it before editing.",
+        HistoryFailure::Missing | HistoryFailure::Gone => "This collection is no longer available.",
+        HistoryFailure::InvalidRequest => "These collection changes are not supported.",
+        HistoryFailure::Protocol => "The server returned an inconsistent collection. Your changes were kept.",
+        _ => "The collection could not be loaded. Try again.",
+    }.into()
+}

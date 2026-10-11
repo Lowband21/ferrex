@@ -1212,6 +1212,14 @@ pub fn update(
                     result: items,
                 },
             );
+            // Both payloads have passed the original account/request fence.
+            // The feature owner preserves draft state and never marks these
+            // paginated observations as a complete authoring snapshot.
+            if let TabState::Collections(tab) =
+                state.tab_manager.get_or_create_tab(TabId::Collections)
+            {
+                collections::observe_collection_workspace(tab, id);
+            }
             DomainUpdateResult::with_events(
                 Task::batch([detail.task, items.task]),
                 detail.events.into_iter().chain(items.events).collect(),

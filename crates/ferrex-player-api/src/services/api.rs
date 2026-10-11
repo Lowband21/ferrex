@@ -44,6 +44,21 @@ pub enum ImageFetchResult {
 /// Generic API service trait for server communication
 #[async_trait]
 pub trait ApiService: Send + Sync + Debug {
+    fn collection_authoring_session(
+        &self,
+        _account_id: Uuid,
+        _server_id: Uuid,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<
+            crate::collection_authoring::CollectionAuthoringSession,
+            crate::collection_authoring::AuthoringError,
+        >> + Send + 'static>,
+    > {
+        Box::pin(std::future::ready(Err(crate::history::HistoryError::local(
+            crate::history::HistoryFailure::Unsupported,
+        ))))
+    }
+
     /// Must capture login synchronously, before the returned future is queued.
     fn history_session(
         &self,

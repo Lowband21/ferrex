@@ -124,6 +124,7 @@ pub mod v1 {
     }
 
     pub mod collections {
+        pub const AUTHORING_EDITS: &str = v1_path!("/collections/{collection_id}/edits");
         pub const AUTHORING_MEMBERS: &str = v1_path!("/collections/{collection_id}/authoring-members");
         pub const AUTHORING_CAPABILITIES: &str =
             v1_path!("/collections/authoring-capabilities");

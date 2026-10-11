@@ -19,6 +19,14 @@ impl CollectionWorkspace {
         }
         self.draft = Some(CollectionDraft {
             base: base.clone(),
+            authoring: self
+                .edit_source
+                .as_ref()
+                .map(|source| source.state.clone()),
+            observation: self
+                .edit_source
+                .as_ref()
+                .map(|source| source.observation.clone()),
             definition: base.detail.clone(),
             members: base.members.clone(),
             restore_view: self.view.clone(),
@@ -90,7 +98,13 @@ impl CollectionWorkspace {
             return Err("Collection changed; cancel and reload before editing");
         }
         let draft = self.draft.as_mut().ok_or("Start editing first")?;
-        if draft.definition.summary.kind != CollectionKind::Manual {
+        let membership_editable = match draft.authoring.as_ref().map(|state| &state.definition) {
+            Some(ferrex_player_api::collection_authoring::CollectionAuthoringDefinition::Manual
+                | ferrex_player_api::collection_authoring::CollectionAuthoringDefinition::Live { .. }) => true,
+            Some(_) => false,
+            None => draft.definition.summary.kind == CollectionKind::Manual,
+        };
+        if !membership_editable {
             return Err(
                 "This collection owns membership through its saved rules",
             );

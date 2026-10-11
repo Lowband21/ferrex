@@ -377,6 +377,19 @@ impl ApiClientAdapter {
 
 #[async_trait]
 impl ApiService for ApiClientAdapter {
+    fn collection_authoring_session(
+        &self,
+        account_id: Uuid,
+        server_id: Uuid,
+    ) -> std::pin::Pin<
+        Box<dyn std::future::Future<Output = Result<
+            crate::collection_authoring::CollectionAuthoringSession,
+            crate::collection_authoring::AuthoringError,
+        >> + Send + 'static>,
+    > {
+        Box::pin(self.client.collection_authoring_session(account_id, server_id))
+    }
+
     fn history_session(
         &self,
         account_id: Uuid,

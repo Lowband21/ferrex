@@ -4,13 +4,13 @@ use super::*;
 use crate::{
     domains::ui::{
         collections::{self, CollectionsMessage},
-        tabs::{CollectionDetailLoadState, TabId, TabState},
+        tabs::{TabId, TabState},
         types::ViewState,
     },
     infra::{services::api::ApiService, testing::stubs::TestApiService},
 };
 use ferrex_core::api::types::collections::{
-    CollectionManualAddItem, CollectionMediaScope, GetCollectionDetailRequest,
+    CollectionManualAddItem, CollectionMediaScope, ListCollectionsRequest,
     ManualAddCollectionItemsRequest, UpdateCollectionRequest,
 };
 use ferrex_core::player_prelude::{MediaID, SeriesID, SeriesLike};
@@ -80,7 +80,7 @@ fn native_collection_cached_jpeg_gallery_capture() {
 
 #[test]
 #[ignore = "requires native renderer and isolated XDG directories"]
-fn native_collection_landing_retains_drafts_and_recovers_conflicts() {
+fn native_collection_shared_library_read_and_return() {
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
     let temp = tempfile::tempdir().unwrap();
@@ -91,26 +91,84 @@ fn native_collection_landing_retains_drafts_and_recovers_conflicts() {
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
     let mut state = PlayerScenario::DesktopMovieDetail.build(&config);
+    let grant = state.content_access.clone().unwrap();
+    let receipts = state
+        .domains
+        .library
+        .state
+        .libraries
+        .iter()
+        .map(|library| {
+            (
+                library.id,
+                crate::infra::repository::CatalogueReceipt {
+                    origin: crate::infra::repository::CatalogueOrigin::Online,
+                    authority: Some(grant.clone()),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
+    state
+        .media_repo
+        .write()
+        .as_mut()
+        .unwrap()
+        .set_catalogue_receipts(receipts);
+    assert!(
+        !crate::domains::ui::views::library::catalogue_cards(&state)
+            .unwrap()
+            .is_empty()
+    );
+    api.set_content_access_snapshot(state.content_access.clone());
     state.api_service = api.clone();
-    let origin = format!("{:?}", state.domains.ui.state.view);
+    let movie = match state.domains.ui.state.view {
+        ViewState::MovieDetail { movie_id, .. } => movie_id,
+        _ => panic!("movie fixture"),
+    };
+    let collection = executor::block_on(
+        api.list_collections(ListCollectionsRequest::default()),
+    )
+    .unwrap()
+    .collections[0]
+        .identity
+        .id;
+    executor::block_on(api.manual_add_collection_items(
+        collection,
+        ManualAddCollectionItemsRequest {
+            items: vec![CollectionManualAddItem {
+                media_id: MediaID::Movie(movie),
+                title_override: None,
+                position: None,
+            }],
+            duplicate_policy: None,
+            expected_revision: None,
+        },
+    ))
+    .unwrap();
     let size = Size::new(1280.0, 900.0);
     use Step::Input as I;
     state = stage(
         state,
         &[
-            I("click \"Save to collection\""),
-            I("type enter"),
-            I("type tab"),
-            I("type enter"),
-            I("click \"View Sample Collection\""),
+            Step::Message(DomainMessage::Ui(
+                UiShellMessage::SelectDestination(
+                    crate::domains::ui::shell_ui::Destination::Home,
+                )
+                .into(),
+            )),
+            I("click \"Collections\""),
         ],
+        &evidence.join("00-collections-entry.png"),
+        size,
+    );
+    let origin = format!("{:?}", state.domains.ui.state.view);
+    state = stage(
+        state,
+        &[I("click \"Sample Collection\"")],
         &evidence.join("01-members-first.png"),
         size,
     );
-    let collection = match state.domains.ui.state.view {
-        ViewState::CollectionDetail { collection_id } => collection_id,
-        _ => panic!("expected collection revisit"),
-    };
     assert!(
         !collections::collections_tab(&state)
             .unwrap()
@@ -166,167 +224,116 @@ fn native_collection_landing_retains_drafts_and_recovers_conflicts() {
             .len(),
         4
     );
-    // The native capture fixes this viewport's movie poster at x=482..681,
-    // y=286..583. Click its artwork away from the shader's Play/Menu controls;
-    // this exercises shader/button event routing, not only the caption target.
+    use crate::domains::ui::collections::{
+        commands::CollectionWorkspaceCommand as Command,
+        model::CollectionViewOrder,
+    };
+    assert_eq!(state.tab_manager.active_tab_id(), TabId::Collections);
+    let original = collections::collections_tab(&state).unwrap().workspaces
+        [&collection]
+        .published()
+        .unwrap()
+        .clone();
+    assert!(
+        !original.complete,
+        "legacy pages must not grant edit completeness"
+    );
+    let writes = (
+        api.collection_create_attempts(),
+        api.collection_add_attempts(),
+    );
+    let intent = |command| {
+        message(CollectionsMessage::Workspace {
+            collection_id: collection,
+            command,
+        })
+    };
     state = stage(
         state,
-        &[I("click (520,350)")],
-        &evidence.join("02-inspect-saved-member.png"),
+        &[
+            intent(Command::Query("title absent from the fixture".into())),
+            intent(Command::Order(CollectionViewOrder::TitleDescending)),
+        ],
+        &evidence.join("02-filtered-read-only.png"),
         size,
     );
-    assert_eq!(format!("{:?}", state.domains.ui.state.view), origin);
+    assert_eq!(
+        collections::collections_tab(&state).unwrap().workspaces[&collection]
+            .published(),
+        Some(&original)
+    );
+    state = stage(
+        state,
+        &[I("click \"Reset view\""), I("click \"Posters\"")],
+        &evidence.join("03-posters.png"),
+        size,
+    );
+    assert_eq!(
+        collections::collections_tab(&state).unwrap().workspaces[&collection]
+            .view,
+        Default::default()
+    );
+    state = stage(
+        state,
+        &[I("click \"Wide\"")],
+        &evidence.join("04-wide-short.png"),
+        Size::new(1100.0, 620.0),
+    );
+    state = stage(
+        state,
+        &[message(CollectionsMessage::MemberAction {
+            collection_id: collection,
+            item_key: original
+                .members
+                .iter()
+                .find(|member| member.media_id == MediaID::Series(series))
+                .unwrap()
+                .item_key
+                .clone(),
+            play: false,
+        })],
+        &evidence.join("05-series-detail.png"),
+        size,
+    );
     state = stage(
         state,
         &[Step::Message(DomainMessage::Ui(
             UiShellMessage::NavigateBack.into(),
         ))],
-        &evidence.join("03-return-to-members.png"),
-        size,
-    );
-    assert!(
-        matches!(state.domains.ui.state.view, ViewState::CollectionDetail { collection_id } if collection_id == collection)
-    );
-
-    let series_click = format!("click {series_title:?}");
-    state = stage(
-        state,
-        &[I(&series_click)],
-        &evidence.join("03b-inspect-series-member.png"),
-        size,
-    );
-    assert!(
-        matches!(state.domains.ui.state.view, ViewState::SeriesDetail { series_id, .. } if series_id == series)
-    );
-    state = stage(
-        state,
-        &[Step::Message(DomainMessage::Ui(
-            UiShellMessage::NavigateBack.into(),
-        ))],
-        &evidence.join("03c-return-from-series.png"),
+        &evidence.join("06-return-collection.png"),
         size,
     );
     assert!(
         matches!(state.domains.ui.state.view, ViewState::CollectionDetail { collection_id } if collection_id == collection)
     );
     assert_eq!(
-        collections::collections_tab(&state).unwrap().item_states[&collection]
-            .items
-            .len(),
-        4
-    );
-
-    let draft = "Evenings to return to";
-    state = stage(
-        state,
-        &[
-            I("click \"Edit collection\""),
-            message(CollectionsMessage::EditTitleChanged(
-                collection,
-                draft.into(),
-            )),
-            I("click \"Close editor\""),
-        ],
-        &evidence.join("04-draft-retained-closed.png"),
-        size,
-    );
-    let tab = collections::collections_tab(&state).unwrap();
-    assert!(!tab.editor_is_open(collection));
-    assert_eq!(tab.edit_forms[&collection].title, draft);
-    assert!(tab.edit_forms[&collection].is_dirty);
-    state = stage(
-        state,
-        &[I("click \"Edit collection\"")],
-        &evidence.join("05-resumed-draft.png"),
-        size,
+        collections::collections_tab(&state).unwrap().workspaces[&collection]
+            .published(),
+        Some(&original)
     );
     assert_eq!(
-        collections::collections_tab(&state).unwrap().edit_forms[&collection]
-            .title,
-        draft
+        (
+            api.collection_create_attempts(),
+            api.collection_add_attempts()
+        ),
+        writes
     );
-    let prior = executor::block_on(api.get_collection_detail(
-        collection,
-        GetCollectionDetailRequest::default(),
-    ))
-    .unwrap();
-    executor::block_on(api.update_collection(
-        collection,
-        UpdateCollectionRequest {
-            title: Some("A concurrent rename".into()),
-            expected_revision: Some(prior.collection.summary.version.revision),
-            ..Default::default()
-        },
-    ))
-    .unwrap();
-    state = stage(
-        state,
-        &[I("click \"Save metadata\""), I("click \"Close editor\"")],
-        &evidence.join("06-conflict-visible-closed.png"),
-        size,
+    assert!(
+        !collections::collections_tab(&state).unwrap().workspaces[&collection]
+            .is_editing()
     );
-    let form =
-        &collections::collections_tab(&state).unwrap().edit_forms[&collection];
-    assert!(form.conflict && form.is_dirty && form.error.is_some());
-    assert_eq!(form.title, draft);
-    state = stage(
-        state,
-        &[I("click \"Edit collection\""), I("click \"Reload latest\"")],
-        &evidence.join("07-latest-replaces-draft.png"),
-        size,
-    );
-    let form =
-        &collections::collections_tab(&state).unwrap().edit_forms[&collection];
-    assert_eq!(form.title, "A concurrent rename");
-    assert!(!form.is_dirty && !form.conflict);
-    state = stage(
-        state,
-        &[
-            message(CollectionsMessage::EditTitleChanged(
-                collection,
-                draft.into(),
-            )),
-            I("click \"Save metadata\""),
-            I("click \"Close editor\""),
-        ],
-        &evidence.join("08-renamed-collection.png"),
-        size,
-    );
-    let tab = collections::collections_tab(&state).unwrap();
-    match tab.detail_state(collection) {
-        CollectionDetailLoadState::Loaded(detail) => {
-            assert_eq!(detail.summary.title, draft);
-        }
-        other => panic!("expected loaded collection detail, got {other:?}"),
-    }
-    assert!(!tab.edit_forms[&collection].is_dirty);
-    assert_eq!(tab.item_states[&collection].items.len(), 4);
-    let saved = executor::block_on(api.get_collection_detail(
-        collection,
-        GetCollectionDetailRequest::default(),
-    ))
-    .unwrap();
-    assert_eq!(saved.collection.summary.title, draft);
     state = stage(
         state,
         &[Step::Message(DomainMessage::Ui(
             UiShellMessage::NavigateBack.into(),
         ))],
-        &evidence.join("09-origin-detail.png"),
+        &evidence.join("07-original-caller.png"),
         size,
     );
     assert_eq!(format!("{:?}", state.domains.ui.state.view), origin);
-    fs::write(evidence.join("native-collection-landing-proof.json"),serde_json::to_vec_pretty(&serde_json::json!({
-        "services":"isolated in-memory ApiService, production view/update/effects; no live account writes",
-        "entry":"movie detail → Save → View collection",
-        "verified":["production shader movie/series posters plus unknown-metadata fallbacks", "saved movie visible and artwork-pointer-openable without scrolling", "movie detail returns to collection", "exact seeded series caption-pointer inspection returns to same collection", "Close editor preserves dirty metadata draft", "reopen restores draft", "concurrent rename produces conflict", "conflict remains visible with editor closed", "Reload latest explicitly replaces draft", "reapplied rename succeeds without changing membership", "Back restores original title"],
-        "artwork":"generated gradient seed pixels for known movie/series; unknown-metadata production placeholders; final catalogue artwork aesthetics not established",
-        "capture":"retained production view presented three times on the same native renderer/UI, 800ms apart, for atlas transfer and the default shader fade; no artwork or animation overrides",
-        "draft_input":"production EditTitleChanged message; text typing not exercised",
-        "back_input":"production NavigateBack message; global keyboard Back not exercised",
-        "renderer_recreated_between_captures":true,
-        "same_application_and_api_state_retained":true,
-        "screenshots":12,
-        "not_established":["live server", "phone/TV", "all manual-editor account/callback races", "arbitrary collection scale and scrolling"]
+    fs::write(evidence.join("collection-library-acceptance.json"), serde_json::to_vec_pretty(&serde_json::json!({
+        "fixture":"isolated TestApiService with seeded movie and series",
+        "verified":["visible Collections tab and collection card open", "shared Wide and shader Posters", "filter/reset preserve published identity and order", "short window", "series detail Back restores collection", "Back restores original caller", "view actions add no create/add calls", "legacy pages remain read-only"],
+        "not_established":["atomic server Save", "coherent editable read", "live service", "physical input", "phone/TV"]
     })).unwrap()).unwrap();
 }

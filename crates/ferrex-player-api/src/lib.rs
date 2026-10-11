@@ -36,3 +36,6 @@ pub mod native_capabilities;
 
 /// Session-bound companion transport; no playback executor or automatic replay.
 pub mod companion;
+
+/// Captured, capability-gated collection authoring transport.
+pub mod collection_authoring;

@@ -87,6 +87,7 @@ pub(crate) enum CollectionOperation {
     List,
     Create,
     Detail(CollectionId),
+    EditRead(CollectionId),
     Items(CollectionId),
     Refresh(CollectionId),
     Picker(CollectionId),
@@ -209,6 +210,21 @@ fn collection_mutation_pending(state: &State, id: CollectionId) -> bool {
 
 #[derive(Debug, Clone)]
 pub enum CollectionsMessage {
+    LoadEditSnapshot(CollectionId),
+    EditSnapshotLoaded { collection_id: CollectionId, result: Result<(ferrex_player_api::collection_authoring::CollectionAuthoringSession, ferrex_player_api::collection_authoring::CollectionEditableSnapshot), String> },
+    ChangeViewMode {
+        collection_id: CollectionId,
+        mode: crate::domains::ui::views::library_surface::ViewMode,
+    },
+    MemberAction {
+        collection_id: CollectionId,
+        item_key: CollectionMemberKey,
+        play: bool,
+    },
+    Workspace {
+        collection_id: CollectionId,
+        command: commands::CollectionWorkspaceCommand,
+    },
     DetailScrolled(CollectionId, f32),
     RequestCompleted {
         request: CollectionRequest,
@@ -297,6 +313,13 @@ impl From<CollectionsMessage> for UiMessage {
 impl CollectionsMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::LoadEditSnapshot(_) => "UI::CollectionEditSnapshot",
+            Self::EditSnapshotLoaded { .. } => {
+                "UI::CollectionEditSnapshotLoaded"
+            }
+            Self::ChangeViewMode { .. } => "UI::CollectionViewMode",
+            Self::MemberAction { .. } => "UI::CollectionMemberAction",
+            Self::Workspace { .. } => "UI::CollectionWorkspace",
             Self::RequestCompleted { completion, .. } => completion.name(),
             Self::DetailScrolled(..) => "UI::CollectionDetailScrolled",
             Self::Refresh => "UI::CollectionsRefresh",
@@ -552,6 +575,257 @@ pub fn update_collections_ui(
 ) -> DomainUpdateResult {
     sync_collection_account(state);
     match message {
+        CollectionsMessage::LoadEditSnapshot(collection_id) => {
+            let allowed = collections_tab(state)
+                .and_then(|tab| collection_summary_for(tab, collection_id))
+                .is_some_and(|summary| can_edit_collection(state, summary));
+            let Some(authority) =
+                state.content_access.as_ref().filter(|authority| {
+                    authority.is_current_at(chrono::Utc::now())
+                })
+            else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            if !allowed {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let capture = state.api_service.collection_authoring_session(
+                authority.account_id,
+                authority.server_id,
+            );
+            let workspace = collections_tab_mut(state)
+                .workspaces
+                .entry(collection_id)
+                .or_default();
+            if workspace.edit_loading || workspace.is_editing() {
+                return DomainUpdateResult::task(Task::none());
+            }
+            workspace.edit_loading = true;
+            workspace.error = None;
+            let task = Task::perform(
+                async move {
+                    let session = capture
+                        .await
+                        .map_err(commands::authoring_error_message)?;
+                    let snapshot = session
+                        .snapshot(collection_id)
+                        .await
+                        .map_err(commands::authoring_error_message)?;
+                    Ok((session, snapshot))
+                },
+                move |result| {
+                    DomainMessage::Ui(
+                        CollectionsMessage::EditSnapshotLoaded {
+                            collection_id,
+                            result,
+                        }
+                        .into(),
+                    )
+                },
+            );
+            DomainUpdateResult::task(guarded_collection_task(
+                state,
+                CollectionOperation::EditRead(collection_id),
+                task,
+            ))
+        }
+
+        CollectionsMessage::EditSnapshotLoaded {
+            collection_id,
+            result,
+        } => {
+            let presentation = crate::domains::ui::views::library_surface::retained(state).surfaces
+                .get(&crate::domains::ui::views::library_surface::SurfaceId::Collection(collection_id))
+                .map(|surface| self::state::CollectionPresentationReturn { scroll_y:surface.scroll_y, anchor:surface.anchor.as_ref().map(|key| key.0.clone()), focused:surface.focused.as_ref().map(|key| key.0.clone()) });
+            if let Some(workspace) = collections_tab_mut(state)
+                .workspaces
+                .get_mut(&collection_id)
+            {
+                workspace.edit_loading = false;
+                workspace.error = match result {
+                    Ok((session, snapshot)) => {
+                        let result = workspace
+                            .install_edit_snapshot(snapshot, session)
+                            .and_then(|_| workspace.begin_edit());
+                        if result.is_ok() {
+                            workspace.presentation_return = presentation;
+                        }
+                        result.err().map(str::to_owned)
+                    }
+                    Err(error) => Some(error),
+                };
+            }
+            DomainUpdateResult::task(Task::none())
+        }
+        CollectionsMessage::ChangeViewMode {
+            collection_id,
+            mode,
+        } => {
+            use crate::domains::ui::{
+                library_ui::{LibraryUiMessage, update_library_ui},
+                views::library_surface::{
+                    self, ItemKey, SurfaceGeometry, SurfaceId,
+                },
+            };
+            let id = SurfaceId::Collection(collection_id);
+            let keys: Vec<_> = collections_tab(state).and_then(|tab| tab.workspaces.get(&collection_id))
+                .and_then(|workspace| workspace.library_input()).map_or_else(Vec::new, |input| input.rows.into_iter()
+                    .filter(|member| !matches!(member.availability.status,
+                        ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Missing |
+                        ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Unavailable |
+                        ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Tombstoned |
+                        ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Archived))
+                    .map(|member| ItemKey(format!("collection:{collection_id}:{}",member.item_key))).collect());
+            let layout = &state.domains.ui.state.scaled_layout;
+            let geometry = |mode| {
+                SurfaceGeometry::new(
+                    mode,
+                    state.window_size.width - 32.0,
+                    layout.scale,
+                    layout.container_width,
+                    layout.poster_total_height
+                        + 2.0 * layout.v_animation_padding,
+                )
+            };
+            let old =
+                geometry(library_surface::retained(state).preferences.mode(id));
+            let new = geometry(mode);
+            let surface = library_surface::retained_mut(state).surface_mut(id);
+            let first = ((surface.scroll_y / old.row_height).floor().max(0.0)
+                as usize
+                * old.columns)
+                .min(keys.len().saturating_sub(1));
+            surface.anchor = keys.get(first).cloned();
+            surface.scroll_y = (first / new.columns) as f32 * new.row_height;
+            let scroll = iced::widget::operation::scroll_to(
+                surface.scroll_id.clone(),
+                AbsoluteOffset {
+                    x: 0.0,
+                    y: surface.scroll_y,
+                },
+            );
+            let result = update_library_ui(
+                state,
+                LibraryUiMessage::SetViewMode(id, mode),
+            );
+            DomainUpdateResult::with_events(
+                Task::batch([result.task, scroll]),
+                result.events,
+            )
+        }
+        CollectionsMessage::MemberAction {
+            collection_id,
+            item_key,
+            play,
+        } => {
+            if !matches!(state.domains.ui.state.view, ViewState::CollectionDetail { collection_id: current } if current == collection_id)
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            let media = collections_tab(state).and_then(|tab| tab.workspaces.get(&collection_id))
+                .and_then(|workspace| workspace.library_input())
+                .and_then(|input| input.rows.into_iter().find(|member| member.item_key == item_key))
+                .filter(|member| matches!(member.availability.status, ferrex_core::api::types::collections::CollectionMemberAvailabilityStatus::Available))
+                .map(|member| member.media_id);
+            let Some(media) = media else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            use crate::domains::ui::{
+                playback_ui::PlaybackMessage,
+                shell_ui::UiShellMessage,
+                views::library_surface::{self, ItemKey, SurfaceId},
+            };
+            library_surface::retained_mut(state)
+                .surface_mut(SurfaceId::Collection(collection_id))
+                .focused =
+                Some(ItemKey(format!("collection:{collection_id}:{item_key}")));
+            let action: UiMessage = match (media, play) {
+                (MediaID::Movie(_), true) => {
+                    PlaybackMessage::PlayMediaWithId(media).into()
+                }
+                (MediaID::Series(id), true) => {
+                    PlaybackMessage::PlaySeriesNextEpisode(id).into()
+                }
+                (MediaID::Movie(id), false) => {
+                    UiShellMessage::ViewMovieDetails(id).into()
+                }
+                (MediaID::Series(id), false) => {
+                    UiShellMessage::ViewTvShow(id).into()
+                }
+                (MediaID::Episode(id), false) => {
+                    UiShellMessage::ViewEpisode(id).into()
+                }
+                _ => return DomainUpdateResult::task(Task::none()),
+            };
+            DomainUpdateResult::task(Task::done(DomainMessage::Ui(action)))
+        }
+        CollectionsMessage::Workspace {
+            collection_id,
+            command,
+        } => {
+            let edits = matches!(
+                &command,
+                commands::CollectionWorkspaceCommand::BeginEdit
+                    | commands::CollectionWorkspaceCommand::Add(_)
+                    | commands::CollectionWorkspaceCommand::Remove(_)
+                    | commands::CollectionWorkspaceCommand::RemoveSelected
+                    | commands::CollectionWorkspaceCommand::Move { .. }
+            );
+            if edits
+                && !collections_tab(state)
+                    .and_then(|tab| collection_summary_for(tab, collection_id))
+                    .is_some_and(|summary| can_edit_collection(state, summary))
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            use crate::domains::ui::views::library_surface::{
+                self, ItemKey, SurfaceId,
+            };
+            let surface_id = SurfaceId::Collection(collection_id);
+            let reset = matches!(
+                &command,
+                commands::CollectionWorkspaceCommand::Query(_)
+                    | commands::CollectionWorkspaceCommand::Order(_)
+                    | commands::CollectionWorkspaceCommand::ResetView
+            );
+            let cancel = matches!(
+                &command,
+                commands::CollectionWorkspaceCommand::CancelEdit
+            );
+            let mut restore = None;
+            if let Some(workspace) = collections_tab_mut(state)
+                .workspaces
+                .get_mut(&collection_id)
+            {
+                if cancel {
+                    restore = workspace.presentation_return.take();
+                }
+                workspace.error =
+                    workspace.update(command).err().map(str::to_owned);
+            }
+            if reset || restore.is_some() {
+                let surface = library_surface::retained_mut(state)
+                    .surface_mut(surface_id);
+                if let Some(restore) = restore {
+                    surface.scroll_y = restore.scroll_y;
+                    surface.anchor = restore.anchor.map(ItemKey);
+                    surface.focused = restore.focused.map(ItemKey);
+                } else {
+                    surface.scroll_y = 0.0;
+                    surface.anchor = None;
+                }
+                return DomainUpdateResult::task(
+                    iced::widget::operation::scroll_to(
+                        surface.scroll_id.clone(),
+                        AbsoluteOffset {
+                            x: 0.0,
+                            y: surface.scroll_y,
+                        },
+                    ),
+                );
+            }
+            DomainUpdateResult::task(Task::none())
+        }
         CollectionsMessage::DetailScrolled(id, y) => {
             collections_tab_mut(state)
                 .detail_scroll
@@ -626,6 +900,7 @@ pub fn update_collections_ui(
                         form.is_dirty = false;
                     }
                     tab.mark_detail_loaded(detail);
+                    observe_collection_workspace(tab, collection_id);
                 }
                 Err(message) => {
                     tab.async_state.metadata_reload.remove(&collection_id);
@@ -663,6 +938,7 @@ pub fn update_collections_ui(
                         payload.materialization,
                         append,
                     );
+                    observe_collection_workspace(tab, collection_id);
                     if !append {
                         if let Some(picker) =
                             tab.picker_states.get_mut(&collection_id)
@@ -1537,8 +1813,15 @@ pub fn ensure_collection_detail_loaded(
     collection_id: CollectionId,
 ) -> Task<DomainMessage> {
     sync_collection_account(state);
+    crate::domains::ui::views::library_surface::retained_mut(state)
+        .surface_mut(
+            crate::domains::ui::views::library_surface::SurfaceId::Collection(
+                collection_id,
+            ),
+        );
     let (should_load_detail, should_load_items) = {
         let tab = collections_tab_mut(state);
+        observe_collection_workspace(tab, collection_id);
         let detail_state = tab.detail_state(collection_id);
         let items_state = tab.item_state(collection_id);
         (
@@ -2057,6 +2340,41 @@ fn media_id_from_media(media: &Media) -> MediaID {
     }
 }
 
+/// Install read-only published observations after the caller's request/account fence.
+/// Revisit owners call once after installing both detail and member reads.
+/// Paginated legacy reads do not establish an atomic edit base, even at last page.
+pub(crate) fn observe_collection_workspace(
+    tab: &mut CollectionsTabState,
+    id: CollectionId,
+) {
+    let Some(CollectionDetailLoadState::Loaded(detail)) =
+        tab.detail_states.get(&id)
+    else {
+        return;
+    };
+    let members = tab
+        .item_states
+        .get(&id)
+        .filter(|items| {
+            !matches!(
+                items.load_state,
+                CollectionItemsLoadState::NotLoaded
+                    | CollectionItemsLoadState::Loading
+            ) || !items.items.is_empty()
+        })
+        .map(|items| items.items.clone())
+        .unwrap_or_else(|| detail.items_preview.clone());
+    let published = model::PublishedCollection {
+        detail: detail.clone(),
+        members,
+        complete: false,
+    };
+    let workspace = tab.workspaces.entry(id).or_default();
+    if let Err(error) = workspace.observe(published) {
+        workspace.error = Some(error.into());
+    }
+}
+
 pub fn collections_tab(state: &State) -> Option<&CollectionsTabState> {
     match state.tab_manager.get_tab(TabId::Collections) {
         Some(TabState::Collections(tab)) => Some(tab),
@@ -2077,6 +2395,55 @@ fn collections_tab_mut(state: &mut State) -> &mut CollectionsTabState {
 mod landing_tests {
     use super::*;
     use ferrex_player_api::testing::TestApiService;
+
+    #[tokio::test]
+    async fn production_reads_remain_read_only_and_local_view_commands_preserve_members()
+     {
+        let (mut state, detail) = editor_fixture().await;
+        let id = detail.summary.identity.id;
+        update_collections_ui(
+            &mut state,
+            CollectionsMessage::DetailLoaded {
+                collection_id: id,
+                result: Ok(detail.clone()),
+            },
+        );
+        let original = collections_tab(&state).unwrap().workspaces[&id]
+            .published()
+            .unwrap()
+            .clone();
+        assert!(!original.complete);
+        for command in [
+            commands::CollectionWorkspaceCommand::Query(
+                "no matching title".into(),
+            ),
+            commands::CollectionWorkspaceCommand::Order(
+                model::CollectionViewOrder::TitleDescending,
+            ),
+            commands::CollectionWorkspaceCommand::BeginEdit,
+        ] {
+            update_collections_ui(
+                &mut state,
+                CollectionsMessage::Workspace {
+                    collection_id: id,
+                    command,
+                },
+            );
+        }
+        let workspace = &collections_tab(&state).unwrap().workspaces[&id];
+        assert!(!workspace.is_editing());
+        assert_eq!(workspace.published(), Some(&original));
+        update_collections_ui(
+            &mut state,
+            CollectionsMessage::Workspace {
+                collection_id: id,
+                command: commands::CollectionWorkspaceCommand::ResetView,
+            },
+        );
+        let workspace = &collections_tab(&state).unwrap().workspaces[&id];
+        assert_eq!(workspace.view, model::CollectionViewState::default());
+        assert_eq!(workspace.published(), Some(&original));
+    }
 
     async fn editor_fixture() -> (State, CollectionDetail) {
         let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
@@ -2549,6 +2916,20 @@ pub fn restore_collection_detail_scroll(
     state: &State,
     id: CollectionId,
 ) -> Task<DomainMessage> {
+    if let Some(surface) = crate::domains::ui::views::library_surface::retained(
+        state,
+    )
+    .surfaces
+    .get(&crate::domains::ui::views::library_surface::SurfaceId::Collection(id))
+    {
+        return iced::widget::operation::scroll_to(
+            surface.scroll_id.clone(),
+            AbsoluteOffset {
+                x: 0.0,
+                y: surface.scroll_y,
+            },
+        );
+    }
     let y = collections_tab(state)
         .and_then(|t| t.detail_scroll.get(&id))
         .copied()
@@ -2559,6 +2940,12 @@ pub fn restore_collection_detail_scroll(
     )
 }
 
+pub fn collection_occurrence_focus_id(
+    id: CollectionId,
+    key: &CollectionMemberKey,
+) -> iced::widget::Id {
+    iced::widget::Id::from(format!("collection-focus-collection:{id}:{key}"))
+}
 pub fn collection_member_focus_id(
     id: CollectionId,
     media: ferrex_model::MediaID,
@@ -2576,6 +2963,23 @@ pub fn restore_collection_member_focus(
     state: &State,
     id: CollectionId,
 ) -> Task<DomainMessage> {
+    let occurrence = crate::domains::ui::views::library_surface::retained(
+        state,
+    )
+    .surfaces
+    .get(&crate::domains::ui::views::library_surface::SurfaceId::Collection(id))
+    .and_then(|surface| surface.focused.as_ref());
+    if let Some(key) = occurrence {
+        return iced::advanced::widget::operate(FocusCollectionMember {
+            target: iced::widget::Id::from(format!(
+                "collection-focus-{}",
+                key.0
+            )),
+            entering: false,
+            inside: false,
+        })
+        .map(|_| DomainMessage::NoOp);
+    }
     collections_tab(state)
         .and_then(|t| t.detail_focus.get(&id))
         .map(|media| {

@@ -927,6 +927,7 @@ pub struct CollectionItemActionState {
 /// State for the desktop Collections tab and detail cache.
 #[derive(Debug)]
 pub struct CollectionsTabState {
+    pub browse_save: Option<super::super::collections::state::BrowseSaveDraft>,
     pub workspaces: HashMap<
         CollectionId,
         super::super::collections::state::CollectionWorkspace,
@@ -979,6 +980,7 @@ pub struct CollectionsTabState {
 impl CollectionsTabState {
     pub fn new() -> Self {
         Self {
+            browse_save: None,
             workspaces: HashMap::new(),
             async_state: Default::default(),
             summaries: Vec::new(),

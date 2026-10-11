@@ -39,6 +39,7 @@ impl CollectionViewState {
 
 /// Immutable, borrowed input for foundation's existing card/poster renderer.
 /// Rows retain exact member keys; actions must return those keys, not indices.
+#[derive(Debug)]
 pub struct CollectionLibraryInput<'a> {
     pub definition: &'a CollectionDetail,
     pub rows: Vec<&'a CollectionMember>,

@@ -441,6 +441,18 @@ fn native_library_surface_post_save_collection_return() {
     assert!(
         matches!(state.domains.ui.state.view, ViewState::CollectionDetail { collection_id } if collection_id == collection)
     );
+    let workspace = &crate::domains::ui::collections::collections_tab(&state)
+        .unwrap()
+        .workspaces[&collection];
+    let published = workspace
+        .published
+        .as_ref()
+        .expect("fenced Revisit observed");
+    assert_eq!(published.detail.summary.identity.id, collection);
+    assert!(
+        !published.complete,
+        "paginated reads are not an atomic edit snapshot"
+    );
     assert!(state.domains.ui.state.collection_save.can_undo());
     state = stage(
         state,
