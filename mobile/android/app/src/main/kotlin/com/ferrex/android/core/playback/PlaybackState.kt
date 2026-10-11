@@ -13,6 +13,7 @@ sealed interface PlaybackPlayerState {
 
     data class Ready(
         val prepared: PreparedPlayback,
+        val preparationId: Long = 0,
     ) : PlaybackPlayerState
 
     data class Error(

@@ -1,6 +1,7 @@
 package com.ferrex.android
 
 import android.os.Bundle
+import com.ferrex.android.ui.player.PlaybackSessionViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.createSavedStateHandle
 import androidx.lifecycle.viewmodel.initializer
@@ -38,11 +39,15 @@ class MainActivity : ComponentActivity() {
                     ContentAccessAuthority.state, PhoneShellViewModel.resolver(dependencies.libraryRepository))
             }
         })[PhoneShellViewModel::class.java]
+        val playbackSession = ViewModelProvider(this, viewModelFactory {
+            initializer { PlaybackSessionViewModel(applicationContext, dependencies.playbackSessions, dependencies.streamingHttpClient) }
+        })[PlaybackSessionViewModel::class.java]
         AndroidDisplayDiagnostics.logCurrentDisplay(this, window)
         setContent {
             FerrexTheme {
                 FerrexNavGraph(
                     authManager = dependencies.authManager,
+                    playbackSession = playbackSession,
                     shell = shell,
                     libraryRepository = dependencies.libraryRepository,
                     libraryIndexTransport = dependencies.libraryIndexTransport,

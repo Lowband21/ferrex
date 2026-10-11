@@ -1,5 +1,9 @@
 package com.ferrex.android.tv.ui
 
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
+
+
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.SideEffect
@@ -12,12 +16,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.derivedStateOf
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
-import androidx.compose.runtime.saveable.rememberSaveable
-import androidx.compose.runtime.setValue
 import com.ferrex.android.core.auth.AuthConnectionHealth
 import com.ferrex.android.core.auth.AuthenticatedConnectionSurface
 import com.ferrex.android.core.auth.ConnectionRecoveryRefreshGate
@@ -60,7 +61,6 @@ import com.ferrex.android.core.watch.ContinueWatchingState
 import com.ferrex.android.core.watch.WatchRepository
 import com.ferrex.android.core.watch.WatchRepositoryState
 import com.ferrex.android.core.watch.WatchStateInvalidationBus
-import com.ferrex.android.navigation.PlaybackRouteContractSaver
 import com.ferrex.android.tv.ui.foundation.rememberTvFocusRestorer
 import com.ferrex.android.ui.components.rememberScopedImageLoader
 import com.ferrex.android.ui.components.rememberVisibleImageResolutionState
@@ -78,6 +78,7 @@ fun TvHomeScreen(
     continueWatchingRepository: ContinueWatchingRepository? = null,
     watchRepository: WatchRepository? = null,
     watchStateInvalidationBus: WatchStateInvalidationBus? = null,
+    playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel? = null,
     playbackTicketTransport: PlaybackTicketTransport? = null,
     playbackStreamUrlFactory: PlaybackStreamUrlFactory? = null,
     playbackProgressReporter: PlaybackProgressReporter? = null,
@@ -124,7 +125,17 @@ fun TvHomeScreen(
         derivedStateOf { libraryGridState.layoutInfo.visibleItemsInfo.map { it.index } }
     }
 
-    var childScreen by remember { mutableStateOf<TvHomeChild?>(null) }
+    var childScreen by remember {
+        val source = playbackSession?.activeRoute?.sourceDetailRoute?.let(com.ferrex.android.core.playback.MediaRoutePersistence::decodeRouteString)
+        val caller = when (playbackSession?.returnSurface) {
+            com.ferrex.android.ui.player.PlaybackReturnSurface.Search -> TvReturnTarget.Search
+            com.ferrex.android.ui.player.PlaybackReturnSurface.Collections -> TvReturnTarget.Collections
+            com.ferrex.android.ui.player.PlaybackReturnSurface.Movies -> TvReturnTarget.Grid(HomeLibraryTab.Movies)
+            com.ferrex.android.ui.player.PlaybackReturnSurface.Series -> TvReturnTarget.Grid(HomeLibraryTab.Series)
+            else -> TvReturnTarget.Home
+        }
+        mutableStateOf<TvHomeChild?>(source?.let { TvHomeChild.Detail(it, caller) })
+    }
     var searchQuery by remember(scope.directoryName) { mutableStateOf("") }
     var selectedTab by remember { mutableStateOf(HomeLibraryTab.Movies) }
     var selectedMovieLibraryId by remember { mutableStateOf<String?>(null) }
@@ -132,9 +143,8 @@ fun TvHomeScreen(
     var movieSort by remember { mutableStateOf(MovieSortMode.TitleAsc) }
     var movieFilter by remember { mutableStateOf(MovieFilterMode.All) }
     var movieIndexState by remember { mutableStateOf<MovieIndexUiState>(MovieIndexUiState.Idle) }
-    var activePlaybackContract by rememberSaveable(routePersistenceScope, stateSaver = PlaybackRouteContractSaver) {
-        mutableStateOf<PlaybackRouteContract?>(null)
-    }
+    val activePlaybackContract = playbackSession?.activeRoute
+    val playbackLaunchId = playbackSession?.launchId
     var playbackNotice by remember { mutableStateOf<String?>(null) }
     val homeConnectionUi = state.connectionRecoveryUi(AuthenticatedConnectionSurface.Home)
     val detailConnectionUi = state.connectionRecoveryUi(AuthenticatedConnectionSurface.Detail)
@@ -422,43 +432,42 @@ fun TvHomeScreen(
                 route = contract,
                 networkActionsEnabled = detailConnectionUi.networkActionsEnabled,
                 networkActionMessage = detailConnectionUi.networkActionMessage,
-                ticketTransportReady = playbackTicketTransport != null,
+                ticketTransportReady = playbackSession != null && playbackTicketTransport != null,
                 streamUrlFactoryReady = playbackStreamUrlFactory != null,
                 streamingHttpClientReady = streamingHttpClient != null,
             )
         ) {
             is PlaybackLaunchDecision.Launch -> {
                 playbackNotice = null
-                activePlaybackContract = decision.route
+                val caller = when (val target = (childScreen as? TvHomeChild.Detail)?.returnTo) {
+                    TvReturnTarget.Search -> com.ferrex.android.ui.player.PlaybackReturnSurface.Search
+                    TvReturnTarget.Collections -> com.ferrex.android.ui.player.PlaybackReturnSurface.Collections
+                    is TvReturnTarget.Grid -> if (target.tab == HomeLibraryTab.Movies) com.ferrex.android.ui.player.PlaybackReturnSurface.Movies else com.ferrex.android.ui.player.PlaybackReturnSurface.Series
+                    else -> com.ferrex.android.ui.player.PlaybackReturnSurface.Home
+                }
+                if (playbackSession?.launch(decision.route, caller, expectedSessionKey = state.sessionKey) != true) playbackNotice = "Playback authorization changed. Reopen the media and try again."
             }
             is PlaybackLaunchDecision.Blocked -> playbackNotice = decision.message
         }
     }
 
-    fun refreshPlaybackProgress(contract: PlaybackRouteContract) {
-        watchStateInvalidationBus?.notifyWatchStateChanged("playback progress:${contract.logicalMediaId}")
-        coroutineScope.launch { watchRepository?.refreshMediaProgress(contract.logicalMediaId) }
-    }
+
 
     val showingPlayback = TvHomePlaybackHost(
             playbackContract = activePlaybackContract,
+            playbackSession = playbackSession,
             playbackTicketTransport = playbackTicketTransport,
             playbackStreamUrlFactory = playbackStreamUrlFactory,
             playbackProgressReporter = playbackProgressReporter,
             playbackResumeProgressProvider = playbackResumeProgressProvider,
             streamingHttpClient = streamingHttpClient,
-            onBack = { activePlaybackContract = null },
-            onSessionInvalidated = {
-                activePlaybackContract = null
-                onPlaybackSessionInvalidated()
-            },
-            onProgressCommitted = { refreshPlaybackProgress(it) },
+            onBack = { playbackLaunchId?.let { playbackSession?.finish(it) } },
             onChangeServer = {
-                activePlaybackContract = null
+                playbackLaunchId?.let { playbackSession?.finish(it) }
                 onChangeServer()
             },
             onSignOut = {
-                activePlaybackContract = null
+                playbackLaunchId?.let { playbackSession?.finish(it) }
                 onSignOut()
             },
             onOpenDiagnostics = onOpenDiagnostics,

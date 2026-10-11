@@ -41,6 +41,7 @@ import okhttp3.OkHttpClient
 @Composable
 fun TvFerrexNavGraph(
     authManager: AuthManager,
+    playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel,
     collectionSaveController: CollectionSaveController? = null,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
@@ -113,6 +114,7 @@ fun TvFerrexNavGraph(
             continueWatchingRepository = continueWatchingRepository,
             watchRepository = watchRepository,
             watchStateInvalidationBus = watchStateInvalidationBus,
+            playbackSession = playbackSession,
             playbackTicketTransport = playbackTicketTransport,
             playbackStreamUrlFactory = playbackStreamUrlFactory,
             playbackProgressReporter = playbackProgressReporter,

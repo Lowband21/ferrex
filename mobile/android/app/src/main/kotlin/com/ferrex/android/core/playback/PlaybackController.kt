@@ -1,6 +1,7 @@
 package com.ferrex.android.core.playback
 
 import com.ferrex.android.core.api.ApiResult
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -8,6 +9,8 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 
 private const val PLAYBACK_CONTROLLER_TAG = "PlaybackController"
 
@@ -26,37 +29,45 @@ class PlaybackController(
     private val retryPolicy: PlaybackRetryPolicy = PlaybackRetryPolicy(),
     private val onSessionInvalidated: (PlaybackFailure) -> Unit,
     private val onProgressCommitted: () -> Unit = {},
+    private val isCurrent: () -> Boolean = { true },
 ) {
     private val _state = MutableStateFlow<PlaybackPlayerState>(PlaybackPlayerState.Idle)
     val state: StateFlow<PlaybackPlayerState> = _state.asStateFlow()
 
+    private var closed = false
+    private var preparationId = 0L
     private var workJob: Job? = null
     private var lastKnownPositionMs: Long = route.initialStartPositionMs
     private var autoRetryCount: Int = 0
     private var invalidatedSession: Boolean = false
 
     fun prepare() {
+        if (closed || !isCurrent()) return
         autoRetryCount = 0
         invalidatedSession = false
         prepareInitial()
     }
 
     fun retry() {
+        if (closed || !isCurrent()) return
         autoRetryCount = 0
         invalidatedSession = false
         prepareFrom(lastKnownPositionMs)
     }
 
     fun close() {
+        closed = true
         workJob?.cancel()
         workJob = null
     }
 
     fun onPlaybackReady() {
+        if (closed || !isCurrent()) return
         PlaybackDiagnosticLog.debug(PLAYBACK_CONTROLLER_TAG, "Playback renderer reached READY")
     }
 
     fun onPlayerError(failure: PlaybackFailure, positionMs: Long) {
+        if (closed || !isCurrent()) return
         lastKnownPositionMs = positionMs.coerceAtLeast(0L)
         PlaybackDiagnosticLog.warn(
             PLAYBACK_CONTROLLER_TAG,
@@ -66,17 +77,19 @@ class PlaybackController(
     }
 
     fun reportProgress(positionMs: Long, durationMs: Long) {
+        if (closed || !isCurrent()) return
         val safePositionMs = positionMs.coerceAtLeast(0L)
         val safeDurationMs = durationMs.coerceAtLeast(0L)
         if (safeDurationMs <= 0L) return
         lastKnownPositionMs = safePositionMs
-        scope.launch {
+        // Enter the ordered reporter before a same-turn terminal event can seal this segment.
+        scope.launch(start = CoroutineStart.UNDISPATCHED) {
             when (val result = progressReporter?.reportProgress(
                 route = route,
                 positionSeconds = safePositionMs / 1000.0,
                 durationSeconds = safeDurationMs / 1000.0,
             ) ?: ApiResult.Success(Unit)) {
-                is ApiResult.Success -> onProgressCommitted()
+                is ApiResult.Success -> if (!closed && isCurrent()) onProgressCommitted()
                 is ApiResult.HttpError -> {
                     val failure = PlaybackFailureMapper.fromHttpStatus(result.code, result.message)
                     if (failure.isAuthFailure) {
@@ -127,6 +140,8 @@ class PlaybackController(
         )
 
         val result = resumeProgressProvider?.fetchResumeProgress(route.logicalMediaId)
+        currentCoroutineContext().ensureActive()
+        if (closed || !isCurrent()) return null
         if (result == null) {
             lastKnownPositionMs = 0L
             return lastKnownPositionMs
@@ -176,7 +191,10 @@ class PlaybackController(
             "Preparing ticketed playback media=${route.targetMediaId} positionMs=$positionMs attempt=$autoRetryCount/${retryPolicy.maxAutoRetries}",
         )
 
-        when (val result = ticketTransport.fetchTicket(route.targetMediaId)) {
+        val result = ticketTransport.fetchTicket(route.targetMediaId)
+        currentCoroutineContext().ensureActive()
+        if (closed || !isCurrent()) return
+        when (result) {
             is ApiResult.Success -> {
                 val streamUrl = try {
                     streamUrlFactory.streamUrl(route.targetMediaId, result.data)
@@ -197,13 +215,14 @@ class PlaybackController(
                     PLAYBACK_CONTROLLER_TAG,
                     "Playback ready url=${prepared.redactedStreamUrl} start=${prepared.startPositionMs}ms ticketTtl=${prepared.ticketExpiresInSeconds}s",
                 )
-                _state.value = PlaybackPlayerState.Ready(prepared)
+                _state.value = PlaybackPlayerState.Ready(prepared, ++preparationId)
             }
             else -> handleFailure(PlaybackFailureMapper.fromApiResult(result))
         }
     }
 
     private fun handleFailure(failure: PlaybackFailure) {
+        if (closed || !isCurrent()) return
         if ((failure.isAuthFailure || failure.autoRetryable) && autoRetryCount < retryPolicy.maxAutoRetries) {
             scheduleRetry(failure)
             return
@@ -237,7 +256,7 @@ class PlaybackController(
     }
 
     private fun invalidateSession(failure: PlaybackFailure) {
-        if (invalidatedSession) return
+        if (closed || !isCurrent() || invalidatedSession) return
         invalidatedSession = true
         _state.value = PlaybackPlayerState.SessionInvalidated(failure)
         PlaybackDiagnosticLog.warn(

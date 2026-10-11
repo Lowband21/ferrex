@@ -52,6 +52,7 @@ object FerrexRoutes {
 @Composable
 fun FerrexNavGraph(
     authManager: AuthManager,
+    playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel,
     shell: PhoneShellViewModel,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
@@ -143,6 +144,7 @@ fun FerrexNavGraph(
                         continueWatchingRepository = continueWatchingRepository,
                         watchRepository = watchRepository,
                         watchStateInvalidationBus = watchStateInvalidationBus,
+                        playbackSession = playbackSession,
                         playbackTicketTransport = playbackTicketTransport,
                         playbackStreamUrlFactory = playbackStreamUrlFactory,
                         playbackProgressReporter = playbackProgressReporter,

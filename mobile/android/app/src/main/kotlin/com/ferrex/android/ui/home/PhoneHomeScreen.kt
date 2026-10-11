@@ -172,6 +172,7 @@ fun PhoneHomeScreen(
     continueWatchingRepository: ContinueWatchingRepository? = null,
     watchRepository: WatchRepository? = null,
     watchStateInvalidationBus: WatchStateInvalidationBus? = null,
+    playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel? = null,
     playbackTicketTransport: PlaybackTicketTransport? = null,
     playbackStreamUrlFactory: PlaybackStreamUrlFactory? = null,
     playbackProgressReporter: PlaybackProgressReporter? = null,
@@ -200,7 +201,7 @@ fun PhoneHomeScreen(
     val routePersistenceScope = remember(state.serverUrl, state.user.id, state.sessionKey) {
         PlaybackRoutePersistence.scopeKey(state.serverUrl, state.user.id) + ":" + state.sessionKey
     }
-    val routes = rememberPhoneRouteState(state, routePersistenceScope, shell)
+    val routes = rememberPhoneRouteState(state, routePersistenceScope, shell, playbackSession)
     val selectedDestination by routes::selectedDestination
     val selectedTab by routes::selectedTab
     val selectedMovieLibraryId by routes::selectedMovieLibraryId
@@ -500,7 +501,7 @@ fun PhoneHomeScreen(
                 route = contract,
                 networkActionsEnabled = detailConnectionUi.networkActionsEnabled,
                 networkActionMessage = detailConnectionUi.networkActionMessage,
-                ticketTransportReady = playbackTicketTransport != null,
+                ticketTransportReady = playbackSession != null && playbackTicketTransport != null,
                 streamUrlFactoryReady = playbackStreamUrlFactory != null,
                 streamingHttpClientReady = streamingHttpClient != null,
             )
@@ -508,15 +509,13 @@ fun PhoneHomeScreen(
             is PlaybackLaunchDecision.Launch -> {
                 playbackNotice = null
                 routes.selectPlayback(decision.route)
+                if (routes.activePlaybackContract == null) playbackNotice = "Playback authorization changed. Reopen the media and try again."
             }
             is PlaybackLaunchDecision.Blocked -> playbackNotice = decision.message
         }
     }
 
-    fun refreshPlaybackProgress(contract: PlaybackRouteContract) {
-        watchStateInvalidationBus?.notifyWatchStateChanged("playback progress:${contract.logicalMediaId}")
-        coroutineScope.launch { watchRepository?.refreshMediaProgress(contract.logicalMediaId) }
-    }
+
 
     val selectedBrowseLibraryId = when (selectedTab) {
         HomeLibraryTab.Movies -> selectedMovieInfo?.id
@@ -608,24 +607,14 @@ fun PhoneHomeScreen(
         Box(Modifier.fillMaxSize()) {
         val playbackContract = activePlaybackContract
         if (
-            playbackContract != null &&
+            playbackContract != null && playbackSession != null &&
             playbackTicketTransport != null &&
             playbackStreamUrlFactory != null &&
             streamingHttpClient != null
         ) {
             PlayerScreen(
-                route = playbackContract,
-                ticketTransport = playbackTicketTransport,
-                streamUrlFactory = playbackStreamUrlFactory,
-                progressReporter = playbackProgressReporter,
-                resumeProgressProvider = playbackResumeProgressProvider,
-                streamingHttpClient = streamingHttpClient,
+                session = playbackSession,
                 onBack = { handleExplicitBack() },
-                onSessionInvalidated = {
-                    routes.selectPlayback(null)
-                    onPlaybackSessionInvalidated()
-                },
-                onProgressCommitted = { refreshPlaybackProgress(playbackContract) },
                 onChangeServer = {
                     routes.selectPlayback(null)
                     routes.selectDetail(null)

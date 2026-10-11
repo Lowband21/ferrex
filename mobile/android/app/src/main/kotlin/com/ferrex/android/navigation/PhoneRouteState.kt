@@ -1,18 +1,19 @@
 package com.ferrex.android.navigation
 
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.playback.MediaRoutePersistence
 import com.ferrex.android.core.playback.PlaybackRouteContract
 
-/** Consumed facade. Only playback remains view-owned; reads in callbacks always consult the owner. */
+/** Consumed facade; executable playback belongs only to the live Activity session. */
 internal class PhoneRouteState(
     private val read: () -> PhoneShellRestoreEnvelope,
     private val change: ((PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope) -> Unit,
     private val activePlaybackContractState: MutableState<PlaybackRouteContract?>,
+    private val readPlayback: () -> PlaybackRouteContract? = { activePlaybackContractState.value },
+    private val changePlayback: (PlaybackRouteContract?) -> Unit = { activePlaybackContractState.value = it },
     private val playbackAllowed: () -> Boolean = { true },
     private val detailAction: (MediaRouteArgs?) -> Unit = { route -> change { it.copy(detail = route?.let(MediaRoutePersistence::encode)) } },
     private val libraryAction: (String?, HomeLibraryTab) -> Unit = { id, tab ->
@@ -40,9 +41,9 @@ internal class PhoneRouteState(
     }
     val selectedDetailRoute get() = read().detailRoute
     fun selectDetail(value: MediaRouteArgs?) = detailAction(value)
-    val activePlaybackContract get() = activePlaybackContractState.value
+    val activePlaybackContract get() = readPlayback()
     fun selectPlayback(value: PlaybackRouteContract?) {
-        if (value == null || playbackAllowed()) activePlaybackContractState.value = value
+        if (value == null || playbackAllowed()) changePlayback(value)
     }
 }
 
@@ -51,6 +52,7 @@ internal fun rememberPhoneRouteState(
     session: SessionState.Authenticated,
     routePersistenceScope: String,
     owner: PhoneShellViewModel?,
+    playbackOwner: com.ferrex.android.ui.player.PlaybackSessionViewModel? = null,
 ): PhoneRouteState {
     val empty = remember(session.serverUrl, session.user.id, session.loginGeneration) {
         PhoneShellRestoreEnvelope(RouteRestoreIdentity(ServerCacheScope.canonicalizeServerUrl(session.serverUrl),
@@ -58,18 +60,20 @@ internal fun rememberPhoneRouteState(
     }
     // Existing direct QA consumers have no Activity owner. They use this same facade in memory only.
     val preview = remember(routePersistenceScope) { mutableStateOf(empty) }
-    val playbackSaver = remember(session.serverUrl, session.user.id, session.loginGeneration, session.sessionKey) {
-        phonePlaybackRouteSaver(session)
-    }
-    val playback = rememberSaveable(routePersistenceScope, stateSaver = playbackSaver) {
-        mutableStateOf<PlaybackRouteContract?>(null)
-    }
+    // No saved executable route is consumed on cold construction, even in a surviving application runtime.
+    val playback = remember(routePersistenceScope) { mutableStateOf<PlaybackRouteContract?>(null) }
+    val launchId = playbackOwner?.launchId
     val actionBinding = owner?.actionBinding()
-    return remember(owner, preview, playback, empty, actionBinding) {
+    return remember(owner, preview, playback, empty, actionBinding, playbackOwner, launchId) {
         PhoneRouteState(
             read = { owner?.state ?: preview.value },
             change = { update -> if (owner != null) owner.dispatch(actionBinding) { owner.change(update) } else preview.value = update(preview.value).bounded() },
             activePlaybackContractState = playback,
+            readPlayback = { playbackOwner?.activeRoute },
+            changePlayback = { route ->
+                if (route != null) playbackOwner?.launch(route, expectedSessionKey = session.sessionKey)
+                else launchId?.let { playbackOwner?.finish(it) }
+            },
             playbackAllowed = { owner == null || owner.accepts(actionBinding) },
             detailAction = { route ->
                 if (owner != null) owner.dispatch(actionBinding) { owner.selectDetail(route) }

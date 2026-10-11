@@ -160,6 +160,25 @@ internal class AndroidAuthDependencies(
         reconnectScope = authScope,
     )
 
+    val playbackSessions = com.ferrex.android.core.playback.PlaybackSessionDependencies(
+        authManager.sessionState, ContentAccessAuthority.state, authInterceptor, collectionScope,
+        onInvalidated = authManager::invalidateSessionFromPlayback,
+        resolveLibrary = { route ->
+            val cached = libraryRepository.state.value
+            val source = com.ferrex.android.core.playback.MediaRoutePersistence.decodeRouteString(route.sourceDetailRoute)
+            if (source == null || cached.scope?.let(ContentAccessAuthority::isCurrent) != true) null
+            else when (val detail = com.ferrex.android.core.detail.DetailCache.resolve(cached,
+                source.copy(mediaType = route.mediaType, mediaId = route.logicalMediaId))) {
+                is com.ferrex.android.core.detail.DetailLoadResult.Movie -> detail.detail.libraryId
+                is com.ferrex.android.core.detail.DetailLoadResult.Episode -> detail.detail.libraryId
+                else -> null
+            }
+        },
+        onProgress = { route ->
+            watchStateInvalidationBus.notifyWatchStateChanged("playback progress:${route.logicalMediaId}")
+        },
+    )
+
     private fun collectionAuthority(): CollectionAuthority? =
         (authManager.sessionState.value as? SessionState.Authenticated)?.let {
             CollectionAuthority.fromVerifiedSession(it.serverUrl, it.user.id, it.sessionKey)

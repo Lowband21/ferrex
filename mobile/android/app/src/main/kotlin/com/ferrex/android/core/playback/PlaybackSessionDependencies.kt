@@ -1,0 +1,343 @@
+package com.ferrex.android.core.playback
+
+import com.ferrex.android.core.api.ApiResult
+import com.ferrex.android.core.api.AuthInterceptor
+import com.ferrex.android.core.api.ServerConfig
+import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.contentaccess.ContentAccessState
+import com.ferrex.android.core.watch.OkHttpWatchStateTransport
+import com.ferrex.android.core.watch.WatchMediaProgress
+import com.ferrex.android.navigation.RouteRestoreBinding
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineDispatcher
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.flow.StateFlow
+import okhttp3.OkHttpClient
+import okhttp3.HttpUrl.Companion.toHttpUrl
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.time.Instant
+
+/** Process-owned dispatch/flush lifetime; no Activity, view callback, or mutable shared HTTP auth. */
+internal class PlaybackSessionDependencies(
+    val sessions: StateFlow<SessionState>,
+    val authorities: StateFlow<ContentAccessState>,
+    private val auth: AuthInterceptor,
+    private val processScope: CoroutineScope,
+    private val onInvalidated: () -> Unit,
+    private val onProgress: (PlaybackRouteContract) -> Unit,
+    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+    private val now: () -> Long = System::currentTimeMillis,
+    private val resolveLibrary: (PlaybackRouteContract) -> String? = {
+        MediaRoutePersistence.decodeRouteString(it.sourceDetailRoute)?.libraryId
+    },
+) {
+    private val progressQueue = OrderedPlaybackProgress(processScope)
+
+    private val client = OkHttpClient.Builder()
+        .connectTimeout(10, TimeUnit.SECONDS)
+        .readTimeout(20, TimeUnit.SECONDS)
+        .writeTimeout(20, TimeUnit.SECONDS)
+        .callTimeout(5, TimeUnit.SECONDS)
+        .retryOnConnectionFailure(false)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .authenticator(okhttp3.Authenticator.NONE)
+        .build()
+
+    fun bind(route: PlaybackRouteContract): BoundPlaybackSession? {
+        val binding = RouteRestoreBinding.current(sessions.value, authorities.value, now()) ?: return null
+        val library = resolveLibrary(route) ?: return null
+        if (library !in binding.permittedLibraries) return null
+        fun current() = RouteRestoreBinding.current(sessions.value, authorities.value, now()) == binding
+        if (!current()) return null
+        val config = ServerConfig().apply { setUrl(binding.identity.serverUrl) }
+        // This config never changes, including after a ticket completes.
+        val urlFactory = PlaybackStreamUrlFactory(config)
+        fun dispatchClient(dispatched: AtomicBoolean? = null): OkHttpClient? {
+            // Capture credentials before any dispatcher hop, then check again at actual network dispatch.
+            val credential = synchronized(auth) {
+                if (!current()) {
+                    null
+                } else {
+                    runCatching {
+                        auth.bindAuthRequest((sessions.value as SessionState.Authenticated).serverUrl)
+                    }.getOrNull()
+                }
+            } ?: return null
+            val bearer = credential.bearer ?: return null
+            val origin = config.requireUrl().toHttpUrl()
+            return client.newBuilder()
+                .addNetworkInterceptor { chain ->
+                    val request = chain.request()
+                    val url = request.url
+                    if (!current() || !auth.isCurrent(credential) || url.scheme != origin.scheme ||
+                        url.host != origin.host || url.port != origin.port ||
+                        !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) {
+                        throw IOException("Playback dispatch authority expired")
+                    }
+                    dispatched?.set(true)
+                    chain.proceed(request.newBuilder().header("Authorization", "Bearer $bearer").build())
+                }.build()
+        }
+        val rejected = ApiResult.HttpError(403, "Playback session is no longer authorized")
+        val ticket = object : PlaybackTicketTransport {
+            override suspend fun fetchTicket(mediaId: String): ApiResult<PlaybackTicket> {
+                val client = dispatchClient() ?: return rejected
+                val result = OkHttpPlaybackTicketTransport(client, config, ioDispatcher = ioDispatcher).fetchTicket(mediaId)
+                return if (current()) result else rejected
+            }
+        }
+        val resume = object : PlaybackResumeProgressProvider {
+            override suspend fun fetchResumeProgress(logicalMediaId: String): ApiResult<WatchMediaProgress?> {
+                val client = dispatchClient() ?: return rejected
+                val result = WatchStatePlaybackResumeProgressProvider(
+                    OkHttpWatchStateTransport(client, config, ioDispatcher = ioDispatcher),
+                ).fetchResumeProgress(logicalMediaId)
+                return if (current()) result else rejected
+            }
+        }
+        // Same-account replacement launches share ordering. A new login cannot bypass an uncertain write.
+        val progressKey = PlaybackProgressKey(
+            binding.identity.serverUrl,
+            binding.identity.serverId,
+            binding.identity.accountId,
+            route.mediaType.name,
+            route.logicalMediaId,
+        )
+        val writerId = Any()
+        val writerLock = Any()
+        var segment = 0L
+        var terminalQueued = false
+
+        fun submitProgress(position: Double, duration: Double, terminal: Boolean): Deferred<ApiResult<Unit>> =
+            synchronized(writerLock) {
+                if (!current()) return@synchronized CompletableDeferred(rejected)
+                if (terminalQueued) {
+                    return@synchronized CompletableDeferred(ApiResult.HttpError(409, "Progress segment is terminal"))
+                }
+                if (terminal) terminalQueued = true
+                val dispatched = AtomicBoolean(false)
+                // Capture before queuing as well as before the adapter's IO dispatcher hop.
+                val capturedClient = dispatchClient(dispatched)
+                    ?: return@synchronized CompletableDeferred(rejected)
+                progressQueue.submit(
+                    key = progressKey,
+                    writer = writerId,
+                    segment = segment,
+                    terminal = terminal,
+                    execute = {
+                        val result = OkHttpPlaybackProgressReporter(
+                            capturedClient,
+                            config,
+                            ioDispatcher = ioDispatcher,
+                        ).reportProgress(route, position, duration)
+                        // Keep the actual HTTP acknowledgement for ordering, even if authority changed.
+                        ProgressAttempt(result, dispatched.get())
+                    },
+                    acknowledged = {
+                        if (terminal && current()) onProgress(route)
+                    },
+                )
+            }
+
+        val progress = object : PlaybackProgressReporter {
+            override suspend fun reportProgress(
+                route: PlaybackRouteContract,
+                positionSeconds: Double,
+                durationSeconds: Double,
+            ): ApiResult<Unit> {
+                val result = submitProgress(positionSeconds, durationSeconds, terminal = false).await()
+                return if (current()) result else rejected
+            }
+        }
+        return BoundPlaybackSession(
+            ticket = ticket,
+            streamUrl = urlFactory,
+            resume = resume,
+            progress = progress,
+            isCurrent = ::current,
+            onInvalidated = { if (current()) onInvalidated() },
+            onProgress = { if (current()) onProgress(route) },
+            sessionKey = binding.sessionKey,
+            expiresInMillis = {
+                authorities.value.snapshot?.let { Instant.parse(it.expiresAt).toEpochMilli() - now() } ?: 0
+            },
+            flush = { position, duration ->
+                if (duration > 0) {
+                    submitProgress(position / 1000.0, duration / 1000.0, terminal = true)
+                }
+            },
+            rearmProgress = {
+                synchronized(writerLock) {
+                    if (terminalQueued && current()) {
+                        segment += 1
+                        terminalQueued = false
+                    }
+                }
+            },
+        )
+    }
+}
+
+internal class BoundPlaybackSession(
+    val ticket: PlaybackTicketTransport,
+    val streamUrl: PlaybackStreamUrlFactory,
+    val resume: PlaybackResumeProgressProvider?,
+    val progress: PlaybackProgressReporter?,
+    val isCurrent: () -> Boolean,
+    val onInvalidated: () -> Unit,
+    val onProgress: () -> Unit,
+    val flush: (Long, Long) -> Unit,
+    val expiresInMillis: () -> Long = { 60_000 },
+    val sessionKey: String = "",
+    val rearmProgress: () -> Unit = {},
+)
+
+
+private data class PlaybackProgressKey(
+    val origin: String,
+    val serverId: String,
+    val accountId: String,
+    val mediaType: String,
+    val mediaId: String,
+)
+
+private data class ProgressAttempt(val result: ApiResult<Unit>, val mayHaveReachedServer: Boolean)
+
+/**
+ * One process-owned writer per account/media. Cancelling a view's await never cancels a dispatched POST.
+ * An unacknowledged write fences this key for the process lifetime: without a server sequence, sending
+ * another position cannot be proven safe. No timeout or new login is treated as a rollback.
+ */
+private class OrderedPlaybackProgress(private val scope: CoroutineScope) {
+    private class Work(
+        val writer: Any,
+        val segment: Long,
+        val terminal: Boolean,
+        val execute: suspend () -> ProgressAttempt,
+        val acknowledged: () -> Unit,
+        val result: CompletableDeferred<ApiResult<Unit>> = CompletableDeferred(),
+    )
+
+    private class Lane {
+        val pending = ArrayDeque<Work>()
+        var running = false
+        var suppression: ApiResult.NetworkError? = null
+    }
+
+    private val lock = Any()
+    private val lanes = linkedMapOf<PlaybackProgressKey, Lane>()
+    private val superseded = ApiResult.HttpError(409, "Progress superseded before dispatch")
+    private val uncertain = ApiResult.NetworkError("Progress acknowledgement is uncertain; later writes suppressed")
+    private val full = ApiResult.NetworkError("Progress queue capacity reached; write not submitted")
+
+    fun submit(
+        key: PlaybackProgressKey,
+        writer: Any,
+        segment: Long,
+        terminal: Boolean,
+        execute: suspend () -> ProgressAttempt,
+        acknowledged: () -> Unit,
+    ): Deferred<ApiResult<Unit>> {
+        var worker: Job? = null
+        val result = synchronized(lock) {
+            if (key !in lanes && lanes.size >= 64) {
+                val idle = lanes.entries.firstOrNull { !it.value.running && it.value.suppression == null }
+                if (idle != null) lanes.remove(idle.key)
+                else return@synchronized CompletableDeferred(full)
+            }
+            val lane = lanes.getOrPut(key) { Lane() }
+            lane.suppression?.let { return@synchronized CompletableDeferred(it) }
+
+            // Only unsent positions in this reporting segment may be superseded. A terminal barrier
+            // and another launch's work are never moved or removed by coalescing.
+            val iterator = lane.pending.iterator()
+            while (iterator.hasNext()) {
+                val old = iterator.next()
+                if (old.writer === writer && old.segment == segment && !old.terminal) {
+                    iterator.remove()
+                    old.result.complete(superseded)
+                }
+            }
+            if (lane.pending.size >= 64) return@synchronized CompletableDeferred(full)
+            val work = Work(writer, segment, terminal, execute, acknowledged)
+            lane.pending.addLast(work)
+            if (!lane.running) {
+                lane.running = true
+                worker = scope.launch(start = CoroutineStart.LAZY) { drain(lane) }
+            }
+            work.result
+        }
+        worker?.start()
+        return result
+    }
+
+    private suspend fun drain(lane: Lane) {
+        while (true) {
+            val work = synchronized(lock) {
+                if (lane.pending.isEmpty()) {
+                    lane.running = false
+                    null
+                } else {
+                    lane.pending.removeFirst()
+                }
+            } ?: return
+
+            val attempt = try {
+                work.execute()
+            } catch (cancelled: CancellationException) {
+                // Process shutdown is not evidence that a dispatched server write was rolled back.
+                fence(lane, work)
+                throw cancelled
+            } catch (failure: Exception) {
+                fence(lane, work)
+                return
+            }
+            if (attempt.result !is ApiResult.Success && attempt.mayHaveReachedServer) {
+                val authRejection = (attempt.result as? ApiResult.HttpError)?.takeIf {
+                    it.code == 401 || it.code == 403
+                }
+                // The originating caller must retain definitive auth semantics. Fencing later
+                // writes is a separate conservative policy, not an auth error for their sessions.
+                fence(lane, work, originatingResult = authRejection ?: uncertain)
+                return
+            }
+            if (attempt.result is ApiResult.Success) work.acknowledged()
+            work.result.complete(attempt.result)
+        }
+    }
+
+    private fun fence(
+        lane: Lane,
+        work: Work,
+        originatingResult: ApiResult<Unit> = uncertain,
+    ) {
+        val authRejection = originatingResult as? ApiResult.HttpError
+        val suppression = if (authRejection != null) {
+            ApiResult.NetworkError(
+                "Progress writes conservatively suppressed after HTTP ${authRejection.code}; recovery is unverified",
+            )
+        } else {
+            uncertain
+        }
+        synchronized(lock) {
+            lane.suppression = suppression
+            lane.running = false
+            work.result.complete(originatingResult)
+            lane.pending.forEach { it.result.complete(suppression) }
+            lane.pending.clear()
+        }
+        PlaybackDiagnosticLog.warn(
+            "PlaybackSession",
+            suppression.message + "; no automatic replay",
+        )
+    }
+}

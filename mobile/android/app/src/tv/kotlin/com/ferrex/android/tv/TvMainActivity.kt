@@ -1,6 +1,10 @@
 package com.ferrex.android.tv
 
 import android.os.Bundle
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.ferrex.android.ui.player.PlaybackSessionViewModel
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import com.ferrex.android.core.diagnostics.FerrexDiagnosticsApplication
@@ -16,11 +20,15 @@ class TvMainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val dependencies = this.dependencies
+        val playbackSession = ViewModelProvider(this, viewModelFactory {
+            initializer { PlaybackSessionViewModel(applicationContext, dependencies.playbackSessions, dependencies.streamingHttpClient) }
+        })[PlaybackSessionViewModel::class.java]
         AndroidDisplayDiagnostics.logCurrentDisplay(this, window)
         setContent {
             FerrexTheme(tv = true) {
                 TvFerrexNavGraph(
                     authManager = dependencies.authManager,
+                    playbackSession = playbackSession,
                     collectionSaveController = dependencies.collectionSaveController,
                     libraryRepository = dependencies.libraryRepository,
                     libraryIndexTransport = dependencies.libraryIndexTransport,

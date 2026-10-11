@@ -13,20 +13,19 @@ import okhttp3.OkHttpClient
 @Composable
 internal fun TvHomePlaybackHost(
     playbackContract: PlaybackRouteContract?,
+    playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel?,
     playbackTicketTransport: PlaybackTicketTransport?,
     playbackStreamUrlFactory: PlaybackStreamUrlFactory?,
     playbackProgressReporter: PlaybackProgressReporter?,
     playbackResumeProgressProvider: PlaybackResumeProgressProvider?,
     streamingHttpClient: OkHttpClient?,
     onBack: () -> Unit,
-    onSessionInvalidated: () -> Unit,
-    onProgressCommitted: (PlaybackRouteContract) -> Unit,
     onChangeServer: () -> Unit,
     onSignOut: () -> Unit,
     onOpenDiagnostics: () -> Unit,
 ): Boolean {
     if (
-        playbackContract == null ||
+        playbackContract == null || playbackSession == null ||
         playbackTicketTransport == null ||
         playbackStreamUrlFactory == null ||
         streamingHttpClient == null
@@ -35,16 +34,9 @@ internal fun TvHomePlaybackHost(
     }
 
     PlayerScreen(
-        route = playbackContract,
-        ticketTransport = playbackTicketTransport,
-        streamUrlFactory = playbackStreamUrlFactory,
-        progressReporter = playbackProgressReporter,
-        resumeProgressProvider = playbackResumeProgressProvider,
-        streamingHttpClient = streamingHttpClient,
+        session = playbackSession,
         chrome = PlayerChrome.Tv,
         onBack = onBack,
-        onSessionInvalidated = { onSessionInvalidated() },
-        onProgressCommitted = { onProgressCommitted(playbackContract) },
         onChangeServer = onChangeServer,
         onSignOut = onSignOut,
         onOpenDiagnostics = onOpenDiagnostics,
