@@ -142,15 +142,16 @@ internal fun TvSectionHeader(title: String) {
 }
 
 @Composable
-internal fun TvFullScreenSurface(content: @Composable BoxScope.() -> Unit) {
+internal fun TvFullScreenSurface(paintBackground: Boolean = true, content: @Composable BoxScope.() -> Unit) {
     Surface(
-        modifier = Modifier.fillMaxSize().background(FerrexDesignTokens.Palette.SlateCanvas),
-        color = MaterialTheme.colorScheme.background,
+        modifier = Modifier.fillMaxSize().then(if (paintBackground) Modifier.background(FerrexDesignTokens.Palette.SlateCanvas) else Modifier),
+        color = if (paintBackground) MaterialTheme.colorScheme.background else androidx.compose.ui.graphics.Color.Transparent,
+        contentColor = MaterialTheme.colorScheme.onBackground,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
-                .background(FerrexDesignTokens.privateCinemaGradient())
+                .then(if (paintBackground) Modifier.background(FerrexDesignTokens.privateCinemaGradient()) else Modifier)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(
                     horizontal = FerrexDesignTokens.Space.ScreenTvHorizontal,

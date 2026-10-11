@@ -158,6 +158,8 @@ import com.ferrex.android.ui.theaterplate.tokens
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 import kotlinx.coroutines.launch
 import com.ferrex.android.core.home.*
+import com.ferrex.android.core.appearance.SelectedBackgroundHost
+import com.ferrex.android.core.appearance.LocalSelectedBackground
 import okhttp3.OkHttpClient
 
 @Composable
@@ -604,7 +606,11 @@ internal fun PhoneHomeScreen(
             .testTag(FerrexQaTags.Phone.Shell),
         color = MaterialTheme.colorScheme.background,
     ) {
-        Box(Modifier.fillMaxSize()) {
+        SelectedBackgroundHost(
+            enabled = activePlaybackContract == null && selectedDetailRoute == null &&
+                (collectionState.inspection != null || selectedDestination in setOf(
+                    PhoneShellDestination.Home, PhoneShellDestination.Libraries, PhoneShellDestination.Collections)),
+        ) {
         val playbackContract = activePlaybackContract
         if (
             playbackContract != null && playbackSession != null &&
@@ -793,6 +799,7 @@ private fun AuthenticatedPhoneShell(
     content: @Composable (PaddingValues) -> Unit,
 ) {
     Scaffold(
+        containerColor = if (LocalSelectedBackground.current) androidx.compose.ui.graphics.Color.Transparent else MaterialTheme.colorScheme.background,
         modifier = Modifier
             .fillMaxSize()
             .testTag(FerrexQaTags.Phone.Shell),
@@ -867,6 +874,7 @@ private fun HomeDestinationContent(
         )
 
         TheaterPlateStage(
+            paintBackground = !LocalSelectedBackground.current,
             analysis = resolvedBackdropState.analysis,
             adaptation = adaptation,
             density = density,
@@ -1251,6 +1259,7 @@ private fun LibraryDestinationContent(
         )
 
         TheaterPlateStage(
+            paintBackground = !LocalSelectedBackground.current,
             analysis = resolvedBackdropState.analysis,
             adaptation = adaptation,
             density = density,

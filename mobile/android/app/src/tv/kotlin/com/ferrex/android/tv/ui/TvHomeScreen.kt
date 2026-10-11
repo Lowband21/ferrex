@@ -1,5 +1,7 @@
 package com.ferrex.android.tv.ui
 
+import com.ferrex.android.core.appearance.SelectedBackgroundHost
+
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
@@ -109,8 +111,8 @@ internal fun TvHomeScreen(
     val coroutineScope = rememberCoroutineScope()
     val emptyCollectionState = remember { mutableStateOf(CollectionSaveState()) }
     val observedCollectionState by collectionSaveController?.state?.collectAsState() ?: emptyCollectionState
-    val collectionAuthority = CollectionAuthority(state.serverUrl,state.user.id,state.sessionKey)
-    val collectionState = observedCollectionState.takeIf { it.authority == collectionAuthority } ?: CollectionSaveState()
+    val collectionAuthority = CollectionAuthority.fromVerifiedSession(state.serverUrl,state.user.id,state.sessionKey)
+    val collectionState = observedCollectionState.takeIf { collectionAuthority != null && it.authority == collectionAuthority } ?: CollectionSaveState()
     val modalVisible = collectionState.chooser != null || collectionState.visibleOperation != null
     var modalFocus by remember { mutableStateOf("") }
     val inspectionOrigins = remember { mutableMapOf<String,TvHomeChild?>() }
@@ -475,9 +477,15 @@ internal fun TvHomeScreen(
     // Keep the remaining composition conditional; an early return from key can
     // leave a NON_LOCAL_RETURN compiler marker that D8 cannot encode.
     if (!showingPlayback) {
+    // Recheck the live grant at activation, including revocation between recompositions.
+    fun admittedCollectionAuthority(): CollectionAuthority? {
+        val verified = CollectionAuthority.fromVerifiedSession(state.serverUrl,state.user.id,state.sessionKey) ?: return null
+        return verified.takeIf { collectionSaveController?.state?.value?.authority == it }
+    }
     fun inspectCollection(id: String, title: String) {
         val controller = collectionSaveController ?: return
-        if (controller.state.value.authority != collectionState.authority) return
+        val admitted = admittedCollectionAuthority() ?: return
+        if (collectionState.authority != admitted) return
         val origin = childScreen
         controller.inspect(id,title,CollectionCaller((origin as? TvHomeChild.Detail)?.route,"tv-current-caller"))
         controller.state.value.inspection?.let { inspectionOrigins[it.navigationId] = origin }
@@ -491,7 +499,7 @@ internal fun TvHomeScreen(
         childScreen = original
     }
     fun saveDetail(screen: TvHomeChild.Detail) {
-        if (childScreen != screen || !detailConnectionUi.networkActionsEnabled || collectionSaveController?.state?.value?.authority != collectionAuthority) return
+        if (childScreen != screen || !detailConnectionUi.networkActionsEnabled || admittedCollectionAuthority() == null) return
         val media = CollectionMediaId.saveTarget(screen.route) ?: return
         val title = when(val d=detailResult) { is DetailLoadResult.Movie -> d.detail.title; is DetailLoadResult.Series -> d.detail.series.title; else -> return }
         collectionSaveController?.open(CollectionSaveTarget(media,title,CollectionCaller(screen.route,"tv-detail:${screen.focusScope}")))
@@ -507,6 +515,7 @@ internal fun TvHomeScreen(
     val navigation = listOf(when(val c=childScreen) { is TvHomeChild.Detail -> "detail:${c.route.mediaType.routeValue}:${c.route.mediaId}"; is TvHomeChild.Grid -> "grid:${c.tab.name}"; TvHomeChild.Collections -> if(inspection!=null) "gallery:${inspection.collectionId}" else "collections"; TvHomeChild.Search -> "search"; null -> "home" },
         target?.surface.orEmpty(),target?.item.orEmpty(),"${libraryGridState.firstVisibleItemIndex},${libraryGridState.firstVisibleItemScrollOffset}","${currentCollectionGrid.firstVisibleItemIndex},${currentCollectionGrid.firstVisibleItemScrollOffset}","${currentDetailScroll?.value ?: 0}",movieSort.name,movieFilter.name,if (modalVisible) modalFocus else "").joinToString("|")
     SideEffect { onCollectionNavigationObserved(navigation) }
+    SelectedBackgroundHost(enabled = childScreen == null || childScreen is TvHomeChild.Grid || childScreen == TvHomeChild.Collections) {
     CompositionLocalProvider(LocalTvFocusAllowed provides !modalVisible) {
     when (val screen = childScreen) {
         TvHomeChild.Collections -> collectionSaveController?.let { controller -> TvCollectionsScreen(collectionState,controller,collectionCards,imageResolutions,imageLoader,scope,currentCollectionFocus,currentCollectionGrid,
@@ -630,7 +639,7 @@ internal fun TvHomeScreen(
             onRetryContinueWatching = { coroutineScope.launch { homeController?.load()?.await() } },
             onRetryConnection = onRetryConnection,
             onOpenSearch = { childScreen = TvHomeChild.Search },
-            onOpenCollections = if (collectionSaveController != null) { { if (collectionSaveController.state.value.authority == collectionAuthority) { collectionSaveController.loadDirectory(); childScreen = TvHomeChild.Collections } } } else null,
+            onOpenCollections = if (collectionSaveController != null) { { if (admittedCollectionAuthority() != null) { collectionSaveController.loadDirectory(); childScreen = TvHomeChild.Collections } } } else null,
             onOpenGrid = {
                 selectedTab = it
                 childScreen = TvHomeChild.Grid(it)
@@ -654,6 +663,7 @@ internal fun TvHomeScreen(
             onResetConnection = onResetConnection,
             onOpenDiagnostics = onOpenDiagnostics,
         )
+    }
     }
     }
     collectionSaveController?.let { controller ->

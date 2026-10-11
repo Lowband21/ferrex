@@ -494,6 +494,7 @@ fun TheaterPlateStage(
     showStateLabel: Boolean = true,
     contentPadding: PaddingValues? = null,
     backdrop: (@Composable BoxScope.() -> Unit)? = null,
+    paintBackground: Boolean = true,
     content: @Composable BoxScope.() -> Unit,
 ) {
     BoxWithConstraints(
@@ -512,6 +513,7 @@ fun TheaterPlateStage(
             layoutSpec = layoutSpec,
             showStateLabel = showStateLabel,
             backdrop = backdrop,
+            paintBackground = paintBackground,
         )
         Box(
             modifier = Modifier
@@ -535,11 +537,12 @@ fun TheaterPlateBackground(
     layoutSpec: TheaterPlateStageLayoutSpec? = null,
     showStateLabel: Boolean = true,
     backdrop: (@Composable BoxScope.() -> Unit)? = null,
+    paintBackground: Boolean = true,
 ) {
     val visuals = remember(analysis, adaptation) { TheaterPlateStageVisuals.fromAnalysis(analysis, adaptation) }
     val baseModifier = modifier
         .clipToBounds()
-        .background(visuals.baseColor)
+        .then(if (paintBackground) Modifier.background(visuals.baseColor) else Modifier)
 
     if (layoutSpec == null) {
         BoxWithConstraints(modifier = baseModifier) {
@@ -551,6 +554,7 @@ fun TheaterPlateBackground(
                 layoutSpec = resolvedLayoutSpec,
                 showStateLabel = showStateLabel,
                 backdrop = backdrop,
+                paintBackground = paintBackground,
             )
         }
     } else {
@@ -560,6 +564,7 @@ fun TheaterPlateBackground(
                 layoutSpec = layoutSpec,
                 showStateLabel = showStateLabel,
                 backdrop = backdrop,
+                paintBackground = paintBackground,
             )
         }
     }
@@ -621,27 +626,30 @@ private fun BoxScope.TheaterPlateBackgroundLayers(
     visuals: TheaterPlateStageVisuals,
     layoutSpec: TheaterPlateStageLayoutSpec,
     showStateLabel: Boolean,
+    paintBackground: Boolean,
     backdrop: (@Composable BoxScope.() -> Unit)?,
 ) {
-    Canvas(modifier = Modifier.matchParentSize()) {
-        drawTheaterPlateBase(visuals)
-    }
-    if (backdrop != null && visuals.backdropOpacity > 0f) {
-        Box(
-            modifier = Modifier
-                .align(Alignment.TopCenter)
-                .fillMaxWidth()
-                .height(layoutSpec.backdropBandHeight)
-                .alpha(visuals.backdropOpacity)
-                .clipToBounds()
-                .semantics { contentDescription = "Theater Plate backdrop band" },
-        ) {
-            backdrop()
+    if (paintBackground) {
+        Canvas(modifier = Modifier.matchParentSize()) {
+            drawTheaterPlateBase(visuals)
         }
-    }
-    Canvas(modifier = Modifier.matchParentSize()) {
-        drawTheaterPlateOverlay(visuals)
-        drawTheaterPlateGrain(visuals)
+        if (backdrop != null && visuals.backdropOpacity > 0f) {
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .fillMaxWidth()
+                    .height(layoutSpec.backdropBandHeight)
+                    .alpha(visuals.backdropOpacity)
+                    .clipToBounds()
+                    .semantics { contentDescription = "Theater Plate backdrop band" },
+            ) {
+                backdrop()
+            }
+        }
+        Canvas(modifier = Modifier.matchParentSize()) {
+            drawTheaterPlateOverlay(visuals)
+            drawTheaterPlateGrain(visuals)
+        }
     }
     if (showStateLabel) {
         visuals.explicitStateLabel?.let { label ->

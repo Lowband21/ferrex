@@ -176,6 +176,7 @@ internal fun TvHomeContent(
     )
 
     TheaterPlateStage(
+        paintBackground = !com.ferrex.android.core.appearance.LocalSelectedBackground.current,
         modifier = Modifier.testTag(FerrexQaTags.Tv.Home),
         analysis = resolvedBackdropState.analysis,
         adaptation = stageAdaptation,

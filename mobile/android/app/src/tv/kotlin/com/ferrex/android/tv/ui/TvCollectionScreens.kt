@@ -95,7 +95,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
     val members=inspection?.snapshot?.members.orEmpty()
     val media=members.mapNotNull { m -> cards.firstOrNull { it.route.mediaId==m.mediaId.id && it.route.mediaType.routeValue==m.mediaId.kind } }
     val last=restorer.state.lastTarget(restorer.screen)
-    TvScaffold(contentMaxWidth=1600.dp,verticalArrangement=Arrangement.Top) {
+    TvScaffold(paintBackground = !com.ferrex.android.core.appearance.LocalSelectedBackground.current, contentMaxWidth=1600.dp,verticalArrangement=Arrangement.Top) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(24.dp)) {
             Text(inspection?.title ?: "Collections",Modifier.weight(1f),style=MaterialTheme.typography.headlineSmall)
             TvCollectionActions(listOf(TvCollectionAction("back","Back",select=onBack),TvCollectionAction("refresh","Refresh") {

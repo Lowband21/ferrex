@@ -534,7 +534,7 @@ internal class BackgroundStore(
             } }
             used = usedBytes()
         }
-        if (used + bytes > ceiling || Files.getFileStore(root).usableSpace < bytes + 1024 * 1024) throw IOException("Background disk budget unavailable")
+        if (used + bytes > ceiling || root.toFile().usableSpace < bytes + 1024 * 1024) throw IOException("Background disk budget unavailable")
         val entries = listOf(root, root.resolve("objects")).sumOf { directory -> Files.list(directory).use { it.count() } }
         require(entries + (if (Files.exists(temporary)) 0 else 1) <= 1024) { "Too many background files" }
     }
