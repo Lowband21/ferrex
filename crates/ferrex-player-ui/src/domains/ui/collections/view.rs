@@ -1,5 +1,8 @@
 use super::{
-    model::{CollectionLibraryInput, CollectionViewOrder},
+    model::{
+        CollectionLibraryInput, CollectionViewOrder,
+        is_collection_member_visible,
+    },
     state::CollectionWorkspace,
 };
 
@@ -14,6 +17,7 @@ impl CollectionWorkspace {
         let query = self.view.title_query.trim().to_lowercase();
         let mut rows: Vec<_> = members
             .iter()
+            .filter(|member| is_collection_member_visible(member))
             .filter(|member| member.title.to_lowercase().contains(&query))
             .collect();
         match self.view.order {

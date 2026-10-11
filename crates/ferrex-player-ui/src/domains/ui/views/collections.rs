@@ -28,7 +28,9 @@ use uuid::Uuid;
 
 use crate::{
     domains::ui::{
-        collections::{self, CollectionsMessage},
+        collections::{
+            self, CollectionsMessage, model::is_collection_member_visible,
+        },
         messages::UiMessage,
         shell_ui::UiShellMessage,
         tabs::{
@@ -796,16 +798,6 @@ fn detail_shell<'a>(
     .width(Length::Fill)
     .height(Length::Fill)
     .into()
-}
-
-fn is_collection_member_visible(item: &CollectionMember) -> bool {
-    !matches!(
-        item.availability.status,
-        CollectionMemberAvailabilityStatus::Missing
-            | CollectionMemberAvailabilityStatus::Unavailable
-            | CollectionMemberAvailabilityStatus::Tombstoned
-            | CollectionMemberAvailabilityStatus::Archived
-    )
 }
 
 fn collection_item_action(

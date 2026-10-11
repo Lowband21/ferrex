@@ -3,8 +3,20 @@
 //! Navigation, layout preference, artwork and playback remain shell-owned.
 //! No projection of visible rows is a replacement membership definition.
 use ferrex_core::api::types::collections::{
-    CollectionDetail, CollectionMember,
+    CollectionDetail, CollectionMember, CollectionMemberAvailabilityStatus,
 };
+
+/// Availability projection shared by rendering and visible-member actions.
+/// Hidden members still belong to the complete published/edit membership.
+pub(crate) fn is_collection_member_visible(item: &CollectionMember) -> bool {
+    !matches!(
+        item.availability.status,
+        CollectionMemberAvailabilityStatus::Missing
+            | CollectionMemberAvailabilityStatus::Unavailable
+            | CollectionMemberAvailabilityStatus::Tombstoned
+            | CollectionMemberAvailabilityStatus::Archived
+    )
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PublishedCollection {
