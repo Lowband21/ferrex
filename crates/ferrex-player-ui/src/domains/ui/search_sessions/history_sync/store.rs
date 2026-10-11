@@ -359,11 +359,27 @@ impl Writer {
         let path = root.join("state.json");
         let snapshot = match private_read(&path)? {
             Some(bytes) => {
-                let s: Snapshot = serde_json::from_slice(&bytes)
+                let mut s: Snapshot = serde_json::from_slice(&bytes)
                     .map_err(|_| StoreError::Invalid)?;
+                let upgrade = s.version == 1;
+                if upgrade {
+                    // v1 cannot smuggle v2 fields into an otherwise valid document.
+                    if !s.qualified.is_empty()
+                        || !s.recorded.is_empty()
+                        || !s.import_fences.is_empty()
+                        || s.remote_index.is_some()
+                        || !s.migration_cursors.is_empty()
+                    {
+                        return Err(StoreError::Invalid);
+                    }
+                    s.version = 2;
+                }
                 s.validate()?;
                 if s.scope != scope {
                     return Err(StoreError::Invalid);
+                }
+                if upgrade {
+                    publish(&root, &s, hooks)?;
                 }
                 s
             }

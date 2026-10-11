@@ -7,6 +7,7 @@ use crate::{
 };
 use ferrex_core::api::routes::v1;
 pub use ferrex_core::api::types::history::*;
+pub use ferrex_core::api::types::semantic_discovery::DiscoveryOperation;
 use reqwest::Method;
 use std::collections::HashSet;
 use uuid::Uuid;
@@ -195,6 +196,7 @@ pub enum HistoryCommandKind {
 }
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryCommandMetadata {
+    pub source_id: Option<Uuid>,
     pub mutation_id: Uuid,
     pub epoch: i64,
     pub kind: HistoryCommandKind,
@@ -233,7 +235,17 @@ impl DurableHistoryCommand {
             }
             _ => self.entry_id.into_iter().collect(),
         };
+        let source_id = if self.kind == HistoryCommandKind::Import {
+            Some(
+                serde_json::from_str::<HistoryImport>(&self.body)
+                    .map_err(|_| invalid())?
+                    .source_id,
+            )
+        } else {
+            None
+        };
         Ok(HistoryCommandMetadata {
+            source_id,
             mutation_id: shape.id,
             epoch: shape.epoch,
             kind: self.kind,
@@ -452,6 +464,39 @@ impl HistorySession {
             return Err(protocol(false));
         }
         Ok(page)
+    }
+    /// Read-only lookup pinned to this verified login, even if polled later.
+    /// The caller must additionally check current content revisions and recorded selection.
+    pub async fn read_discovery_operation(
+        &self,
+        request_id: Uuid,
+    ) -> Result<DiscoveryOperation, HistoryError> {
+        if request_id.is_nil() {
+            return Err(invalid());
+        }
+        let operation: DiscoveryOperation = self
+            .client
+            .native_request(
+                &self.lineage,
+                Method::GET,
+                &v1::discovery::REQUEST
+                    .replace("{request_id}", &request_id.to_string()),
+                &[],
+                None,
+                false,
+            )
+            .await?;
+        if operation.request_id != request_id
+            || operation.record.proposal_id.is_nil()
+            || operation.record.run_id.is_nil()
+            || operation.authority.owner_id != self.scope.account_id
+            || operation.authority.server_id != self.scope.server_id
+            || operation.authority.policy_revision < 0
+            || operation.authority.corpus_revision < 0
+        {
+            return Err(protocol(false));
+        }
+        Ok(operation)
     }
     pub async fn reopen(
         &self,

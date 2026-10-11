@@ -11,9 +11,9 @@ use std::{
     },
     time::{Duration, Instant},
 };
-struct Temp(PathBuf);
+pub(super) struct Temp(pub(super) PathBuf);
 impl Temp {
-    fn new() -> Self {
+    pub(super) fn new() -> Self {
         let p = std::env::temp_dir()
             .join(format!("ferrex-history-test-{}", Uuid::new_v4()));
         std::fs::create_dir(&p).unwrap();
@@ -32,7 +32,7 @@ fn scope() -> Scope {
         account_id: Uuid::from_u128(2),
     }
 }
-fn admission(id: Uuid) -> Admission {
+pub(super) fn admission(id: Uuid) -> Admission {
     Admission {
         id,
         recorded_at: Utc::now(),
@@ -929,5 +929,277 @@ async fn correction_recovery_bounds_orphans_without_touching_committed_outbox()
                 .starts_with("state-"))
             .count(),
         0
+    );
+}
+
+#[tokio::test]
+async fn b1_qualification_cas_preserves_original_and_clear_blocks_it() {
+    let p = Temp::new();
+    let (h, _) = reopen(&p).await;
+    let mut a = admission(Uuid::new_v4());
+    a.provenance.observed_epoch = Some(1);
+    let c = apply(&h, Transition::Admit(a.clone())).await;
+    let original = c.snapshot().admissions[&a.id].clone();
+    apply(
+        &h,
+        Transition::Observe(RemoteObservation {
+            epoch: 1,
+            revision: 0,
+            legacy_import_allowed: true,
+        }),
+    )
+    .await;
+    let evidence = QualificationEvidence {
+        epoch: 1,
+        payload_digest: original.payload_digest().unwrap(),
+        discovery: None,
+        import_source: None,
+    };
+    let transition = Transition::QualifyAdmission {
+        id: a.id,
+        expected_sequence: original.local_sequence,
+        evidence,
+    };
+    let c = apply(&h, transition.clone()).await;
+    assert_eq!(
+        c.snapshot().admissions[&a.id].payload_digest().unwrap(),
+        original.payload_digest().unwrap()
+    );
+    assert_eq!(
+        c.snapshot().admissions[&a.id].qualification,
+        Qualification::ReadyAtEpoch
+    );
+    assert_eq!(
+        h.try_submit(transition)
+            .unwrap()
+            .finish()
+            .await
+            .unwrap_err(),
+        StoreError::Conflict
+    );
+    apply(
+        &h,
+        Transition::Observe(RemoteObservation {
+            epoch: 2,
+            revision: 1,
+            legacy_import_allowed: false,
+        }),
+    )
+    .await;
+    let c = apply(&h, Transition::Read).await;
+    let t = Transition::QualifyAdmission {
+        id: a.id,
+        expected_sequence: c.snapshot().admissions[&a.id].local_sequence,
+        evidence: QualificationEvidence {
+            epoch: 2,
+            payload_digest: original.payload_digest().unwrap(),
+            discovery: None,
+            import_source: None,
+        },
+    };
+    assert_eq!(
+        h.try_submit(t).unwrap().finish().await.unwrap_err(),
+        StoreError::Conflict
+    );
+}
+#[tokio::test]
+async fn b1_unwitnessed_admission_cannot_be_restamped_as_put() {
+    let p = Temp::new();
+    let (h, _) = reopen(&p).await;
+    let a = admission(Uuid::new_v4());
+    let c = apply(&h, Transition::Admit(a.clone())).await;
+    let seq = c.snapshot().admissions[&a.id].local_sequence;
+    apply(
+        &h,
+        Transition::Observe(RemoteObservation {
+            epoch: 1,
+            revision: 0,
+            legacy_import_allowed: true,
+        }),
+    )
+    .await;
+    let evidence = QualificationEvidence {
+        epoch: 1,
+        payload_digest: a.payload_digest().unwrap(),
+        discovery: None,
+        import_source: None,
+    };
+    assert_eq!(
+        h.try_submit(Transition::QualifyAdmission {
+            id: a.id,
+            expected_sequence: seq,
+            evidence
+        })
+        .unwrap()
+        .finish()
+        .await
+        .unwrap_err(),
+        StoreError::EpochUnqualified
+    );
+}
+#[tokio::test]
+async fn b1_v1_upgrade_keeps_inflight_bytes() {
+    let p = Temp::new();
+    let (h, _) = reopen(&p).await;
+    apply(
+        &h,
+        Transition::Observe(RemoteObservation {
+            epoch: 1,
+            revision: 0,
+            legacy_import_allowed: true,
+        }),
+    )
+    .await;
+    let id = Uuid::new_v4();
+    let cmd = put(&scope(), Uuid::new_v4(), id);
+    let bytes = serde_json::to_vec(&cmd).unwrap();
+    apply(&h, Transition::Stage(cmd)).await;
+    let c = apply(&h, Transition::Begin(id)).await;
+    let mut value = serde_json::to_value(c.snapshot()).unwrap();
+    value["version"] = json!(1);
+    for key in [
+        "qualified",
+        "recorded",
+        "import_fences",
+        "remote_index",
+        "migration_cursors",
+    ] {
+        value.as_object_mut().unwrap().remove(key);
+    }
+    h.revoke();
+    drop(h);
+    // Acquire/release successor lock before replacing committed fixture bytes.
+    let (h, _) = reopen(&p).await;
+    h.revoke();
+    drop(h);
+    std::fs::write(state_file(&p), serde_json::to_vec(&value).unwrap())
+        .unwrap();
+    let (_, c) = reopen(&p).await;
+    assert_eq!(c.snapshot().version, 2);
+    assert_eq!(
+        serde_json::to_vec(&c.snapshot().outbox[&id].command).unwrap(),
+        bytes
+    );
+    assert_eq!(c.snapshot().outbox[&id].state, OutboxState::InFlight);
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(
+            &std::fs::read(state_file(&p)).unwrap()
+        )
+        .unwrap()["version"],
+        json!(2)
+    );
+}
+#[tokio::test]
+async fn b1_remote_index_cas_preserves_intervening_local_admission() {
+    let p = Temp::new();
+    let (h, _) = reopen(&p).await;
+    let r = RemoteObservation {
+        epoch: 1,
+        revision: 0,
+        legacy_import_allowed: true,
+    };
+    let c = apply(&h, Transition::Observe(r.clone())).await;
+    let seq = c.snapshot().sequence;
+    apply(&h, Transition::Admit(admission(Uuid::new_v4()))).await;
+    let index = RemoteIndex {
+        anchor: r,
+        entries: vec![],
+        complete: false,
+    };
+    assert_eq!(
+        h.try_submit(Transition::CommitRemoteIndex {
+            expected_sequence: seq,
+            index: index.clone()
+        })
+        .unwrap()
+        .finish()
+        .await
+        .unwrap_err(),
+        StoreError::Conflict
+    );
+    let c = apply(&h, Transition::Read).await;
+    let c = apply(
+        &h,
+        Transition::CommitRemoteIndex {
+            expected_sequence: c.snapshot().sequence,
+            index,
+        },
+    )
+    .await;
+    assert!(!c.snapshot().remote_index.as_ref().unwrap().complete);
+    assert_eq!(c.snapshot().admissions.len(), 1);
+}
+
+#[tokio::test]
+async fn b1_cached_summaries_cannot_resurrect_pending_delete_or_clear() {
+    let p = Temp::new();
+    let (h, _) = reopen(&p).await;
+    let id = Uuid::new_v4();
+    let anchor = RemoteObservation {
+        epoch: 1,
+        revision: 1,
+        legacy_import_allowed: true,
+    };
+    let c = apply(&h, Transition::Observe(anchor.clone())).await;
+    let index = RemoteIndex {
+        anchor,
+        complete: true,
+        entries: vec![HistorySummary {
+            id,
+            revision: 1,
+            kind: ferrex_player_api::history::HistoryKind::Search,
+            query: "remote".into(),
+            recorded_at: Utc::now(),
+            updated_at: Utc::now(),
+        }],
+    };
+    apply(
+        &h,
+        Transition::CommitRemoteIndex {
+            expected_sequence: c.snapshot().sequence,
+            index: index.clone(),
+        },
+    )
+    .await;
+    let mutation = Uuid::new_v4();
+    let command:DurableHistoryCommand=serde_json::from_value(json!({"version":1,"origin":scope().origin,"server_id":scope().server_id,"account_id":scope().account_id,"kind":"delete","entry_id":id,"body":serde_json::to_string(&ferrex_player_api::history::HistoryDelete{schema_version:1,mutation_id:mutation,epoch:1}).unwrap()})).unwrap();
+    let c = apply(&h, Transition::Stage(command)).await;
+    assert!(
+        c.snapshot()
+            .remote_index
+            .as_ref()
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    let c = apply(
+        &h,
+        Transition::CommitRemoteIndex {
+            expected_sequence: c.snapshot().sequence,
+            index: index.clone(),
+        },
+    )
+    .await;
+    assert!(
+        c.snapshot()
+            .remote_index
+            .as_ref()
+            .unwrap()
+            .entries
+            .is_empty()
+    );
+    let command:DurableHistoryCommand=serde_json::from_value(json!({"version":1,"origin":scope().origin,"server_id":scope().server_id,"account_id":scope().account_id,"kind":"clear","entry_id":null,"body":serde_json::to_string(&ferrex_player_api::history::HistoryClear{schema_version:1,mutation_id:Uuid::new_v4(),expected_epoch:1,expected_revision:1,confirmed:true}).unwrap()})).unwrap();
+    let c = apply(&h, Transition::Stage(command)).await;
+    assert!(c.snapshot().remote_index.is_none());
+    assert_eq!(
+        h.try_submit(Transition::CommitRemoteIndex {
+            expected_sequence: c.snapshot().sequence,
+            index
+        })
+        .unwrap()
+        .finish()
+        .await
+        .unwrap_err(),
+        StoreError::Conflict
     );
 }

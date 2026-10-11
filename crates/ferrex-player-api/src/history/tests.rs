@@ -993,3 +993,48 @@ async fn service_adapter_captures_before_future_poll_and_default_stub_is_unsuppo
         HistoryFailure::Unsupported
     );
 }
+
+fn discovery_operation(request_id: Uuid) -> Value {
+    json!({"request_id":request_id,"authority":{"owner_id":ACCOUNT,"server_id":SERVER,"policy_revision":1,"corpus_revision":1},
+        "record":{"proposal_id":Uuid::from_u128(20),"run_id":Uuid::from_u128(21),"status":"running","proposal":null,"error":null},
+        "proposal_revision":null,"rule":{"version":1,"pipeline":{},"prompt":"recorded","library_ids":[],"filters":{},"reference_media_ids":[],"target_count":8,"use_watch_history":false,"language":null,"steering":[]},"refinement":null,"comparison":null})
+}
+#[tokio::test]
+async fn b1_discovery_read_is_get_and_rejects_wrong_identity() {
+    let request_id = Uuid::new_v4();
+    for wrong in 0..4 {
+        let http = Http::history(move |r| {
+            assert_eq!(r.method, "GET");
+            assert!(r.target.ends_with(&request_id.to_string()));
+            let mut o = discovery_operation(request_id);
+            match wrong {
+                1 => o["request_id"] = json!(Uuid::new_v4()),
+                2 => o["authority"]["owner_id"] = json!(Uuid::new_v4()),
+                3 => o["authority"]["server_id"] = json!(Uuid::new_v4()),
+                _ => {}
+            }
+            Reply::data(o)
+        });
+        let (_, s) = http.session().await;
+        let result = s.read_discovery_operation(request_id).await;
+        if wrong == 0 {
+            assert_eq!(result.unwrap().request_id, request_id);
+        } else {
+            assert_eq!(result.unwrap_err().failure, HistoryFailure::Protocol);
+        }
+    }
+}
+#[tokio::test]
+async fn b1_queued_discovery_read_never_acquires_replacement_login() {
+    let http = Http::history(|_| {
+        panic!("queued old-login lookup must not reach the server")
+    });
+    let (client, s) = http.session().await;
+    let queued = s.read_discovery_operation(Uuid::new_v4());
+    client.set_token(Some(token("replacement"))).await;
+    assert_eq!(
+        queued.await.unwrap_err().failure,
+        HistoryFailure::IdentityChanged
+    );
+    assert_eq!(http.requests.lock().unwrap().len(), 2);
+}
