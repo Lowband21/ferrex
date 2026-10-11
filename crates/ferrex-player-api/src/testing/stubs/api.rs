@@ -114,6 +114,7 @@ struct InnerApiState {
     global_search_error: Option<String>,
     filtered_indices_requests: Vec<(Uuid, FilterIndicesRequest)>,
     filtered_indices_response: Vec<u32>,
+    all_library_indices_fixture: Option<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse>,
     global_search_requests:
         Vec<ferrex_core::api::types::search::GlobalSearchRequest>,
 }
@@ -198,6 +199,7 @@ impl TestApiService {
                 global_search_error: None,
                 filtered_indices_requests: Vec::new(),
                 filtered_indices_response: Vec::new(),
+                all_library_indices_fixture: None,
                 global_search_requests: Vec::new(),
             })),
             base_url: Arc::from(base_url_string),
@@ -206,6 +208,11 @@ impl TestApiService {
 
     /// Explicit fixture authority for native subscription tests. An unseeded
     /// adapter still rejects verification, just like an unsupported real API.
+    /// Explicit prebuilt server index for native fixtures. No production fallback.
+    pub fn set_all_library_indices_fixture(&self, response: ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse) {
+        self.inner.write().unwrap().all_library_indices_fixture=Some(response);
+    }
+
     pub fn set_content_access_snapshot(
         &self,
         snapshot: Option<
@@ -2758,6 +2765,16 @@ impl ApiService for TestApiService {
     ) -> RepositoryResult<TmdbImportCollectionResponse> {
         request.refresh_existing = true;
         self.import_tmdb_collection(request).await
+    }
+
+    fn all_library_indices(&self, request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest)
+        -> std::pin::Pin<Box<dyn std::future::Future<Output=RepositoryResult<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse>> + Send + 'static>> {
+        let mut response=self.inner.read().unwrap().all_library_indices_fixture.clone();
+        Box::pin(async move {
+            let Some(mut response)=response.take() else {return Err(RepositoryError::QueryFailed("No prebuilt All libraries fixture".into()))};
+            response.request_id=request.request_id;
+            Ok(response)
+        })
     }
 
     async fn fetch_filtered_indices(

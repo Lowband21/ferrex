@@ -203,6 +203,38 @@ pub fn update_browse(
                 snapshot.server_id,
             );
             let generation = Uuid::new_v4();
+            // Combined Browse saves the installed query observation. A fresh
+            // preview may detect changed membership, but cannot silently replace
+            // the set the user chose to save.
+            let expected_index_observation = if state.domains.ui.state.scope
+                == crate::domains::ui::shell_ui::Scope::BrowseAll
+            {
+                crate::domains::ui::library_ui::all_libraries::applied(state)
+                    .filter(|applied| {
+                        match (&input, &applied.normalized_query) {
+                            (
+                                BrowseCollectionInput::Expression { query },
+                                Some(normalized),
+                            ) => {
+                                serde_json::to_value(query).ok()
+                                    == serde_json::to_value(normalized).ok()
+                            }
+                            _ => false,
+                        }
+                    })
+                    .and_then(|applied| applied.observation.clone())
+            } else {
+                None
+            };
+            if state.domains.ui.state.scope
+                == crate::domains::ui::shell_ui::Scope::BrowseAll
+                && expected_index_observation.is_none()
+            {
+                state.domains.ui.state.error_message = Some(
+                    "Reload All libraries before saving this query.".into(),
+                );
+                return DomainUpdateResult::task(Task::none());
+            }
             let query = input.clone();
             super::collections_tab_mut(state).browse_save =
                 Some(BrowseSaveDraft {
@@ -253,6 +285,13 @@ pub fn update_browse(
                     } else {
                         None
                     };
+                    if let (Some(expected), Some(actual)) =
+                        (&expected_index_observation, &preview)
+                    {
+                        if *expected != actual.observation {
+                            return Err("All libraries changed since this view was loaded. Refresh Browse before saving.".into());
+                        }
+                    }
                     Ok(BrowseReady {
                         session,
                         preview,

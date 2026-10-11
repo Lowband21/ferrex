@@ -1,0 +1,289 @@
+use super::*;
+use ferrex_core::{
+    domain::content_access::ContentAccessSnapshot,
+    domain::users::rbac::UserPermissions,
+    player_prelude::{LibraryId, MovieID, SeriesID},
+};
+use ferrex_player_api::{services::api::ApiService, testing::TestApiService};
+use ferrex_player_auth::{AuthenticationFlow, types::AuthenticationMode};
+
+pub(super) async fn state() -> State {
+    let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+    let user = api.fetch_current_user().await.unwrap();
+    let mut state = State::new("http://127.0.0.1:9".into());
+    state.api_service = api;
+    state.is_authenticated = true;
+    state.domains.auth.state.is_authenticated = true;
+    state.domains.auth.state.user_permissions = Some(UserPermissions {
+        user_id: user.id,
+        ..Default::default()
+    });
+    state.content_access = Some(ContentAccessSnapshot {
+        account_id: user.id,
+        server_id: Uuid::from_u128(12),
+        policy_revision: 1,
+        corpus_revision: 1,
+        permitted_library_ids: vec![
+            LibraryId(Uuid::from_u128(1)),
+            LibraryId(Uuid::from_u128(2)),
+        ],
+        verified_at: chrono::Utc::now(),
+        expires_at: chrono::Utc::now() + chrono::Duration::hours(1),
+    });
+    state.domains.auth.state.auth_flow = AuthenticationFlow::Authenticated {
+        user,
+        mode: AuthenticationMode::Online,
+    };
+    state.domains.ui.state.scope = Scope::BrowseAll;
+    state
+}
+pub(super) fn response(state: &State) -> AllLibraryIndicesResponse {
+    let grant = state.content_access.as_ref().unwrap();
+    let movie = MediaID::Movie(MovieID(Uuid::from_u128(21)));
+    let normalized_query = CollectionBrowseQuery {
+        filters: ferrex_core::query::types::MediaFilters {
+            library_ids: grant
+                .permitted_library_ids
+                .iter()
+                .map(|id| id.0)
+                .collect(),
+            ..Default::default()
+        },
+        sort: Default::default(),
+        search: None,
+        expression: None,
+    };
+    let ids =
+        vec![movie, MediaID::Series(SeriesID(Uuid::from_u128(21))), movie];
+    let observation=BrowseCollectionObservation {query_hash:ferrex_core::application::lab_selection::canonical_hash(&normalized_query).unwrap(),ordered_membership_hash:ferrex_core::application::lab_selection::canonical_hash(&ids).unwrap(),member_count:3,authority:ferrex_core::api::types::collection_authoring::CollectionAuthoringAuthority {server_id:grant.server_id,policy_revision:grant.policy_revision,corpus_revision:grant.corpus_revision}};
+    AllLibraryIndicesResponse {
+        schema_version: 1,
+        request_id: pending_request(state).unwrap(),
+        stamp: AllLibraryIndexStamp {
+            account_id: grant.account_id,
+            server_id: grant.server_id,
+            policy_revision: 1,
+            corpus_revision: 1,
+            catalog_sequence: 1,
+            watch_sequence: 1,
+        },
+        items: vec![
+            CatalogIndexEntry {
+                media_id: movie,
+                library_id: grant.permitted_library_ids[1],
+            },
+            CatalogIndexEntry {
+                media_id: MediaID::Series(SeriesID(Uuid::from_u128(21))),
+                library_id: grant.permitted_library_ids[0],
+            },
+            CatalogIndexEntry {
+                media_id: movie,
+                library_id: grant.permitted_library_ids[0],
+            },
+        ],
+        movies: vec![2, 0],
+        series: vec![1],
+        counts: CatalogPartitionCounts {
+            movies: CatalogPartitionCount {
+                total: 10,
+                matched: 2,
+            },
+            series: CatalogPartitionCount {
+                total: 8,
+                matched: 1,
+            },
+        },
+        complete: true,
+        normalized_query: Some(normalized_query),
+        observation: Some(observation),
+    }
+}
+fn install(state: &mut State) {
+    drop(reconcile(state));
+    let response = response(state);
+    let request = response.request_id;
+    let authority = ContentTaskAuthority::capture(state).unwrap();
+    drop(loaded(state, request, authority, Ok(response)));
+    assert!(applied(state).is_some());
+}
+#[tokio::test]
+async fn server_partition_order_is_retained_through_redraws_and_draft_edits() {
+    let mut state = state().await;
+    install(&mut state);
+    let installed = retained(&state).applied.as_ref().unwrap().clone();
+    assert_eq!(
+        installed.index.movies[0].library_id,
+        LibraryId(Uuid::from_u128(1))
+    );
+    assert_eq!(
+        installed.index.movies[1].library_id,
+        LibraryId(Uuid::from_u128(2))
+    );
+    assert_eq!(installed.counts.movies.total, 10);
+    for i in 0..30 {
+        state.window_size.width = 900.0 + i as f32;
+        state
+            .domains
+            .ui
+            .state
+            .library_surfaces
+            .surface_mut(library_surface::SurfaceId::BrowseAll)
+            .scroll_y = i as f32 * 700.0;
+        drop(reconcile(&mut state));
+        assert!(pending_request(&state).is_none());
+        assert!(Arc::ptr_eq(
+            &installed,
+            retained(&state).applied.as_ref().unwrap()
+        ));
+    }
+    state
+        .domains
+        .ui
+        .state
+        .selected_genres
+        .push(ferrex_core::player_prelude::UiGenre::Drama);
+    capture(&mut state);
+    drop(reconcile(&mut state));
+    assert!(pending_request(&state).is_none());
+    assert!(installed.filters.genres.is_empty());
+    assert_eq!(draft_spec(&state).genres, vec!["Drama"]);
+    drop(submit(&mut state, true));
+    assert!(pending_request(&state).is_some());
+}
+#[tokio::test]
+async fn newer_query_and_catalog_changes_fence_late_index_results() {
+    let mut state = state().await;
+    drop(reconcile(&mut state));
+    let old = response(&state);
+    let authority = ContentTaskAuthority::capture(&state).unwrap();
+    state.domains.ui.state.sort_by = SortBy::Rating;
+    drop(submit(&mut state, false));
+    let newer = pending_request(&state).unwrap();
+    assert_ne!(newer, old.request_id);
+    drop(loaded(
+        &mut state,
+        old.request_id,
+        authority.clone(),
+        Ok(old),
+    ));
+    assert_eq!(pending_request(&state), Some(newer));
+    assert!(applied(&state).is_none());
+    let old = response(&state);
+    invalidate(&mut state);
+    drop(loaded(&mut state, old.request_id, authority, Ok(old)));
+    assert_ne!(pending_request(&state), Some(newer));
+    assert!(applied(&state).is_none());
+}
+#[tokio::test]
+async fn account_api_grant_revision_scope_and_expiry_invalidate_retained_ids() {
+    for change in 0..6 {
+        let mut state = state().await;
+        install(&mut state);
+        let old = retained(&state).applied.as_ref().unwrap().clone();
+        match change {
+            0 => {
+                state.api_service =
+                    Arc::new(TestApiService::new("http://127.0.0.1:9"))
+            }
+            1 => state.server_url = "http://another.invalid".into(),
+            2 => state.content_access.as_mut().unwrap().policy_revision += 1,
+            3 => state.content_access.as_mut().unwrap().corpus_revision += 1,
+            4 => state
+                .content_access
+                .as_mut()
+                .unwrap()
+                .permitted_library_ids
+                .pop()
+                .map(|_| ())
+                .unwrap(),
+            _ => {
+                state.content_access.as_mut().unwrap().expires_at =
+                    chrono::Utc::now() - chrono::Duration::seconds(1)
+            }
+        }
+        assert!(applied(&state).is_none());
+        drop(reconcile(&mut state));
+        assert!(retained(&state).applied.is_none());
+        assert!(!old.authority.is_current(&state));
+    }
+}
+#[tokio::test]
+async fn malformed_incomplete_denied_or_mixed_stamp_indexes_are_never_installed()
+ {
+    for change in 0..13 {
+        let mut state = state().await;
+        drop(reconcile(&mut state));
+        let mut response = response(&state);
+        match change {
+            0 => response.movies = vec![0, 0],
+            1 => response.movies[0] = 99,
+            2 => response.movies[0] = 1,
+            3 => response.counts.movies.matched = 9,
+            4 => response.complete = false,
+            5 => response.stamp.server_id = Uuid::new_v4(),
+            6 => response.items[0].library_id = LibraryId(Uuid::new_v4()),
+            7 => response.schema_version = 99,
+            8 => response.request_id = Uuid::new_v4(),
+            9 => {
+                response.normalized_query = None;
+                response.observation = None;
+            }
+            10 => {
+                response.normalized_query.as_mut().unwrap().sort.secondary =
+                    Some(SortBy::Rating)
+            }
+            11 => {
+                response.normalized_query.as_mut().unwrap().search =
+                    Some(ferrex_core::query::types::SearchQuery {
+                        text: "different".into(),
+                        fields: vec![
+                            ferrex_core::query::types::SearchField::Title,
+                        ],
+                        fuzzy: true,
+                    })
+            }
+            _ => {
+                response
+                    .observation
+                    .as_mut()
+                    .unwrap()
+                    .ordered_membership_hash = "different".into()
+            }
+        }
+        let request = pending_request(&state).unwrap();
+        let authority = ContentTaskAuthority::capture(&state).unwrap();
+        drop(loaded(&mut state, request, authority, Ok(response)));
+        assert!(applied(&state).is_none(), "case {change}");
+        assert!(retained(&state).error.is_some());
+        drop(reconcile(&mut state));
+        assert!(
+            pending_request(&state).is_none(),
+            "errors must not create redraw request loops"
+        );
+    }
+}
+
+#[tokio::test]
+async fn canonical_genres_and_blank_search_accept_server_normalization_but_not_changed_filters()
+ {
+    for changed in [false, true] {
+        let mut state = state().await;
+        let authority = ContentTaskAuthority::capture(&state).unwrap();
+        let mut filters = FilterDraft::default()
+            .all_spec(SortBy::Title, SortOrder::Ascending);
+        filters.genres = vec!["  Action ".into(), "ACTION".into()];
+        filters.search = Some("   ".into());
+        drop(start(&mut state, authority.clone(), filters));
+        let mut response = response(&state);
+        response.normalized_query.as_mut().unwrap().filters.genres =
+            vec![if changed { "comedy" } else { "action" }.into()];
+        response.observation.as_mut().unwrap().query_hash =
+            ferrex_core::application::lab_selection::canonical_hash(
+                response.normalized_query.as_ref().unwrap(),
+            )
+            .unwrap();
+        let request = response.request_id;
+        drop(loaded(&mut state, request, authority, Ok(response)));
+        assert_eq!(applied(&state).is_some(), !changed);
+    }
+}

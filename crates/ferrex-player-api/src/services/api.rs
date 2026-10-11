@@ -49,14 +49,21 @@ pub trait ApiService: Send + Sync + Debug {
         _account_id: Uuid,
         _server_id: Uuid,
     ) -> std::pin::Pin<
-        Box<dyn std::future::Future<Output = Result<
-            crate::collection_authoring::CollectionAuthoringSession,
-            crate::collection_authoring::AuthoringError,
-        >> + Send + 'static>,
+        Box<
+            dyn std::future::Future<
+                    Output = Result<
+                        crate::collection_authoring::CollectionAuthoringSession,
+                        crate::collection_authoring::AuthoringError,
+                    >,
+                > + Send
+                + 'static,
+        >,
     > {
-        Box::pin(std::future::ready(Err(crate::history::HistoryError::local(
-            crate::history::HistoryFailure::Unsupported,
-        ))))
+        Box::pin(std::future::ready(Err(
+            crate::history::HistoryError::local(
+                crate::history::HistoryFailure::Unsupported,
+            ),
+        )))
     }
 
     /// Must capture login synchronously, before the returned future is queued.
@@ -135,6 +142,12 @@ pub trait ApiService: Send + Sync + Debug {
         )
     }
 
+    /// Capture login synchronously, before a metadata read is queued.
+    fn hydrate_media_references(&self, _request: crate::media_references::ReferenceHydrationRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_references::ReferenceHydrationResponse>> + Send + 'static>> {
+        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed("Metadata hydration is unavailable on this server".into()))))
+    }
+
+    /// Fetch all libraries from the server
     /// Capture login synchronously, before a metadata read is queued.
     fn hydrate_media_references(&self, _request: crate::media_references::ReferenceHydrationRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_references::ReferenceHydrationResponse>> + Send + 'static>> {
         Box::pin(std::future::ready(Err(RepositoryError::QueryFailed("Metadata hydration is unavailable on this server".into()))))
@@ -742,6 +755,14 @@ pub trait ApiService: Send + Sync + Debug {
         &self,
         request: TmdbImportCollectionRequest,
     ) -> RepositoryResult<TmdbImportCollectionResponse>;
+
+    /// Capture the login synchronously before a combined Browse read is queued.
+    fn all_library_indices(&self, _request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest)
+    -> std::pin::Pin<Box<dyn std::future::Future<Output=RepositoryResult<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse>> + Send + 'static>>{
+        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed(
+            "This server does not support All libraries indexes".into(),
+        ))))
+    }
 
     /// Fetch filtered index positions for a library based on the provided filter spec
     async fn fetch_filtered_indices(

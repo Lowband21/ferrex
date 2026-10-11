@@ -24,6 +24,24 @@ pub fn update_library_ui(
     message: LibraryUiMessage,
 ) -> DomainUpdateResult {
     let result = match message {
+        LibraryUiMessage::RetryAllLibraryReference(media) => {
+            DomainUpdateResult::task(super::all_libraries::hydration::retry(
+                state, media,
+            ))
+        }
+        LibraryUiMessage::AllLibraryReferencesLoaded(flight, result) => {
+            DomainUpdateResult::task(super::all_libraries::hydration::loaded(
+                state, flight, result,
+            ))
+        }
+        LibraryUiMessage::RetryAllLibraries => {
+            DomainUpdateResult::task(super::all_libraries::retry(state))
+        }
+        LibraryUiMessage::AllLibrariesLoaded(request, authority, result) => {
+            DomainUpdateResult::task(super::all_libraries::loaded(
+                state, request, authority, result,
+            ))
+        }
         LibraryUiMessage::BeginBrowseSave => {
             let Some(capture) = query_state::capture_browse_save(state) else {
                 return DomainUpdateResult::task(Task::none());
@@ -75,6 +93,14 @@ pub fn update_library_ui(
         }
         LibraryUiMessage::SetSortBy(sort_by) => {
             bump_keep_alive(state);
+            if state.domains.ui.state.scope
+                == crate::domains::ui::shell_ui::Scope::BrowseAll
+            {
+                state.domains.ui.state.sort_by = sort_by;
+                return DomainUpdateResult::task(super::all_libraries::submit(
+                    state, false,
+                ));
+            }
             // Update UI sort state and immediately refresh the active tab
             // to keep the grid populated while filtered indices are fetched.
             state.domains.ui.state.sort_by = sort_by;
@@ -153,6 +179,18 @@ pub fn update_library_ui(
             DomainUpdateResult::task(fetch_task)
         }
         LibraryUiMessage::ToggleSortOrder => {
+            if state.domains.ui.state.scope
+                == crate::domains::ui::shell_ui::Scope::BrowseAll
+            {
+                state.domains.ui.state.sort_order =
+                    match state.domains.ui.state.sort_order {
+                        SortOrder::Ascending => SortOrder::Descending,
+                        SortOrder::Descending => SortOrder::Ascending,
+                    };
+                return DomainUpdateResult::task(super::all_libraries::submit(
+                    state, false,
+                ));
+            }
             bump_keep_alive(state);
             // Toggle sort order and refresh the active tab immediately so the grid stays visible.
             state.domains.ui.state.sort_order =

@@ -499,41 +499,68 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
     use crate::domains::ui::library_ui::LibraryUiMessage;
     let id = SurfaceId::BrowseAll;
     let mode = library_surface::retained(state).preferences.mode(id);
-    let content =
-        iced::widget::responsive(move |size| match catalogue_cards(state) {
-            Err(message) => container(text(message)).padding(24).into(),
-            Ok(cards) => {
-                let movies: Vec<_> = cards
-                    .iter()
-                    .filter(|c| {
-                        c.media.is_some_and(|m| {
-                            matches!(m.media_id, MediaID::Movie(_))
-                        })
-                    })
-                    .cloned()
-                    .collect();
-                let series: Vec<_> = cards
-                    .into_iter()
-                    .filter(|c| {
-                        c.media.is_some_and(|m| {
-                            matches!(m.media_id, MediaID::Series(_))
-                        })
-                    })
-                    .collect();
-                let default = SurfaceState::default();
-                let retained = library_surface::retained(state)
-                    .surfaces
-                    .get(&id)
-                    .unwrap_or(&default);
-                library_surface::view::sections(
-                    &[("Movies", &movies), ("Series", &series)],
-                    retained,
-                    geometry(state, mode, size.width),
-                    |item, g| card(state, item, g, mode),
-                    move |vp| LibraryUiMessage::SurfaceScrolled(id, vp).into(),
+    let content = iced::widget::responsive(move |size| {
+        use crate::domains::ui::library_ui::all_libraries;
+        let Some(applied) = all_libraries::applied(state) else {
+            let all = all_libraries::retained(state);
+            return if let Some(error) = &all.error {
+                container(
+                    column![
+                        text(error),
+                        button("Retry").on_press(
+                            LibraryUiMessage::RetryAllLibraries.into()
+                        )
+                    ]
+                    .spacing(12),
                 )
-            }
-        });
+                .padding(24)
+                .into()
+            } else {
+                container(text("Loading All libraries…")).padding(24).into()
+            };
+        };
+        let default = SurfaceState::default();
+        let retained = library_surface::retained(state)
+            .surfaces
+            .get(&id)
+            .unwrap_or(&default);
+        let groups = applied.index.groups();
+        let grant = applied
+            .authority
+            .snapshot
+            .as_ref()
+            .expect("applied index has verified authority");
+        let grid = library_surface::view::sections_indexed(
+            &[("Movies", groups[0].len()), ("Series", groups[1].len())],
+            retained,
+            geometry(state, mode, size.width),
+            |group, index, g| {
+                library_surface::catalogue::visible_card(
+                    state,
+                    grant,
+                    groups[group][index],
+                    g,
+                    mode,
+                )
+            },
+            move |vp| LibraryUiMessage::SurfaceScrolled(id, vp).into(),
+        );
+        if let Some(error) = &all_libraries::retained(state).error {
+            column![
+                row![
+                    text(error),
+                    button("Retry")
+                        .on_press(LibraryUiMessage::RetryAllLibraries.into())
+                ]
+                .spacing(12),
+                grid
+            ]
+            .height(Length::Fill)
+            .into()
+        } else {
+            grid
+        }
+    });
     column![
         browse_selector(state),
         row![

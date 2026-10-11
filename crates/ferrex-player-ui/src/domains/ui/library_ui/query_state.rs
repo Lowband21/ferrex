@@ -42,13 +42,28 @@ impl FilterDraft {
         sort: SortBy,
         order: SortOrder,
     ) -> FilterIndicesRequest {
+        self.spec_kind(Some(kind), sort, order)
+    }
+    pub(crate) fn all_spec(
+        &self,
+        sort: SortBy,
+        order: SortOrder,
+    ) -> FilterIndicesRequest {
+        self.spec_kind(None, sort, order)
+    }
+    fn spec_kind(
+        &self,
+        kind: Option<LibraryType>,
+        sort: SortBy,
+        order: SortOrder,
+    ) -> FilterIndicesRequest {
         let genres = self
             .genres
             .iter()
             .map(|g| g.api_name().to_owned())
             .collect::<Vec<_>>();
         build_filter_indices_request(FilterRequestParams {
-            media_type: Some(match kind {
+            media_type: kind.map(|kind| match kind {
                 LibraryType::Movies => MediaTypeFilter::Movie,
                 LibraryType::Series => MediaTypeFilter::Series,
             }),
@@ -91,6 +106,13 @@ pub struct BrowseQueryView {
 }
 
 pub fn browse_query_view(state: &State) -> Option<BrowseQueryView> {
+    if state.domains.ui.state.scope == super::super::shell_ui::Scope::BrowseAll
+    {
+        return Some(BrowseQueryView {
+            applied: capture_browse_save(state).map(|c| c.input),
+            draft: super::all_libraries::draft_spec(state),
+        });
+    }
     let TabState::Library(tab) = state.tab_manager.active_tab() else {
         return None;
     };
@@ -104,15 +126,20 @@ pub fn browse_query_view(state: &State) -> Option<BrowseQueryView> {
 /// A local caller/query capture, never membership or write authority.
 pub(crate) fn capture_browse_save(state: &State) -> Option<BrowseSaveCapture> {
     use crate::domains::ui::{shell_ui::Scope, types::ViewState};
-    let Scope::Library(id) = state.domains.ui.state.scope else {
-        return None;
-    };
     if !matches!(state.domains.ui.state.view, ViewState::Library)
         || state.domains.search.state.presentation.is_open()
         || state.domains.ui.state.collection_save.visible
     {
         return None;
     }
+    if state.domains.ui.state.scope == Scope::BrowseAll {
+        let applied = super::all_libraries::applied(state)?;
+        applied.observation.as_ref()?;
+        return Some(BrowseSaveCapture {input:ferrex_player_api::collection_authoring::BrowseCollectionInput::Expression {query:applied.normalized_query.clone()?},origin:crate::domains::ui::collection_save::capture_origin(state,None)?,authority:applied.authority.clone(),request:applied.request});
+    }
+    let Scope::Library(id) = state.domains.ui.state.scope else {
+        return None;
+    };
     let TabState::Library(tab) = state.tab_manager.active_tab() else {
         return None;
     };
@@ -142,6 +169,11 @@ pub(crate) struct LibraryQueryState {
 }
 
 pub(crate) fn capture(state: &mut State) {
+    if state.domains.ui.state.scope == super::super::shell_ui::Scope::BrowseAll
+    {
+        super::all_libraries::capture(state);
+        return;
+    }
     let ui = &state.domains.ui.state;
     let draft = FilterDraft {
         genres: ui.selected_genres.clone(),
@@ -154,6 +186,11 @@ pub(crate) fn capture(state: &mut State) {
     }
 }
 pub(crate) fn project(state: &mut State) {
+    if state.domains.ui.state.scope == super::super::shell_ui::Scope::BrowseAll
+    {
+        super::all_libraries::project(state);
+        return;
+    }
     let ui = &mut state.domains.ui.state;
     if ui
         .error_message
@@ -179,6 +216,10 @@ pub(crate) fn submit(
     state: &mut State,
     apply_draft: bool,
 ) -> Task<DomainMessage> {
+    if state.domains.ui.state.scope == super::super::shell_ui::Scope::BrowseAll
+    {
+        return super::all_libraries::submit(state, apply_draft);
+    }
     capture(state);
     let TabState::Library(tab) = state.tab_manager.get_active_tab() else {
         return Task::none();

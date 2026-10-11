@@ -1,3 +1,4 @@
+mod catalog_indices;
 pub(crate) mod atmosphere;
 pub(crate) mod channels;
 pub(crate) mod collection_continuation;
@@ -2080,6 +2081,7 @@ fn authenticated_base_state(config: &AppConfig, tenfoot_mode: bool) -> State {
         "http://127.0.0.1:9",
     ));
     api.set_content_access_snapshot(state.content_access.clone());
+    api.set_all_library_indices_fixture(catalog_indices::response(state.content_access.as_ref().unwrap()));
     state.api_service = api;
     state.loading = false;
 

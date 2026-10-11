@@ -1,4 +1,6 @@
 //! Shared library/collection presentation. No membership or playback decisions.
+pub mod catalogue;
+pub mod index;
 pub mod model;
 pub(crate) mod preferences;
 #[cfg(test)]
@@ -92,6 +94,9 @@ pub(crate) fn change_browse_mode(
     let old_mode = retained(state).preferences.mode(id);
     if old_mode == mode {
         return iced::Task::none();
+    }
+    if id == SurfaceId::BrowseAll {
+        return change_all_libraries_mode(state, mode);
     }
     let mut cards = super::library::catalogue_cards(state).unwrap_or_default();
     if let SurfaceId::Library(library) = id {
@@ -203,4 +208,47 @@ pub(crate) fn change_browse_mode(
         }
     }
     scroll_to(scroll_id, AbsoluteOffset { x: 0.0, y: offset })
+}
+
+fn change_all_libraries_mode(
+    state: &mut State,
+    mode: ViewMode,
+) -> iced::Task<crate::common::messages::DomainMessage> {
+    use crate::domains::ui::library_ui::all_libraries;
+    use iced::widget::{operation::scroll_to, scrollable::AbsoluteOffset};
+    let id = SurfaceId::BrowseAll;
+    let old_mode = retained(state).preferences.mode(id);
+    let layout = &state.domains.ui.state.scaled_layout;
+    let geometry = |mode| {
+        SurfaceGeometry::new(
+            mode,
+            state.window_size.width,
+            layout.scale,
+            layout.container_width,
+            layout.poster_total_height + 2.0 * layout.v_animation_padding,
+        )
+    };
+    let previous = retained(state)
+        .surfaces
+        .get(&id)
+        .cloned()
+        .unwrap_or_default();
+    let (anchor, offset) =
+        all_libraries::applied(state).map_or((None, 0.0), |applied| {
+            let anchor =
+                applied.index.anchor(geometry(old_mode), previous.scroll_y);
+            (
+                anchor.map(index::BrowseIndex::key),
+                applied.index.offset(geometry(mode), anchor),
+            )
+        });
+    let surfaces = retained_mut(state);
+    surfaces.preferences.set(id, mode);
+    let surface = surfaces.surface_mut(id);
+    surface.anchor = anchor;
+    surface.scroll_y = offset;
+    scroll_to(
+        surface.scroll_id.clone(),
+        AbsoluteOffset { x: 0.0, y: offset },
+    )
 }

@@ -255,42 +255,56 @@ pub fn sections<'a, Message: Clone + 'a>(
     render_card: impl Fn(LibraryCard, SurfaceGeometry) -> Element<'a, Message>,
     on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
 ) -> Element<'a, Message> {
+    let counts: Vec<_> = groups
+        .iter()
+        .map(|(label, items)| (*label, items.len()))
+        .collect();
+    sections_indexed(
+        &counts,
+        retained,
+        geometry,
+        |group, index, geometry| {
+            render_card(groups[group].1[index].clone(), geometry)
+        },
+        on_scroll,
+    )
+}
+
+/// Render only viewport rows from retained ID partitions. The caller hydrates
+/// selected IDs; this primitive never visits or allocates offscreen records.
+pub fn sections_indexed<'a, Message: Clone + 'a>(
+    groups: &[(&str, usize)],
+    retained: &SurfaceState,
+    geometry: SurfaceGeometry,
+    render_card: impl Fn(usize, usize, SurfaceGeometry) -> Element<'a, Message>,
+    on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
+) -> Element<'a, Message> {
     let mut content = column![].spacing(0);
     let mut top = 0.0;
     let header = 48.0;
-    for (label, items) in groups {
+    for (group, (label, count)) in groups.iter().enumerate() {
         content = content
             .push(container(text(label.to_string()).size(24)).height(header));
         top += header;
-        if items.is_empty() {
+        if *count == 0 {
             content = content.push(
                 container(text("No titles available yet")).height(header),
             );
             top += header;
             continue;
         }
-        let rows = items.len().div_ceil(geometry.columns);
-        let start = ((retained.scroll_y - top).max(0.0) / geometry.row_height)
-            .floor() as usize;
-        let start = start.saturating_sub(1).min(rows);
-        let end = (((retained.scroll_y + retained.viewport_height - top)
-            .max(0.0)
-            / geometry.row_height)
-            .ceil() as usize
-            + 2)
-        .min(rows)
-        .max(start);
+        let rows = count.div_ceil(geometry.columns);
+        let visible = geometry.section_rows(*count, top, retained);
+        let (start, end) = (visible.start, visible.end);
         content = content
             .push(Space::new().height(start as f32 * geometry.row_height));
         for index in start..end {
             let mut cards = row![].spacing(geometry.gap);
-            for item in items
-                .iter()
-                .skip(index * geometry.columns)
-                .take(geometry.columns)
+            for item in (index * geometry.columns)
+                ..((index + 1) * geometry.columns).min(*count)
             {
                 cards = cards.push(
-                    container(render_card(item.clone(), geometry))
+                    container(render_card(group, item, geometry))
                         .width(geometry.card_width)
                         .height(geometry.card_height),
                 );

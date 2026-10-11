@@ -815,6 +815,7 @@ fn clear_cached_content(state: &mut State) {
     state.domains.search.state.clear();
     state.domains.search.state.cache.clear();
     let ui = &mut state.domains.ui.state;
+    ui.library_surfaces.browse_all = Default::default();
     ui.collection_save = Default::default();
     ui.search_detail_return = None;
     ui.channels = crate::domains::ui::channels::ChannelsState {

@@ -154,8 +154,23 @@ pub fn update_library(
         message @ (LibraryMessage::LibrariesLoaded(_)
         | LibraryMessage::LibrariesListLoaded(_)
         | LibraryMessage::LoadLibraries) => {
+            let bootstrap_completed =
+                matches!(&message, LibraryMessage::LibrariesLoaded(Ok(_)));
             let result = update_library_state_machine(state, message);
-            DomainUpdateResult::task(into_iced_task(result.task))
+            let mut tasks = vec![into_iced_task(result.task)];
+            if bootstrap_completed
+                && matches!(
+                    state.domains.library.state.load_state,
+                    super::LibrariesLoadState::Succeeded { .. }
+                )
+                && crate::common::messages::ContentTaskAuthority::capture(state)
+                    .is_some_and(|a| a.is_current(state))
+            {
+                if let crate::domains::ui::types::ViewState::CollectionDetail {collection_id}=state.domains.ui.state.view {
+                    tasks.push(Task::done(DomainMessage::Ui(crate::domains::ui::collections::CollectionsMessage::EnsureMemberMedia(collection_id).into())));
+                }
+            }
+            DomainUpdateResult::task(Task::batch(tasks))
         }
 
         LibraryMessage::CreateLibrary {
@@ -926,6 +941,7 @@ pub fn update_library(
 
         // Media events from server
         LibraryMessage::MediaDiscovered(references) => {
+            crate::domains::ui::library_ui::all_libraries::invalidate(state);
             use super::update_handlers::media_events::{
                 apply_media_discovered, build_children_changed_events,
             };
@@ -954,6 +970,7 @@ pub fn update_library(
         }
 
         LibraryMessage::MediaUpdated(media) => {
+            crate::domains::ui::library_ui::all_libraries::invalidate(state);
             use super::update_handlers::media_events::{
                 apply_media_updated, build_children_changed_events,
             };
@@ -974,6 +991,7 @@ pub fn update_library(
         }
 
         LibraryMessage::MediaDeleted(id) => {
+            crate::domains::ui::library_ui::all_libraries::invalidate(state);
             let mut touched_libraries: HashSet<LibraryId> = HashSet::new();
 
             let library_for_refresh =

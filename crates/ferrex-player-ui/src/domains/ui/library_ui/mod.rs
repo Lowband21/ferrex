@@ -1,3 +1,4 @@
+pub mod all_libraries;
 pub(crate) mod query_state;
 pub mod update;
 pub use query_state::{BrowseQueryView, browse_query_view};
@@ -13,6 +14,23 @@ use ferrex_core::player_prelude::{
 pub enum LibraryUiMessage {
     /// Capture the accepted Browse query at click handling, before authoring.
     BeginBrowseSave,
+    RetryAllLibraries,
+    RetryAllLibraryReference(super::views::library_surface::MediaKey),
+    AllLibraryReferencesLoaded(
+        all_libraries::hydration::ReferenceFlight,
+        Result<
+            ferrex_player_api::media_references::ReferenceHydrationResponse,
+            String,
+        >,
+    ),
+    AllLibrariesLoaded(
+        uuid::Uuid,
+        crate::common::messages::ContentTaskAuthority,
+        Result<
+            ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse,
+            String,
+        >,
+    ),
     ViewPreferencesLoaded(
         u64,
         Result<super::views::library_surface::ViewPreferences, String>,
@@ -54,6 +72,14 @@ impl LibraryUiMessage {
     pub fn name(&self) -> &'static str {
         match self {
             Self::BeginBrowseSave => "UI::BeginBrowseSave",
+            Self::RetryAllLibraries => "UI::RetryAllLibraries",
+            Self::RetryAllLibraryReference(..) => {
+                "UI::RetryAllLibraryReference"
+            }
+            Self::AllLibraryReferencesLoaded(..) => {
+                "UI::AllLibraryReferencesLoaded"
+            }
+            Self::AllLibrariesLoaded(..) => "UI::AllLibrariesLoaded",
             Self::ViewPreferencesLoaded(..) => "UI::ViewPreferencesLoaded",
             Self::ViewPreferencesSaved(..) => "UI::ViewPreferencesSaved",
             Self::SetViewMode(..) => "UI::SetViewMode",
@@ -82,6 +108,14 @@ impl std::fmt::Debug for LibraryUiMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::BeginBrowseSave => write!(f, "UI::BeginBrowseSave"),
+            Self::RetryAllLibraries => write!(f, "UI::RetryAllLibraries"),
+            Self::RetryAllLibraryReference(..) => {
+                write!(f, "UI::RetryAllLibraryReference")
+            }
+            Self::AllLibraryReferencesLoaded(..) => {
+                write!(f, "UI::AllLibraryReferencesLoaded")
+            }
+            Self::AllLibrariesLoaded(..) => write!(f, "UI::AllLibrariesLoaded"),
             Self::ViewPreferencesLoaded(..) => {
                 write!(f, "UI::ViewPreferencesLoaded")
             }

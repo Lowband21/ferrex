@@ -408,6 +408,11 @@ impl ApiService for ApiClientAdapter {
         Box::pin(self.client.history_session(account_id, server_id))
     }
 
+    fn all_library_indices(&self, request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest)
+        -> std::pin::Pin<Box<dyn std::future::Future<Output=RepositoryResult<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse>> + Send + 'static>> {
+        Box::pin(self.client.all_library_indices(request))
+    }
+
     fn supports_private_discovery_capture(&self) -> bool {
         cfg!(feature = "discovery-diagnostics")
     }

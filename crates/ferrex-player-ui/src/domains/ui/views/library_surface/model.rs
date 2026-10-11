@@ -94,6 +94,8 @@ impl ViewPreferences {
 }
 #[derive(Debug, Default)]
 pub struct LibrarySurfaces {
+    pub browse_all:
+        crate::domains::ui::library_ui::all_libraries::BrowseAllState,
     pub preferences: ViewPreferences,
     pub surfaces: HashMap<SurfaceId, SurfaceState>,
     pub preferences_requested: bool,
@@ -163,6 +165,27 @@ impl SurfaceGeometry {
             (state.viewport_height / self.row_height).ceil().max(1.0) as usize;
         (first.saturating_sub(1) * self.columns).min(count)
             ..((first + rows + 2) * self.columns).min(count)
+    }
+    /// Identical row window for section rendering and metadata demand.
+    pub fn section_rows(
+        &self,
+        count: usize,
+        top: f32,
+        state: &SurfaceState,
+    ) -> std::ops::Range<usize> {
+        let rows = count.div_ceil(self.columns);
+        let start =
+            (((state.scroll_y - top).max(0.0) / self.row_height).floor()
+                as usize)
+                .saturating_sub(1)
+                .min(rows);
+        let end = (((state.scroll_y + state.viewport_height - top).max(0.0)
+            / self.row_height)
+            .ceil() as usize
+            + 2)
+        .min(rows)
+        .max(start);
+        start..end
     }
     pub fn offset_for(
         &self,

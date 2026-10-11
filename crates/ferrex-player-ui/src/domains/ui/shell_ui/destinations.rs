@@ -191,6 +191,7 @@ pub(super) fn select(
 
     match scope {
         Scope::BrowseAll => {
+            crate::domains::ui::library_ui::all_libraries::invalidate(state);
             use crate::domains::ui::views::library_surface::{
                 SurfaceId, retained_mut,
             };

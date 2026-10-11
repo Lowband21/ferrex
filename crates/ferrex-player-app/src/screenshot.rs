@@ -1680,3 +1680,6 @@ mod material_fidelity_tests;
 
 #[cfg(test)]
 mod scan_bootstrap_tests;
+
+#[cfg(test)]
+mod browse_performance_tests;

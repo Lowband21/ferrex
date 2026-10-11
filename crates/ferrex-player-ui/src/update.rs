@@ -88,6 +88,12 @@ pub fn update(
         }
         message = *inner;
     }
+    let collection_before = match &state.domains.ui.state.view {
+        crate::domains::ui::types::ViewState::CollectionDetail {
+            collection_id,
+        } => Some(*collection_id),
+        _ => None,
+    };
     let content_task = matches!(
         &message,
         DomainMessage::Library(_)
@@ -98,6 +104,17 @@ pub fn update(
             | DomainMessage::Search(_)
             | DomainMessage::Focus(_)
     );
+
+    if matches!(
+        &message,
+        DomainMessage::Media(
+            crate::domains::media::messages::MediaMessage::ProgressUpdateSent(
+                ..
+            )
+        )
+    ) {
+        crate::domains::ui::library_ui::all_libraries::invalidate(state);
+    }
 
     // Get message name for profiling and debug logging
     let message_name = message.name();
@@ -347,6 +364,20 @@ pub fn update(
                 .map(move |m| search_sessions::bind(id, m)),
         );
     }
+
+    let collection_after = match &state.domains.ui.state.view {
+        crate::domains::ui::types::ViewState::CollectionDetail {
+            collection_id,
+        } => Some(*collection_id),
+        _ => None,
+    };
+    if collection_before.is_some() && collection_before != collection_after {
+        crate::domains::ui::collections::member_media_route_left(state);
+    }
+
+    tasks.push(crate::domains::ui::library_ui::all_libraries::reconcile(
+        state,
+    ));
 
     // Bind content results through reducer application, including responses
     // queued before an account change or known policy revocation.
