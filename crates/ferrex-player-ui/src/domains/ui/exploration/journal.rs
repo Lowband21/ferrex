@@ -1,5 +1,6 @@
 //! Device-local decisions and original operation payloads. Media cards are never
 //! restored from disk: the controller reads them from a freshly authorized API.
+pub(crate) mod history_source;
 use ferrex_core::api::types::{live_collections::*, semantic_discovery::*};
 use ferrex_model::MediaID;
 use serde::{Deserialize, Serialize};
@@ -314,6 +315,8 @@ static CLOCKS: OnceLock<Mutex<Clocks>> = OnceLock::new();
 #[derive(Clone, Debug)]
 pub struct Store {
     path: PathBuf,
+    history_source:
+        Arc<crate::domains::ui::search_sessions::history::source::LeaseState>,
     epoch: Uuid,
     clock: Arc<Mutex<WriteClock>>,
     latest: Arc<AtomicU64>,
@@ -378,6 +381,7 @@ impl Store {
             clock
         };
         Self {
+            history_source: history_source::source(&path),
             path,
             epoch,
             clock,
@@ -386,10 +390,13 @@ impl Store {
         }
     }
     pub fn invalidate(&self) {
+        self.history_source.invalidate(u64::MAX);
         self.active.store(false, Ordering::Release);
     }
     pub fn ticket(&self) -> u64 {
-        self.latest.fetch_add(1, Ordering::AcqRel) + 1
+        let ticket = self.latest.fetch_add(1, Ordering::AcqRel) + 1;
+        self.history_source.invalidate(ticket);
+        ticket
     }
     pub fn is_current(&self, ticket: u64) -> bool {
         self.active.load(Ordering::Acquire)
@@ -542,6 +549,7 @@ impl Store {
     fn at_archive(path: PathBuf) -> Self {
         // Reading an archive must not register a new write epoch.
         Self {
+            history_source: history_source::source(&path),
             path,
             epoch: Uuid::nil(),
             clock: Arc::new(Mutex::new(WriteClock { epoch: Uuid::nil() })),
@@ -580,6 +588,7 @@ impl Store {
         ticket: u64,
         journal: &Journal,
     ) -> Result<bool, String> {
+        self.history_source.invalidate(ticket);
         let bytes = serde_json::to_vec(journal)
             .map_err(|_| "Could not save the exploration.")?;
         if bytes.len() as u64 > MAX_BYTES {
@@ -623,6 +632,9 @@ impl Store {
             Ok(true)
         })();
         let _ = fs::remove_file(&temporary);
+        if matches!(result, Ok(true)) {
+            self.history_source.publish(ticket, ticket);
+        }
         result.map_err(str::to_owned)
     }
 }

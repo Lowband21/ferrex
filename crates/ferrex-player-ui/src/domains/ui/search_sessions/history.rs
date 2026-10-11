@@ -1,5 +1,6 @@
-//! User-visible history is independent of operation recovery. Immutable
-//! checkpoints become visible only after an atomic index publication.
+pub(crate) mod source;
+// User-visible history is independent of operation recovery. Immutable
+// checkpoints become visible only after an atomic index publication.
 use super::Checkpoint;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -36,6 +37,8 @@ struct Index {
 pub struct Store {
     root: PathBuf,
     index: Arc<Mutex<Index>>,
+    source: Arc<source::LeaseState>,
+    rows: Arc<Mutex<Vec<Summary>>>,
     next: Arc<AtomicU64>,
     active: Arc<AtomicBool>,
 }
@@ -96,26 +99,27 @@ impl Store {
             .ok_or("History sequence exhausted.")?;
         Ok(Self {
             root,
+            source: Arc::new(source::LeaseState::new(index.sequence)),
+            rows: Arc::new(Mutex::new(Self::rows(&index))),
             index: Arc::new(Mutex::new(index)),
             next: Arc::new(AtomicU64::new(next)),
             active: Arc::new(AtomicBool::new(true)),
         })
     }
     pub fn invalidate(&self) {
+        self.source.invalidate(u64::MAX);
         self.active.store(false, Ordering::Release);
     }
     pub fn ticket(&self) -> u64 {
-        self.next.fetch_add(1, Ordering::Relaxed)
+        let ticket = self.next.fetch_add(1, Ordering::Relaxed);
+        self.source.invalidate(ticket);
+        ticket
     }
     pub fn summaries(&self) -> Vec<Summary> {
-        let mut rows = self
-            .index
-            .lock()
-            .unwrap()
-            .entries
-            .values()
-            .cloned()
-            .collect::<Vec<_>>();
+        self.rows.lock().unwrap().clone()
+    }
+    fn rows(index: &Index) -> Vec<Summary> {
+        let mut rows = index.entries.values().cloned().collect::<Vec<_>>();
         rows.sort_by_key(|r| std::cmp::Reverse((r.updated_at, r.id)));
         rows
     }
@@ -147,8 +151,10 @@ impl Store {
                 .get(&record.id)
                 .is_some_and(|e| e.revision >= ticket)
         {
+            self.source.publish(ticket, index.sequence);
             return Ok(false);
         }
+        self.source.invalidate(ticket);
         let bytes = serde_json::to_vec(&record)
             .map_err(|_| "Could not encode history.")?;
         if bytes.len() as u64 > MAX_BYTES {
@@ -177,6 +183,8 @@ impl Store {
             self.invalidate();
             return Err(e);
         }
+        *self.rows.lock().unwrap() = Self::rows(&index);
+        self.source.publish(ticket, index.sequence);
         if let Some(old) = old.filter(|o| o.checkpoint != name) {
             let _ = fs::remove_file(self.root.join(old.checkpoint));
         }
@@ -193,25 +201,7 @@ impl Store {
                 .entries
                 .get(&id)
                 .ok_or("This history entry was removed.")?;
-            let name = &entry.checkpoint;
-            if !name.starts_with(&format!("{id}-"))
-                || name.contains('/')
-                || name.contains('\\')
-            {
-                return Err("Invalid history checkpoint reference.".into());
-            }
-            let bytes = read(&this.root.join(name))?
-                .ok_or("This history entry is unavailable.")?;
-            let digest = format!("{:x}", Sha256::digest(&bytes));
-            if name != &format!("{id}-{digest}.json") {
-                return Err("This history entry changed unexpectedly.".into());
-            }
-            let checkpoint: Checkpoint = serde_json::from_slice(&bytes)
-                .map_err(|_| "This history entry could not be read.")?;
-            if checkpoint.version != 1 || checkpoint.id != id {
-                return Err("This history entry is incompatible.".into());
-            }
-            Ok(checkpoint)
+            this.read_entry(entry)
         })
         .await
         .map_err(|_| "History loading was interrupted.".to_owned())?
@@ -226,18 +216,23 @@ impl Store {
     {
         let this = self.clone();
         let ticket = self.ticket();
-        let ids = if clear {
-            ids.into_iter()
-                .chain(self.index.lock().unwrap().entries.keys().copied())
-                .collect::<BTreeSet<_>>()
-        } else {
-            ids.into_iter().collect()
-        };
+        let ids: BTreeSet<_> = ids.into_iter().collect();
         async move {
             tokio::task::spawn_blocking(move || {
                 let mut index = this.index.lock().unwrap();
                 if !this.active.load(Ordering::Acquire) {
                     return Err("History access changed.".into());
+                }
+                this.source.invalidate(ticket);
+                let mut ids = ids;
+                if clear {
+                    ids.extend(
+                        index
+                            .entries
+                            .values()
+                            .filter(|e| e.revision <= ticket)
+                            .map(|e| e.id),
+                    );
                 }
                 let mut removed = vec![];
                 for id in ids {
@@ -254,6 +249,8 @@ impl Store {
                     this.invalidate();
                     return Err(error);
                 }
+                *this.rows.lock().unwrap() = Self::rows(&index);
+                this.source.publish(ticket, index.sequence);
                 for name in removed {
                     let _ = fs::remove_file(this.root.join(name));
                 }

@@ -2,6 +2,7 @@
 //! restart recovery performs readback only, and all responses carry authority.
 #[cfg(feature = "discovery-diagnostics")]
 pub mod diagnostics;
+pub(crate) mod history_bridge;
 pub(super) mod journal;
 mod network;
 #[cfg(test)]
@@ -288,6 +289,7 @@ impl ExplorationState {
             && self.pending().is_none()
             && self.preview.is_none()
             && self.current.is_some()
+            && self.journal.is_some()
     }
     pub fn can_continue(&self) -> bool {
         self.can_edit()
@@ -753,6 +755,10 @@ async fn restore_compatible(
 
 #[derive(Clone)]
 pub enum Message {
+    HistoryRecorded {
+        authority: ContentTaskAuthority,
+        fact: super::search_sessions::history_sync::controller::RecordedFact,
+    },
     #[cfg(feature = "discovery-diagnostics")]
     Diagnostic(diagnostics::Envelope),
     Loaded {
@@ -909,6 +915,7 @@ pub fn initialize(state: &mut State) -> Task<DomainMessage> {
     };
     let exploration = &state.domains.ui.state.exploration;
     if exploration.loading
+        || (exploration.current.is_some() && exploration.journal.is_none())
         || exploration.blocked
         || exploration.journal.as_ref().is_some_and(|j| {
             j.authority == grant && j.server_url == state.server_url
@@ -1146,10 +1153,8 @@ fn show_results(state: &mut State, restore: bool) {
     else {
         return;
     };
-    let Some(journal) = &e.journal else {
-        return;
-    };
-    let excluded = &journal.excluded;
+    let journal = e.journal.as_ref();
+    let excluded = journal.map(|j| j.excluded.as_slice()).unwrap_or(&[]);
     let mut results = SearchService::discovery_results(&proposal);
     results.retain(|row| {
         !excluded
@@ -1187,7 +1192,7 @@ fn show_results(state: &mut State, restore: bool) {
     search.displayed_results = search.results.len();
     search.loaded_groups = search.results.len();
     search.error = None;
-    if restore {
+    if restore && let Some(journal) = journal {
         search.selected_index = journal.selected.and_then(|id| {
             search.results.iter().position(|r| {
                 r.media_ref
@@ -1566,6 +1571,13 @@ fn run_pending(
     };
     #[cfg(feature = "discovery-diagnostics")]
     let diagnostic_session = diagnostics::active(state);
+    let recorded = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .pending()
+        .and_then(|p| history_bridge::recorded(state, p.command.id()));
     let e = &mut state.domains.ui.state.exploration;
     let (Some(store), Some(journal)) = (e.store.clone(), e.journal.clone())
     else {
@@ -1594,15 +1606,17 @@ fn run_pending(
     let id = command.id();
     let epoch = e.epoch;
     let cancel = pending.cancel_requested;
-    let ticket = store.ticket();
+    let ticket = if submit { store.ticket() } else { 0 };
     let api = state.api_service.clone();
     e.busy = true;
     e.error = None;
     if e.started.is_none() || submit {
         e.started = Some(Instant::now());
     }
-    Task::perform(
-        async move {
+    Task::run(
+        iced::stream::channel(2, async move |mut output| {
+            use futures::SinkExt;
+            let outcome = async {
             if delayed {
                 tokio::time::sleep(Duration::from_millis(1000)).await;
             }
@@ -1620,6 +1634,9 @@ fn run_pending(
                 }
                 if !store.is_current(ticket) {
                     return Message::Skipped { epoch, id };
+                }
+                if let Some((authority, fact)) = recorded {
+                    let _ = output.send(Message::HistoryRecorded { authority, fact }).await;
                 }
                 // Capability is checked on the connected server, before dispatch.
                 if api.discovery_profiles().await.is_err() {
@@ -1684,7 +1701,9 @@ fn run_pending(
                 Ok(outcome)
             });
             Message::Outcome { epoch, id, result }
-        },
+            }.await;
+            let _ = output.send(outcome).await;
+        }),
         move |msg| scoped(scope.clone(), msg),
     )
 }
@@ -1721,6 +1740,7 @@ fn begin(state: &mut State, command: Command) -> Task<DomainMessage> {
     state.domains.search.state.is_discovering = true;
     state.domains.search.state.is_searching = false;
     state.domains.search.state.error = None;
+    history_bridge::capture(state);
     run_pending(state, true, false)
 }
 
@@ -1904,6 +1924,11 @@ fn toggle(ids: &mut Vec<MediaID>, id: MediaID) {
 
 pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
     use super::search_sessions;
+    if let Message::HistoryRecorded { authority, fact } = msg {
+        return DomainUpdateResult::task(history_bridge::admit(
+            state, authority, fact,
+        ));
+    }
     let save = !matches!(&msg, Message::Persisted { .. });
     let id = state.domains.ui.state.search_sessions.active;
     let task =
@@ -1946,6 +1971,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         return restore_from_store(state, scope, grant, store);
     }
     match msg {
+        Message::HistoryRecorded { .. } => Task::none(),
         #[cfg(feature = "discovery-diagnostics")]
         Message::Diagnostic(_) => {
             unreachable!("handled before authority fence")
@@ -2790,6 +2816,11 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             }
         }
         Message::Start => {
+            if state.domains.ui.state.exploration.current.is_some()
+                && state.domains.ui.state.exploration.journal.is_none()
+            {
+                clear(state);
+            }
             if state.domains.ui.state.exploration.journal.is_none()
                 || state.domains.ui.state.exploration.loading
             {

@@ -1,7 +1,10 @@
 //! Search route/session ownership. Rendering primitives know nothing about this
 //! repository or the authority of a restored operation.
 pub mod history;
+pub mod history_sync;
 mod input;
+mod legacy_export;
+pub(crate) mod sync_binding;
 pub mod view;
 use super::exploration::{self, journal::Journal};
 use crate::{
@@ -89,6 +92,7 @@ pub struct Retained {
 }
 #[derive(Debug)]
 pub struct Sessions {
+    pub(crate) sync: sync_binding::Binding,
     pub active: Uuid,
     pub legacy: bool,
     retained: HashMap<Uuid, Retained>,
@@ -106,6 +110,7 @@ pub struct Sessions {
 impl Default for Sessions {
     fn default() -> Self {
         Self {
+            sync: Default::default(),
             active: Uuid::nil(),
             legacy: true,
             retained: HashMap::new(),
@@ -160,6 +165,7 @@ impl Focus {
 }
 #[derive(Clone, Debug)]
 pub enum Message {
+    Sync(sync_binding::Message),
     Focus(Focus),
     Step(bool),
     Activate,
@@ -234,6 +240,9 @@ fn authority(
     Some((a, grant))
 }
 pub fn initialize(state: &mut State) -> Task<DomainMessage> {
+    Task::batch([initialize_local(state), sync_binding::initialize(state)])
+}
+fn initialize_local(state: &mut State) -> Task<DomainMessage> {
     if state.interface_mode.is_tenfoot() || state.design_preview.is_some() {
         return Task::none();
     }
@@ -257,6 +266,8 @@ pub fn initialize(state: &mut State) -> Task<DomainMessage> {
 }
 pub fn clear(state: &mut State) {
     let s = &mut state.domains.ui.state.search_sessions;
+    let mut sync = std::mem::take(&mut s.sync);
+    sync.revoke();
     if let Some(store) = &s.store {
         store.invalidate();
     }
@@ -264,6 +275,7 @@ pub fn clear(state: &mut State) {
         old.exploration.invalidate_store();
     }
     *s = Sessions::default();
+    s.sync = sync;
 }
 fn checkpoint(state: &State) -> Option<Checkpoint> {
     let (_, grant) = authority(state)?;
@@ -554,6 +566,9 @@ pub fn back(state: &mut State) -> DomainUpdateResult {
 }
 pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
     match msg {
+        Message::Sync(msg) => {
+            DomainUpdateResult::task(sync_binding::update(state, msg))
+        }
         Message::Focus(f) => {
             state.domains.ui.state.search_sessions.focused = Some(f);
             DomainUpdateResult::task(Task::none())
@@ -594,7 +609,9 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             let task = remember(state);
             let presented = enter(state, Route::History);
             state.domains.ui.state.search_sessions.focused = Some(Focus::Back);
-            DomainUpdateResult::task(Task::batch([task, presented]))
+            let refresh =
+                sync_binding::update(state, sync_binding::Message::Refresh);
+            DomainUpdateResult::task(Task::batch([task, presented, refresh]))
         }
         Message::Resume(id) => resume(state, id),
         Message::AskClear => {
@@ -724,11 +741,7 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             } else {
                 state.domains.ui.state.search_sessions.cursor =
                     Some(record.search);
-                crate::domains::search::update::update(
-                    state,
-                    crate::domains::search::SearchMessage::ExecuteSearch,
-                )
-                .task
+                sync_binding::admissions::reopen(state)
             };
             DomainUpdateResult::task(Task::batch([presented, task]))
         }

@@ -172,6 +172,19 @@ fn native_search_history_entry_and_confirmation() {
     .enumerate()
     {
         let record=Checkpoint{version:1,id:Uuid::from_u128(index as u128+1),server_url:state.server_url.clone(),authority:ferrex_core::api::types::semantic_discovery::DiscoveryAuthority{owner_id:owner,server_id:server,policy_revision:grant.policy_revision,corpus_revision:grant.corpus_revision},updated_at:chrono::Utc::now().timestamp_millis()-(index as i64)*60_000,search:SearchCheckpoint{query:title.to_string(),fields:vec![],filters:Default::default(),fuzzy:true,library:None,scroll_y:0.0,card_offsets:Default::default(),series:false,tab_offsets:[0.0;2],selected_group:None},journal:None,legacy:false};
+        // Keep one real typed Discovery checkpoint in the existing native route.
+        // Its reopen still requires authorized operation readback, never inference.
+        let record = if index == 1 {
+            let mut value = serde_json::to_value(&record).unwrap();
+            value["journal"] = serde_json::json!({
+                "version": 2, "server_url": record.server_url,
+                "authority": record.authority, "current_request": Uuid::from_u128(100),
+                "keeps": [], "excluded": [], "scroll_y": 0.0, "pipeline": {}
+            });
+            serde_json::from_value(value).unwrap()
+        } else {
+            record
+        };
         executor::block_on(store.save(store.ticket(), record)).unwrap();
     }
     state.domains.ui.state.search_sessions.rows = store.summaries();
@@ -369,4 +382,10 @@ fn native_search_history_entry_and_confirmation() {
         )),
         Session::Clear
     ));
+}
+
+#[test]
+#[ignore = "native registered History route captures with Search and Discovery checkpoints"]
+fn history_b2_native_search_discovery_history_reference() {
+    native_search_history_entry_and_confirmation();
 }

@@ -113,6 +113,11 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
         return DomainUpdateResult::task(Task::none());
     }
     let requested = matches!(&message, SearchMessage::ExecuteSearch);
+    let submission = if requested {
+        search_sessions::sync_binding::admissions::before_search(state)
+    } else {
+        None
+    };
     let saved = if let SearchMessage::UpdateQuery(query) = &message {
         let saved = search_sessions::remember(state);
         search_sessions::before_query_edit(state, query);
@@ -126,6 +131,7 @@ pub fn update(state: &mut State, message: SearchMessage) -> DomainUpdateResult {
     let save = received;
     let id = state.domains.ui.state.search_sessions.active;
     let mut result = update_inner(state, message);
+    search_sessions::sync_binding::admissions::dispatched(state, submission);
     if received {
         search_sessions::restore_cursor(state);
     }
@@ -440,10 +446,12 @@ fn update_inner(
             if !ferrex_player_search::update::is_current(state, identity) {
                 return DomainUpdateResult::task(Task::none());
             }
-            let result = update_data_domain(state, message);
+            let generation = identity.generation;
+            let mut result = update_data_domain(state, message);
             if append {
                 return result;
             }
+            result.task = Task::batch([result.task, crate::domains::ui::search_sessions::sync_binding::admissions::accepted(state, generation)]);
             if state.domains.search.state.presentation.is_open() {
                 state.domains.search.state.selected_index = if state
                     .interface_mode
