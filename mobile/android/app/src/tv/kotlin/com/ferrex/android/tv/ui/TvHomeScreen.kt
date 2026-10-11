@@ -36,6 +36,9 @@ import com.ferrex.android.core.browse.CachedBrowseProjection
 import com.ferrex.android.core.browse.BrowseViewportDemand
 import com.ferrex.android.core.browse.BrowseViewportIndex
 import com.ferrex.android.core.browse.CollectionViewMode
+import com.ferrex.android.core.browse.CollectionLayoutAnchor
+import com.ferrex.android.core.browse.CollectionLayoutRetention
+import com.ferrex.android.core.mediaart.MediaRailIdentityResolver
 import com.ferrex.android.core.browse.LibraryMediaCard
 import com.ferrex.android.core.detail.DetailPageMapper
 import com.ferrex.android.core.detail.DetailPageActionKind
@@ -89,6 +92,8 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.Dispatchers
 import com.ferrex.android.core.home.*
 import okhttp3.OkHttpClient
+
+private data class TvCollectionLayoutState(val focus: TvFocusRestorer, val grid: LazyGridState)
 
 @Composable
 internal fun TvHomeScreen(
@@ -145,9 +150,8 @@ internal fun TvHomeScreen(
     var collectionModeName by rememberSaveable { mutableStateOf("Wide") }
     val collectionMode = CollectionViewMode.valueOf(collectionModeName)
     var modalFocus by remember { mutableStateOf("") }
-    val inspectionOrigins = remember { mutableMapOf<String,TvHomeChild?>() }
-    val inspectionFocus = remember { mutableMapOf<String,TvFocusRestorer>() }
-    val inspectionGrids = remember { mutableMapOf<String,LazyGridState>() }
+    val inspectionOrigins = remember(collectionAuthority) { mutableMapOf<String,TvHomeChild?>() }
+    val collectionLayouts = remember(collectionAuthority) { CollectionLayoutRetention<TvCollectionLayoutState>(collectionAuthority) }
     val detailFocus = remember { mutableMapOf<String,TvFocusRestorer>() }
     val detailScroll = remember { mutableMapOf<String,ScrollState>() }
     val directoryFocus = rememberTvFocusRestorer("collection-directory")
@@ -180,6 +184,7 @@ internal fun TvHomeScreen(
     val activePlaybackContract = playbackSession?.activeRoute
     val playbackLaunchId = playbackSession?.launchId
     var playbackNotice by remember { mutableStateOf<String?>(null) }
+    var homePlayRequest by remember(scope.directoryName) { mutableStateOf<String?>(null) }
     val homeConnectionUi = state.connectionRecoveryUi(AuthenticatedConnectionSurface.Home)
     val detailConnectionUi = state.connectionRecoveryUi(AuthenticatedConnectionSurface.Detail)
     val recoveryRefreshGate = remember(scope.directoryName) { ConnectionRecoveryRefreshGate(state.connectionHealth) }
@@ -281,12 +286,42 @@ internal fun TvHomeScreen(
     }
     val cachedBrowse = remember(repositoryState, browseBackdropSize) { CachedBrowseProjection(repositoryState, browseBackdropSize) }
     val inspection = collectionState.inspection
-    val collectionVisit = inspection?.navigationId ?: collectionState.preview?.collectionId ?: "directory"
+    val collectionVisit = inspection?.let { "inspection:${it.navigationId}" }
+        ?: collectionState.preview?.let { "preview:${it.collectionId}" } ?: "directory"
     val collectionStateKey = "$collectionVisit:${collectionMode.name}"
-    val currentCollectionFocus = inspectionFocus.getOrPut(collectionStateKey) { TvFocusRestorer("collection:$collectionStateKey") }
-    val currentCollectionGrid = inspectionGrids.getOrPut(collectionStateKey) { LazyGridState() }
+    val initialCollectionLayout = remember(collectionAuthority, collectionStateKey) {
+        TvCollectionLayoutState(TvFocusRestorer("collection:$collectionStateKey"), LazyGridState())
+    }
+    val currentCollectionLayout = collectionLayouts.get(collectionAuthority, collectionVisit, collectionMode)
+        ?: initialCollectionLayout.also { collectionLayouts.put(collectionAuthority, collectionVisit, collectionMode, it) }
+    val currentCollectionFocus = currentCollectionLayout.focus
+    val currentCollectionGrid = currentCollectionLayout.grid
     val collectionVisibleKeys by remember(currentCollectionGrid) { derivedStateOf { currentCollectionGrid.layoutInfo.visibleItemsInfo.map { it.key.toString() } } }
     val shownSnapshot = inspection?.snapshot ?: collectionState.preview?.snapshot
+    val collectionOccurrenceKeys = remember(shownSnapshot) {
+        MediaRailIdentityResolver.assign(TvGridFocusPolicy.SURFACE_CARDS, shownSnapshot?.members.orEmpty().map { it.itemKey }).map { it.renderKey }
+    }
+    fun changeCollectionLayout(next: CollectionViewMode) {
+        if (next == collectionMode) return
+        val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return
+        val live = collectionSaveController?.state?.value ?: return
+        val liveVisit = live.inspection?.let { "inspection:${it.navigationId}" }
+            ?: live.preview?.let { "preview:${it.collectionId}" } ?: "directory"
+        if (authority != collectionAuthority || live.authority != authority || liveVisit != collectionVisit || childScreen != TvHomeChild.Collections ||
+            collectionModeName != collectionMode.name || playbackSession?.activeRoute != null ||
+            live.chooser != null || live.visibleOperation != null || collectionActionId != null) return
+        val nextKey = "$collectionVisit:${next.name}"
+        val nextScreen = "collection:$nextKey"
+        if (collectionLayouts.get(authority, collectionVisit, next) == null) {
+            val focused = currentCollectionFocus.state.rememberedTarget(currentCollectionFocus.screen, TvGridFocusPolicy.SURFACE_CARDS)?.item?.removeSuffix(":play")
+            val firstKey = collectionOccurrenceKeys.getOrNull(currentCollectionGrid.firstVisibleItemIndex)
+            val seed = CollectionLayoutAnchor(focused ?: firstKey, currentCollectionGrid.firstVisibleItemIndex, currentCollectionGrid.firstVisibleItemScrollOffset)
+                .forUnvisitedLayout(collectionOccurrenceKeys)
+            val focus = TvFocusRestorer(nextScreen, currentCollectionFocus.state.forScreen(currentCollectionFocus.screen, nextScreen))
+            if (!collectionLayouts.put(authority, collectionVisit, next, TvCollectionLayoutState(focus, LazyGridState(seed?.index ?: 0, seed?.offset ?: 0)))) return
+        }
+        collectionModeName = next.name
+    }
     val collectionDemandIndex = remember(shownSnapshot) { BrowseViewportIndex(shownSnapshot?.members.orEmpty()) { "${TvGridFocusPolicy.SURFACE_CARDS}:${it.itemKey}" } }
     val collectionCards = remember(cachedBrowse, collectionDemandIndex, collectionVisibleKeys, childScreen) {
         if (childScreen == TvHomeChild.Collections) collectionDemandIndex.window(collectionVisibleKeys).mapNotNull(cachedBrowse::cardForMember) else emptyList()
@@ -529,8 +564,10 @@ internal fun TvHomeScreen(
     }
     fun selectRoot(destination: String) {
         if (admittedCollectionAuthority() == null) return
+        homePlayRequest = null
         collectionActionId = null; collectionActionBusy = false
         collectionSaveController?.clearInspection()
+        inspectionOrigins.clear()
         childScreen = when (destination) {
             "home" -> null
             "browse" -> TvHomeChild.Grid(selectedTab)
@@ -548,6 +585,44 @@ internal fun TvHomeScreen(
         if (action?.playbackContract != null) launchPlayback(action.playbackContract)
         else playbackNotice = page.actions.firstOrNull { it.kind in setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume) }?.disabledReason ?: "Playback is unavailable. Use Retry in Details."
     }
+    fun homeActionAllowed(): Boolean {
+        val collections = collectionSaveController?.state?.value
+        return childScreen == null && playbackSession?.activeRoute == null && collections?.inspection == null &&
+            collections?.chooser == null && collections?.visibleOperation == null && collectionActionId == null
+    }
+    fun playHome(rowKey: String, itemKey: String) {
+        if (!homeActionAllowed()) return
+        val capture = HomeFeatureState.capturePlay(homeController, state, libraryRepository?.state?.value, rowKey, itemKey) ?: return
+        val request = java.util.UUID.randomUUID().toString()
+        homePlayRequest = request
+        coroutineScope.launch {
+            val detail = withContext(Dispatchers.IO) { DetailCache.resolve(libraryRepository?.state?.value, capture.route) }
+            refreshVisibleWatchState(detail)
+            if (homePlayRequest != request || !homeActionAllowed() ||
+                !HomeFeatureState.isCurrentPlay(capture, homeController, state, libraryRepository?.state?.value)) return@launch
+            homePlayRequest = null
+            openDetail(capture.route, TvReturnTarget.Home)
+            playResolved(detail)
+        }
+    }
+    fun openHomeRow(rowKey: String) {
+        if (!homeActionAllowed() || admittedCollectionAuthority() == null) return
+        homePlayRequest = null
+        when (val destination = HomeFeatureState.openRow(homeController, state, rowKey)) {
+            HomeRowDestination.Collections -> Unit
+            is HomeRowDestination.Collection -> inspectCollection(destination.collectionId, destination.title)
+            null -> Unit
+        }
+    }
+    val homeActions = HomePresentationActions(
+        onDetails = { row, item -> if (homeActionAllowed()) {
+            homePlayRequest = null
+            HomeFeatureState.open(homeController, state, libraryRepository?.state?.value, row, item)?.let { openDetail(it, TvReturnTarget.Home) }
+        } },
+        onPlay = if (playbackSession != null && watchRepository != null) ::playHome else null,
+        onOpenRow = if (collectionSaveController != null) ::openHomeRow else null,
+        onManage = null,
+    )
     fun resolveCollectionMember(member: CollectionMember, play: Boolean) {
         val controller = collectionSaveController ?: return
         val occurrence = controller.occurrence(member) ?: return
@@ -606,7 +681,7 @@ internal fun TvHomeScreen(
             { libraryRepository?.clearAllCache(scope) }, onSignOut,onChangeServer,onResetConnection,onOpenDiagnostics,{childScreen=null})
         TvHomeChild.Collections -> collectionSaveController?.let { controller -> TvCollectionsScreen(collectionState,controller,imageResolutions,imageLoader,scope,currentCollectionFocus,currentCollectionGrid,
             onInspect=::inspectCollection,onMemberOccurrence={ resolveCollectionMember(it,false) },onBack=::closeCollection,
-            cardForMember=cachedBrowse::cardForMember, contentPadding=rootPadding,wide=collectionMode==CollectionViewMode.Wide,onWideChanged={collectionModeName=if(it) "Wide" else "Posters"},
+            cardForMember=cachedBrowse::cardForMember, contentPadding=rootPadding,wide=collectionMode==CollectionViewMode.Wide,onWideChanged={changeCollectionLayout(if(it) CollectionViewMode.Wide else CollectionViewMode.Posters)},
             directoryPreview=collectionState.preview,
             onPreview={id,_ -> if(admittedCollectionAuthority()!=null && childScreen==TvHomeChild.Collections) controller.preview(id)},
             memberPresentation=cachedBrowse::presentation,onPlayOccurrence={resolveCollectionMember(it,true)},onFocusHeader={runCatching {headerFocus.requestFocus();true}.getOrDefault(false)},showHeader=false) }
@@ -738,9 +813,8 @@ internal fun TvHomeScreen(
                 childScreen = TvHomeChild.Grid(it)
             },
             onOpenDetail = { openDetail(it, TvReturnTarget.Home) },
-            onSelectHome = { row, item ->
-                HomeFeatureState.open(homeController, state, libraryRepository?.state?.value, row, item)?.let { openDetail(it, TvReturnTarget.Home) }
-            },
+            onSelectHome = homeActions.onDetails,
+            homeActions = homeActions,
             onRetryLibraries = { syncSelectedLibrary(selectedTab) },
             onSyncSelected = { syncSelectedLibrary(selectedTab) },
             onClearSelected = {

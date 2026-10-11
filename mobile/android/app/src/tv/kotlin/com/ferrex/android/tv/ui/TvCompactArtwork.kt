@@ -10,6 +10,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.BlurredEdgeTreatment
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import com.ferrex.android.core.image.BrowseImageCategory
@@ -35,6 +36,7 @@ internal fun TvBackdrop(
     modifier: Modifier,
     reflection: Boolean = false,
     placeholderLabel: String = "No backdrop",
+    shape: Shape = TvCompactGeometry.artShape,
 ) {
     val resolution = imageKey?.let(resolutions::get)
     BoxWithConstraints(modifier) {
@@ -51,6 +53,7 @@ internal fun TvBackdrop(
                 resolution = resolution,
                 imageLoader = imageLoader,
                 contentDescription = if (reflection) null else "$title backdrop",
+                shape = shape,
                 modifier = Modifier.fillMaxSize().then(if (reflection) Modifier
                     .graphicsLayer { scaleY = -1f; alpha = 0.42f }
                     .blur(18.dp, BlurredEdgeTreatment.Unbounded) else Modifier),
@@ -59,7 +62,7 @@ internal fun TvBackdrop(
                 } else null,
             )
         } else if (!reflection) {
-            Box(Modifier.fillMaxSize().background(FerrexDesignTokens.Palette.PosterFallback), contentAlignment = Alignment.Center) {
+            Box(Modifier.fillMaxSize().background(FerrexDesignTokens.Palette.PosterFallback, shape), contentAlignment = Alignment.Center) {
                 TvCompactText(placeholderLabel)
             }
         }

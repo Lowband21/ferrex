@@ -7,10 +7,16 @@ import com.ferrex.android.core.detail.*
 import com.ferrex.android.core.image.*
 import com.ferrex.android.core.library.*
 import com.ferrex.android.core.watch.*
+import java.util.Locale
 
-internal data class HomeFeatureCard(val card: LibraryMediaCard, val openRoute: MediaRouteArgs?, val continueCard: ContinueWatchingCard)
+internal data class HomeFeatureCard(
+    val card: LibraryMediaCard, val openRoute: MediaRouteArgs?, val continueCard: ContinueWatchingCard,
+    val playRoute: MediaRouteArgs? = null,
+    val playLabel: String? = null,
+    val resumeLabel: String? = null,
+)
 internal data class HomeFeatureRow(val key: String, val title: String, val subtitle: String, val kind: HomeRowKind,
-    val state: HomeRowState, val items: List<HomeFeatureCard>) {
+    val state: HomeRowState, val items: List<HomeFeatureCard>, val destination: HomeRowDestination? = null) {
     val surfaceKey get() = if (kind == HomeRowKind.ContinueWatching) "continue-watching" else "home-row:$key"
     val continueState get() = ContinueWatchingState(
         status = when (state) {
@@ -49,15 +55,27 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
                             HomeWatchState.InProgress -> ContinueWatchingProgressState.InProgress
                             else -> ContinueWatchingProgressState.Pending
                         }
+                        val playRoute = playRoute(item, source)?.let { resolve(session, requireNotNull(home), repository, it) }
                         HomeFeatureCard(card, resolved, ContinueWatchingCard(item.id, item.title, subtitle,
-                            progress?.let { "${(it * 100).toInt()}% watched" }.orEmpty(), progress, progressState, poster, resolved ?: route))
+                            progress?.let { "${(it * 100).toInt()}% watched" }.orEmpty(), progress, progressState, poster, resolved ?: route),
+                            playRoute = playRoute,
+                            playLabel = item.playback?.hint?.let { when (it) {
+                                HomePlaybackHint.Play -> "Play"
+                                HomePlaybackHint.Resume -> "Resume"
+                                HomePlaybackHint.NextEpisode -> "Play next episode"
+                            } },
+                            resumeLabel = item.watch?.position_seconds?.takeIf { it.isFinite() && it >= 0 && it < Long.MAX_VALUE.toDouble() }?.toLong()?.let { seconds ->
+                                val clock = if (seconds >= 3600) String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
+                                    else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
+                                "Resume · $clock"
+                            }?.takeIf { item.playback?.hint == HomePlaybackHint.Resume })
                     }
                     val explanation = when (row.state) {
                         HomeRowState.Unavailable -> row.unavailable_reason ?: "This Home row is unavailable"
                         HomeRowState.Empty -> "No items in this row"
                         else -> listOfNotNull(row.reason, if (row.kind == HomeRowKind.Collection) "Preview · ${cards.size} items" else null).joinToString(" · ")
                     }
-                    HomeFeatureRow(row.row_key, row.title, explanation, row.kind, row.state, cards)
+                    HomeFeatureRow(row.row_key, row.title, explanation, row.kind, row.state, cards, row.destination())
                 }
             val title = when (state.status) {
                 HomeStatus.Unbound, HomeStatus.Idle, HomeStatus.Loading -> "Loading Home"
@@ -79,6 +97,34 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
         /** Re-project at activation: a stale frame cannot navigate using a replacement account/cache. */
         fun open(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?, row: String, item: String): MediaRouteArgs? =
             project(controller, session, repository).rows.firstOrNull { it.key == row }?.items?.firstOrNull { it.card.stableKey == item }?.openRoute
+
+        fun openRow(controller: HomeController?, session: SessionState.Authenticated, rowKey: String): HomeRowDestination? {
+            val state = controller?.admittedState(session.serverUrl, session.user.id, session.sessionKey) ?: return null
+            if (state.status != HomeStatus.Ready) return null
+            return state.home?.rows?.firstOrNull { it.row_key == rowKey }?.destination()
+        }
+
+        /** Capture only the clicked current occurrence; re-run after asynchronous watch refresh. */
+        fun capturePlay(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?, rowKey: String, itemKey: String): HomePlayCapture? {
+            val state = controller?.admittedState(session.serverUrl, session.user.id, session.sessionKey) ?: return null
+            if (state.status != HomeStatus.Ready) return null
+            val home = state.home ?: return null
+            val row = home.rows.firstOrNull { it.row_key == rowKey && !it.hidden && it.state == HomeRowState.Ready } ?: return null
+            val item = row.items.firstOrNull { it.id == itemKey } ?: return null
+            val source = if (row.kind == HomeRowKind.ContinueWatching) BrowseSourceSurface.HomeContinueWatching else BrowseSourceSurface.HomeShelf
+            val route = playRoute(item, source)?.let { resolve(session, home, repository, it) } ?: return null
+            return HomePlayCapture(ServerCacheScope.canonicalizeServerUrl(session.serverUrl), session.user.id, session.sessionKey,
+                ContentAccessAuthority.state.value.epoch, home.server_id, home.authority, home.layout_revision, home.catalog_revision,
+                rowKey, itemKey, row.collection_id, row.definition_revision, route, item.playback)
+        }
+
+        fun isCurrentPlay(capture: HomePlayCapture, controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?): Boolean =
+            capturePlay(controller, session, repository, capture.rowKey, capture.itemKey) == capture
+
+        private fun playRoute(item: HomeItem, source: BrowseSourceSurface): MediaRouteArgs? {
+            val action = item.playback ?: return null
+            return MediaRouteArgs(BrowseMediaType.fromApi(action.target_media_type.name.lowercase()), action.target_media_id, null, source)
+        }
 
         private fun resolve(session: SessionState.Authenticated, home: HomeResponse, repository: LibraryRepositoryState?, route: MediaRouteArgs): MediaRouteArgs? {
             val scope = repository?.scope ?: return null

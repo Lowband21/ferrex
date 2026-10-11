@@ -73,7 +73,7 @@ internal fun TvCollectionMemberGrid(
     ObserveComposedGridFocus(registry, occurrences.size, indexByKey)
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns), state = grid,
-        modifier = modifier.testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_CARDS)).onPreviewKeyEvent { event ->
+        modifier = modifier.tvCompactFocusViewport().testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_CARDS)).onPreviewKeyEvent { event ->
             val focused = restorer.state.lastTarget(restorer.screen)?.item
             val index = indexByKey[focused?.removeSuffix(":play")] ?: -1
             event.type == KeyEventType.KeyDown && when (event.key) {
@@ -83,7 +83,7 @@ internal fun TvCollectionMemberGrid(
                 else -> false
             }
         },
-        contentPadding = PaddingValues(TvCompactGeometry.focusGutter),
+        contentPadding = PaddingValues(TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset),
         horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
         verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
     ) {

@@ -109,6 +109,72 @@ class HomeFeatureStateTest {
             assertEquals(HomeStatus.Unsupported, view.status); assertTrue(view.rows.isEmpty()); assertEquals(0, commands.get())
         }
     }
+    @Test fun rowDestinationsUseCurrentServerIdentityAndRejectHiddenOrUnsupportedRows() = runBlocking {
+        fixture { controller, session, repo, response, commands ->
+            assertNull(HomeFeatureState.openRow(controller, session, "optional"))
+            assertNull(HomeFeatureState.project(controller, session, repo).rows.first { it.key == "optional" }.destination)
+            response.set(response.get().copy(rows = response.get().rows.map {
+                if (it.row_key == "optional") it.copy(collection_id = HOME_COLLECTION, title = "Real collection") else it
+            }))
+            controller.load().await()
+            val expected = HomeRowDestination.Collection(HOME_COLLECTION, "Real collection")
+            assertEquals(expected, HomeFeatureState.project(controller, session, repo).rows.first { it.key == "optional" }.destination)
+            assertEquals(expected, HomeFeatureState.openRow(controller, session, "optional"))
+            assertNull(HomeFeatureState.openRow(controller, session, "hidden"))
+            assertNull(HomeFeatureState.openRow(controller, session, "unavailable"))
+            assertNull(HomeFeatureState.openRow(controller, session.copy(sessionKey = "replacement"), "optional"))
+            val row = response.get().rows.first { it.row_key == "optional" }
+            assertNull(row.copy(source = HomeSource.Unsupported("future")).destination())
+            assertNull(row.copy(collection_id = HOME_ACCOUNT,
+                source = HomeSource.Collection(HOME_COLLECTION, 1, Instant.now().toString())).destination())
+            assertEquals(0, commands.get())
+        }
+    }
+    @Test fun explicitPlayCaptureRejectsChangedOccurrenceLayoutSessionAndGrant() = runBlocking {
+        fixture { controller, session, repo, response, commands ->
+            val itemKey = "movie:$HOME_COLLECTION"
+            val capture = requireNotNull(HomeFeatureState.capturePlay(controller, session, repo, "continue_watching", itemKey))
+            assertEquals(HOME_OPERATION, capture.route.mediaId)
+            assertEquals(HOME_SERVER, capture.route.libraryId)
+            assertTrue(HomeFeatureState.isCurrentPlay(capture, controller, session, repo))
+            assertFalse(HomeFeatureState.isCurrentPlay(capture, controller, session.copy(sessionKey = "replacement"), repo))
+            response.set(response.get().copy(layout_revision = 1))
+            controller.load().await()
+            assertFalse(HomeFeatureState.isCurrentPlay(capture, controller, session, repo))
+            val next = requireNotNull(HomeFeatureState.capturePlay(controller, session, repo, "continue_watching", itemKey))
+            response.set(response.get().copy(rows = response.get().rows.map { row ->
+                if (row.row_key != "continue_watching") row else row.copy(items = row.items.map {
+                    it.copy(playback = HomePlayback(HOME_COLLECTION, HomeMediaType.Movie, HomePlaybackHint.Play))
+                })
+            }))
+            controller.load().await()
+            assertFalse(HomeFeatureState.isCurrentPlay(next, controller, session, repo))
+            val latest = requireNotNull(HomeFeatureState.capturePlay(controller, session, repo, "continue_watching", itemKey))
+            ContentAccessAuthority.revoke()
+            assertFalse(HomeFeatureState.isCurrentPlay(latest, controller, session, repo))
+            assertEquals(0, commands.get())
+        }
+    }
+    @Test fun detailsIdentityNeverInventsPlayAndResumeCopyUsesSuppliedPosition() = runBlocking {
+        fixture { controller, session, repo, response, commands ->
+            response.set(response.get().copy(rows = response.get().rows.map { row -> row.copy(items = row.items.map {
+                if (row.row_key == "continue_watching") it.copy(watch = it.watch?.copy(position_seconds = 3723.9))
+                else it.copy(playback = null)
+            }) }))
+            controller.load().await()
+            val view = HomeFeatureState.project(controller, session, repo)
+            val resume = view.rows.first().items.single()
+            assertEquals("Resume · 1:02:03", resume.resumeLabel)
+            assertEquals("Resume", resume.playLabel)
+            assertEquals(HOME_OPERATION, resume.playRoute?.mediaId)
+            val ordinary = view.rows.first { it.key == "optional" }.items.single()
+            assertNotNull(ordinary.openRoute)
+            assertNull(ordinary.playRoute)
+            assertNull(ordinary.playLabel)
+            assertNull(HomeFeatureState.capturePlay(controller, session, repo, "optional", ordinary.card.stableKey))
+            assertEquals(0, commands.get())
+        }
+    }
     @OptIn(ExperimentalUnsignedTypes::class)
     private fun repository(scope: ServerCacheScope): LibraryRepositoryState {
         val builder = FlatBufferBuilder(1024)

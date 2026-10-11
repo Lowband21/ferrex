@@ -50,6 +50,8 @@ import com.ferrex.android.core.browse.CachedBrowseProjection
 import com.ferrex.android.core.browse.BrowseViewportDemand
 import com.ferrex.android.core.browse.BrowseViewportIndex
 import com.ferrex.android.core.browse.CollectionViewMode
+import com.ferrex.android.core.browse.CollectionLayoutAnchor
+import com.ferrex.android.core.browse.CollectionLayoutRetention
 import com.ferrex.android.core.browse.BrowseViewMode
 import com.ferrex.android.core.detail.DetailPageMapper
 import com.ferrex.android.core.detail.DetailPageActionKind
@@ -268,10 +270,50 @@ internal fun PhoneHomeScreen(
             }
         }
     }
-    val collectionGridState = rememberRetainedPhoneGrid(shell, "collection:$inspectionAnchorId:${collectionMode.name}", collectionItemKeys)
+    val collectionLayoutKey = "collection:$inspectionAnchorId:${collectionMode.name}"
+    val collectionRetentionAuthority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey)
+        ?.takeIf { collectionState.authority == it }
+    val collectionAdmissionGeneration = shell?.admissionGeneration
+    val fallbackCollectionLayouts = remember(routePersistenceScope, collectionRetentionAuthority, collectionAdmissionGeneration) {
+        CollectionLayoutRetention<PhoneViewport>(collectionRetentionAuthority)
+    }
+    val collectionVisit = if (collectionState.inspection == null) "directory" else "inspection:$inspectionAnchorId"
+    val collectionGridState = rememberRetainedPhoneGrid(shell, collectionLayoutKey, collectionItemKeys,
+        if (shell == null) fallbackCollectionLayouts.get(collectionRetentionAuthority, collectionVisit, collectionMode) else null)
+    fun changeCollectionLayout(next: CollectionViewMode) {
+        if (next == collectionMode) return
+        val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return
+        val live = collectionSaveController?.state?.value ?: return
+        if (authority != collectionRetentionAuthority || live.authority != authority || shell?.isAdmitted() == false ||
+            shell?.admissionGeneration != collectionAdmissionGeneration ||
+            live.inspection?.navigationId != collectionState.inspection?.navigationId ||
+            (shell?.state?.collectionLayout ?: fallbackCollectionMode) != collectionMode.name ||
+            routes.selectedDetailRoute != null || routes.activePlaybackContract != null || live.chooser != null || live.visibleOperation != null) return
+        val firstVisible = collectionGridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == collectionGridState.firstVisibleItemIndex }
+        val current = PhoneViewport(collectionLayoutKey, firstVisible?.key?.toString(), collectionGridState.firstVisibleItemIndex, collectionGridState.firstVisibleItemScrollOffset)
+        if (shell != null) shell.recordViewport(current)
+        else fallbackCollectionLayouts.put(authority, collectionVisit, collectionMode, current)
+        val nextKey = "collection:$inspectionAnchorId:${next.name}"
+        val retained = if (shell != null) shell.viewport(nextKey) else fallbackCollectionLayouts.get(authority, collectionVisit, next)
+        if (retained == null) {
+            // Section headings span every column; carry the first visible actual occurrence when possible.
+            val member = collectionGridState.layoutInfo.visibleItemsInfo.firstOrNull {
+                it.key.toString() in collectionItemKeys && !it.key.toString().startsWith("collection-section:")
+            }
+            CollectionLayoutAnchor(member?.key?.toString() ?: current.itemId, current.index, current.offset)
+                .forUnvisitedLayout(collectionItemKeys)?.let { seed ->
+                    val anchor = PhoneViewport(nextKey, seed.itemKey, seed.index, seed.offset)
+                    if (shell != null) shell.recordViewport(anchor)
+                    else fallbackCollectionLayouts.put(authority, collectionVisit, next, anchor)
+                }
+        }
+        fallbackCollectionMode = next.name
+        shell?.change { it.copy(collectionLayout = next.name) }
+    }
     val collectionVisibleKeys by remember(collectionGridState) { derivedStateOf { collectionGridState.layoutInfo.visibleItemsInfo.map { it.key.toString() } } }
     var movieIndexState by remember { mutableStateOf<MovieIndexUiState>(MovieIndexUiState.Idle) }
     var playbackNotice by remember { mutableStateOf<String?>(null) }
+    var homePlayRequest by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
     var hydratedDetail by remember(routePersistenceScope) { mutableStateOf<DetailLoadResult?>(null) }
     var collectionActionId by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
     var collectionActionBusy by remember(routePersistenceScope) { mutableStateOf(false) }
@@ -546,6 +588,27 @@ internal fun PhoneHomeScreen(
             if (routes.selectedDetailRoute == card.route) playResolved(detail)
         }
     }
+    fun homeActionAllowed(): Boolean {
+        val collections = collectionSaveController?.state?.value
+        return routes.selectedDestination == PhoneShellDestination.Home && routes.selectedDetailRoute == null &&
+            routes.activePlaybackContract == null && collections?.inspection == null && collections?.chooser == null &&
+            collections?.visibleOperation == null && collectionActionId == null
+    }
+    fun playHome(rowKey: String, itemKey: String) {
+        if (!homeActionAllowed()) return
+        val capture = HomeFeatureState.capturePlay(homeController, state, libraryRepository?.state?.value, rowKey, itemKey) ?: return
+        val request = java.util.UUID.randomUUID().toString()
+        homePlayRequest = request
+        coroutineScope.launch {
+            val detail = withContext(Dispatchers.IO) { DetailCache.resolve(libraryRepository?.state?.value, capture.route) }
+            refreshVisibleWatchState(detail)
+            if (homePlayRequest != request || !homeActionAllowed() ||
+                !HomeFeatureState.isCurrentPlay(capture, homeController, state, libraryRepository?.state?.value)) return@launch
+            homePlayRequest = null
+            routes.selectDetail(capture.route)
+            if (routes.selectedDetailRoute == capture.route) playResolved(detail)
+        }
+    }
     fun resolveCollectionMember(member: CollectionMember, play: Boolean) {
         val controller = collectionSaveController ?: return
         val occurrence = controller.occurrence(member) ?: return
@@ -583,6 +646,7 @@ internal fun PhoneHomeScreen(
         }
     }
     fun selectRoot(destination: PhoneShellDestination) {
+        homePlayRequest = null
         libraryChooserRequested = false
         collectionSaveController?.clearInspection()
         routes.selectDestination(destination)
@@ -631,6 +695,28 @@ internal fun PhoneHomeScreen(
         collectionSaveController?.inspect(id, title, CollectionCaller(selectedDetailRoute, selectedDestination.name))
         routes.selectDetail(null)
     }
+    fun openHomeRow(rowKey: String) {
+        if (!homeActionAllowed()) return
+        val controller = collectionSaveController ?: return
+        val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return
+        if (controller.state.value.authority != authority) return
+        homePlayRequest = null
+        when (val destination = HomeFeatureState.openRow(homeController, state, rowKey)) {
+            HomeRowDestination.Collections -> Unit
+            is HomeRowDestination.Collection -> inspectCollection(destination.collectionId, destination.title)
+            null -> Unit
+        }
+    }
+    val homeActions = HomePresentationActions(
+        onDetails = { row, item -> if (homeActionAllowed()) {
+            homePlayRequest = null
+            HomeFeatureState.open(homeController, state, libraryRepository?.state?.value, row, item)?.let(routes::selectDetail)
+        } },
+        onPlay = if (playbackSession != null && watchRepository != null) ::playHome else null,
+        onOpenRow = if (collectionSaveController != null) ::openHomeRow else null,
+        // Phone adaptation of the management screen is still a named design gap.
+        onManage = null,
+    )
     fun saveCurrentDetail(expectedRoute: MediaRouteArgs) {
         if (selectedDetailRoute != expectedRoute) return
         val detail = detailResult ?: return
@@ -643,6 +729,7 @@ internal fun PhoneHomeScreen(
         collectionSaveController?.open(CollectionSaveTarget(mediaId, title, CollectionCaller(detail.route, selectedDestination.name)))
     }
     fun handleExplicitBack() {
+        homePlayRequest = null
         if (collectionState.chooser != null || collectionState.visibleOperation != null) {
             collectionSaveController?.dismiss(); return
         }
@@ -760,7 +847,7 @@ internal fun PhoneHomeScreen(
                         scope.canonicalServerUrl, collectionGridState, ::inspectCollection,
                         cardForMember = cachedBrowse::cardForMember, onMemberIdentity = { resolveCollectionMember(it, false) }, onPlayMember = { resolveCollectionMember(it, true) },
                         modifier = Modifier.padding(contentPadding), layout = collectionMode,
-                        onLayout = { fallbackCollectionMode = it.name; shell?.change { old -> old.copy(collectionLayout = it.name) } },
+                        onLayout = ::changeCollectionLayout,
                         presentationFor = cachedBrowse::presentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") })
                 } else when (selectedDestination) {
                     PhoneShellDestination.Home -> HomeDestinationContent(
@@ -776,9 +863,8 @@ internal fun PhoneHomeScreen(
                         imageLoader = imageLoader,
                         scope = scope,
                         onRetryContinue = { coroutineScope.launch { homeController?.load()?.await() } },
-                        onSelectHome = { row, item ->
-                            HomeFeatureState.open(homeController, state, libraryRepository?.state?.value, row, item)?.let(routes::selectDetail)
-                        },
+                        onSelectHome = homeActions.onDetails,
+                        actions = homeActions,
                         onOpenLibraries = { routes.selectDestination(PhoneShellDestination.Libraries) },
                         onOpenSearch = { routes.selectDestination(PhoneShellDestination.Search) },
                         onOpenAccountServer = { routes.selectDestination(PhoneShellDestination.AccountServer) },
@@ -852,7 +938,7 @@ internal fun PhoneHomeScreen(
                             scope.canonicalServerUrl, collectionGridState, ::inspectCollection,
                             cardForMember = cachedBrowse::cardForMember, onMemberIdentity = { resolveCollectionMember(it, false) }, onPlayMember = { resolveCollectionMember(it, true) },
                             modifier = Modifier.padding(contentPadding), layout = collectionMode,
-                            onLayout = { fallbackCollectionMode = it.name; shell?.change { old -> old.copy(collectionLayout = it.name) } },
+                            onLayout = ::changeCollectionLayout,
                             presentationFor = cachedBrowse::presentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") })
                     } else { Text("Collections unavailable", modifier = Modifier.padding(contentPadding)) }
                     PhoneShellDestination.AccountServer -> AccountServerDestinationContent(
@@ -927,8 +1013,8 @@ private fun SearchDetailTarget.toMediaRouteArgs(): MediaRouteArgs? {
 
 /** View objects stay in composition; the retained owner stores only bounded position primitives. */
 @Composable
-private fun rememberRetainedPhoneGrid(shell: PhoneShellViewModel?, key: String, itemIds: List<String>): LazyGridState {
-    val saved = remember(shell, key, shell?.admissionGeneration) { shell?.viewport(key) }
+private fun rememberRetainedPhoneGrid(shell: PhoneShellViewModel?, key: String, itemIds: List<String>, initial: PhoneViewport? = null): LazyGridState {
+    val saved = remember(shell, key, shell?.admissionGeneration) { shell?.viewport(key) ?: initial }
     val grid = remember(shell, key, shell?.admissionGeneration) { LazyGridState(saved?.index ?: 0, saved?.offset ?: 0) }
     var restored by remember(shell, key, shell?.admissionGeneration) { mutableStateOf(saved == null) }
     LaunchedEffect(grid, itemIds) {

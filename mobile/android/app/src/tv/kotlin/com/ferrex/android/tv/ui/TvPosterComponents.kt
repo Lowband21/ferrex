@@ -3,13 +3,17 @@ package com.ferrex.android.tv.ui
 import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
@@ -24,6 +28,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -41,6 +48,7 @@ import com.ferrex.android.core.mediaart.MediaRailItemIdentity
 import com.ferrex.android.core.watch.ContinueWatchingCard
 import com.ferrex.android.tv.ui.foundation.TvFocusableSurface
 import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
+import com.ferrex.android.tv.ui.foundation.tvCompactFocusViewport
 import com.ferrex.android.ui.theme.TvFocusTreatmentRole
 import com.ferrex.android.ui.components.FerrexAsyncImage
 import com.ferrex.android.ui.components.FerrexImageFallback
@@ -49,6 +57,7 @@ import com.ferrex.android.ui.components.TheaterPlateText
 import com.ferrex.android.ui.components.TheaterPlateTypographyRole
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 @Composable
 internal fun TvPosterRow(
@@ -96,9 +105,10 @@ internal fun TvPosterRow(
         val posterWidth = (maxWidth - TvCompactGeometry.gridGap * 9 - TvCompactGeometry.focusGutter * 2) / 10
         LazyRow(
             horizontalArrangement = Arrangement.spacedBy(if (wide) 16.dp else TvCompactGeometry.gridGap),
-            contentPadding = PaddingValues(TvCompactGeometry.focusGutter),
+            contentPadding = PaddingValues(TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset),
             modifier = Modifier
                 .fillMaxWidth()
+                .tvCompactFocusViewport()
                 .testTag(FerrexQaTags.Tv.surface(surfaceKey))
                 .focusGroup(),
         ) {
@@ -141,7 +151,7 @@ internal fun TvPosterCard(
 ) {
     TvFocusableSurface(
         onClick = onSelect,
-        semanticLabel = entry.contentDescription(semanticLabel),
+        semanticLabel = entry.contentDescription(semanticLabel, entry.actionLabel),
         modifier = modifier,
         focusRequester = focusRequester,
         minHeight = density.minHeight,
@@ -152,6 +162,7 @@ internal fun TvPosterCard(
         enabled = enabled,
         compact = true,
         containerColor = androidx.compose.ui.graphics.Color.Transparent,
+        containerShape = RectangleShape,
     ) {
         when (density) {
             TvPosterCardDensity.Standard -> StandardTvPosterCardContent(
@@ -178,7 +189,7 @@ private fun StandardTvPosterCardContent(
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
 ) {
-    Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm)) {
+    Column(modifier = Modifier.fillMaxWidth()) {
         if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
             imageKey = entry.imageKey,
             title = entry.title,
@@ -187,11 +198,7 @@ private fun StandardTvPosterCardContent(
             imageLoader = imageLoader,
             scope = scope,
         )
-        TvCompactText(entry.title, TvCompactTextRole.CardTitle, Modifier.heightIn(min = 32.dp), maxLines = 2)
-        TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, maxLines = 1)
-        entry.tertiary?.let {
-            TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 1)
-        }
+        TvPosterCaption(entry, showTertiary = true)
     }
 }
 
@@ -204,7 +211,6 @@ private fun DenseTvPosterCardContent(
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
         if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
             imageKey = entry.imageKey,
@@ -214,8 +220,19 @@ private fun DenseTvPosterCardContent(
             imageLoader = imageLoader,
             scope = scope,
         )
-        TvCompactText(entry.title, TvCompactTextRole.CardTitle, Modifier.heightIn(min = 32.dp), maxLines = 2)
-        TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, maxLines = 1)
+        TvPosterCaption(entry, showTertiary = false)
+    }
+}
+
+@Composable
+private fun TvPosterCaption(entry: TvPosterEntry, showTertiary: Boolean) {
+    Spacer(Modifier.height(6.dp))
+    TvCompactText(entry.title, TvCompactTextRole.CardTitle, Modifier.heightIn(min = 32.dp), maxLines = 2)
+    Spacer(Modifier.height(3.dp))
+    TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, maxLines = 1)
+    if (showTertiary) entry.tertiary?.let {
+        Spacer(Modifier.height(3.dp))
+        TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 1)
     }
 }
 
@@ -227,10 +244,31 @@ private fun ContinueTvPosterCardContent(
     scope: ServerCacheScope,
 ) {
     Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, imageResolutions, imageLoader, scope,
-            Modifier.fillMaxWidth().height(TvCompactGeometry.wideBackdropHeight))
-        TvCompactText(entry.title, TvCompactTextRole.CardTitle, maxLines = 2)
-        TvCompactText(listOfNotNull(entry.subtitle.takeIf { it.isNotBlank() }, entry.tertiary).joinToString(" · "),
+        Box(Modifier.fillMaxWidth().height(TvCompactGeometry.wideBackdropHeight)) {
+            TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, imageResolutions, imageLoader, scope,
+                Modifier.fillMaxSize())
+            entry.progressFraction?.takeIf { it.isFinite() && it in 0f..1f }?.let { progress ->
+                Canvas(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomCenter)) {
+                    drawRect(ModernBrowseTheme.DetailsAction)
+                    drawRect(ModernBrowseTheme.Teal, size = size.copy(width = size.width * progress))
+                }
+            }
+        }
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            TvCompactText(entry.title, TvCompactTextRole.ContinueTitle, Modifier.weight(1f), maxLines = 2)
+            if (entry.playbackLabel != null) {
+                Spacer(Modifier.width(6.dp))
+                Canvas(Modifier.width(12.dp).height(12.dp)) {
+                    drawPath(Path().apply {
+                        moveTo(size.width * .25f, size.height * .1f)
+                        lineTo(size.width * .85f, size.height * .5f)
+                        lineTo(size.width * .25f, size.height * .9f)
+                        close()
+                    }, ModernBrowseTheme.Text)
+                }
+            }
+        }
+        TvCompactText(entry.playbackLabel ?: listOfNotNull(entry.subtitle.takeIf { it.isNotBlank() }, entry.tertiary).joinToString(" · "),
             TvCompactTextRole.Body, maxLines = 2)
     }
 }
@@ -243,9 +281,10 @@ internal fun Poster(
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
+    shape: Shape = TvCompactGeometry.artShape,
 ) {
     if (imageKey == null || imageLoader == null) {
-        PosterPlaceholder(if (imageKey == null) "No poster" else "Images unavailable")
+        PosterPlaceholder(if (imageKey == null) "No poster" else "Images unavailable", shape)
         return
     }
     val resolution = imageResolutions[imageKey]
@@ -254,6 +293,7 @@ internal fun Poster(
         imageLoader = imageLoader,
         contentDescription = title,
         category = imageKey.category,
+        shape = shape,
         fallback = if (resolution is ImageResolution.Pending || resolution is ImageResolution.Failed) {
             runtimeFallback(scope.canonicalServerUrl, imageKey, fallbackPath)
         } else {
@@ -263,12 +303,12 @@ internal fun Poster(
 }
 
 @Composable
-internal fun PosterPlaceholder(label: String) {
+internal fun PosterPlaceholder(label: String, shape: Shape = TvCompactGeometry.artShape) {
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .aspectRatio(FerrexDesignTokens.Poster.AspectRatio)
-            .background(FerrexDesignTokens.Palette.PosterFallback, FerrexDesignTokens.Shapes.PosterImage),
+            .background(FerrexDesignTokens.Palette.PosterFallback, shape),
         contentAlignment = Alignment.Center,
     ) {
         TvCompactText(label, TvCompactTextRole.Body)
@@ -331,6 +371,9 @@ internal data class TvPosterEntry(
     val backdropKey: ImageRequestKey? = null,
     val backdropFallbackPath: String? = null,
     val artworkNotLoaded: Boolean = false,
+    val actionLabel: String = "Open",
+    val playbackLabel: String? = null,
+    val progressFraction: Float? = null,
 )
 
 internal enum class TvPosterCardDensity {

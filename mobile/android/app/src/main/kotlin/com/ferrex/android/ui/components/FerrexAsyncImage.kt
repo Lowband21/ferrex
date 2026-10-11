@@ -16,12 +16,16 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import com.ferrex.android.core.image.BrowseImageCategory
@@ -36,6 +40,9 @@ import com.ferrex.android.ui.theme.FerrexDesignTokens
 
 typealias FerrexImageFallback = MediaArtFallback
 
+/** Explicit presentation only; pending, failed, denied and queued requests keep their normal states. */
+enum class MediaArtPlaceholderRole { Default, CompactMissingPoster }
+
 @Composable
 fun FerrexAsyncImage(
     resolution: ImageResolution?,
@@ -44,6 +51,8 @@ fun FerrexAsyncImage(
     modifier: Modifier = Modifier,
     category: BrowseImageCategory = resolution?.key?.category ?: BrowseImageCategory.Poster,
     fallback: FerrexImageFallback? = null,
+    shape: Shape = FerrexDesignTokens.Shapes.PosterImage,
+    placeholderRole: MediaArtPlaceholderRole = MediaArtPlaceholderRole.Default,
 ) {
     FerrexMediaArt(
         art = MediaArtObject.forCategory(
@@ -56,6 +65,8 @@ fun FerrexAsyncImage(
         contentDescription = contentDescription,
         modifier = modifier,
         fallback = fallback,
+        shape = shape,
+        placeholderRole = placeholderRole,
     )
 }
 
@@ -67,15 +78,19 @@ fun FerrexMediaArt(
     contentDescription: String?,
     modifier: Modifier = Modifier,
     fallback: MediaArtFallback? = null,
+    shape: Shape = FerrexDesignTokens.Shapes.PosterImage,
+    placeholderRole: MediaArtPlaceholderRole = MediaArtPlaceholderRole.Default,
 ) {
     val visualState = MediaArtVisualState.from(art, resolution, fallback)
-    val shape = FerrexDesignTokens.Shapes.PosterImage
+    val compactMissing = placeholderRole == MediaArtPlaceholderRole.CompactMissingPoster &&
+        art.treatment.category == BrowseImageCategory.Poster && art.requestKey == null && resolution == null && fallback == null
+    val actualShape = if (compactMissing) RoundedCornerShape(2.dp) else shape
     val baseModifier = modifier
         .fillMaxWidth()
         .aspectRatio(art.displaySize.aspectRatio)
         .mediaArtHeightBounds(art)
-        .mediaArtGrounding(art.treatment.grounding, shape)
-        .clip(shape)
+        .mediaArtGrounding(art.treatment.grounding, actualShape)
+        .clip(actualShape)
         .background(FerrexDesignTokens.Palette.PosterFallback)
         .then(
             art.targetIdentity?.let { identity ->
@@ -101,11 +116,9 @@ fun FerrexMediaArt(
             alignment = art.treatment.cropPolicy?.focalPoint?.toAlignment() ?: Alignment.Center,
             badges = visualState.screenshotLabels,
         )
-        is MediaArtVisualState.Placeholder -> ImageStatePlaceholder(
-            label = visualState.label,
-            badges = visualState.screenshotLabels,
-            modifier = baseModifier,
-        )
+        is MediaArtVisualState.Placeholder -> if (compactMissing) FerrexCompactMissingPoster(baseModifier) else {
+            ImageStatePlaceholder(label = visualState.label, badges = visualState.screenshotLabels, modifier = baseModifier)
+        }
     }
 }
 
@@ -121,7 +134,7 @@ private fun Modifier.mediaArtHeightBounds(art: MediaArtObject): Modifier {
 
 private fun Modifier.mediaArtGrounding(
     grounding: MediaArtGrounding,
-    shape: RoundedCornerShape,
+    shape: Shape,
 ): Modifier = when (grounding) {
     MediaArtGrounding.Flat -> this
     MediaArtGrounding.CardObject -> this.shadow(
@@ -134,6 +147,19 @@ private fun Modifier.mediaArtGrounding(
         shape = shape,
         clip = false,
     )
+}
+
+/** The caller supplies an explicitly missing poster slot; this component never resolves an image. */
+@Composable
+fun FerrexCompactMissingPoster(modifier: Modifier = Modifier, contentDescription: String? = null) {
+    Box(modifier.clip(RoundedCornerShape(2.dp)).background(Color(0xFF102129)).semantics {
+        stateDescription = "Missing artwork"
+        contentDescription?.let { this.contentDescription = it }
+    }, contentAlignment = Alignment.Center) {
+        Text("Missing\nposter", modifier = Modifier.padding(4.dp),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 10.sp, lineHeight = 13.sp),
+            color = Color(0xFFB3C0C2), textAlign = TextAlign.Center, maxLines = 2)
+    }
 }
 
 private fun MediaArtFitPolicy.contentScale(): ContentScale = when (this) {

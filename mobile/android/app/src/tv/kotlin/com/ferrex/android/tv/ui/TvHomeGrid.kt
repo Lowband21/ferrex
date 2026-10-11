@@ -1,6 +1,7 @@
 package com.ferrex.android.tv.ui
 
 import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
+import com.ferrex.android.tv.ui.foundation.tvCompactFocusViewport
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -635,6 +636,7 @@ internal fun TvPosterGrid(
         state = gridState,
         modifier = modifier
             .fillMaxWidth()
+            .tvCompactFocusViewport()
             .onPreviewKeyEvent { event ->
                 val focused = focusRestorer.state.lastTarget(focusRestorer.screen)?.item
                 event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp &&
@@ -642,8 +644,8 @@ internal fun TvPosterGrid(
             }
             .testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_CARDS)),
         contentPadding = PaddingValues(
-            horizontal = TvCompactGeometry.focusGutter,
-            vertical = TvCompactGeometry.focusGutter,
+            horizontal = TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset,
+            vertical = TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset,
         ),
         horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
         verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),

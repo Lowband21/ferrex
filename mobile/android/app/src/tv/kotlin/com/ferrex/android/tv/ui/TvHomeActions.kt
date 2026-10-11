@@ -41,6 +41,7 @@ import com.ferrex.android.tv.ui.foundation.TvControlPresentation
 import com.ferrex.android.tv.ui.foundation.TvFocusableButton
 import com.ferrex.android.tv.ui.foundation.TvFocusableStyle
 import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
+import com.ferrex.android.tv.ui.foundation.tvCompactFocusViewport
 import com.ferrex.android.ui.components.TheaterPlateDensityRole
 import com.ferrex.android.ui.components.TheaterPlateText
 import com.ferrex.android.ui.components.TheaterPlateTypographyRole
@@ -96,7 +97,9 @@ internal fun TvButtonRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
+                .then(if (compact) Modifier.tvCompactFocusViewport() else Modifier)
                 .horizontalScroll(rememberScrollState())
+                .then(if (compact) Modifier.padding(TvCompactGeometry.focusViewportInset) else Modifier)
                 .onPreviewKeyEvent { event ->
                     event.type == KeyEventType.KeyDown && when (event.key) {
                         Key.DirectionDown -> onMoveDown?.invoke() ?: false
@@ -192,6 +195,37 @@ internal fun TvCompactActionPanel(
 @Composable
 internal fun TvSectionHeader(title: String) {
     TvCompactText(title, TvCompactTextRole.Section)
+}
+
+internal fun homeRowHeaderSurface(surfaceKey: String): String = "$surfaceKey:header"
+
+/** The supplied callback is admitted by the root for a real collection destination. */
+@Composable
+internal fun TvHomeRowHeader(
+    title: String,
+    onSeeAll: (() -> Unit)?,
+    focusRestorer: TvFocusRestorer,
+    surfaceKey: String,
+    autoFocus: Boolean,
+) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        TvCompactText(title, TvCompactTextRole.Section, Modifier.weight(1f), maxLines = 2)
+        if (onSeeAll != null) {
+            val headerSurface = homeRowHeaderSurface(surfaceKey)
+            val requester = remember(headerSurface) { FocusRequester() }
+            val focusAllowed = LocalTvFocusAllowed.current
+            LaunchedEffect(focusAllowed, autoFocus, headerSurface) {
+                if (focusAllowed && autoFocus) runCatching { requester.requestFocus() }
+            }
+            TvCompactButton(
+                label = "See all",
+                onClick = onSeeAll,
+                focusRequester = requester,
+                testTag = FerrexQaTags.Tv.action(headerSurface, "see-all"),
+                onFocused = { focusRestorer.record(headerSurface, "see-all") },
+            )
+        }
+    }
 }
 
 @Composable

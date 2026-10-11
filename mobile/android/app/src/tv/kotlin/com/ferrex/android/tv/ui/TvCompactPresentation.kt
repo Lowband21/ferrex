@@ -2,16 +2,25 @@ package com.ferrex.android.tv.ui
 
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
+import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.layout.boundsInWindow
+import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.sp
 import com.ferrex.android.tv.ui.foundation.TvActionRole
 import com.ferrex.android.tv.ui.foundation.TvFocusableSurface
@@ -27,6 +36,8 @@ internal object TvCompactGeometry {
     val controlHeight = 32.dp
     val gridGap = 12.dp
     val focusGutter = 3.dp
+    val focusViewportInset = 4.5.dp
+    val artShape = RoundedCornerShape(4.dp)
     const val posterColumns = 10
     const val inspectionColumns = 3
     const val directoryPreviewColumns = 2
@@ -36,14 +47,20 @@ internal object TvCompactGeometry {
     val continueWidth = 200.dp
 }
 
+/** Optional authored QA receipt; layout size is distinct from minimum accessibility hit bounds. */
+internal data class TvCompactControlLayout(val sizePixels: IntSize, val boundsPixels: Rect)
+internal val LocalTvCompactControlBoundsObserver =
+    staticCompositionLocalOf<((String, TvCompactControlLayout?) -> Unit)?> { null }
+
 internal enum class TvCompactTextRole(val size: Int, val lineHeight: Int, val weight: FontWeight) {
     Heading(18, 24, FontWeight.SemiBold),
     Section(16, 22, FontWeight.SemiBold),
-    CardTitle(12, 16, FontWeight.SemiBold),
+    CardTitle(12, 16, FontWeight(550)),
+    ContinueTitle(13, 18, FontWeight(550)),
     WideTitle(14, 18, FontWeight.SemiBold),
     Body(11, 16, FontWeight.Normal),
     Metadata(10, 15, FontWeight.Normal),
-    Control(12, 16, FontWeight.Medium),
+    Control(12, 16, FontWeight.Normal),
 }
 
 @Composable
@@ -85,12 +102,23 @@ internal fun TvCompactButton(
     selected: Boolean = false,
     containerColor: Color? = null,
     contentColor: Color? = null,
+    containerShape: Shape? = null,
     content: @Composable RowScope.() -> Unit = { TvCompactText(label, TvCompactTextRole.Control, maxLines = 1, color = LocalContentColor.current) },
 ) {
+    val observer = LocalTvCompactControlBoundsObserver.current
+    val currentObserver = rememberUpdatedState(observer)
+    val measurement = if (observer != null && testTag != null) {
+        DisposableEffect(testTag) {
+            onDispose { currentObserver.value?.invoke(testTag, null) }
+        }
+        Modifier.onGloballyPositioned {
+            currentObserver.value?.invoke(testTag, TvCompactControlLayout(it.size, it.boundsInWindow()))
+        }
+    } else Modifier
     TvFocusableSurface(
         onClick = onClick,
         semanticLabel = contentDescription,
-        modifier = modifier,
+        modifier = modifier.then(measurement),
         enabled = enabled,
         style = role.toFocusableStyle(),
         tone = role.sharedActionRole.statusTone(),
@@ -103,6 +131,7 @@ internal fun TvCompactButton(
         selected = selected,
         containerColor = containerColor,
         contentColor = contentColor,
+        containerShape = containerShape,
         content = content,
     )
 }

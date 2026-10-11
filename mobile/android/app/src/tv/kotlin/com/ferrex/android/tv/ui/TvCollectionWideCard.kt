@@ -14,6 +14,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
@@ -53,15 +54,16 @@ internal fun TvCollectionWideCard(
         Column {
             TvBackdrop(card.backdropKey, card.title, card.backdropFallbackPath, images, imageLoader, scope,
                 Modifier.fillMaxWidth().height(TvCompactGeometry.wideBackdropHeight),
-                placeholderLabel = if(card.artworkNotLoaded) "Artwork not loaded" else "No backdrop")
+                placeholderLabel = if(card.artworkNotLoaded) "Artwork not loaded" else "No backdrop", shape = RectangleShape)
             Box {
                 TvBackdrop(card.backdropKey, card.title, card.backdropFallbackPath, images, imageLoader, scope,
-                    Modifier.matchParentSize(), reflection = true)
+                    Modifier.matchParentSize(), reflection = true, shape = RectangleShape)
                 Box(Modifier.matchParentSize().background(Color(0xFF0A1117).copy(alpha = 0.72f)))
                 Column(Modifier.padding(horizontal = 10.dp).padding(bottom = 6.dp)) {
                     Row(Modifier.heightIn(min = 64.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.width(44.dp).offset(y = (-16).dp)) {
-                            if (card.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(card.imageKey, card.title, card.publicFallbackPath, images, imageLoader, scope)
+                            if (card.artworkNotLoaded) PosterPlaceholder("Artwork not loaded", RoundedCornerShape(2.dp))
+                            else Poster(card.imageKey, card.title, card.publicFallbackPath, images, imageLoader, scope, shape = RoundedCornerShape(2.dp))
                         }
                         Column(Modifier.weight(1f).padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             TvCompactText(card.title, TvCompactTextRole.WideTitle, maxLines = 2)
@@ -76,6 +78,7 @@ internal fun TvCollectionWideCard(
                             role = TvActionRole.Primary, focusRequester = playRequester,
                             contentDescription = "$playLabel ${card.title}", testTag = playTag, onFocused = onPlayFocused,
                             containerColor = Color(0xFFB77A53).copy(alpha=if(onPlay==null) 0.3f else 1f),
+                            containerShape = RoundedCornerShape(2.dp),
                             contentColor = Color(0xFFF2F2EB).copy(alpha=if(onPlay==null) 0.38f else 1f)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                                 TvCollectionActionIcon(play=true)
@@ -85,6 +88,7 @@ internal fun TvCollectionWideCard(
                         TvCompactButton("Details", onDetails, focusRequester = detailsRequester, enabled = detailsEnabled,
                             contentDescription = "Details for ${card.title}", testTag = detailsTag, onFocused = onDetailsFocused,
                             containerColor = Color(0xFF1B343C).copy(alpha=if(detailsEnabled) 1f else 0.3f),
+                            containerShape = RoundedCornerShape(2.dp),
                             contentColor = Color(0xFFF2F2EB).copy(alpha=if(detailsEnabled) 1f else 0.38f)) {
                             Row(horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment=androidx.compose.ui.Alignment.CenterVertically) {
                                 TvCollectionActionIcon(play=false)

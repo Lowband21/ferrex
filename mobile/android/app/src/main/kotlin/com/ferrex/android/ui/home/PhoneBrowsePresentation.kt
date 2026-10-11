@@ -14,6 +14,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -41,7 +42,7 @@ import com.ferrex.android.ui.theme.FerrexDesignTokens
 @Composable
 internal fun PhoneCatalogSectionHeading(title: String, metadata: String? = null) {
     Row(Modifier.fillMaxWidth().heightIn(min = 35.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 24.sp), color = PhoneMediaColors.Primary)
+        Text(title, modifier = Modifier.weight(1f), style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold), color = PhoneMediaColors.Primary)
         metadata?.let { Text(it, modifier = Modifier.widthIn(max = 220.dp), style = MaterialTheme.typography.labelSmall, color = PhoneMediaColors.Secondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
     }
 }
@@ -49,7 +50,7 @@ internal fun PhoneCatalogSectionHeading(title: String, metadata: String? = null)
 @Composable
 internal fun PhoneSectionHeading(title: String, modifier: Modifier = Modifier) {
     Box(modifier.fillMaxWidth().heightIn(min = 48.dp), contentAlignment = Alignment.CenterStart) {
-        Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 24.sp), color = PhoneMediaColors.Primary)
+        Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 24.sp, fontWeight = FontWeight.SemiBold), color = PhoneMediaColors.Primary)
     }
 }
 

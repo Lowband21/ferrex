@@ -25,6 +25,14 @@ import androidx.compose.ui.platform.LocalContext
 import com.ferrex.android.core.diagnostics.FerrexDiagnosticsApplication
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /** Scoped only to eligible browsing roots; other surfaces keep their own backgrounds. */
 internal val LocalSelectedBackground = staticCompositionLocalOf { false }
@@ -49,7 +57,34 @@ internal fun SelectedBackgroundHost(
                     "owner=${System.identityHashCode(repository)} initialized=${state.initialized} hue=${state.hue} " +
                         "image=${state.selectedImage?.identity} rendered=${state.selectedRenderedHue} fallback=${state.selectedFallback} " +
                         "selection=${state.selected?.selectionRevision} save=${state.patternSave?.status} issue=${state.issue}"
-                }.distinctUntilChanged().collect { Log.d("FerrexBackgroundHost", it) }
+                }.distinctUntilChanged().collect {
+                    Log.d("FerrexBackgroundHost", it)
+                    // Bounded debug observation only; never a preference, publisher or restore input.
+                    withContext(Dispatchers.IO) {
+                        val snapshot = repository.state.value
+                        val record = buildJsonObject {
+                            put("schema", 1)
+                            put("observed_at_millis", System.currentTimeMillis())
+                            put("pid", android.os.Process.myPid())
+                            put("owner", System.identityHashCode(repository))
+                            put("initialized", snapshot.initialized)
+                            put("initialization_retry_available", snapshot.initializationRetryAvailable)
+                            put("hue", snapshot.hue)
+                            put("image_identity", snapshot.selectedImage?.identity?.let(::JsonPrimitive) ?: JsonNull)
+                            put("rendered_hue", snapshot.selectedRenderedHue?.let(::JsonPrimitive) ?: JsonNull)
+                            put("selected_fallback", snapshot.selectedFallback)
+                            put("selection_revision", snapshot.selected?.selectionRevision?.let(::JsonPrimitive) ?: JsonNull)
+                            put("pattern_save", snapshot.patternSave?.status?.name?.let(::JsonPrimitive) ?: JsonNull)
+                            put("issue", snapshot.issue?.take(1024)?.let(::JsonPrimitive) ?: JsonNull)
+                        }.toString()
+                        runCatching {
+                            val target = application.cacheDir.toPath().resolve("selected-background-qa-state.json")
+                            val temporary = target.resolveSibling("selected-background-qa-state.json.next")
+                            Files.write(temporary, record.toByteArray(Charsets.UTF_8))
+                            Files.move(temporary, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                        }.onFailure { failure -> Log.w("FerrexBackgroundHost", "Could not record debug publication state", failure) }
+                    }
+                }
             }
             val displayed = remember(repository) { repository.state.map { it.selectedImage }.distinctUntilChanged() }
             val handle by displayed.collectAsState(initial = repository.state.value.selectedImage)

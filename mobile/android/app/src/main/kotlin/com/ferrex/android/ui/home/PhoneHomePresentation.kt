@@ -40,6 +40,8 @@ import com.ferrex.android.core.home.HomeFeatureCard
 import com.ferrex.android.core.home.HomeRowState
 import com.ferrex.android.core.home.HomeFeatureRow
 import com.ferrex.android.core.home.HomeFeatureState
+import com.ferrex.android.core.home.HomePresentationActions
+import com.ferrex.android.core.home.HomeRowDestination
 import com.ferrex.android.core.home.HomeRowKind
 import com.ferrex.android.core.home.HomeStatus
 import com.ferrex.android.core.image.BrowseImageCategory
@@ -97,7 +99,9 @@ internal fun HomeDestinationContent(
     onOpenAccountServer: () -> Unit,
     onRetryConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    actions: HomePresentationActions? = null,
 ) {
+    val onDetails = actions?.onDetails ?: onSelectHome
     BoxWithConstraints(Modifier.fillMaxSize().padding(contentPadding)) {
         val viewport = remember(maxWidth, maxHeight) { TheaterPlateViewport.fromLogicalSize(maxWidth.value, maxHeight.value) }
         val density = FerrexStageDensityFamily.forViewport(viewport)
@@ -137,10 +141,16 @@ internal fun HomeDestinationContent(
                     when {
                         row.kind == HomeRowKind.ContinueWatching -> HomeContinueSection(row, imageResolutions,
                             imageLoader.takeIf { imageLoaderAvailable }, scope, onRetryContinue,
-                            onSelect = { onSelectHome(row.key, it.card.stableKey) })
-                        row.items.isEmpty() -> HomeStageStatusBand(row.title, row.subtitle, density, variant = FerrexStageSurfaceVariant.EmptyState)
+                            onSelect = { onDetails(row.key, it.card.stableKey) },
+                            onPlay = actions?.onPlay?.let { play -> { item: HomeFeatureCard -> play(row.key, item.card.stableKey) } })
+                        row.items.isEmpty() -> HomeStageStatusBand(row.title, row.subtitle, density,
+                            variant = FerrexStageSurfaceVariant.EmptyState,
+                            action = actions?.onOpenRow?.takeIf { row.destination is HomeRowDestination.Collection }?.let { open ->
+                                HomeStageAction("See all", FerrexActionRole.Secondary) { open(row.key) }
+                            })
                         else -> HomeShelfSection(row, imageResolutions, imageLoaderAvailable, imageLoader, scope, density,
-                            onSelect = { onSelectHome(row.key, it.card.stableKey) })
+                            onSelect = { onDetails(row.key, it.card.stableKey) },
+                            onOpenRow = actions?.onOpenRow?.takeIf { row.destination is HomeRowDestination.Collection }?.let { open -> { open(row.key) } })
                     }
                 }
             }
@@ -252,6 +262,7 @@ internal fun HomeContinueSection(
     scope: ServerCacheScope,
     onRetry: () -> Unit,
     onSelect: (HomeFeatureCard) -> Unit,
+    onPlay: ((HomeFeatureCard) -> Unit)? = null,
 ) {
     Column(Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.ContinueWatching)) {
         PhoneSectionHeading(row.title)
@@ -260,20 +271,20 @@ internal fun HomeContinueSection(
                 row.subtitle, FerrexStageDensityFamily.Compact,
                 action = if (row.state == HomeRowState.Unavailable) HomeStageAction("Retry", FerrexActionRole.Retry, onRetry) else null)
         } else {
-            BoxWithConstraints {
-                val itemWidth = (maxWidth - 12.dp) / 2
-                androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 3.dp)) {
-                    items(row.items, key = { it.card.stableKey }) { item ->
-                        val card = item.card
-                        val artKey = card.backdropKey
-                        val art = MediaArtObject.forCategory(BrowseImageCategory.Backdrop,
-                            request = artKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop",
-                            grounding = MediaArtGrounding.Flat,
-                            targetIdentity = MediaArtTargetIdentity(row.surfaceKey, card.stableKey, card.title))
-                        FerrexMobileContinueCard(card.title, card.subtitle, art, artKey?.let(resolutions::get), imageLoader,
-                            scope.canonicalServerUrl, continueWatchingCardState(item.continueCard).copy(enabled = item.openRoute != null),
-                            onClick = { onSelect(item) }, modifier = Modifier.width(itemWidth))
-                    }
+            androidx.compose.foundation.lazy.LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp), contentPadding = PaddingValues(vertical = 3.dp)) {
+                items(row.items, key = { it.card.stableKey }) { item ->
+                    val card = item.card
+                    val artKey = card.backdropKey
+                    val art = MediaArtObject.forCategory(BrowseImageCategory.Backdrop,
+                        request = artKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop",
+                        grounding = MediaArtGrounding.Flat,
+                        targetIdentity = MediaArtTargetIdentity(row.surfaceKey, card.stableKey, card.title))
+                    FerrexMobileContinueCard(card.title, card.subtitle, art, artKey?.let(resolutions::get), imageLoader,
+                        scope.canonicalServerUrl, continueWatchingCardState(item.continueCard).copy(enabled = item.openRoute != null),
+                        onClick = { onSelect(item) }, modifier = Modifier.width(180.dp),
+                        testTag = "home-continue.${row.key}.${card.stableKey}",
+                        onPlay = onPlay?.takeIf { item.playRoute != null }?.let { play -> { play(item) } },
+                        playLabel = item.playLabel, resumeLabel = item.resumeLabel)
                 }
             }
         }
@@ -289,11 +300,13 @@ internal fun HomeShelfSection(
     scope: ServerCacheScope,
     density: FerrexStageDensityFamily,
     onSelect: (HomeFeatureCard) -> Unit,
+    onOpenRow: (() -> Unit)? = null,
 ) {
     BoxWithConstraints {
         val columns = if (LocalDensity.current.fontScale >= 1.3f) 2 else 3
         val cardWidth = (maxWidth - 10.dp * (columns - 1)) / columns
-        FerrexMobileMediaRail(shelf.key, shelf.title, shelf.items, { it.card.stableKey }, density) { item, identity ->
+        FerrexMobileMediaRail(shelf.key, shelf.title, shelf.items, { it.card.stableKey }, density,
+            headerActionLabel = "See all", onHeaderAction = onOpenRow) { item, identity ->
             val card = item.card
             FerrexMobileMediaCard(
                 title = card.title, subtitle = card.subtitle, metadata = null,

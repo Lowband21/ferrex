@@ -10,6 +10,20 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class TvFocusRestoreModelTest {
+    @Test fun newCollectionLayoutCarriesOccurrenceAndToolbarWithoutLeakingAnotherVisit() {
+        val old = "collection:inspection:visit-a:Wide"
+        val next = "collection:inspection:visit-a:Posters"
+        val state = TvFocusRestoreState()
+            .record(TvFocusKey("collection:inspection:visit-b:Wide", "grid-cards", "foreign"))
+            .record(TvFocusKey(old, "grid-cards", "movie:8123#2:play"))
+            .record(TvFocusKey(old, "collection-view", "posters"))
+        val seeded = state.forScreen(old, next)
+        assertEquals(TvFocusKey(next, "grid-cards", "movie:8123#2:play"), seeded.rememberedTarget(next, "grid-cards"))
+        assertEquals(TvFocusKey(next, "collection-view", "posters"), seeded.lastTarget(next))
+        assertNull(seeded.rememberedTarget("collection:inspection:visit-b:Wide", "grid-cards"))
+        assertEquals("movie:8123#2:play", state.rememberedTarget(old, "grid-cards")?.item)
+    }
+
     @Test
     fun restoreReturnsRememberedItemWhenItIsStillAvailable() {
         val state = TvFocusRestoreState()

@@ -77,4 +77,12 @@ data class TvFocusRestoreState(
         require(surface.isNotBlank()) { "surface must not be blank" }
         return focusedBySurface["$screen:$surface"]
     }
+
+    /** Seed an unvisited layout with its caller's occurrences and active control surface. */
+    fun forScreen(source: String, destination: String): TvFocusRestoreState {
+        require(source.isNotBlank() && destination.isNotBlank())
+        val targets = focusedBySurface.values.filter { it.screen == source }.map { it.copy(screen = destination) }
+        return TvFocusRestoreState(targets.associateBy { it.surfaceKey },
+            lastFocused?.takeIf { it.screen == source }?.copy(screen = destination))
+    }
 }

@@ -151,13 +151,13 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
             val keys=entries.map { it.id };val req=remember(keys){keys.associateWith{FocusRequester()}}
             val target=keys.firstOrNull()?.let { restorer.restoreItem("directory",keys,it) };val allowed=LocalTvFocusAllowed.current
             LaunchedEffect(allowed,target,keys) { if (allowed && last?.surface !in setOf("header", "collection-view", TvGridFocusPolicy.SURFACE_CARDS) && target!=null) runCatching { directoryEntry.requestFocus() } }
-            LazyColumn(Modifier.weight(1f).focusGroup().onPreviewKeyEvent { event ->
+            LazyColumn(Modifier.weight(1f).tvCompactFocusViewport().focusGroup().onPreviewKeyEvent { event ->
                 event.type == KeyEventType.KeyDown && when(event.key) {
                     Key.DirectionRight -> runCatching { memberEntry.requestFocus(); true }.getOrDefault(false)
                     Key.DirectionUp -> if (last?.item == keys.firstOrNull()) onFocusHeader?.invoke() ?: false else false
                     else -> false
                 }
-            }, contentPadding = PaddingValues(TvCompactGeometry.focusGutter), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+            }, contentPadding = PaddingValues(TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset), verticalArrangement=Arrangement.spacedBy(8.dp)) {
                 items(entries,key={it.id}) { a -> TvCompactButton(a.label,a.select,modifier=Modifier.fillMaxWidth(),
                     focusRequester=if(a.id==target) directoryEntry else req[a.id],onFocused={
                         restorer.record("directory",a.id)

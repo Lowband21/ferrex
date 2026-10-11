@@ -9,6 +9,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
@@ -46,6 +47,7 @@ import com.ferrex.android.tv.ui.foundation.TvActionPanel
 import com.ferrex.android.tv.ui.foundation.TvActionPanelAction
 import com.ferrex.android.tv.ui.foundation.TvActionRole
 import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
+import com.ferrex.android.tv.ui.foundation.tvCompactFocusViewport
 import com.ferrex.android.ui.components.TheaterPlateDensityRole
 import com.ferrex.android.ui.components.TheaterPlateText
 import com.ferrex.android.ui.components.TheaterPlateTypographyRole
@@ -105,6 +107,7 @@ internal fun TvHomeContent(
     onResetConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
+    homeActions: HomePresentationActions? = null,
 ) {
     val renderedHome = homeFeature ?: previewHomeRows(continueState, shelves)
     val continueEntries = renderedHome.rows.firstOrNull { it.kind == HomeRowKind.ContinueWatching }?.items.orEmpty().map { it.toHomePosterEntry() }
@@ -149,7 +152,13 @@ internal fun TvHomeContent(
         if (selectedTab == HomeLibraryTab.Movies && (movieLibraryInfos.isNotEmpty() || movieLibraries.isNotEmpty())) add("library-chooser")
         if (selectedTab == HomeLibraryTab.Series && (seriesLibraryInfos.isNotEmpty() || seriesLibraries.isNotEmpty())) add("library-chooser")
         if (libraryActionKeys.isNotEmpty()) add(TvHomeFocusPolicy.SURFACE_LIBRARY_ACTIONS)
-        renderedHome.rows.filter { it.items.isNotEmpty() }.forEach { add(it.surfaceKey) }
+        renderedHome.rows.forEach {
+            if (it.items.isNotEmpty()) add(it.surfaceKey)
+            if (it.kind != HomeRowKind.ContinueWatching &&
+                it.destination is HomeRowDestination.Collection && homeActions?.onOpenRow != null) {
+                add(homeRowHeaderSurface(it.surfaceKey))
+            }
+        }
         add(TvHomeFocusPolicy.SURFACE_RECOVERY_ACTIONS)
     }
     val lastHomeTarget = focusRestorer.state.lastTarget(TvHomeFocusPolicy.SCREEN_HOME)
@@ -197,7 +206,9 @@ internal fun TvHomeContent(
             modifier = Modifier
                 .fillMaxSize()
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .verticalScroll(rememberScrollState()),
+                .tvCompactFocusViewport()
+                .verticalScroll(rememberScrollState())
+                .padding(TvCompactGeometry.focusViewportInset),
             horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
         ) {
@@ -279,15 +290,27 @@ internal fun TvHomeContent(
                 )
             }
             renderedHome.rows.forEach { row -> key(row.key) {
+                val onDetails: (TvPosterEntry) -> Unit = { entry ->
+                    when {
+                        homeActions != null -> homeActions.onDetails(row.key, entry.stableKey)
+                        onSelectHome != null -> onSelectHome(row.key, entry.stableKey)
+                        else -> entry.route?.let(onOpenDetail)
+                    }
+                }
                 if (row.kind == HomeRowKind.ContinueWatching) {
-                    ContinueWatchingSection(row.continueState, row.items.map { it.toHomePosterEntry() }, imageResolutions,
+                    val entries = row.items.map { it.toHomePosterEntry(it.homePlaybackLabel(homeActions)) }
+                    ContinueWatchingSection(row.continueState, entries, imageResolutions,
                         imageLoader, scope, focusRestorer, preferredSurface == row.surfaceKey, onRetryContinueWatching,
-                        { if (onSelectHome != null) onSelectHome(row.key, it.stableKey) else it.route?.let(onOpenDetail) })
-                } else if (row.items.isEmpty()) {
-                    TvStateCopy(title = row.title, body = row.subtitle, compact = true)
+                        { entry ->
+                            if (entry.playbackLabel != null) homeActions?.onPlay?.invoke(row.key, entry.stableKey)
+                            else onDetails(entry)
+                        })
                 } else {
                     TvShelfSection(row, imageResolutions, imageLoader, scope, focusRestorer,
-                        preferredSurface == row.surfaceKey, { if (onSelectHome != null) onSelectHome(row.key, it.stableKey) else it.route?.let(onOpenDetail) })
+                        preferredSurface == row.surfaceKey, onDetails,
+                        onSeeAll = homeActions?.onOpenRow?.takeIf { row.destination is HomeRowDestination.Collection }
+                            ?.let { openRow -> { openRow(row.key) } },
+                        headerAutoFocus = preferredSurface == homeRowHeaderSurface(row.surfaceKey))
                 }
             } }
             TvLibraryEntrySection(
@@ -446,10 +469,17 @@ internal fun TvShelfSection(
     focusRestorer: TvFocusRestorer,
     autoFocus: Boolean,
     onSelect: (TvPosterEntry) -> Unit,
+    onSeeAll: (() -> Unit)? = null,
+    headerAutoFocus: Boolean = false,
 ) {
     val entries = remember(shelf.items) { shelf.items.map { it.toHomePosterEntry() } }
+    TvHomeRowHeader(shelf.title, onSeeAll, focusRestorer, shelf.surfaceKey, headerAutoFocus)
+    if (entries.isEmpty()) {
+        shelf.subtitle.takeIf { it.isNotBlank() }?.let { TvCompactText(it) }
+        return
+    }
     TvPosterRow(
-        title = shelf.title,
+        title = null,
         supportingText = shelf.subtitle,
         entries = entries,
         imageResolutions = imageResolutions,
@@ -618,13 +648,22 @@ internal fun TvLibraryRecoveryPanel(
 
 internal fun shelfSurfaceKey(shelf: HomeFeatureRow): String = shelf.surfaceKey
 
-private fun HomeFeatureCard.toHomePosterEntry() = TvPosterEntry(
+/** Source 043 Continue cards activate the supplied playback action; ordinary posters open Details. */
+private fun HomeFeatureCard.homePlaybackLabel(actions: HomePresentationActions?): String? =
+    if (playRoute != null && actions?.onPlay != null) {
+        resumeLabel?.takeIf { it.isNotBlank() } ?: playLabel?.takeIf { it.isNotBlank() }
+    } else null
+
+private fun HomeFeatureCard.toHomePosterEntry(playbackLabel: String? = null) = TvPosterEntry(
     stableKey = card.stableKey, title = card.title, subtitle = card.subtitle,
     tertiary = continueCard.progressLabel.takeIf { it.isNotBlank() }, imageKey = card.imageKey,
     publicFallbackPath = null, route = openRoute,
     badges = if (openRoute == null) listOf("Unavailable") else emptyList(),
     backdropKey = card.backdropKey,
     backdropFallbackPath = card.backdropFallbackPath,
+    actionLabel = playbackLabel ?: "Details",
+    playbackLabel = playbackLabel,
+    progressFraction = continueCard.progressFraction,
 )
 
 /** Preserves the existing explicit fixture caller; never invoked by the native screen binding. */

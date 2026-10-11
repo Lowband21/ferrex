@@ -6,15 +6,23 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.Font
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.font.FontVariation
+import androidx.compose.ui.text.ExperimentalTextApi
 import com.ferrex.android.R
 
 /** Approved043/044 opt-in composition roles; detail/player/auth keep their existing theme. */
+@OptIn(ExperimentalTextApi::class)
 object ModernBrowseTheme {
+    // The resource-font overload without variationSettings registers labels only.
+    // Set the actual variable-font axis instead of relying on weight synthesis.
+    private fun inter(weight: FontWeight) = Font(R.font.inter_variable, weight,
+        variationSettings = FontVariation.Settings(FontVariation.weight(weight.weight)))
     val FontFamily = FontFamily(
-        Font(R.font.inter_variable, FontWeight.Normal),
-        Font(R.font.inter_variable, FontWeight.Medium),
-        Font(R.font.inter_variable, FontWeight.SemiBold),
-        Font(R.font.inter_variable, FontWeight.Bold),
+        inter(FontWeight.Normal),
+        inter(FontWeight.Medium),
+        inter(FontWeight(550)),
+        inter(FontWeight.SemiBold),
+        inter(FontWeight.Bold),
     )
     val Canvas = Color(0xFF0A1117)
     val Drawer = Color(0xFF102129)

@@ -2,6 +2,7 @@ package com.ferrex.android.qa
 
 import android.os.Bundle
 import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.layout.*
@@ -27,15 +28,12 @@ import com.ferrex.android.core.auth.AuthenticatedConnectionSurface
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.auth.connectionRecoveryUi
 import com.ferrex.android.core.browse.*
-import com.ferrex.android.core.home.*
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.*
 import com.ferrex.android.core.mediaart.MediaArtObject
 import com.ferrex.android.core.mediaart.MediaArtRequest
-import com.ferrex.android.core.watch.ContinueWatchingCard
-import com.ferrex.android.core.watch.ContinueWatchingProgressState
 import com.ferrex.android.ui.components.FerrexMobileWideMediaCard
 import com.ferrex.android.ui.home.HomeDestinationContent
 import com.ferrex.android.ui.home.LibraryDestinationContent
@@ -61,13 +59,21 @@ class PhoneBrowseLeafQaActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        enableEdgeToEdge()
+        // This authored host draws dark saved artwork behind the system bars.
+        // Keep this policy local: production MainActivity retains its own window behavior.
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(android.graphics.Color.TRANSPARENT),
+        )
         val scene = intent.getStringExtra("scene") ?: "home"
         val variant = intent.getStringExtra("variant") ?: "normal"
         val layout = intent.getStringExtra("layout") ?: "posters"
+        val homeActionsMode = AuthoredHomeActionMode.from(intent.getStringExtra("home_actions") ?: "full")
         journal["boundary"] = JsonPrimitive("Authored leaf QA only; no authenticated journey, server data, admission, watch history or playback claim")
         journal["scene"] = JsonPrimitive(scene)
         journal["variant"] = JsonPrimitive(variant)
+        journal["home_actions"] = JsonPrimitive(homeActionsMode.wireName)
+        journal["continue_long_caption"] = JsonPrimitive(scene == "home" && variant == "long")
         val samples = authoredSamples(variant)
         val resolutions = samples.flatMap { sample ->
             listOfNotNull(sample.card.imageKey?.let { it to sample.poster }, sample.card.backdropKey?.let { it to sample.backdrop })
@@ -82,10 +88,12 @@ class PhoneBrowseLeafQaActivity : ComponentActivity() {
                     SelectedBackgroundHost(enabled = true) {
                         val density = LocalDensity.current
                         val insets = WindowInsets.safeDrawing
+                        // Read during composition so the journal updates when insets arrive.
+                        val safeInsets = listOf(insets.getLeft(density, androidx.compose.ui.unit.LayoutDirection.Ltr), insets.getTop(density), insets.getRight(density, androidx.compose.ui.unit.LayoutDirection.Ltr), insets.getBottom(density))
                         SideEffect {
                             journal["density"] = JsonPrimitive(density.density)
                             journal["font_scale"] = JsonPrimitive(density.fontScale)
-                            journal["safe_insets_px"] = JsonArray(listOf(insets.getLeft(density, androidx.compose.ui.unit.LayoutDirection.Ltr), insets.getTop(density), insets.getRight(density, androidx.compose.ui.unit.LayoutDirection.Ltr), insets.getBottom(density)).map(::JsonPrimitive))
+                            journal["safe_insets_px"] = JsonArray(safeInsets.map(::JsonPrimitive))
                             writeJournal()
                         }
                         var action by remember { mutableStateOf<String?>(null) }
@@ -102,7 +110,10 @@ class PhoneBrowseLeafQaActivity : ComponentActivity() {
                             Row(Modifier.fillMaxWidth().height(48.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
                                 Text("Authored leaf QA · $scene", fontSize = 12.sp, color = ModernBrowseTheme.Muted)
                             }
-                            Box(Modifier.weight(1f)) { AuthoredPhoneLeaves(scene, layout, samples, resolutions, imageLoader, onAction) }
+                            Box(Modifier.weight(1f)) {
+                                AuthoredPhoneLeaves(scene, layout, samples, resolutions, imageLoader, homeActionsMode, onAction,
+                                    longContinueTitle = variant == "long")
+                            }
                         }
                         action?.let { callback ->
                             AlertDialog(onDismissRequest = { action = null }, title = { Text("Authored callback") },
@@ -145,7 +156,7 @@ private const val SERIES_LIBRARY = "636f6c6c-6c69-7000-8000-000000000002"
 private data class AuthoredPhoneSample(val slug: String, val card: LibraryMediaCard, val presentation: BrowseMediaPresentation?, val poster: String, val backdrop: String)
 
 @Composable
-private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: List<AuthoredPhoneSample>, resolutions: Map<ImageRequestKey, ImageResolution>, imageLoader: ImageLoader, onAction: (String) -> Unit) {
+private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: List<AuthoredPhoneSample>, resolutions: Map<ImageRequestKey, ImageResolution>, imageLoader: ImageLoader, homeActionsMode: AuthoredHomeActionMode, onAction: (String) -> Unit, longContinueTitle: Boolean = false) {
     val session = remember { SessionState.Authenticated("https://phone-leaf-preview.invalid", CurrentUser("636f6c6c-7361-7000-8000-000000000999", "authored-leaf"), false, sessionKey = "authored-leaf-only") }
     val scope = remember { ServerCacheScope.from(session.serverUrl, session.user.id) }
     val connection = session.connectionRecoveryUi(AuthenticatedConnectionSurface.Home)
@@ -154,22 +165,14 @@ private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: L
     val freshness = LibraryFreshness.Fresh(cards.size, 0L)
     when (scene) {
         "home" -> {
-            val home = remember(samples) {
-                fun item(slug: String, progress: Float? = null, caption: String = ""): HomeFeatureCard {
-                    val card = samples.first { it.slug == slug }.card
-                    return HomeFeatureCard(card, card.route, ContinueWatchingCard(card.stableKey, card.title, card.subtitle,
-                        caption, progress, ContinueWatchingProgressState.InProgress, card.imageKey, card.route))
-                }
-                HomeFeatureState(HomeStatus.Ready, "Home", "Authored source043", listOf(
-                    HomeFeatureRow("authored-continue", "Continue watching", "Authored progress only", HomeRowKind.ContinueWatching, HomeRowState.Ready,
-                        listOf(item("fantastic-mr-fox", .27f, "Resume · 23:18"), item("arrival", .35f, "Resume · 41:06"), item("spirited-away", .10f, "Resume · 12:40"))),
-                    HomeFeatureRow("authored-strange", "Strange company", "", HomeRowKind.Collection, HomeRowState.Ready, listOf(item("lighthouse"), item("arrival"), item("annihilation"))),
-                    HomeFeatureRow("authored-handmade", "Handmade worlds", "", HomeRowKind.Collection, HomeRowState.Ready, listOf(item("fantastic-mr-fox"), item("spirited-away"), item("grand-budapest-hotel"))),
-                ))
+            val home = remember(samples, homeActionsMode, longContinueTitle) {
+                authoredPhoneHomeState(samples.associate { it.slug to it.card }, homeActionsMode, longContinueTitle)
             }
+            val actions = authoredPhoneHomeActions(home, homeActionsMode, onAction)
             HomeDestinationContent(rememberLazyListState(), PaddingValues(), session, connection, null, freshness, home,
-                resolutions, true, imageLoader, scope, { onAction("retry-home") }, { row, item -> onAction("home:$row:$item") },
-                { onAction("libraries") }, { onAction("search") }, { onAction("account") }, { onAction("retry-connection") }, { onAction("diagnostics") })
+                resolutions, true, imageLoader, scope, { onAction("retry-home") }, { row, item -> onAction("home-legacy-details:$row:$item") },
+                { onAction("libraries") }, { onAction("search") }, { onAction("account") }, { onAction("retry-connection") }, { onAction("diagnostics") },
+                actions = actions)
         }
         "browse" -> {
             var layout by remember { mutableStateOf(if (initialLayout == "wide") PhoneLibraryViewMode.Wide else PhoneLibraryViewMode.Posters) }

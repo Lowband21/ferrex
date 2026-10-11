@@ -3,6 +3,7 @@ package com.ferrex.android.tv.ui.foundation
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.focusable
@@ -43,6 +44,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.layout.layout
 import androidx.compose.ui.graphics.drawscope.Stroke
 import com.ferrex.android.ui.theme.ModernBrowseTheme
 import androidx.compose.ui.draw.scale
@@ -50,6 +53,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.input.key.Key
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.key
@@ -197,6 +201,21 @@ data class TvControlPresentation(
     }
 }
 
+/** Give a clipped viewport room for the separate outline without moving its controls. */
+fun Modifier.tvCompactFocusViewport(): Modifier = layout { measurable, constraints ->
+    val gutter = 4.5.dp.roundToPx()
+    val expanded = constraints.copy(
+        minWidth = constraints.minWidth + gutter * 2,
+        maxWidth = if (constraints.hasBoundedWidth) constraints.maxWidth + gutter * 2 else constraints.maxWidth,
+        minHeight = constraints.minHeight + gutter * 2,
+        maxHeight = if (constraints.hasBoundedHeight) constraints.maxHeight + gutter * 2 else constraints.maxHeight,
+    )
+    val placeable = measurable.measure(expanded)
+    layout((placeable.width - gutter * 2).coerceAtLeast(0), (placeable.height - gutter * 2).coerceAtLeast(0)) {
+        placeable.placeRelative(-gutter, -gutter)
+    }
+}
+
 @Composable
 fun TvFocusableSurface(
     onClick: () -> Unit,
@@ -219,6 +238,7 @@ fun TvFocusableSurface(
     containerColor: Color? = null,
     contentColor: Color? = null,
     presentation: TvControlPresentation? = null,
+    containerShape: Shape? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
@@ -229,7 +249,7 @@ fun TvFocusableSurface(
         animationSpec = tween(FerrexDesignTokens.Motion.FocusMillis),
         label = "tvFocusableScale",
     )
-    val shape = FerrexDesignTokens.Shapes.FocusSurface
+    val shape = containerShape ?: if (useCompact) RoundedCornerShape(4.dp) else FerrexDesignTokens.Shapes.FocusSurface
     val toneColors = tone.colors()
     val colors = tvFocusableColors(style = style, tone = tone, focused = focused, enabled = enabled)
     val border = when {
@@ -261,7 +281,8 @@ fun TvFocusableSurface(
                 if (useCompact && focused) {
                     val width = 1.5.dp.toPx()
                     val gap = 3.dp.toPx() + width / 2
-                    drawRect(ModernBrowseTheme.Teal, Offset(-gap, -gap), Size(size.width + gap * 2, size.height + gap * 2), style = Stroke(width))
+                    drawRoundRect(ModernBrowseTheme.Teal, Offset(-gap, -gap), Size(size.width + gap * 2, size.height + gap * 2),
+                        cornerRadius = CornerRadius(4.dp.toPx() + gap), style = Stroke(width))
                 }
                 if (useCompact && selected) drawLine(ModernBrowseTheme.Teal, Offset(0f, size.height - 1.dp.toPx()), Offset(size.width, size.height - 1.dp.toPx()), 2.dp.toPx())
             }
@@ -280,8 +301,10 @@ fun TvFocusableSurface(
             }
             .focusable(enabled = enabled),
         shape = shape,
-        color = containerColor ?: colors.container,
-        contentColor = contentColor ?: colors.content,
+        color = containerColor ?: if (useCompact) Color.Transparent else colors.container,
+        contentColor = contentColor ?: if (useCompact) {
+            if (!enabled) ModernBrowseTheme.Muted.copy(alpha = .4f) else if (selected) ModernBrowseTheme.Teal else ModernBrowseTheme.Text
+        } else colors.content,
         border = border,
         tonalElevation = if (focused && !useCompact) focusTreatment.focusedElevation else FerrexDesignTokens.Space.None,
     ) {

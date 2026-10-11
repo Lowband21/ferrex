@@ -39,7 +39,7 @@ class TvCompactQaActivity : ComponentActivity() {
     private var command by mutableStateOf<Command?>(null)
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
-        command = Command(SystemClock.elapsedRealtimeNanos(), intent.getStringExtra("command").orEmpty(), intent.getIntExtra("index", 0), intent.getStringExtra("mode"))
+        command = Command(intent.getLongExtra("command_sequence",SystemClock.elapsedRealtimeNanos()), intent.getStringExtra("command").orEmpty(), intent.getIntExtra("index", 0), intent.getStringExtra("mode"))
     }
     @OptIn(ExperimentalComposeUiApi::class)
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -90,12 +90,18 @@ class TvCompactQaActivity : ComponentActivity() {
         var liveRequesters=0
         var indexIdentity=0
         var projectionCalls=0
+        var renderedCommandSequence=0L
+        var renderedMode="pending"
+        var renderedCount=0
+        val controlLayouts=mutableMapOf<String,TvCompactControlLayout>()
         val projectedOccurrences=mutableSetOf<String>()
         val history=File(filesDir,"compact-tv-preview-history.jsonl").apply { writeText("") }
         fun journal(focus:TvFocusRestorer,grid:androidx.compose.foundation.lazy.grid.LazyGridState) {
             val record=buildJsonObject {
                 put("boundary","Isolated authored fixture; real TV leaves, focus, image rendering and callbacks. No authenticated production route/controller/playback acceptance.")
                 put("scene",scene);put("action",action);put("viewport",viewport)
+                put("rendered_command_sequence",renderedCommandSequence)
+                put("view_mode",renderedMode);put("render_count",renderedCount)
                 put("window_pixels",buildJsonArray { add(viewportWidth);add(viewportHeight) })
                 put("density",viewportDensity);put("font_scale",viewportFontScale)
                 put("window_dp",buildJsonArray { add(if(viewportDensity>0) viewportWidth/viewportDensity else 0f);add(if(viewportDensity>0) viewportHeight/viewportDensity else 0f) })
@@ -105,6 +111,16 @@ class TvCompactQaActivity : ComponentActivity() {
                 put("member_count",count);put("live_requesters",liveRequesters);put("index_identity",indexIdentity)
                 put("projection_calls",projectionCalls);put("distinct_projected_occurrences",projectedOccurrences.size)
                 put("visible_cells",grid.layoutInfo.visibleItemsInfo.size)
+                put("control_layout_bounds",buildJsonArray {
+                    controlLayouts.toSortedMap().forEach { (tag,layout) -> add(buildJsonObject {
+                        put("tag",tag)
+                        put("size_pixels",buildJsonArray { add(layout.sizePixels.width);add(layout.sizePixels.height) })
+                        put("bounds_pixels",buildJsonArray {
+                            add(layout.boundsPixels.left);add(layout.boundsPixels.top)
+                            add(layout.boundsPixels.right);add(layout.boundsPixels.bottom)
+                        })
+                    }) }
+                })
                 put("monotonic_ns",SystemClock.elapsedRealtimeNanos())
             }.toString()
             File(filesDir,"compact-tv-preview-journal.json").writeText(record)
@@ -118,6 +134,7 @@ class TvCompactQaActivity : ComponentActivity() {
                 val grid=rememberLazyGridState()
                 var wide by remember { mutableStateOf(scene!="posters") }
                 var detail by remember { mutableStateOf<CollectionMember?>(null) }
+                var appliedCommandSequence by remember { mutableLongStateOf(0L) }
                 val toolbarEntry=remember { androidx.compose.ui.focus.FocusRequester() }
                 val memberEntry=remember { androidx.compose.ui.focus.FocusRequester() }
                 LaunchedEffect(Unit) {
@@ -125,7 +142,8 @@ class TvCompactQaActivity : ComponentActivity() {
                     if(index in members.indices) focus.record(TvGridFocusPolicy.SURFACE_CARDS,if(scene=="browse") cards[index].stableKey else members[index].itemKey + if(wide) ":play" else "")
                 }
                 LaunchedEffect(command) {
-                    command?.let { c -> when(c.name) {
+                    command?.let { c ->
+                        when(c.name) {
                         "jump" -> {
                             val index=c.index.coerceIn(members.indices)
                             action="Authored far restore $index"
@@ -135,11 +153,22 @@ class TvCompactQaActivity : ComponentActivity() {
                         "mode" -> { wide=c.mode!="posters"; action="Authored mode ${c.mode}" }
                         "recompose" -> { action="Authored recomposition ${c.sequence}" }
                         "toolbar" -> { toolbarEntry.requestFocus() }
-                    } }
+                        }
+                        // Explicitly invalidate this composition even for a no-op data recomposition.
+                        appliedCommandSequence=c.sequence
+                    }
                     journal(focus,grid)
                 }
-                SideEffect { journal(focus,grid) }
-                CompositionLocalProvider(LocalTvGridFocusObserver provides { observation ->
+                val frameCommandSequence=appliedCommandSequence
+                val frameMode=if(scene=="browse") "browse" else if(wide) "wide" else "posters"
+                SideEffect {
+                    renderedCommandSequence=frameCommandSequence;renderedMode=frameMode;renderedCount++
+                    journal(focus,grid)
+                }
+                CompositionLocalProvider(LocalTvCompactControlBoundsObserver provides { tag,layout ->
+                    if(layout==null) controlLayouts.remove(tag) else controlLayouts[tag]=layout
+                    journal(focus,grid)
+                }, LocalTvGridFocusObserver provides { observation ->
                     liveRequesters=observation.liveRequesters;indexIdentity=observation.indexIdentity;journal(focus,grid)
                 }) {
                 SelectedBackgroundHost(enabled=true, modifier=Modifier.semantics { testTagsAsResourceId = true }.onSizeChanged {
