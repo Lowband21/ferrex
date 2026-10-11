@@ -1,99 +1,85 @@
 package com.ferrex.android.navigation
 
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.MutableState
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
-import com.ferrex.android.core.browse.HomeLibraryTab
-import com.ferrex.android.core.browse.MediaRouteArgs
-import com.ferrex.android.core.browse.MovieFilterMode
-import com.ferrex.android.core.browse.MovieSortMode
-import com.ferrex.android.core.browse.PhoneShellDestination
+import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.browse.*
+import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.core.playback.MediaRoutePersistence
 import com.ferrex.android.core.playback.PlaybackRouteContract
 
-/** View-lifetime route owner. Network, Back policy and playback remain with the shell. */
+/** Consumed facade. Only playback remains view-owned; reads in callbacks always consult the owner. */
 internal class PhoneRouteState(
-    private val selectedDestinationState: MutableState<PhoneShellDestination> = mutableStateOf(PhoneShellDestination.Home),
-    private val selectedTabState: MutableState<HomeLibraryTab> = mutableStateOf(HomeLibraryTab.Movies),
-    private val selectedMovieLibraryIdState: MutableState<String?> = mutableStateOf(null),
-    private val selectedSeriesLibraryIdState: MutableState<String?> = mutableStateOf(null),
-    private val movieSortState: MutableState<MovieSortMode> = mutableStateOf(MovieSortMode.TitleAsc),
-    private val movieFilterState: MutableState<MovieFilterMode> = mutableStateOf(MovieFilterMode.All),
-    private val selectedDetailRouteState: MutableState<MediaRouteArgs?> = mutableStateOf(null),
-    private val activePlaybackContractState: MutableState<PlaybackRouteContract?> = mutableStateOf(null),
+    private val read: () -> PhoneShellRestoreEnvelope,
+    private val change: ((PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope) -> Unit,
+    private val activePlaybackContractState: MutableState<PlaybackRouteContract?>,
+    private val playbackAllowed: () -> Boolean = { true },
+    private val detailAction: (MediaRouteArgs?) -> Unit = { route -> change { it.copy(detail = route?.let(MediaRoutePersistence::encode)) } },
+    private val libraryAction: (String?, HomeLibraryTab) -> Unit = { id, tab ->
+        change { if (tab == HomeLibraryTab.Movies) it.copy(movieLibraryId = id) else it.copy(seriesLibraryId = id) }
+    },
 ) {
-    val selectedDestination: PhoneShellDestination get() = selectedDestinationState.value
-    fun selectDestination(value: PhoneShellDestination) { selectedDestinationState.value = value }
-
-    val selectedTab: HomeLibraryTab get() = selectedTabState.value
-    fun selectTab(value: HomeLibraryTab) { selectedTabState.value = value }
-
-    val selectedMovieLibraryId: String? get() = selectedMovieLibraryIdState.value
-    fun selectMovieLibrary(value: String?) { selectedMovieLibraryIdState.value = value }
-
-    val selectedSeriesLibraryId: String? get() = selectedSeriesLibraryIdState.value
-    fun selectSeriesLibrary(value: String?) { selectedSeriesLibraryIdState.value = value }
-
-    val movieSort: MovieSortMode get() = movieSortState.value
-    fun selectMovieSort(value: MovieSortMode) { movieSortState.value = value }
-
-    val movieFilter: MovieFilterMode get() = movieFilterState.value
-    fun selectMovieFilter(value: MovieFilterMode) { movieFilterState.value = value }
-
-    val selectedDetailRoute: MediaRouteArgs? get() = selectedDetailRouteState.value
-    fun selectDetail(value: MediaRouteArgs?) { selectedDetailRouteState.value = value }
-
-    val activePlaybackContract: PlaybackRouteContract? get() = activePlaybackContractState.value
-    fun selectPlayback(value: PlaybackRouteContract?) { activePlaybackContractState.value = value }
+    val selectedDestination get() = read().selectedDestination
+    fun selectDestination(value: PhoneShellDestination) = change { it.copy(destination = value.name) }
+    val selectedTab get() = read().selectedTab
+    fun selectTab(value: HomeLibraryTab) = change { it.copy(tab = value.name) }
+    val selectedMovieLibraryId get() = read().movieLibraryId
+    fun selectMovieLibrary(value: String?) = libraryAction(value, HomeLibraryTab.Movies)
+    val selectedSeriesLibraryId get() = read().seriesLibraryId
+    fun selectSeriesLibrary(value: String?) = libraryAction(value, HomeLibraryTab.Series)
+    val movieSort get() = read().movieView?.sort?.let(MovieSortMode::valueOf) ?: MovieSortMode.TitleAsc
+    val movieFilter get() = read().movieView?.filter?.let(MovieFilterMode::valueOf) ?: MovieFilterMode.All
+    fun selectMovieSort(value: MovieSortMode) = changeMovieView { it.copy(sort = value.name) }
+    fun selectMovieFilter(value: MovieFilterMode) = changeMovieView { it.copy(filter = value.name) }
+    private fun changeMovieView(update: (PhoneLibraryView) -> PhoneLibraryView) = change { old ->
+        val id = old.movieLibraryId
+        if (id == null) old else {
+            val view = update(old.movieView ?: PhoneLibraryView(id, HomeLibraryTab.Movies.name))
+            old.copy(libraries = old.libraries.filterNot { it.libraryId == id && it.tab == view.tab } + view)
+        }
+    }
+    val selectedDetailRoute get() = read().detailRoute
+    fun selectDetail(value: MediaRouteArgs?) = detailAction(value)
+    val activePlaybackContract get() = activePlaybackContractState.value
+    fun selectPlayback(value: PlaybackRouteContract?) {
+        if (value == null || playbackAllowed()) activePlaybackContractState.value = value
+    }
 }
 
-/** Keep the existing individual saveable values, defaults, codecs and scope lifetime. */
 @Composable
-internal fun rememberPhoneRouteState(routePersistenceScope: String): PhoneRouteState {
-    val selectedDestinationState = rememberSaveable(
-        routePersistenceScope,
-        stateSaver = enumNameSaver(PhoneShellDestination.entries, PhoneShellDestination.Home),
-    ) { mutableStateOf(PhoneShellDestination.Home) }
-    val selectedTabState = rememberSaveable(
-        routePersistenceScope,
-        stateSaver = enumNameSaver(HomeLibraryTab.entries, HomeLibraryTab.Movies),
-    ) { mutableStateOf(HomeLibraryTab.Movies) }
-    val selectedMovieLibraryIdState = rememberSaveable(routePersistenceScope) { mutableStateOf<String?>(null) }
-    val selectedSeriesLibraryIdState = rememberSaveable(routePersistenceScope) { mutableStateOf<String?>(null) }
-    val movieSortState = rememberSaveable(
-        routePersistenceScope,
-        stateSaver = enumNameSaver(MovieSortMode.entries, MovieSortMode.TitleAsc),
-    ) { mutableStateOf(MovieSortMode.TitleAsc) }
-    val movieFilterState = rememberSaveable(
-        routePersistenceScope,
-        stateSaver = enumNameSaver(MovieFilterMode.entries, MovieFilterMode.All),
-    ) { mutableStateOf(MovieFilterMode.All) }
-    val selectedDetailRouteState = rememberSaveable(routePersistenceScope, stateSaver = MediaRouteArgsSaver) {
-        mutableStateOf<MediaRouteArgs?>(null)
+internal fun rememberPhoneRouteState(
+    session: SessionState.Authenticated,
+    routePersistenceScope: String,
+    owner: PhoneShellViewModel?,
+): PhoneRouteState {
+    val empty = remember(session.serverUrl, session.user.id, session.loginGeneration) {
+        PhoneShellRestoreEnvelope(RouteRestoreIdentity(ServerCacheScope.canonicalizeServerUrl(session.serverUrl),
+            session.user.id, session.loginGeneration.orEmpty(), ""))
     }
-    val activePlaybackContractState = rememberSaveable(routePersistenceScope, stateSaver = PlaybackRouteContractSaver) {
+    // Existing direct QA consumers have no Activity owner. They use this same facade in memory only.
+    val preview = remember(routePersistenceScope) { mutableStateOf(empty) }
+    val playbackSaver = remember(session.serverUrl, session.user.id, session.loginGeneration, session.sessionKey) {
+        phonePlaybackRouteSaver(session)
+    }
+    val playback = rememberSaveable(routePersistenceScope, stateSaver = playbackSaver) {
         mutableStateOf<PlaybackRouteContract?>(null)
     }
-    return remember(
-        selectedDestinationState,
-        selectedTabState,
-        selectedMovieLibraryIdState,
-        selectedSeriesLibraryIdState,
-        movieSortState,
-        movieFilterState,
-        selectedDetailRouteState,
-        activePlaybackContractState,
-    ) {
+    val actionBinding = owner?.actionBinding()
+    return remember(owner, preview, playback, empty, actionBinding) {
         PhoneRouteState(
-            selectedDestinationState = selectedDestinationState,
-            selectedTabState = selectedTabState,
-            selectedMovieLibraryIdState = selectedMovieLibraryIdState,
-            selectedSeriesLibraryIdState = selectedSeriesLibraryIdState,
-            movieSortState = movieSortState,
-            movieFilterState = movieFilterState,
-            selectedDetailRouteState = selectedDetailRouteState,
-            activePlaybackContractState = activePlaybackContractState,
+            read = { owner?.state ?: preview.value },
+            change = { update -> if (owner != null) owner.dispatch(actionBinding) { owner.change(update) } else preview.value = update(preview.value).bounded() },
+            activePlaybackContractState = playback,
+            playbackAllowed = { owner == null || owner.accepts(actionBinding) },
+            detailAction = { route ->
+                if (owner != null) owner.dispatch(actionBinding) { owner.selectDetail(route) }
+                else preview.value = preview.value.copy(detail = route?.let(MediaRoutePersistence::encode))
+            },
+            libraryAction = { id, tab ->
+                if (owner != null) owner.dispatch(actionBinding) { owner.selectLibrary(id, tab) }
+                else preview.value = if (tab == HomeLibraryTab.Movies) preview.value.copy(movieLibraryId = id)
+                else preview.value.copy(seriesLibraryId = id)
+            },
         )
     }
 }

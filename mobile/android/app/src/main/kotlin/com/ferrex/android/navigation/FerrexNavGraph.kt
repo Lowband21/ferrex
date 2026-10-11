@@ -52,6 +52,7 @@ object FerrexRoutes {
 @Composable
 fun FerrexNavGraph(
     authManager: AuthManager,
+    shell: PhoneShellViewModel,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
     imageRepository: ImageRepository? = null,
@@ -132,6 +133,7 @@ fun FerrexNavGraph(
                 key(contentAuthority.snapshot?.cacheKey, contentAuthority.epoch) {
                     PhoneHomeScreen(
                         state = state,
+                        shell = shell,
                         libraryRepository = libraryRepository,
                         libraryIndexTransport = libraryIndexTransport,
                         imageRepository = imageRepository,

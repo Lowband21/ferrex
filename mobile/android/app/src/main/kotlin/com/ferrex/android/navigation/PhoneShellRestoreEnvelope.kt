@@ -1,0 +1,97 @@
+package com.ferrex.android.navigation
+
+import com.ferrex.android.core.browse.*
+import com.ferrex.android.core.playback.MediaRoutePersistence
+import kotlinx.serialization.Serializable
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+
+@Serializable
+internal data class PhoneLibraryView(
+    val libraryId: String,
+    val tab: String,
+    val sort: String = MovieSortMode.TitleAsc.name,
+    val filter: String = MovieFilterMode.All.name,
+)
+
+@Serializable
+internal data class PhoneViewport(
+    val key: String,
+    val itemId: String? = null,
+    val index: Int = 0,
+    val offset: Int = 0,
+)
+
+@Serializable
+internal data class PhoneCollectionFrame(val collectionId: String, val navigationId: String, val callerDetail: String?, val callerDestination: String)
+
+/** Non-executable primitives only. Playback contracts and operation/draft payloads are not fields. */
+@Serializable
+internal data class PhoneShellRestoreEnvelope(
+    val identity: RouteRestoreIdentity,
+    val version: Int = 1,
+    val destination: String = PhoneShellDestination.Home.name,
+    val tab: String = HomeLibraryTab.Movies.name,
+    val movieLibraryId: String? = null,
+    val seriesLibraryId: String? = null,
+    val detail: String? = null,
+    val libraries: List<PhoneLibraryView> = emptyList(),
+    val viewports: List<PhoneViewport> = emptyList(),
+    val collections: List<PhoneCollectionFrame> = emptyList(),
+) {
+    val detailRoute: MediaRouteArgs? get() = detail?.let(MediaRoutePersistence::decode)
+    val selectedTab: HomeLibraryTab get() = HomeLibraryTab.entries.first { it.name == tab }
+    val selectedDestination: PhoneShellDestination get() = PhoneShellDestination.entries.first { it.name == destination }
+    val selectedLibraryId: String? get() = if (selectedTab == HomeLibraryTab.Movies) movieLibraryId else seriesLibraryId
+    val movieView: PhoneLibraryView? get() = libraries.lastOrNull { it.libraryId == movieLibraryId && it.tab == HomeLibraryTab.Movies.name }
+
+    fun bounded(): PhoneShellRestoreEnvelope = copy(
+        libraries = libraries.distinctBy { it.tab to it.libraryId }.takeLast(16),
+        viewports = viewports.distinctBy { it.key }.takeLast((32 - collections.size.coerceAtMost(32)).coerceAtLeast(0)),
+        collections = collections.takeLast(32),
+    )
+
+    companion object {
+        const val KEY = "ferrex.phone.shell.v1"
+        const val MAX_BYTES = 64 * 1024
+        private val json = Json { ignoreUnknownKeys = false }
+
+        fun encode(value: PhoneShellRestoreEnvelope): String? {
+            var bounded = value.bounded()
+            while (true) {
+                val encoded = json.encodeToString(bounded)
+                if (encoded.toByteArray(Charsets.UTF_8).size <= MAX_BYTES) return encoded
+                bounded = when {
+                    bounded.viewports.isNotEmpty() -> bounded.copy(viewports = bounded.viewports.drop(1))
+                    bounded.libraries.isNotEmpty() -> bounded.copy(libraries = bounded.libraries.drop(1))
+                    bounded.collections.isNotEmpty() -> bounded.copy(collections = bounded.collections.drop(1))
+                    else -> return null
+                }
+            }
+        }
+
+        fun decode(encoded: String?): PhoneShellRestoreEnvelope? = runCatching {
+            if (encoded == null || encoded.toByteArray(Charsets.UTF_8).size > MAX_BYTES) return null
+            val value = json.decodeFromString<PhoneShellRestoreEnvelope>(encoded)
+            if (value.version != 1 || !value.identity.valid() ||
+                PhoneShellDestination.entries.none { it.name == value.destination } ||
+                HomeLibraryTab.entries.none { it.name == value.tab } ||
+                listOfNotNull(value.movieLibraryId, value.seriesLibraryId).any { it.isBlank() || it.length > 2048 }) return null
+            value.copy(
+                detail = value.detail?.takeIf { it.length <= 8192 && MediaRoutePersistence.decode(it) != null },
+                collections = value.collections.takeLast(32).filter { frame ->
+                    frame.collectionId.length in 1..2048 && frame.navigationId.length in 1..2048 &&
+                        (frame.callerDetail == null || frame.callerDetail.length <= 8192 && MediaRoutePersistence.decode(frame.callerDetail) != null) &&
+                        PhoneShellDestination.entries.any { it.name == frame.callerDestination }
+                },
+                libraries = value.libraries.filter { entry ->
+                    entry.libraryId.isNotBlank() && entry.libraryId.length <= 2048 &&
+                        HomeLibraryTab.entries.any { it.name == entry.tab } &&
+                        MovieSortMode.entries.any { it.name == entry.sort } && MovieFilterMode.entries.any { it.name == entry.filter }
+                },
+                viewports = value.viewports.filter { it.key.length in 1..8192 &&
+                    (it.itemId == null || it.itemId.length in 1..2048) && it.index >= 0 && it.offset >= 0 },
+            ).bounded()
+        }.getOrNull()
+    }
+}

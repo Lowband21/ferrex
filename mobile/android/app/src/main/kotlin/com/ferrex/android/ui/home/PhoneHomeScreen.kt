@@ -133,6 +133,14 @@ import com.ferrex.android.ui.components.TheaterPlateDensityRole
 import com.ferrex.android.ui.components.TheaterPlateText
 import com.ferrex.android.ui.components.TheaterPlateTypographyRole
 import com.ferrex.android.navigation.rememberPhoneRouteState
+import com.ferrex.android.navigation.PhoneShellViewModel
+import com.ferrex.android.navigation.PhoneViewport
+import com.ferrex.android.navigation.PhoneCollectionFrame
+import com.ferrex.android.ui.recovery.PhoneLoadingScreen
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.collectLatest
 import com.ferrex.android.ui.detail.PhoneDetailScreen
 import com.ferrex.android.ui.player.PlayerScreen
 import com.ferrex.android.ui.qa.FerrexQaTags
@@ -154,6 +162,7 @@ import okhttp3.OkHttpClient
 @Composable
 fun PhoneHomeScreen(
     state: SessionState.Authenticated,
+    shell: PhoneShellViewModel? = null,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
     imageRepository: ImageRepository? = null,
@@ -187,15 +196,11 @@ fun PhoneHomeScreen(
     val emptyCollectionState = remember { mutableStateOf(CollectionSaveState()) }
     val collectionState by collectionSaveController?.state?.collectAsState() ?: emptyCollectionState
     val callerStateHolder = rememberSaveableStateHolder()
-    val collectionGridStates = remember(state.serverUrl, state.user.id, state.sessionKey) { mutableMapOf<String, LazyGridState>() }
-    val collectionGridState = collectionGridStates.getOrPut(collectionState.inspection?.navigationId ?: "directory") { LazyGridState() }
-    LaunchedEffect(collectionSaveController, state.sessionKey, state.serverUrl, state.user.id) {
-        collectionSaveController?.bind(CollectionAuthority(state.serverUrl, state.user.id, state.sessionKey))
-    }
+    // Process DI (or the direct QA caller) already owns collection authority binding.
     val routePersistenceScope = remember(state.serverUrl, state.user.id, state.sessionKey) {
         PlaybackRoutePersistence.scopeKey(state.serverUrl, state.user.id) + ":" + state.sessionKey
     }
-    val routes = rememberPhoneRouteState(routePersistenceScope)
+    val routes = rememberPhoneRouteState(state, routePersistenceScope, shell)
     val selectedDestination by routes::selectedDestination
     val selectedTab by routes::selectedTab
     val selectedMovieLibraryId by routes::selectedMovieLibraryId
@@ -204,6 +209,30 @@ fun PhoneHomeScreen(
     val movieFilter by routes::movieFilter
     val selectedDetailRoute by routes::selectedDetailRoute
     val activePlaybackContract by routes::activePlaybackContract
+    if (shell != null && !shell.isAdmitted() && activePlaybackContract == null) {
+        PhoneLoadingScreen()
+        return
+    }
+    LaunchedEffect(shell, collectionSaveController, state.sessionKey, shell?.admissionGeneration) {
+        if (shell != null && collectionSaveController != null) shell.restoreCollections(collectionSaveController)
+    }
+    if (shell != null && !shell.collectionsPending && !shell.hasPendingRestore &&
+        collectionState.authority == CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey)) {
+        val frames = (collectionState.inspectionParents + listOfNotNull(collectionState.inspection)).map {
+            PhoneCollectionFrame(it.collectionId, it.navigationId, it.caller.route?.let(MediaRoutePersistence::encode), it.caller.surfaceKey)
+        }
+        SideEffect { shell.recordCollections(frames) }
+    }
+    // Construct from the admitted generation, never from the early empty/loading composition.
+    val inspectionAnchorId = collectionState.inspection?.let { inspection ->
+        shell?.state?.collections?.lastOrNull { it.collectionId == inspection.collectionId }?.navigationId
+            ?: inspection.navigationId
+    } ?: "directory"
+    val collectionGridState = rememberRetainedPhoneGrid(
+        shell, "collection:$inspectionAnchorId",
+        collectionState.inspection?.snapshot?.members?.map { it.itemKey }
+            ?: collectionState.destinations.map { it.identity.id },
+    )
     var movieIndexState by remember { mutableStateOf<MovieIndexUiState>(MovieIndexUiState.Idle) }
     var playbackNotice by remember { mutableStateOf<String?>(null) }
     val homeConnectionUi = state.connectionRecoveryUi(AuthenticatedConnectionSurface.Home)
@@ -236,12 +265,14 @@ fun PhoneHomeScreen(
     val movieLibraryInfos = repositoryState?.libraries.orEmpty().filter { it.kind == LibraryKind.Movies }
     val seriesLibraryInfos = repositoryState?.libraries.orEmpty().filter { it.kind == LibraryKind.Series }
 
-    LaunchedEffect(movieLibraries, movieLibraryInfos) {
+    LaunchedEffect(movieLibraries, movieLibraryInfos, shell?.hasPendingRestore) {
+        if (shell?.hasPendingRestore == true || repositoryState?.freshness is LibraryFreshness.Syncing) return@LaunchedEffect
         val selectedStillExists = movieLibraries.any { it.library.id == selectedMovieLibraryId } ||
             movieLibraryInfos.any { it.id == selectedMovieLibraryId }
         if (!selectedStillExists) routes.selectMovieLibrary(movieLibraries.firstOrNull()?.library?.id ?: movieLibraryInfos.firstOrNull()?.id)
     }
-    LaunchedEffect(seriesLibraries, seriesLibraryInfos) {
+    LaunchedEffect(seriesLibraries, seriesLibraryInfos, shell?.hasPendingRestore) {
+        if (shell?.hasPendingRestore == true || repositoryState?.freshness is LibraryFreshness.Syncing) return@LaunchedEffect
         val selectedStillExists = seriesLibraries.any { it.library.id == selectedSeriesLibraryId } ||
             seriesLibraryInfos.any { it.id == selectedSeriesLibraryId }
         if (!selectedStillExists) routes.selectSeriesLibrary(seriesLibraries.firstOrNull()?.library?.id ?: seriesLibraryInfos.firstOrNull()?.id)
@@ -315,8 +346,11 @@ fun PhoneHomeScreen(
             seriesLibraries.flatMap { LibraryBrowseModels.seriesGridCards(it) }
     }
     val imageLoader = rememberScopedImageLoader(imagePipeline, scope)
-    val libraryGridState = rememberLazyGridState()
-    val libraryGridVisibleIndices by remember {
+    val gridLibraryId = if (selectedTab == HomeLibraryTab.Movies) selectedMovieLibraryId else selectedSeriesLibraryId
+    val gridCards = if (selectedTab == HomeLibraryTab.Movies) indexedMovieCards.cards else selectedSeriesCards
+    val libraryGridState = rememberRetainedPhoneGrid(shell, "library:${selectedTab.name}:$gridLibraryId", gridCards.map { it.stableKey })
+    val homeListState = rememberRetainedPhoneList(shell, "home")
+    val libraryGridVisibleIndices by remember(libraryGridState) {
         derivedStateOf { libraryGridState.layoutInfo.visibleItemsInfo.map { it.index } }
     }
     // Observe scroll in composition; reading it only inside SideEffect misses physical scroll updates.
@@ -617,7 +651,7 @@ fun PhoneHomeScreen(
                 connectionStatus = detailConnectionUi,
                 actionNotice = playbackNotice,
                 onBack = { handleExplicitBack() },
-                onRetryConnection = onRetryConnection,
+                onRetryConnection = { shell?.retryAdmission(); onRetryConnection() },
                 onRetryCacheSync = { retryDetailCacheSync(selectedDetailRoute) },
                 onClearSelectedCache = { selectedDetailRoute?.libraryId?.let { libraryRepository?.clearSelectedCache(scope, it) } },
                 onClearAllCache = { libraryRepository?.clearAllCache(scope) },
@@ -649,6 +683,7 @@ fun PhoneHomeScreen(
             ) { contentPadding ->
                 when (selectedDestination) {
                     PhoneShellDestination.Home -> HomeDestinationContent(
+                        listState = homeListState,
                         contentPadding = contentPadding,
                         state = state,
                         connectionStatus = homeConnectionUi,
@@ -666,7 +701,7 @@ fun PhoneHomeScreen(
                         onOpenLibraries = { routes.selectDestination(PhoneShellDestination.Libraries) },
                         onOpenSearch = { routes.selectDestination(PhoneShellDestination.Search) },
                         onOpenAccountServer = { routes.selectDestination(PhoneShellDestination.AccountServer) },
-                        onRetryConnection = onRetryConnection,
+                        onRetryConnection = { shell?.retryAdmission(); onRetryConnection() },
                         onOpenDiagnostics = onOpenDiagnostics,
                     )
                     PhoneShellDestination.Libraries -> LibraryDestinationContent(
@@ -716,7 +751,7 @@ fun PhoneHomeScreen(
                         imagePipeline = imagePipeline,
                         connectionStatus = homeConnectionUi,
                         onOpenResult = { openSearchResult(it) },
-                        onRetryConnection = onRetryConnection,
+                        onRetryConnection = { shell?.retryAdmission(); onRetryConnection() },
                         selectedLibraryId = selectedBrowseLibraryId,
                         onClearSelected = { clearSelectedLibraryCache() },
                         onClearAll = { libraryRepository?.clearAllCache(scope) },
@@ -741,7 +776,7 @@ fun PhoneHomeScreen(
                             HomeLibraryTab.Series -> selectedSeriesFreshness
                         },
                         selectedLibraryId = selectedBrowseLibraryId,
-                        onRetryConnection = onRetryConnection,
+                        onRetryConnection = { shell?.retryAdmission(); onRetryConnection() },
                         onRetryLibrary = { retryLibrary() },
                         onClearSelected = { clearSelectedLibraryCache() },
                         onSignOut = onSignOut,
@@ -791,6 +826,7 @@ private fun AuthenticatedPhoneShell(
 
 @Composable
 private fun HomeDestinationContent(
+    listState: LazyListState,
     contentPadding: PaddingValues,
     state: SessionState.Authenticated,
     connectionStatus: AuthenticatedConnectionUi,
@@ -858,6 +894,7 @@ private fun HomeDestinationContent(
             },
         ) {
             LazyColumn(
+                state = listState,
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(density.tokens().contentGap),
             ) {
@@ -2882,4 +2919,42 @@ private fun SearchDetailTarget.toMediaRouteArgs(): MediaRouteArgs? {
         libraryId = libraryId,
         sourceSurface = BrowseSourceSurface.Search,
     )
+}
+
+
+/** View objects stay in composition; the retained owner stores only bounded position primitives. */
+@Composable
+private fun rememberRetainedPhoneGrid(shell: PhoneShellViewModel?, key: String, itemIds: List<String>): LazyGridState {
+    val saved = remember(shell, key, shell?.admissionGeneration) { shell?.viewport(key) }
+    val grid = remember(shell, key, shell?.admissionGeneration) { LazyGridState(saved?.index ?: 0, saved?.offset ?: 0) }
+    var restored by remember(shell, key, shell?.admissionGeneration) { mutableStateOf(saved == null) }
+    LaunchedEffect(grid, itemIds) {
+        if (!restored && itemIds.isNotEmpty()) {
+            val stableIndex = saved?.itemId?.let(itemIds::indexOf)?.takeIf { it >= 0 }
+            grid.scrollToItem(stableIndex ?: (saved?.index ?: 0).coerceAtMost(itemIds.lastIndex), saved?.offset ?: 0)
+            restored = true
+        }
+    }
+    LaunchedEffect(shell, grid, key, itemIds, restored) {
+        if (shell == null || !restored || itemIds.isEmpty()) return@LaunchedEffect
+        snapshotFlow {
+            if (grid.layoutInfo.visibleItemsInfo.isEmpty()) null else
+                PhoneViewport(key, itemIds.getOrNull(grid.firstVisibleItemIndex), grid.firstVisibleItemIndex, grid.firstVisibleItemScrollOffset)
+        }.collectLatest { it?.let(shell::recordViewport) }
+    }
+    return grid
+}
+
+@Composable
+private fun rememberRetainedPhoneList(shell: PhoneShellViewModel?, key: String): LazyListState {
+    val saved = remember(shell, key, shell?.admissionGeneration) { shell?.viewport(key) }
+    val list = remember(shell, key, shell?.admissionGeneration) { LazyListState(saved?.index ?: 0, saved?.offset ?: 0) }
+    LaunchedEffect(shell, list, key) {
+        if (shell == null) return@LaunchedEffect
+        snapshotFlow {
+            if (list.layoutInfo.visibleItemsInfo.isEmpty()) null else
+                PhoneViewport(key, index = list.firstVisibleItemIndex, offset = list.firstVisibleItemScrollOffset)
+        }.collectLatest { it?.let(shell::recordViewport) }
+    }
+    return list
 }

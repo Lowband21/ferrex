@@ -1,6 +1,12 @@
 package com.ferrex.android
 
 import android.os.Bundle
+import androidx.lifecycle.ViewModelProvider
+import androidx.lifecycle.createSavedStateHandle
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import com.ferrex.android.navigation.PhoneShellViewModel
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
 import com.ferrex.android.core.diagnostics.FerrexDiagnosticsApplication
@@ -26,11 +32,18 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val dependencies = this.dependencies
+        val shell = ViewModelProvider(this, viewModelFactory {
+            initializer {
+                PhoneShellViewModel(createSavedStateHandle(), dependencies.authManager.sessionState,
+                    ContentAccessAuthority.state, PhoneShellViewModel.resolver(dependencies.libraryRepository))
+            }
+        })[PhoneShellViewModel::class.java]
         AndroidDisplayDiagnostics.logCurrentDisplay(this, window)
         setContent {
             FerrexTheme {
                 FerrexNavGraph(
                     authManager = dependencies.authManager,
+                    shell = shell,
                     libraryRepository = dependencies.libraryRepository,
                     libraryIndexTransport = dependencies.libraryIndexTransport,
                     imageRepository = dependencies.imageRepository,
