@@ -459,3 +459,218 @@ async fn leave_and_return_revokes_delayed_action_but_allows_current_authorized_m
         matches!(state.domains.ui.state.view,ViewState::CollectionDetail {collection_id} if collection_id==id)
     );
 }
+
+#[tokio::test]
+async fn early_demand_waits_for_repository_then_deduplicates_occurrences() {
+    let (mut state, id, media) = fixture(1).await;
+    let retained = state.media_repo.write().take();
+    let _ = start(&mut state, id, None);
+    assert!(
+        collections_tab(&state).unwrap().workspaces[&id]
+            .media_hydration
+            .flight
+            .is_none()
+    );
+    *state.media_repo.write() = retained;
+    let workspace = collections_tab_mut(&mut state)
+        .workspaces
+        .get_mut(&id)
+        .unwrap();
+    let mut duplicate =
+        workspace.published.as_ref().unwrap().members[0].clone();
+    duplicate.item_key = "second-occurrence".into();
+    workspace
+        .published
+        .as_mut()
+        .unwrap()
+        .members
+        .push(duplicate);
+    let update = collections::update_collections_ui(
+        &mut state,
+        M::EnsureMemberMedia(id),
+    );
+    assert!(iced_runtime::task::into_stream(update.task).is_some());
+    let requested = flight(&state, id);
+    assert_eq!(requested.request.media_ids.len(), 1);
+    assert_eq!(requested.occurrences.len(), 2);
+    let reply = response(&requested, &media);
+    let _ = loaded(&mut state, id, requested, Ok(reply));
+    assert_eq!(
+        collections_tab(&state).unwrap().workspaces[&id]
+            .published()
+            .unwrap()
+            .members
+            .len(),
+        2
+    );
+}
+
+#[tokio::test]
+async fn repeated_generation_churn_stops_automatic_action_retry_until_explicit_demand()
+ {
+    let (mut state, id, media) = fixture(1).await;
+    let key = collections_tab(&state).unwrap().workspaces[&id]
+        .published()
+        .unwrap()
+        .members[0]
+        .item_key
+        .clone();
+    let _ = start(&mut state, id, Some((key.clone(), false)));
+    for index in 0..3 {
+        let pending = flight(&state, id);
+        let library = pending.request.authority.permitted_library_ids[0];
+        state
+            .domains
+            .library
+            .state
+            .repo_accessor
+            .upsert(
+                Media::Movie(Box::new(movie_reference(
+                    library,
+                    MovieBatchId::new(1).unwrap(),
+                    100 + index,
+                ))),
+                &library,
+            )
+            .unwrap();
+        let reply = response(&pending, &media);
+        let _ = loaded(&mut state, id, pending, Ok(reply));
+    }
+    let workspace = &collections_tab(&state).unwrap().workspaces[&id];
+    assert!(workspace.media_hydration.flight.is_none());
+    assert!(workspace.media_hydration.action.is_none());
+    assert_eq!(workspace.media_hydration.failures.len(), 1);
+    let _ = start(&mut state, id, None);
+    assert!(
+        collections_tab(&state).unwrap().workspaces[&id]
+            .media_hydration
+            .flight
+            .is_none()
+    );
+    let _ = start(&mut state, id, Some((key, false)));
+    assert_eq!(
+        collections_tab(&state).unwrap().workspaces[&id]
+            .media_hydration
+            .generation_retries,
+        0
+    );
+    let requested = flight(&state, id);
+    let reply = response(&requested, &media);
+    let _ = loaded(&mut state, id, requested, Ok(reply));
+    assert!(lookup(
+        &state,
+        ferrex_core::player_prelude::MediaOps::media_id(&media[0])
+    ));
+}
+
+#[tokio::test]
+async fn fresh_authority_demand_supersedes_old_flight_and_old_reply_preserves_new_request()
+ {
+    let (mut state, id, media) = fixture(1).await;
+    let _ = start(&mut state, id, None);
+    let old = flight(&state, id);
+    let grant = state.content_access.as_mut().unwrap();
+    grant.policy_revision += 1;
+    let grant = grant.clone();
+    state
+        .media_repo
+        .write()
+        .as_mut()
+        .unwrap()
+        .set_catalogue_receipts(
+            grant
+                .permitted_library_ids
+                .iter()
+                .map(|library| {
+                    (
+                        *library,
+                        CatalogueReceipt {
+                            origin: CatalogueOrigin::Online,
+                            authority: Some(grant.clone()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
+        );
+    let _ = start(&mut state, id, None);
+    let new = flight(&state, id);
+    assert_ne!(new.request.request_id, old.request.request_id);
+    let reply = response(&old, &media);
+    let _ = loaded(&mut state, id, old, Ok(reply));
+    assert_eq!(
+        flight(&state, id).request.request_id,
+        new.request.request_id
+    );
+    let reply = response(&new, &media);
+    let _ = loaded(&mut state, id, new, Ok(reply));
+    assert!(lookup(
+        &state,
+        ferrex_core::player_prelude::MediaOps::media_id(&media[0])
+    ));
+}
+
+#[tokio::test]
+async fn concurrently_installed_action_completes_through_visit_fence_without_another_read()
+ {
+    use iced::futures::StreamExt;
+    let (mut state, id, media) = fixture(1).await;
+    let key = collections_tab(&state).unwrap().workspaces[&id]
+        .published()
+        .unwrap()
+        .members[0]
+        .item_key
+        .clone();
+    let _ = start(&mut state, id, Some((key.clone(), false)));
+    let requested = flight(&state, id);
+    let Media::Movie(movie) = &media[0] else {
+        unreachable!()
+    };
+    state
+        .domains
+        .library
+        .state
+        .repo_accessor
+        .upsert(media[0].clone(), &movie.library_id)
+        .unwrap();
+    let reply = response(&requested, &media);
+    let update = loaded(&mut state, id, requested, Ok(reply));
+    assert!(
+        collections_tab(&state).unwrap().workspaces[&id]
+            .media_hydration
+            .flight
+            .is_none()
+    );
+    let mut messages = iced_runtime::task::into_stream(update.task)
+        .expect("pending Details must be completed");
+    let Some(iced_runtime::Action::Output(DomainMessage::Ui(
+        crate::domains::ui::messages::UiMessage::Collections(
+            M::HydratedMemberAction {
+                collection_id,
+                item_key,
+                play,
+                visit,
+            },
+        ),
+    ))) = messages.next().await
+    else {
+        panic!("expected fenced action");
+    };
+    assert_eq!(collection_id, id);
+    assert_eq!(item_key, key);
+    assert!(!play);
+    collections::member_media_route_left(&mut state);
+    let update = collections::update_collections_ui(
+        &mut state,
+        M::HydratedMemberAction {
+            collection_id,
+            item_key,
+            play,
+            visit,
+        },
+    );
+    assert!(
+        iced_runtime::task::into_stream(update.task).is_none(),
+        "resolved action remains fenced at final consumption"
+    );
+}

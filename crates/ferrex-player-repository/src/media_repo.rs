@@ -829,6 +829,53 @@ impl MediaRepo {
             &result,
         );
         let (series_uuid, season_ids, episode_ids) = result?;
+        // A canonical replacement supersedes hydrated children of this series,
+        // including children omitted from the replacement. Retire the shared
+        // legacy cart only when it is exactly this runtime version.
+        let mut superseded = Vec::new();
+        self.catalogue_runtime.retain(|key, entry| {
+            if key.library_id != library_id {
+                return true;
+            }
+            let belongs = entry.with_archived(|media| match media {
+                ArchivedMedia::Season(m) => {
+                    m.series_id.to_uuid() == series_id.to_uuid()
+                }
+                ArchivedMedia::Episode(m) => {
+                    m.series_id.to_uuid() == series_id.to_uuid()
+                }
+                _ => false,
+            });
+            let keep = !belongs;
+            if !keep {
+                superseded.push((*key, entry.cart()));
+            }
+            keep
+        });
+        for (key, cart) in superseded {
+            self.qualified_index.remove_runtime(key);
+            let id = key.media_id.to_uuid();
+            let same =
+                |entry: &RuntimeMediaEntry| Arc::ptr_eq(&entry.cart(), &cart);
+            if self.modifications.added.get(&id).is_some_and(same) {
+                self.modifications.added.remove(&id);
+                self.modifications.unmark_runtime_only(&id);
+                if let Some(ids) = self
+                    .modifications
+                    .added_by_library
+                    .get_mut(&library_id.to_uuid())
+                {
+                    ids.remove(&id);
+                }
+                if self.media_id_index.get(&id) == Some(&library_id.to_uuid()) {
+                    self.media_id_index.remove(&id);
+                }
+            }
+            if self.modifications.modified.get(&id).is_some_and(same) {
+                self.modifications.modified.remove(&id);
+            }
+            self.materialized_media_remove(&id);
+        }
         self.qualified_index.series_bundle(
             library_id,
             series_id,

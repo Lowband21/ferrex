@@ -160,7 +160,7 @@ fn native_catalog_index_cold_details_save_and_return() {
     let path = output.join("catalog-service-trace.json");
     let mut trace = vec![
         json!({"source_revision":source,"run_id":manifest["run_id"],"stubs":false,
-        "input_boundary":"Production reducer messages for query/Save/member actions; native header pointer for Back. Separate owner captures verify toolbar input/layout.",
+        "input_boundary":"Production reducer messages for query/Save/member actions; native pointers for the edge scrollbar and Back. Separate owner captures verify toolbar input/layout.",
         "data_boundary":"Isolated HTTP/PostgreSQL fixture; no production account mutation, provider inference or playback assets."}),
     ];
     until(
@@ -331,6 +331,23 @@ fn native_catalog_index_cold_details_save_and_return() {
         &output.join("04-filtered-all-libraries.png"),
         size,
     );
+    // Use the native scrollbar at the window edge, then prove a nonzero return.
+    input(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &format!("click ({}, 650)", size.width - 3.0),
+    );
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "nonzero All libraries scroll",
+        |s| s["extra"]["all_scroll"].as_f64().unwrap_or(0.0) > 1.0,
+    );
+    checkpoint(&path, "native-nonzero-scroll", &latest, &mut trace);
     // Change the unsubmitted draft: Save must still capture the installed Action query.
     send(
         &mut emulator,

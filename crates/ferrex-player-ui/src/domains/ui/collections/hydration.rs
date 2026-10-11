@@ -70,6 +70,19 @@ pub(crate) fn start(
     {
         return Task::none();
     }
+    let stale = collections_tab(state)
+        .and_then(|t| t.workspaces.get(&id))
+        .and_then(|w| w.media_hydration.flight.as_ref())
+        .is_some_and(|f| {
+            !f.authority.is_current(state)
+                || !f.request.authority.is_current_at(chrono::Utc::now())
+        });
+    if stale {
+        if let Some(w) = collections_tab_mut(state).workspaces.get_mut(&id) {
+            w.media_hydration.flight = None;
+            w.media_hydration.action = None;
+        }
+    }
     if let Some(action) = &retry {
         if let Some(w) = collections_tab_mut(state).workspaces.get_mut(&id) {
             w.media_hydration.action = Some(action.clone());
@@ -163,6 +176,28 @@ pub(crate) fn start(
     else {
         return Task::none();
     };
+    if force.is_some_and(|media| {
+        queries
+            .iter()
+            .zip(&local.records)
+            .any(|(query, record)| query.media_id == media && record.is_some())
+    }) {
+        if let Some(workspace) =
+            collections_tab_mut(state).workspaces.get_mut(&id)
+            && let Some((item_key, play)) =
+                workspace.media_hydration.action.take()
+        {
+            return Task::done(DomainMessage::Ui(
+                M::HydratedMemberAction {
+                    collection_id: id,
+                    item_key,
+                    play,
+                    visit: workspace.media_hydration.visit,
+                }
+                .into(),
+            ));
+        }
+    }
     let media_ids: Vec<_> = queries
         .iter()
         .zip(local.records)
@@ -260,6 +295,7 @@ pub(crate) fn loaded(
             if w.media_hydration.generation_retries <= 2 {
                 true
             } else {
+                w.media_hydration.action = None;
                 for media in &flight.request.media_ids {
                     w.media_hydration.failures.insert(*media, "Library metadata changed while loading. Retry details.".into());
                 }

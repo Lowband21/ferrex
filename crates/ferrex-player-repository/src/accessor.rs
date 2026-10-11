@@ -1526,7 +1526,8 @@ mod catalogue_tests {
     fn qualified_runtime_nested_references_are_replaced_and_old_carts_released()
     {
         use super::super::{QualifiedMedia, QualifiedMediaQuery};
-        let libraries = vec![library("Nested references")];
+        let libraries =
+            vec![library("Nested references"), library("Other library")];
         let grant = authority(&libraries);
         let access = Accessor::<ReadWrite>::new(Arc::new(RwLock::new(Some(
             repo(&libraries, &grant),
@@ -1591,6 +1592,87 @@ mod catalogue_tests {
         assert!(
             carts.iter().all(|cart| cart.upgrade().is_none()),
             "superseded runtime yokes and legacy additions release their carts"
+        );
+        // Hydration can arrive before the next canonical replacement and then
+        // disappear from that replacement. Other series/libraries survive.
+        access
+            .upsert(
+                Media::Season(Box::new(bundle.seasons[0].clone())),
+                &libraries[0].id,
+            )
+            .unwrap();
+        access
+            .upsert(
+                Media::Episode(Box::new(bundle.episodes[0].clone())),
+                &libraries[0].id,
+            )
+            .unwrap();
+        let other_series = nested_bundle_fixture(libraries[0].id);
+        let other_library = nested_bundle_fixture(libraries[1].id);
+        for other in [&other_series, &other_library] {
+            access
+                .upsert(
+                    Media::Episode(Box::new(other.episodes[0].clone())),
+                    &other.library_id,
+                )
+                .unwrap();
+        }
+        let runtime = access.qualified_media(&grant, None, &queries).unwrap();
+        let retained = runtime.records[0].as_ref().unwrap().media.clone();
+        let carts: Vec<_> = runtime
+            .records
+            .iter()
+            .map(|record| match &record.as_ref().unwrap().media {
+                QualifiedMedia::Season(y) => Arc::downgrade(y.backing_cart()),
+                QualifiedMedia::Episode(y) => Arc::downgrade(y.backing_cart()),
+                _ => unreachable!(),
+            })
+            .collect();
+        drop(runtime);
+        let replacement = SeriesBundleResponse {
+            seasons: vec![],
+            episodes: vec![],
+            ..bundle
+        };
+        access
+            .install_series_bundle(
+                libraries[0].id,
+                replacement.series_id,
+                rkyv::to_bytes::<Error>(&replacement).unwrap(),
+            )
+            .unwrap();
+        assert!(
+            access
+                .qualified_media(&grant, None, &queries)
+                .unwrap()
+                .records
+                .iter()
+                .all(Option::is_none),
+            "omitted hydrated children cannot outlive canonical series replacement"
+        );
+        let unrelated =
+            [&other_series, &other_library].map(|bundle| QualifiedMediaQuery {
+                media_id: MediaID::Episode(bundle.episodes[0].id),
+                expected_library: Some(bundle.library_id),
+            });
+        assert!(
+            access
+                .qualified_media(&grant, None, &unrelated)
+                .unwrap()
+                .records
+                .iter()
+                .all(Option::is_some)
+        );
+        assert!(
+            matches!(&retained,QualifiedMedia::Season(y) if y.get().details.season_number.to_native()==1),
+            "retained caller yoke remains readable"
+        );
+        assert!(carts[0].upgrade().is_some());
+        assert!(carts[1].upgrade().is_none());
+        drop(retained);
+        assert!(
+            carts.iter().all(|cart| cart.upgrade().is_none()),
+            "retirement released both runtime and matching legacy carts"
         );
     }
 }

@@ -273,6 +273,8 @@ fn native_collection_missing_metadata_retry_details_and_back() {
     .collection;
     let collection = detail.summary.identity.id;
     detail.summary.media_scope = CollectionMediaScope::All;
+    detail.summary.item_count = 1;
+    detail.summary.materialization.item_count = 1;
     let mut member = CollectionMember::new(
         media_id,
         "Saved identity with missing metadata",
