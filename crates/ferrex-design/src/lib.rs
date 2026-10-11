@@ -9,6 +9,7 @@ use std::{
     path::Path,
 };
 
+pub mod background;
 pub mod publication;
 pub use publication::{CurrentDesign, PublishedDesign, publish};
 
