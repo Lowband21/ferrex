@@ -10,7 +10,8 @@ use uuid::Uuid;
 pub const MAX_REFERENCE_HYDRATION: usize = 50;
 /// Match the server's finite ceiling for 50 complete references, including
 /// cast, crew, localized metadata and artwork identifiers.
-pub const MAX_REFERENCE_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
+pub const MAX_REFERENCE_RESPONSE_BYTES: usize =
+    ferrex_core::api::types::media_references::MEDIA_REFERENCES_MAX_RESPONSE_BYTES;
 #[derive(Debug, Clone)]
 pub struct ReferenceHydrationRequest {
     pub request_id: Uuid,

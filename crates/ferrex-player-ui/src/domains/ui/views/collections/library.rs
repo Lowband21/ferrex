@@ -406,11 +406,7 @@ fn collection_item_grid<'a>(
                             paint
                                 .card_button(
                                     SourceCardAction::Details,
-                                    if failed {
-                                        "Retry details"
-                                    } else {
-                                        "Details"
-                                    },
+                                    if failed { "Retry" } else { "Details" },
                                 )
                                 .on_press(action.clone()),
                             action,

@@ -345,7 +345,7 @@ fn native_collection_missing_metadata_retry_details_and_back() {
         .clone();
     state = stage(
         state,
-        &[Step::Input("click \"Retry details\"")],
+        &[Step::Input("click \"Retry\"")],
         &evidence.join("02-hydrated-details.png"),
         size,
     );
