@@ -87,6 +87,11 @@ android {
     sourceSets {
         getByName("main") {
             java.srcDirs("src/main/java", "src/main/kotlin")
+            assets.srcDir(rootProject.file("../../crates/ferrex-design/assets/background"))
+        }
+        getByName("test") {
+            resources.srcDir(rootProject.file("../../crates/ferrex-design/tests/test-data/background"))
+            resources.srcDir(rootProject.file("../../crates/ferrex-design/assets/background"))
         }
         getByName("tv") {
             java.srcDirs("src/tv/kotlin")
