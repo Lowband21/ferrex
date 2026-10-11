@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE live_collection_heads SET overlay_revision=$2,membership_revision=$3,pinned=$4,excluded=$5,members=$6,lease_id=NULL,lease_until=NULL,updated_at=now() WHERE collection_id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Jsonb",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "440c149aef5b80cf9a333c1052a673d77c7e31b7b74c07536c9b8095943dfd55"
+}

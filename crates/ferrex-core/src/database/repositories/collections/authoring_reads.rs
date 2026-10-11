@@ -54,7 +54,7 @@ impl PostgresCollectionRepository {
         corpus: &AuthorizedCorpus,
         id: CollectionId,
     ) -> Result<CollectionAuthoringState> {
-        let row = sqlx::query!("SELECT title,revision,kind::text AS \"kind!\",library_id FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND deleted_at IS NULL FOR SHARE", id.0, corpus.account_id()).fetch_optional(&mut *connection).await?.ok_or_else(|| MediaError::NotFound("Collection".into()))?;
+        let row = sqlx::query!("SELECT title,revision,kind::text AS \"kind!\",library_id,duplicate_policy::text AS \"duplicate_policy!\" FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND deleted_at IS NULL FOR SHARE", id.0, corpus.account_id()).fetch_optional(&mut *connection).await?.ok_or_else(|| MediaError::NotFound("Collection".into()))?;
         let definition = if let Some(query) =
             stored_on(&mut *connection, id).await?
         {
@@ -89,6 +89,9 @@ impl PostgresCollectionRepository {
             collection_id: id,
             definition_revision: row.revision as u64,
             title: row.title,
+            duplicate_policy: Self::decode_duplicate_policy(
+                &row.duplicate_policy,
+            )?,
             definition,
             authority: authority(corpus),
         };
@@ -209,7 +212,15 @@ impl PostgresCollectionRepository {
             policy,
             pinned,
             excluded,
-            order: vec![],
+            order: if super::super::live_collections::order::enabled_on(
+                connection, id,
+            )
+            .await?
+            {
+                members
+            } else {
+                vec![]
+            },
         }))
     }
 }
@@ -301,40 +312,106 @@ impl PostgresCollectionRepository {
     ) -> Result<CollectionEditableSnapshot> {
         bounded(async {
             let mut tx = self.authoring_tx().await?;
-            let corpus = super::channel_source::corpus_on(&mut tx, owner).await?;
-            let state = Self::authoring_state_on(&mut tx, &corpus, id).await?;
-            let (items, live_version) = match &state.definition {
-                CollectionAuthoringDefinition::BrowseQuery { query, .. } => {
-                    let members = super::browse_query::members_on(&mut tx, &corpus, query).await?;
-                    let items = members.into_iter().map(|v| Ok(CollectionEditableMember { item_key: Self::opaque_edit_key(id, &v.item_key)?, position: v.position, media_id: Some(v.media_id), title: Some(v.title), availability: CollectionEditableAvailability::Available })).collect::<Result<Vec<_>>>()?;
-                    (items, None)
-                }
-                CollectionAuthoringDefinition::Manual => (Self::published_edit_members_on(&mut tx, &corpus, id).await?, None),
-                CollectionAuthoringDefinition::Live { version, .. } | CollectionAuthoringDefinition::LiveRestricted { version } => {
-                    let items = Self::published_edit_members_on(&mut tx, &corpus, id).await?;
-                    let head = sqlx::query_scalar!("SELECT members FROM live_collection_heads WHERE collection_id=$1 AND owner_id=$2", id.0, owner).fetch_one(&mut *tx).await?;
-                    let head: Vec<MediaID> = serde_json::from_value(head)?;
-                    let expected = head.iter().map(|media| Self::opaque_edit_key(id, &CollectionMemberKey::for_media(media))).collect::<Result<Vec<_>>>()?;
-                    if items.iter().map(|v| &v.item_key).collect::<Vec<_>>() != expected.iter().collect::<Vec<_>>() {
-                        return Err(MediaError::Conflict("collection_live_publication_changed".into()));
-                    }
-                    (items, Some(*version))
-                }
-                _ => return Err(MediaError::Conflict("collection_complete_edit_snapshot_unsupported".into())),
-            };
-            let observation = CollectionEditObservation {
-                definition_revision: state.definition_revision,
-                authority: state.authority.clone(),
-                live_version,
-                ordered_membership_hash: crate::application::lab_selection::canonical_hash(&items.iter().map(|v| (&v.item_key, v.position)).collect::<Vec<_>>())?,
-                member_count: items.len(),
-            };
+            let corpus =
+                super::channel_source::corpus_on(&mut tx, owner).await?;
+            let result =
+                Self::editable_snapshot_on(&mut tx, &corpus, id).await?;
             tx.commit().await?;
-            Ok(CollectionEditableSnapshot { schema_version: 1, state, observation, items, complete: true })
+            Ok(result)
         })
         .await
     }
-    pub(super) fn opaque_edit_key(
+    pub(super) async fn editable_snapshot_on(
+        connection: &mut PgConnection,
+        corpus: &AuthorizedCorpus,
+        id: CollectionId,
+    ) -> Result<CollectionEditableSnapshot> {
+        let state =
+            Self::authoring_state_on(&mut *connection, &corpus, id).await?;
+        let (items, live_version) = match &state.definition {
+            CollectionAuthoringDefinition::BrowseQuery { query, .. } => {
+                let members = super::browse_query::members_on(
+                    &mut *connection,
+                    &corpus,
+                    query,
+                )
+                .await?;
+                let items = members
+                    .into_iter()
+                    .map(|v| {
+                        Ok(CollectionEditableMember {
+                            item_key: Self::opaque_edit_key(id, &v.item_key)?,
+                            position: v.position,
+                            media_id: Some(v.media_id),
+                            title: Some(v.title),
+                            availability:
+                                CollectionEditableAvailability::Available,
+                        })
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                (items, None)
+            }
+            CollectionAuthoringDefinition::Manual => (
+                Self::published_edit_members_on(&mut *connection, &corpus, id)
+                    .await?,
+                None,
+            ),
+            CollectionAuthoringDefinition::Live { version, .. }
+            | CollectionAuthoringDefinition::LiveRestricted { version } => {
+                let items = Self::published_edit_members_on(
+                    &mut *connection,
+                    &corpus,
+                    id,
+                )
+                .await?;
+                let head = sqlx::query_scalar!("SELECT members FROM live_collection_heads WHERE collection_id=$1 AND owner_id=$2", id.0, corpus.account_id()).fetch_one(&mut *connection).await?;
+                let head: Vec<MediaID> = serde_json::from_value(head)?;
+                let expected = head
+                    .iter()
+                    .map(|media| {
+                        Self::opaque_edit_key(
+                            id,
+                            &CollectionMemberKey::for_media(media),
+                        )
+                    })
+                    .collect::<Result<Vec<_>>>()?;
+                if items.iter().map(|v| &v.item_key).collect::<Vec<_>>()
+                    != expected.iter().collect::<Vec<_>>()
+                {
+                    return Err(MediaError::Conflict(
+                        "collection_live_publication_changed".into(),
+                    ));
+                }
+                (items, Some(*version))
+            }
+            _ => {
+                return Err(MediaError::Conflict(
+                    "collection_complete_edit_snapshot_unsupported".into(),
+                ));
+            }
+        };
+        let observation = CollectionEditObservation {
+            definition_revision: state.definition_revision,
+            authority: state.authority.clone(),
+            live_version,
+            ordered_membership_hash:
+                crate::application::lab_selection::canonical_hash(
+                    &items
+                        .iter()
+                        .map(|v| (&v.item_key, v.position))
+                        .collect::<Vec<_>>(),
+                )?,
+            member_count: items.len(),
+        };
+        Ok(CollectionEditableSnapshot {
+            schema_version: 1,
+            state,
+            observation,
+            items,
+            complete: true,
+        })
+    }
+    pub(crate) fn opaque_edit_key(
         id: CollectionId,
         key: &CollectionMemberKey,
     ) -> Result<CollectionMemberKey> {
@@ -352,7 +429,7 @@ impl PostgresCollectionRepository {
         id: CollectionId,
     ) -> Result<Vec<CollectionEditableMember>> {
         let bound = BROWSE_MEMBER_LIMIT as i64 + 1;
-        let rows = sqlx::query!("SELECT item_key,media_id,media_type::text AS \"media_type!\" FROM collection_manual_memberships WHERE collection_id=$1 ORDER BY position_key,id LIMIT $2", id.0, bound).fetch_all(&mut *connection).await?;
+        let rows = sqlx::query!("SELECT item_key,media_id,title_snapshot,media_type::text AS \"media_type!\" FROM collection_manual_memberships WHERE collection_id=$1 ORDER BY position_key,id LIMIT $2", id.0, bound).fetch_all(&mut *connection).await?;
         if rows.len() > BROWSE_MEMBER_LIMIT {
             return Err(MediaError::Conflict(
                 "collection_edit_snapshot_too_large".into(),
@@ -379,7 +456,11 @@ impl PostgresCollectionRepository {
                     )?,
                     position: position as u32,
                     media_id: current.map(|v| v.media_id),
-                    title: current.map(|v| v.title.clone()),
+                    title: current.map(|v| {
+                        row.title_snapshot
+                            .clone()
+                            .unwrap_or_else(|| v.title.clone())
+                    }),
                     availability: match current {
                         Some(v) if v.available => {
                             CollectionEditableAvailability::Available

@@ -811,3 +811,228 @@ async fn policy_refinement_immediately_removes_hard_violations_and_cannot_resurr
     assert!(!state.members.contains(&f.movies[1]));
     assert_eq!(state.version, cleared.version);
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn staged_live_edits_keep_overlays_and_saved_survivor_order_across_refresh(pool: PgPool) {
+    use ferrex_core::api::types::collection_authoring::*;
+    let f = fixture(&pool).await;
+    let version = accept(&f).await;
+    let p = proposal(&pool, &f, version, &f.movies[..2]).await;
+    f.repo
+        .commit_refresh(&f.corpus, f.id, Uuid::now_v7(), version, &p, None)
+        .await
+        .unwrap();
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await
+        .unwrap();
+    let author = PostgresCollectionRepository::new(single.clone());
+    let request_for = |s: &CollectionEditableSnapshot| SaveCollectionEditsRequest {
+        schema_version: 1,
+        operation_id: Uuid::now_v7(),
+        expected: CollectionEditVersion::Live {
+            definition_revision: s.state.definition_revision,
+            version: s.observation.live_version.unwrap(),
+        },
+        expected_observation: s.observation.clone(),
+        title: None,
+        duplicate_policy: None,
+        edits: vec![],
+        order: None,
+    };
+    let initial = author
+        .collection_editable_snapshot(f.owner, f.id)
+        .await
+        .unwrap();
+    let mut request = request_for(&initial);
+    request.title = Some("Ordered live".into());
+    request.edits = vec![CollectionEdit::Add {
+        client_key: "pin".into(),
+        media_id: f.movies[2],
+        title_override: None,
+    }];
+    request.order = Some(vec![
+        CollectionEditKey::Added {
+            client_key: "pin".into(),
+        },
+        CollectionEditKey::Existing {
+            item_key: initial
+                .items
+                .iter()
+                .find(|v| v.media_id == Some(f.movies[1]))
+                .unwrap()
+                .item_key
+                .clone(),
+        },
+        CollectionEditKey::Existing {
+            item_key: initial
+                .items
+                .iter()
+                .find(|v| v.media_id == Some(f.movies[0]))
+                .unwrap()
+                .item_key
+                .clone(),
+        },
+    ]);
+    let mut invalid = request.clone();
+    invalid.order.as_mut().unwrap().pop();
+    assert!(
+        author
+            .save_collection_edits(f.owner, f.id, invalid)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        author
+            .collection_editable_snapshot(f.owner, f.id)
+            .await
+            .unwrap()
+            .observation,
+        initial.observation
+    );
+    sqlx::raw_sql("CREATE FUNCTION reject_live_atomic_fixture() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN IF NEW.title='Fail live publication' THEN RAISE EXCEPTION 'fixture late live failure'; END IF; RETURN NEW; END $$; CREATE TRIGGER reject_live_atomic_fixture BEFORE UPDATE ON collection_definitions FOR EACH ROW EXECUTE FUNCTION reject_live_atomic_fixture();").execute(&pool).await.unwrap();
+    let mut late = request.clone();
+    late.title = Some("Fail live publication".into());
+    assert!(
+        author
+            .save_collection_edits(f.owner, f.id, late)
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        author
+            .collection_editable_snapshot(f.owner, f.id)
+            .await
+            .unwrap()
+            .observation,
+        initial.observation
+    );
+    assert_eq!(
+        f.repo.state(f.owner, f.id).await.unwrap().version,
+        initial.observation.live_version.unwrap()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM live_collection_order_versions WHERE collection_id=$1"
+        )
+        .bind(f.id.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        0
+    );
+    let ack = author
+        .save_collection_edits(f.owner, f.id, request.clone())
+        .await
+        .unwrap();
+    assert!(ack.live_version.is_some());
+    assert_eq!(ack.outcomes[0].status, "pinned");
+    assert!(
+        author
+            .save_collection_edits(f.owner, f.id, request.clone())
+            .await
+            .unwrap()
+            .replayed
+    );
+    request.operation_id = Uuid::now_v7();
+    assert!(
+        author
+            .save_collection_edits(f.owner, f.id, request)
+            .await
+            .is_err()
+    );
+    let state = f.repo.state(f.owner, f.id).await.unwrap();
+    assert_eq!(state.pinned, vec![f.movies[2]]);
+    assert_eq!(state.members, vec![f.movies[2], f.movies[1], f.movies[0]]);
+    let s = author
+        .collection_editable_snapshot(f.owner, f.id)
+        .await
+        .unwrap();
+    let mut remove = request_for(&s);
+    remove.edits = vec![CollectionEdit::Remove {
+        item_key: s.items[2].item_key.clone(),
+    }];
+    author
+        .save_collection_edits(f.owner, f.id, remove)
+        .await
+        .unwrap();
+    let state = f.repo.state(f.owner, f.id).await.unwrap();
+    assert!(state.excluded.contains(&f.movies[0]));
+    assert!(!state.members.contains(&f.movies[0]));
+    let s = author
+        .collection_editable_snapshot(f.owner, f.id)
+        .await
+        .unwrap();
+    let mut clear = request_for(&s);
+    clear.edits = vec![CollectionEdit::ClearOverlay {
+        media_id: f.movies[0],
+    }];
+    author
+        .save_collection_edits(f.owner, f.id, clear)
+        .await
+        .unwrap();
+    let state = f.repo.state(f.owner, f.id).await.unwrap();
+    assert!(!state.excluded.contains(&f.movies[0]));
+    assert_eq!(state.members, vec![f.movies[2], f.movies[1], f.movies[0]]);
+    // The original overlay writer must honor saved order too.
+    f.repo
+        .update_overlay(
+            &f.corpus,
+            f.id,
+            UpdateLiveOverlayRequest {
+                request_id: Uuid::now_v7(),
+                expected: state.version,
+                expected_collection_revision: None,
+                media_id: f.movies[0],
+                action: LiveOverlayAction::Pin,
+            },
+        )
+        .await
+        .unwrap();
+    let state = f.repo.state(f.owner, f.id).await.unwrap();
+    assert_eq!(state.members, vec![f.movies[2], f.movies[1], f.movies[0]]);
+    // This is a persisted, deterministic proposal fixture, never a provider call.
+    let p = proposal(
+        &pool,
+        &f,
+        state.version,
+        &[f.movies[2], f.movies[0], f.movies[3]],
+    )
+    .await;
+    f.repo
+        .commit_refresh(&f.corpus, f.id, Uuid::now_v7(), state.version, &p, None)
+        .await
+        .unwrap();
+    let final_state = f.repo.state(f.owner, f.id).await.unwrap();
+    assert_eq!(
+        final_state.members,
+        vec![f.movies[2], f.movies[0], f.movies[3]]
+    );
+    let s = author
+        .collection_editable_snapshot(f.owner, f.id)
+        .await
+        .unwrap();
+    assert_eq!(
+        s.items
+            .iter()
+            .map(|v| v.media_id.unwrap())
+            .collect::<Vec<_>>(),
+        final_state.members
+    );
+    let CollectionAuthoringDefinition::Live { order, .. } = s.state.definition else {
+        panic!("live owner lost")
+    };
+    assert_eq!(order, final_state.members);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM live_collection_order_versions WHERE collection_id=$1"
+        )
+        .bind(f.id.0)
+        .fetch_one(&pool)
+        .await
+        .unwrap(),
+        1
+    );
+    single.close().await;
+}

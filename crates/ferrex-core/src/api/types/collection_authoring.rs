@@ -100,6 +100,8 @@ pub struct CollectionAuthoringState {
     pub collection_id: CollectionId,
     pub definition_revision: u64,
     pub title: String,
+    #[serde(default)]
+    pub duplicate_policy: CollectionDuplicatePolicy,
     pub definition: CollectionAuthoringDefinition,
     pub authority: CollectionAuthoringAuthority,
 }
@@ -143,6 +145,8 @@ pub struct CollectionAuthoringReceipt {
     pub member_count: usize,
     /// S1 definition writes have no staged manual edits; this array is empty.
     pub outcomes: Vec<CollectionAuthoringOutcome>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub live_version: Option<LiveCollectionVersion>,
     pub available: bool,
     pub replayed: bool,
 }

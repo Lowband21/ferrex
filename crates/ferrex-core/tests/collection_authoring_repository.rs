@@ -828,3 +828,74 @@ async fn injected_candidate_bound_rejects_without_returning_a_partial_page(
     );
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn receipt_recovery_survives_unrelated_corpus_drift_without_replaying_writes(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    movie(&pool, 0).await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let p = preview(&repo, user, input(filters(SortBy::Title))).await?;
+    let request = create(input(filters(SortBy::Title)), &p);
+    let original = repo.create_browse_collection(user, request.clone()).await?;
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Unrelated','movies',ARRAY['/unrelated'])").bind(Uuid::now_v7()).execute(&pool).await?;
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let current = access.resolve_corpus(user).await?;
+    assert_ne!(
+        current.corpus_revision(),
+        p.observation.authority.corpus_revision
+    );
+    assert_eq!(
+        current.policy_revision(),
+        p.observation.authority.policy_revision
+    );
+    let recovered = repo
+        .collection_authoring_operation(user, request.operation_id)
+        .await?;
+    assert!(recovered.available && recovered.replayed);
+    assert_eq!(recovered.result_revision, original.result_revision);
+    assert_eq!(recovered.membership_hash, original.membership_hash);
+    let replay = repo.create_browse_collection(user, request.clone()).await?;
+    assert_eq!(replay.collection_id, original.collection_id);
+    assert_eq!(
+        repo.collection_authoring_state(user, original.collection_id)
+            .await?
+            .definition_revision,
+        original.result_revision
+    );
+    sqlx::query("DELETE FROM collection_definitions WHERE id=$1")
+        .bind(original.collection_id.0)
+        .execute(&pool)
+        .await?;
+    assert!(
+        !repo
+            .create_browse_collection(user, request.clone())
+            .await?
+            .available
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM collection_browse_queries"
+        )
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    let outsider = owner(&pool).await?;
+    assert!(
+        repo.collection_authoring_operation(outsider, request.operation_id)
+            .await
+            .is_err()
+    );
+    access.update_policy(user, user, ferrex_core::api::types::content_access::UpdateContentAccessRequest { expected_revision: current.policy_revision(), all_libraries: false, library_ids: vec![] }).await?;
+    assert!(
+        repo.collection_authoring_operation(user, request.operation_id)
+            .await
+            .is_err()
+    );
+    Ok(())
+}

@@ -1,4 +1,5 @@
 pub(crate) mod channel_source;
+pub(crate) mod atomic_edits;
 mod authoring;
 mod authoring_reads;
 mod browse_query;
@@ -2397,94 +2398,7 @@ impl PostgresCollectionRepository {
         Ok(())
     }
 
-    async fn ensure_manual_collection_for_write(
-        &self,
-        id: CollectionId,
-        expected_revision: Option<u64>,
-    ) -> Result<CollectionSummary> {
-        let Some(row) = self.load_definition_row(id).await? else {
-            return Err(MediaError::NotFound(format!(
-                "collection {id} not found"
-            )));
-        };
-        let mut summary = Self::map_definition_row(row)?;
-        self.protect_summary(&mut summary).await?;
-        if summary.kind != CollectionKind::Manual {
-            return Err(MediaError::InvalidMedia(format!(
-                "collection {id} is not a manual collection"
-            )));
-        }
-        if let Some(expected) = expected_revision
-            && expected != summary.version.revision
-        {
-            return Err(MediaError::Conflict(format!(
-                "collection {id} revision conflict: expected {expected}, current {}",
-                summary.version.revision
-            )));
-        }
-        Ok(summary)
-    }
 
-    async fn bump_collection_revision(
-        &self,
-        id: CollectionId,
-        expected_revision: Option<u64>,
-    ) -> Result<CollectionVersion> {
-        let expected_revision = expected_revision
-            .map(i64::try_from)
-            .transpose()
-            .map_err(|_| {
-                MediaError::InvalidMedia(
-                    "expected collection revision exceeds i64".to_string(),
-                )
-            })?;
-        let row = sqlx::query!(
-            r#"
-            UPDATE collection_definitions
-            SET
-                revision = revision + 1,
-                etag = concat('collection:', id::text, ':v', revision + 1),
-                updated_at = NOW()
-            WHERE id = $1
-              AND deleted_at IS NULL
-              AND ($2::bigint IS NULL OR revision = $2)
-            RETURNING contract_version, revision, etag
-            "#,
-            id.to_uuid(),
-            expected_revision,
-        )
-        .fetch_optional(self.pool())
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "failed to bump collection {id} revision: {e}"
-            ))
-        })?;
-
-        let Some(row) = row else {
-            self.ensure_write_matched(
-                id,
-                expected_revision.and_then(|value| u64::try_from(value).ok()),
-                0,
-            )
-            .await?;
-            unreachable!("ensure_write_matched returns an error for zero rows")
-        };
-        let contract_version =
-            u16::try_from(row.contract_version).map_err(|_| {
-                MediaError::Internal(
-                    "collection contract version exceeds u16".to_string(),
-                )
-            })?;
-        let revision = u64::try_from(row.revision).map_err(|_| {
-            MediaError::Internal("collection revision is negative".to_string())
-        })?;
-        Ok(CollectionVersion {
-            contract_version,
-            revision,
-            etag: row.etag,
-        })
-    }
 }
 
 #[async_trait]
@@ -3755,142 +3669,12 @@ impl CollectionRepository for PostgresCollectionRepository {
 
     async fn manual_reorder_collection_items(
         &self,
-        id: CollectionId,
-        request: ManualReorderCollectionItemsRequest,
+        _id: CollectionId,
+        _request: ManualReorderCollectionItemsRequest,
     ) -> Result<ManualReorderCollectionItemsResponse> {
-        let summary = self
-            .ensure_manual_collection_for_write(id, request.expected_revision)
-            .await?;
-        if request.ordering.is_empty() {
-            return Ok(ManualReorderCollectionItemsResponse {
-                collection_id: id,
-                version: summary.version,
-            });
-        }
-
-        let mut seen_keys = HashSet::new();
-        let mut seen_positions = HashSet::new();
-        for order in &request.ordering {
-            if !seen_keys.insert(order.item_key.as_str()) {
-                return Err(MediaError::InvalidMedia(format!(
-                    "duplicate reorder item {} for collection {id}",
-                    order.item_key
-                )));
-            }
-            if !seen_positions.insert(order.position) {
-                return Err(MediaError::InvalidMedia(format!(
-                    "duplicate reorder position {} for collection {id}",
-                    order.position
-                )));
-            }
-        }
-        let requested = request
-            .ordering
-            .iter()
-            .map(|order| order.item_key.as_str().to_string())
-            .collect::<Vec<_>>();
-        let rows = sqlx::query!(
-            r#"
-            SELECT item_key
-            FROM collection_manual_memberships
-            WHERE collection_id = $1
-              AND item_key = ANY($2::text[])
-            "#,
-            id.to_uuid(),
-            &requested,
-        )
-        .fetch_all(self.pool())
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "failed to load collection {id} reorder members: {e}"
-            ))
-        })?;
-        let found = rows
-            .iter()
-            .map(|row| row.item_key.as_str())
-            .collect::<HashSet<_>>();
-        if found.len() != requested.len() {
-            let missing = requested
-                .iter()
-                .filter(|key| !found.contains(key.as_str()))
-                .cloned()
-                .collect::<Vec<_>>()
-                .join(", ");
-            return Err(MediaError::InvalidMedia(format!(
-                "collection {id} cannot reorder missing items: {missing}"
-            )));
-        }
-        let max_position = sqlx::query!(
-            r#"
-            SELECT COALESCE(MAX(position_key), 0)::bigint AS "max_position!"
-            FROM collection_manual_memberships
-            WHERE collection_id = $1
-            "#,
-            id.to_uuid(),
-        )
-        .fetch_one(self.pool())
-        .await
-        .map_err(|e| {
-            MediaError::Internal(format!(
-                "failed to load collection {id} max position: {e}"
-            ))
-        })?
-        .max_position;
-        let temp_base = max_position.saturating_add(1_000_000);
-
-        for (index, order) in request.ordering.iter().enumerate() {
-            let temp_position = temp_base.saturating_add(index as i64);
-            sqlx::query!(
-                r#"
-                UPDATE collection_manual_memberships
-                SET position_key = ($3::text)::numeric, updated_at = NOW()
-                WHERE collection_id = $1
-                  AND item_key = $2
-                "#,
-                id.to_uuid(),
-                order.item_key.as_str(),
-                temp_position.to_string(),
-            )
-            .execute(self.pool())
-            .await
-            .map_err(|e| {
-                MediaError::Internal(format!(
-                    "failed to prepare collection {id} reorder for {}: {e}",
-                    order.item_key
-                ))
-            })?;
-        }
-
-        for order in &request.ordering {
-            sqlx::query!(
-                r#"
-                UPDATE collection_manual_memberships
-                SET position_key = ($3::text)::numeric, updated_at = NOW()
-                WHERE collection_id = $1
-                  AND item_key = $2
-                "#,
-                id.to_uuid(),
-                order.item_key.as_str(),
-                order.position.to_string(),
-            )
-            .execute(self.pool())
-            .await
-            .map_err(|e| {
-                MediaError::Internal(format!(
-                    "failed to reorder collection {id} item {}: {e}",
-                    order.item_key
-                ))
-            })?;
-        }
-
-        let version = self
-            .bump_collection_revision(id, request.expected_revision)
-            .await?;
-        Ok(ManualReorderCollectionItemsResponse {
-            collection_id: id,
-            version,
-        })
+        // The former pooled multi-write reorder could commit only a prefix.
+        // Full order, observation and receipt now belong to one staged Save.
+        Err(MediaError::Conflict("collection_atomic_edit_required".into()))
     }
 
     async fn validate_collection_rule(

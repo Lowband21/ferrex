@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "WITH shifted AS (SELECT id,GREATEST(MAX(position_key) OVER(),100000::numeric)+ROW_NUMBER() OVER(ORDER BY position_key,id) AS position FROM collection_manual_memberships WHERE collection_id=$1) UPDATE collection_manual_memberships m SET position_key=s.position FROM shifted s WHERE m.id=s.id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "60e4c68e1b11f934fe34595dedc5c8e1b11381d2a88ee36ed066a12018904cc9"
+}

@@ -25,7 +25,7 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
         .http_transport()
         .build(router.into_make_service_with_connect_info::<SocketAddr>())
         .map_err(|e| anyhow::anyhow!(e.to_string()))?;
-    let (_owner, token) =
+    let (owner, token) =
         common::create_test_account(&server, &state, "browse_http").await?;
     let (_, foreign) =
         common::create_test_account(&server, &state, "browse_foreign").await?;
@@ -50,8 +50,8 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
     let cap: CollectionAuthoringCapabilities =
         serde_json::from_value(cap["data"].clone())?;
     assert!(cap.browse_query_v1);
-    assert!(!cap.atomic_edit_v1);
-    assert!(!cap.live_order_v1);
+    assert!(cap.atomic_edit_v1);
+    assert!(cap.live_order_v1);
     let input = json!({ "kind":"library_controls", "library_id":library, "filters":{ "media_type":"movie", "genres":[], "year_range":null, "rating_range":null, "resolution_range":{ "min":961, "max":1344} , "watch_status":null, "search":null, "sort":"file_size", "order":"ascending"} } );
     let request = json!({ "schema_version":1, "input":input} );
     let p = server
@@ -165,6 +165,109 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
         .json(&json!({ "title":"Bypass", "expected_revision":ack.result_revision+1} ))
         .await
         .assert_status(StatusCode::CONFLICT);
+    let manual = CollectionId::new();
+    sqlx::query("INSERT INTO collection_definitions(id,stable_key,title,owner_type,owner_user_id,kind,source,visibility) VALUES($1,$2,'Staged','user',$3,'manual','manual','private')").bind(manual.0).bind(manual.stable_key()).bind(owner).execute(&pool).await?;
+    let members_path =
+        format!("/api/v1/collections/{manual}/authoring-members");
+    let snapshot_response = server
+        .get(&members_path)
+        .add_header("authorization", &auth)
+        .await;
+    snapshot_response.assert_status_ok();
+    let value: Value = snapshot_response.json();
+    let snapshot: CollectionEditableSnapshot =
+        serde_json::from_value(value["data"].clone())?;
+    let edit_path = format!("/api/v1/collections/{manual}/edits");
+    let staged = SaveCollectionEditsRequest {
+        schema_version: 1,
+        operation_id: Uuid::now_v7(),
+        expected: CollectionEditVersion::Manual {
+            definition_revision: snapshot.state.definition_revision,
+        },
+        expected_observation: snapshot.observation,
+        title: Some("Atomic HTTP".into()),
+        duplicate_policy: Some(CollectionDuplicatePolicy::RejectDuplicates),
+        edits: vec![CollectionEdit::Add {
+            client_key: "first".into(),
+            media_id: ferrex_core::types::MediaID::Movie(
+                ferrex_core::types::MovieID(media),
+            ),
+            title_override: None,
+        }],
+        order: Some(vec![CollectionEditKey::Added {
+            client_key: "first".into(),
+        }]),
+    };
+    server
+        .post(&edit_path)
+        .json(&staged)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    server
+        .post(&edit_path)
+        .add_header("authorization", &foreign)
+        .json(&staged)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    let mut prefix = staged.clone();
+    prefix.order = Some(vec![]);
+    server
+        .post(&edit_path)
+        .add_header("authorization", &auth)
+        .json(&prefix)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let saved = server
+        .post(&edit_path)
+        .add_header("authorization", &auth)
+        .json(&staged)
+        .await;
+    saved.assert_status_ok();
+    let value: Value = saved.json();
+    let saved: CollectionAuthoringReceipt =
+        serde_json::from_value(value["data"].clone())?;
+    assert_eq!(saved.result_revision, 1);
+    assert_eq!(saved.outcomes[0].status, "added");
+    let replay = server
+        .post(&edit_path)
+        .add_header("authorization", &auth)
+        .json(&staged)
+        .await;
+    replay.assert_status_ok();
+    let value: Value = replay.json();
+    assert_eq!(value["data"]["replayed"], true);
+    let mut stale = staged.clone();
+    stale.operation_id = Uuid::now_v7();
+    server
+        .post(&edit_path)
+        .add_header("authorization", &auth)
+        .json(&stale)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    server
+        .post(&format!("/api/v1/collections/{manual}/items:reorder"))
+        .add_header("authorization", &auth)
+        .json(&json!({"ordering":[],"expected_revision":1}))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let final_snapshot = server
+        .get(&members_path)
+        .add_header("authorization", &auth)
+        .await;
+    final_snapshot.assert_status_ok();
+    let value: Value = final_snapshot.json();
+    let final_snapshot: CollectionEditableSnapshot =
+        serde_json::from_value(value["data"].clone())?;
+    assert_eq!(final_snapshot.state.title, "Atomic HTTP");
+    assert_eq!(
+        final_snapshot.state.duplicate_policy,
+        CollectionDuplicatePolicy::RejectDuplicates
+    );
+    assert_eq!(final_snapshot.items.len(), 1);
+    assert_eq!(
+        saved.outcomes[0].member_key.as_ref(),
+        Some(&final_snapshot.items[0].item_key)
+    );
     let _: CollectionId = ack.collection_id;
     Ok(())
 }

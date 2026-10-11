@@ -20,8 +20,8 @@ pub async fn capabilities() -> Json<ApiResponse<CollectionAuthoringCapabilities>
     Json(ApiResponse::success(CollectionAuthoringCapabilities {
         schema_version: COLLECTION_AUTHORING_VERSION,
         browse_query_v1: true,
-        atomic_edit_v1: false,
-        live_order_v1: false,
+        atomic_edit_v1: true,
+        live_order_v1: true,
         supported_media_types: vec![
             MediaTypeFilter::Movie,
             MediaTypeFilter::Series,
@@ -41,7 +41,7 @@ pub async fn capabilities() -> Json<ApiResponse<CollectionAuthoringCapabilities>
         ],
         supported_search_modes: vec!["exact_fields_v1".into()],
         max_query_members: BROWSE_MEMBER_LIMIT,
-        max_batch_edits: 0,
+        max_batch_edits: COLLECTION_EDIT_LIMIT,
     }))
 }
 fn repository(state: &AppState) -> PostgresCollectionRepository {
@@ -112,6 +112,19 @@ pub async fn members(
     Ok(Json(ApiResponse::success(
         repository(&state)
             .collection_editable_snapshot(user.id, CollectionId(id))
+            .await?,
+    )))
+}
+
+pub async fn edits(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<SaveCollectionEditsRequest>,
+) -> AppResult<Json<ApiResponse<CollectionAuthoringReceipt>>> {
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .save_collection_edits(user.id, CollectionId(id), request)
             .await?,
     )))
 }

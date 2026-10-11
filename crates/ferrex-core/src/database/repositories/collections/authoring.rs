@@ -222,6 +222,7 @@ impl PostgresCollectionRepository {
             membership_hash: current.ordered_membership_hash,
             member_count: current.member_count,
             outcomes: vec![],
+            live_version: None,
             available: true,
             replayed: false,
         };
@@ -262,7 +263,13 @@ impl PostgresCollectionRepository {
         }
         let saved: CollectionAuthoringAuthority =
             serde_json::from_value(row.authority)?;
-        if saved != authority(corpus) {
+        // Library insertion/deletion advances corpus_revision independently of
+        // this account's grants. Receipt metadata contains no historical media
+        // IDs or titles, so corpus-only drift must not erase outcome recovery.
+        // A policy change remains a disclosure boundary.
+        if saved.server_id != corpus.server_id()
+            || saved.policy_revision != corpus.policy_revision()
+        {
             return Err(MediaError::Conflict(
                 "collection_authority_changed".into(),
             ));

@@ -1,0 +1,65 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT policy_revision,membership_revision,overlay_revision,policy,pinned,excluded,members,generated_members FROM live_collection_heads WHERE collection_id=$1 AND owner_id=$2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "policy_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "membership_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "overlay_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "policy",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "pinned",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 5,
+        "name": "excluded",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 6,
+        "name": "members",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 7,
+        "name": "generated_members",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "a6036448ba4489a6eeadb41c5e75470fbf308738a4c9d804d89e30dd62c8a48e"
+}
