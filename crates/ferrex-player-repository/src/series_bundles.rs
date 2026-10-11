@@ -61,6 +61,18 @@ pub struct SeriesBundleOverlay {
 }
 
 impl SeriesBundleOverlay {
+    /// Qualified source for typed snapshots; never traverse global UUID indexes.
+    pub(crate) fn carts_for_library(
+        &self,
+        library_id: LibraryId,
+    ) -> Vec<(SeriesBundleKey, Arc<AlignedVec>)> {
+        self.bundles
+            .iter()
+            .filter(|(key, _)| key.library_id == library_id)
+            .map(|(key, cart)| (*key, Arc::clone(cart)))
+            .collect()
+    }
+
     pub fn clear(&mut self) {
         self.bundles.clear();
         self.series_by_id.clear();

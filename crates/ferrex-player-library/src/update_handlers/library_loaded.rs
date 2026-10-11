@@ -33,6 +33,8 @@ pub async fn fetch_libraries_bootstrap(
 ) -> RepositoryResult<LibrariesBootstrapPayload> {
     let _ = api_service;
     Ok(LibrariesBootstrapPayload {
+        catalogue_receipts: Default::default(),
+        catalogue_load_boundary: None,
         content_access: None,
         libraries,
         movie_batches: Vec::new(),

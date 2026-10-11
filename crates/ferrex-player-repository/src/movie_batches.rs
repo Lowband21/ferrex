@@ -50,6 +50,18 @@ pub struct MovieBatchOverlay {
 }
 
 impl MovieBatchOverlay {
+    /// Qualified source for typed snapshots; never traverse global UUID indexes.
+    pub(crate) fn carts_for_library(
+        &self,
+        library_id: LibraryId,
+    ) -> Vec<(MovieBatchKey, Arc<AlignedVec>)> {
+        self.batches
+            .iter()
+            .filter(|(key, _)| key.library_id == library_id)
+            .map(|(key, cart)| (*key, Arc::clone(cart)))
+            .collect()
+    }
+
     pub fn clear(&mut self) {
         self.batches.clear();
         self.movies_by_id.clear();

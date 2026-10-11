@@ -165,12 +165,18 @@ fn successful_load_seeds_repo_with_libraries_index() {
     );
 
     let payload = LibrariesBootstrapPayload {
+        catalogue_receipts: Default::default(),
+        catalogue_load_boundary: None,
         content_access: None,
         libraries: vec![movies.clone(), series.clone()],
         movie_batches: Vec::new(),
         series_bundles: Vec::new(),
     };
 
+    assert!(
+        payload.catalogue_receipts.is_empty(),
+        "compatibility payload makes no coverage claim"
+    );
     let _ = handle_libraries_loaded(&mut ctx, Ok(payload));
 
     let library_ids = ctx

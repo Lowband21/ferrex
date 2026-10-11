@@ -45,6 +45,13 @@ pub struct SeriesBundleInstallCart {
 /// fetched within the same async task.
 #[derive(Debug, Clone)]
 pub struct LibrariesBootstrapPayload {
+    /// Process-local mutation boundary captured before asynchronous bootstrap work.
+    pub catalogue_load_boundary: Option<u64>,
+    /// Local observations only; an empty compatibility receipt proves no coverage.
+    pub catalogue_receipts: std::collections::HashMap<
+        LibraryId,
+        ferrex_player_repository::CatalogueReceipt,
+    >,
     pub content_access:
         Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
     pub libraries: Vec<Library>,

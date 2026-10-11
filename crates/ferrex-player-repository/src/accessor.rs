@@ -184,6 +184,17 @@ impl<R: ReadCap> Accessor<R> {
         self.with_repo(|repo| repo.get_episode_yoke_internal(id))
     }
 
+    /// Records and receipts are observed under the same read lock.
+    pub fn local_catalogue_snapshot(
+        &self,
+        authority: &ferrex_core::domain::content_access::ContentAccessSnapshot,
+        expected_generation: Option<u64>,
+    ) -> RepositoryResult<super::LocalCatalogueSnapshot> {
+        self.with_repo(|repo| {
+            repo.local_catalogue_snapshot(authority, expected_generation)
+        })
+    }
+
     /// Get all media from a library
     pub fn get_library_media(
         &self,
@@ -382,6 +393,28 @@ impl<R: ReadCap> Accessor<R> {
 // Write API (runtime overlay)
 // -------------------------
 impl<R: WriteCap> Accessor<R> {
+    pub fn catalogue_fetch_failed(
+        &self,
+        library_id: LibraryId,
+        overlay: super::CatalogueOverlay,
+        reason: String,
+    ) -> RepositoryResult<()> {
+        self.with_repo_mut(|repo| {
+            repo.catalogue_fetch_failed(library_id, overlay, reason);
+            Ok(())
+        })
+    }
+
+    pub fn invalidate_local_catalogue(
+        &self,
+        library_id: LibraryId,
+    ) -> RepositoryResult<()> {
+        self.with_repo_mut(|repo| {
+            repo.invalidate_catalogue(Some(library_id));
+            Ok(())
+        })
+    }
+
     /// Add or update a media item (runtime only, resets on restart)
     pub fn upsert(
         &self,
@@ -396,6 +429,21 @@ impl<R: WriteCap> Accessor<R> {
             repo.modifications.deleted.remove(&id);
 
             let entry = RuntimeMediaEntry::from_media(&media)?;
+            let typed_id = media.media_id();
+            let owned_top_level = match &media {
+                Media::Movie(m) => m.library_id == *library_id,
+                Media::Series(m) => m.library_id == *library_id,
+                _ => false,
+            };
+            if owned_top_level {
+                let key = super::CatalogueKey {
+                    library_id: *library_id,
+                    media_id: typed_id,
+                };
+                repo.catalogue_deleted.remove(&key);
+                repo.catalogue_runtime.insert(key, entry.clone());
+            }
+            repo.invalidate_catalogue(Some(*library_id));
 
             if repo.modifications.added.contains_key(&id) {
                 // Existing runtime addition: update in-place
@@ -452,6 +500,13 @@ impl<R: WriteCap> Accessor<R> {
     pub fn delete(&self, id: &impl MediaIDLike) -> RepositoryResult<()> {
         self.with_repo_mut(|repo| {
             let uuid = id.as_uuid();
+            // Legacy deletion supplies kind but no library. Hide that typed ID conservatively
+            // in the new snapshot and invalidate provenance; never erase another media kind.
+            let typed_id = MediaID::from((*uuid, id.media_type()));
+            repo.suppress_catalogue_id(typed_id);
+            repo.catalogue_runtime
+                .retain(|key, _| key.media_id != typed_id);
+            repo.invalidate_catalogue(None);
 
             // Mark as deleted and remove from modifications
             repo.modifications.deleted.insert(*uuid);
@@ -498,6 +553,9 @@ impl<R: WriteCap> Accessor<R> {
     /// Clear all runtime modifications
     pub fn clear_modifications(&self) -> RepositoryResult<()> {
         self.with_repo_mut(|repo| {
+            repo.catalogue_runtime.clear();
+            repo.catalogue_deleted.clear();
+            repo.invalidate_catalogue(None);
             let runtime_ids = repo.modifications.clear();
             for id in runtime_ids {
                 repo.media_id_index.remove(&id);
@@ -528,5 +586,599 @@ impl<R: WriteCap> Accessor<R> {
         self.with_repo_mut(|repo| {
             repo.install_series_bundle_internal(library_id, series_id, bytes)
         })
+    }
+}
+
+#[cfg(test)]
+mod catalogue_tests {
+    use super::*;
+    use crate::{CatalogueOrigin, CatalogueReceipt, LocalCatalogueStatus};
+    use ferrex_core::{
+        domain::content_access::ContentAccessSnapshot,
+        player_prelude::{
+            MovieReference, MovieReferenceBatchResponse, Series,
+            SeriesBundleResponse,
+        },
+    };
+    use ferrex_model::LibraryLikeMut;
+    use ferrex_model::{
+        EnhancedMovieDetails, EnhancedSeriesDetails, LibraryType, MediaFile,
+        details::ExternalIds,
+        image::MediaImages,
+        titles::{MovieTitle, SeriesTitle},
+        urls::{MovieURL, SeriesURL},
+    };
+    use rkyv::rancor::Error;
+    fn movie_details(id: u64, title: &str) -> EnhancedMovieDetails {
+        EnhancedMovieDetails {
+            original_language: None,
+            metadata_coverage: Vec::new(),
+            id,
+            title: title.to_string(),
+            original_title: None,
+            overview: None,
+            release_date: None,
+            runtime: None,
+            vote_average: None,
+            vote_count: None,
+            popularity: None,
+            content_rating: None,
+            content_ratings: Vec::new(),
+            release_dates: Vec::new(),
+            genres: Vec::new(),
+            spoken_languages: Vec::new(),
+            production_companies: Vec::new(),
+            production_countries: Vec::new(),
+            homepage: None,
+            status: None,
+            tagline: None,
+            budget: None,
+            revenue: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            primary_poster_iid: None,
+            primary_backdrop_iid: None,
+            images: MediaImages::default(),
+            cast: Vec::new(),
+            crew: Vec::new(),
+            videos: Vec::new(),
+            keywords: Vec::new(),
+            external_ids: ExternalIds::default(),
+            alternative_titles: Vec::new(),
+            translations: Vec::new(),
+            collection: None,
+            recommendations: Vec::new(),
+            similar: Vec::new(),
+        }
+    }
+
+    fn movie_reference(
+        library_id: LibraryId,
+        batch_id: MovieBatchId,
+        index: u64,
+    ) -> MovieReference {
+        let movie_id = MovieID(Uuid::from_u128(10_000 + u128::from(index)));
+        let title = format!("Movie {index:03}");
+        MovieReference {
+            id: movie_id,
+            library_id,
+            batch_id: Some(batch_id),
+            tmdb_id: index,
+            title: MovieTitle::from(title.clone()),
+            details: movie_details(index, &title),
+            endpoint: MovieURL::from(format!("/media/{index}")),
+            file: MediaFile {
+                id: Uuid::from_u128(20_000 + u128::from(index)),
+                media_id: MediaID::Movie(movie_id),
+                path: std::path::PathBuf::from(format!(
+                    "/tmp/movie-{index}.mkv"
+                )),
+                filename: format!("movie-{index}.mkv"),
+                size: index + 1,
+                discovered_at: ferrex_model::chrono::Utc::now(),
+                created_at: ferrex_model::chrono::Utc::now(),
+                media_file_metadata: None,
+                library_id,
+            },
+            theme_color: None,
+        }
+    }
+
+    fn stub_series_details(id: u64, name: &str) -> EnhancedSeriesDetails {
+        EnhancedSeriesDetails {
+            episode_run_time: Vec::new(),
+            original_language: None,
+            metadata_coverage: Vec::new(),
+            id,
+            name: name.to_string(),
+            original_name: None,
+            overview: None,
+            first_air_date: None,
+            last_air_date: None,
+            number_of_seasons: None,
+            number_of_episodes: None,
+            available_seasons: None,
+            available_episodes: None,
+            vote_average: None,
+            vote_count: None,
+            popularity: None,
+            content_rating: None,
+            content_ratings: Vec::new(),
+            release_dates: Vec::new(),
+            genres: Vec::new(),
+            networks: Vec::new(),
+            origin_countries: Vec::new(),
+            spoken_languages: Vec::new(),
+            production_companies: Vec::new(),
+            production_countries: Vec::new(),
+            homepage: None,
+            status: None,
+            tagline: None,
+            in_production: None,
+            poster_path: None,
+            backdrop_path: None,
+            logo_path: None,
+            primary_poster_iid: None,
+            primary_backdrop_iid: None,
+            images: MediaImages::default(),
+            cast: Vec::new(),
+            crew: Vec::new(),
+            videos: Vec::new(),
+            keywords: Vec::new(),
+            external_ids: ExternalIds::default(),
+            alternative_titles: Vec::new(),
+            translations: Vec::new(),
+            episode_groups: Vec::new(),
+            recommendations: Vec::new(),
+            similar: Vec::new(),
+        }
+    }
+
+    fn library(name: &str) -> Library {
+        Library::new(name.into(), LibraryType::Movies, vec!["/tmp".into()])
+    }
+    fn authority(libraries: &[Library]) -> ContentAccessSnapshot {
+        let now = ferrex_model::chrono::Utc::now();
+        ContentAccessSnapshot {
+            account_id: Uuid::now_v7(),
+            server_id: Uuid::now_v7(),
+            policy_revision: 1,
+            corpus_revision: 1,
+            permitted_library_ids: libraries.iter().map(|l| l.id).collect(),
+            verified_at: now,
+            expires_at: now + ferrex_model::chrono::Duration::hours(1),
+        }
+    }
+    fn repo(
+        libraries: &[Library],
+        authority: &ContentAccessSnapshot,
+    ) -> MediaRepo {
+        let mut repo = MediaRepo::new(
+            rkyv::to_bytes::<Error>(&libraries.to_vec()).unwrap(),
+        )
+        .unwrap();
+        repo.set_catalogue_receipts(
+            libraries
+                .iter()
+                .map(|l| {
+                    (
+                        l.id,
+                        CatalogueReceipt {
+                            origin: CatalogueOrigin::Online,
+                            authority: Some(authority.clone()),
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
+        );
+        repo
+    }
+    fn series(library_id: LibraryId, uuid: Uuid, title: &str) -> Series {
+        Series {
+            id: SeriesID(uuid),
+            library_id,
+            tmdb_id: 1,
+            title: SeriesTitle::new(title.into()).unwrap(),
+            details: stub_series_details(1, title),
+            endpoint: SeriesURL::from_string("/series".into()),
+            discovered_at: ferrex_model::chrono::Utc::now(),
+            created_at: ferrex_model::chrono::Utc::now(),
+            theme_color: None,
+        }
+    }
+    #[test]
+    fn catalogue_colliding_carts_and_runtime_keep_qualified_identity() {
+        let libraries = vec![library("A"), library("B")];
+        let grant = authority(&libraries);
+        let shared = Arc::new(RwLock::new(Some(repo(&libraries, &grant))));
+        let access = Accessor::<ReadWrite>::new(shared);
+        let batch_id = MovieBatchId::new(1).unwrap();
+        let uuid = Uuid::from_u128(10001);
+        for lib in &libraries {
+            let movie = movie_reference(lib.id, batch_id, 1);
+            access
+                .install_movie_reference_batch(
+                    lib.id,
+                    batch_id,
+                    rkyv::to_bytes::<Error>(&MovieReferenceBatchResponse {
+                        library_id: lib.id,
+                        batch_id,
+                        movies: vec![movie],
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+            let series = series(lib.id, uuid, &lib.name);
+            access
+                .install_series_bundle(
+                    lib.id,
+                    series.id,
+                    rkyv::to_bytes::<Error>(&SeriesBundleResponse {
+                        library_id: lib.id,
+                        series_id: series.id,
+                        series,
+                        seasons: vec![],
+                        episodes: vec![],
+                    })
+                    .unwrap(),
+                )
+                .unwrap();
+        }
+        // Poison the legacy UUID-only materialization cache with whichever global item it resolves.
+        let _ = access.get_media_yoke(&MediaID::Movie(MovieID(uuid)));
+        let snapshot = access.local_catalogue_snapshot(&grant, None).unwrap();
+        assert_eq!(snapshot.records.len(), 4);
+        assert_eq!(
+            snapshot
+                .records
+                .iter()
+                .map(|r| r.key)
+                .collect::<HashSet<_>>()
+                .len(),
+            4
+        );
+        for record in &snapshot.records {
+            match &record.media {
+                Media::Movie(m) => {
+                    assert_eq!(m.library_id, record.key.library_id)
+                }
+                Media::Series(s) => {
+                    assert_eq!(s.library_id, record.key.library_id);
+                    assert_eq!(
+                        s.title.to_string(),
+                        libraries
+                            .iter()
+                            .find(|l| l.id == record.key.library_id)
+                            .unwrap()
+                            .name
+                    );
+                }
+                _ => panic!(),
+            }
+        }
+        let mut updated = movie_reference(libraries[0].id, batch_id, 1);
+        updated.title = MovieTitle::from("Only A changed".to_string());
+        access
+            .upsert(Media::Movie(Box::new(updated)), &libraries[0].id)
+            .unwrap();
+        assert!(
+            access
+                .local_catalogue_snapshot(&grant, Some(snapshot.generation))
+                .is_err()
+        );
+        let changed = access.local_catalogue_snapshot(&grant, None).unwrap();
+        assert_eq!(changed.records.len(), 4);
+        let titles: Vec<_> = changed
+            .records
+            .iter()
+            .filter_map(|r| match &r.media {
+                Media::Movie(m) => Some(m.title.to_string()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            titles
+                .iter()
+                .filter(|t| t.as_str() == "Only A changed")
+                .count(),
+            1
+        );
+        // Canonical batch arrival replaces A's runtime patch without touching B or Series.
+        let mut canonical = movie_reference(libraries[0].id, batch_id, 1);
+        canonical.title = MovieTitle::from("Canonical A".to_string());
+        access
+            .install_movie_reference_batch(
+                libraries[0].id,
+                batch_id,
+                rkyv::to_bytes::<Error>(&MovieReferenceBatchResponse {
+                    library_id: libraries[0].id,
+                    batch_id,
+                    movies: vec![canonical],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let replaced = access.local_catalogue_snapshot(&grant, None).unwrap();
+        assert_eq!(replaced.records.len(), 4);
+        assert!(replaced.records.iter().any(|r| matches!(&r.media, Media::Movie(m) if m.title.to_string() == "Canonical A")));
+        assert!(!replaced.records.iter().any(|r| matches!(&r.media, Media::Movie(m) if m.title.to_string() == "Only A changed")));
+        access.delete(&MediaID::Movie(MovieID(uuid))).unwrap();
+        let deleted = access.local_catalogue_snapshot(&grant, None).unwrap();
+        assert_eq!(deleted.records.len(), 2);
+        assert!(
+            deleted
+                .records
+                .iter()
+                .all(|r| matches!(r.key.media_id, MediaID::Series(_)))
+        );
+        assert!(
+            deleted
+                .receipts
+                .values()
+                .all(|r| r.status() == LocalCatalogueStatus::Partial)
+        );
+        // A scoped upsert releases only A's fence, never B's archived/cart copy.
+        access
+            .upsert(
+                Media::Movie(Box::new(movie_reference(
+                    libraries[0].id,
+                    batch_id,
+                    1,
+                ))),
+                &libraries[0].id,
+            )
+            .unwrap();
+        let reappeared_a =
+            access.local_catalogue_snapshot(&grant, None).unwrap();
+        let movies: Vec<_> = reappeared_a
+            .records
+            .iter()
+            .filter(|r| matches!(r.key.media_id, MediaID::Movie(_)))
+            .collect();
+        assert_eq!(movies.len(), 1);
+        assert_eq!(movies[0].key.library_id, libraries[0].id);
+        // A valid canonical batch can then independently release B's fence.
+        access
+            .install_movie_reference_batch(
+                libraries[1].id,
+                batch_id,
+                rkyv::to_bytes::<Error>(&MovieReferenceBatchResponse {
+                    library_id: libraries[1].id,
+                    batch_id,
+                    movies: vec![movie_reference(libraries[1].id, batch_id, 1)],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        assert_eq!(
+            access
+                .local_catalogue_snapshot(&grant, None)
+                .unwrap()
+                .records
+                .len(),
+            4
+        );
+        // Exercise the same independent release through series bundles.
+        access.delete(&MediaID::Series(SeriesID(uuid))).unwrap();
+        let series_a = series(libraries[0].id, uuid, "Returned A");
+        access
+            .install_series_bundle(
+                libraries[0].id,
+                SeriesID(uuid),
+                rkyv::to_bytes::<Error>(&SeriesBundleResponse {
+                    library_id: libraries[0].id,
+                    series_id: SeriesID(uuid),
+                    series: series_a,
+                    seasons: vec![],
+                    episodes: vec![],
+                })
+                .unwrap(),
+            )
+            .unwrap();
+        let partial = access.local_catalogue_snapshot(&grant, None).unwrap();
+        assert_eq!(partial.records.len(), 3);
+        assert!(
+            !partial
+                .records
+                .iter()
+                .any(|r| r.key.library_id == libraries[1].id
+                    && matches!(r.key.media_id, MediaID::Series(_)))
+        );
+        access
+            .upsert(
+                Media::Series(Box::new(series(
+                    libraries[1].id,
+                    uuid,
+                    "Returned B",
+                ))),
+                &libraries[1].id,
+            )
+            .unwrap();
+        assert_eq!(
+            access
+                .local_catalogue_snapshot(&grant, None)
+                .unwrap()
+                .records
+                .len(),
+            4
+        );
+    }
+    #[test]
+    fn catalogue_archived_collision_delete_releases_only_scoped_reappearance() {
+        let batch = MovieBatchId::new(1).unwrap();
+        let mut libraries = vec![library("A"), library("B")];
+        for library in &mut libraries {
+            library.media = Some(vec![Media::Movie(Box::new(
+                movie_reference(library.id, batch, 1),
+            ))]);
+        }
+        let grant = authority(&libraries);
+        let access = Accessor::<ReadWrite>::new(Arc::new(RwLock::new(Some(
+            repo(&libraries, &grant),
+        ))));
+        let id = MediaID::Movie(MovieID(Uuid::from_u128(10001)));
+        assert_eq!(
+            access
+                .local_catalogue_snapshot(&grant, None)
+                .unwrap()
+                .records
+                .len(),
+            2
+        );
+        access.delete(&id).unwrap();
+        assert!(
+            access
+                .local_catalogue_snapshot(&grant, None)
+                .unwrap()
+                .records
+                .is_empty()
+        );
+        // A mismatched caller library must not unmask B's archived copy.
+        access
+            .upsert(
+                Media::Movie(Box::new(movie_reference(
+                    libraries[0].id,
+                    batch,
+                    1,
+                ))),
+                &libraries[1].id,
+            )
+            .unwrap();
+        assert!(
+            access
+                .local_catalogue_snapshot(&grant, None)
+                .unwrap()
+                .records
+                .is_empty()
+        );
+        access
+            .upsert(
+                Media::Movie(Box::new(movie_reference(
+                    libraries[0].id,
+                    batch,
+                    1,
+                ))),
+                &libraries[0].id,
+            )
+            .unwrap();
+        let only_a = access.local_catalogue_snapshot(&grant, None).unwrap();
+        assert_eq!(only_a.records.len(), 1);
+        assert_eq!(only_a.records[0].key.library_id, libraries[0].id);
+        // Grant renewal preserves records and the original observation stamp.
+        let mut renewed = grant.clone();
+        renewed.verified_at -= ferrex_model::chrono::Duration::minutes(1);
+        renewed.expires_at -= ferrex_model::chrono::Duration::minutes(1);
+        assert_eq!(
+            access
+                .local_catalogue_snapshot(&renewed, None)
+                .unwrap()
+                .records
+                .len(),
+            1
+        );
+        for (case, mut rejected) in [
+            grant.clone(),
+            grant.clone(),
+            grant.clone(),
+            grant.clone(),
+            grant.clone(),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            match case {
+                0 => rejected.account_id = Uuid::now_v7(),
+                1 => rejected.server_id = Uuid::now_v7(),
+                2 => rejected.policy_revision += 1,
+                3 => rejected.corpus_revision += 1,
+                _ => rejected.permitted_library_ids.clear(),
+            }
+            assert!(
+                access
+                    .local_catalogue_snapshot(&rejected, None)
+                    .unwrap()
+                    .records
+                    .is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn catalogue_replacement_clear_and_authority_reject_stale_reads() {
+        let libraries = vec![library("A")];
+        let grant = authority(&libraries);
+        let shared = Arc::new(RwLock::new(Some(repo(&libraries, &grant))));
+        let access = Accessor::<ReadWrite>::new(shared.clone());
+        let first = access.local_catalogue_snapshot(&grant, None).unwrap();
+        assert!(first.records.is_empty());
+        assert_eq!(
+            first.receipts[&libraries[0].id].status(),
+            LocalCatalogueStatus::UnknownExhaustiveness
+        );
+        *shared.write() = Some(repo(&libraries, &grant));
+        let second = access.local_catalogue_snapshot(&grant, None).unwrap();
+        assert!(second.generation > first.generation);
+        assert!(
+            access
+                .local_catalogue_snapshot(&grant, Some(first.generation))
+                .is_err()
+        );
+        let mut changed = grant.clone();
+        changed.policy_revision += 1;
+        let restricted =
+            access.local_catalogue_snapshot(&changed, None).unwrap();
+        assert!(restricted.records.is_empty());
+        assert_eq!(
+            restricted.receipts[&libraries[0].id].status(),
+            LocalCatalogueStatus::Unavailable
+        );
+        let mut expired = grant.clone();
+        expired.expires_at = expired.verified_at;
+        assert!(access.local_catalogue_snapshot(&expired, None).is_err());
+        shared.write().as_mut().unwrap().clear();
+        assert!(
+            access
+                .local_catalogue_snapshot(&grant, Some(second.generation))
+                .is_err()
+        );
+        assert!(
+            access
+                .local_catalogue_snapshot(&grant, None)
+                .unwrap()
+                .receipts
+                .is_empty()
+        );
+    }
+    #[test]
+    fn catalogue_failed_install_invalidates_prior_receipt_and_generation() {
+        let libraries = vec![library("A")];
+        let grant = authority(&libraries);
+        let shared = Arc::new(RwLock::new(Some(repo(&libraries, &grant))));
+        let access = Accessor::<ReadWrite>::new(shared);
+        let old = access.local_catalogue_snapshot(&grant, None).unwrap();
+        assert!(
+            access
+                .install_movie_reference_batch(
+                    libraries[0].id,
+                    MovieBatchId::new(1).unwrap(),
+                    AlignedVec::new()
+                )
+                .is_err()
+        );
+        assert!(
+            access
+                .local_catalogue_snapshot(&grant, Some(old.generation))
+                .is_err()
+        );
+        assert_eq!(
+            access
+                .local_catalogue_snapshot(&grant, None)
+                .unwrap()
+                .receipts[&libraries[0].id]
+                .status(),
+            LocalCatalogueStatus::Partial
+        );
     }
 }

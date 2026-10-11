@@ -8,9 +8,10 @@ use std::sync::Arc;
 
 use ferrex_core::player_prelude::{
     ArchivedLibrary, ArchivedLibraryExt, ArchivedMedia, ArchivedModel,
-    EpisodeReference, Library, LibraryId, Media, MediaIDLike, MediaLike,
-    MovieBatchId, MovieID, MovieReference, MovieReferenceBatchResponse,
-    SeasonID, SeasonReference, SeriesID, SortBy, SortOrder,
+    EpisodeReference, Library, LibraryId, Media, MediaID, MediaIDLike,
+    MediaLike, MediaOps, MovieBatchId, MovieID, MovieReference,
+    MovieReferenceBatchResponse, SeasonID, SeasonReference, SeriesID, SortBy,
+    SortOrder,
 };
 use ferrex_model::VideoMediaType;
 use parking_lot::Mutex;
@@ -29,6 +30,110 @@ use super::{
         SeriesBundleInstallOutcome, SeriesBundleKey, SeriesBundleOverlay,
     },
 };
+
+use ferrex_core::domain::content_access::ContentAccessSnapshot;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+// Process-local, including replacement repositories. Never reused during a process.
+static CATALOGUE_GENERATION: AtomicU64 = AtomicU64::new(1);
+/// Boundary captured before asynchronous loading; reject publication over a newer mutation.
+pub fn catalogue_load_boundary() -> u64 {
+    CATALOGUE_GENERATION.load(AtomicOrdering::Relaxed)
+}
+fn next_catalogue_generation() -> u64 {
+    CATALOGUE_GENERATION
+        .fetch_update(AtomicOrdering::Relaxed, AtomicOrdering::Relaxed, |n| {
+            n.checked_add(1)
+        })
+        .expect("catalogue generation exhausted")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct CatalogueKey {
+    pub library_id: LibraryId,
+    pub media_id: MediaID,
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum CatalogueOverlay {
+    MovieBatch(MovieBatchId),
+    SeriesBundle(SeriesID),
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CatalogueOrigin {
+    Unknown,
+    Online,
+    VerifiedCache,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OverlayObservation {
+    pub overlay: CatalogueOverlay,
+    /// None when the existing response did not supply a version.
+    pub version: Option<u64>,
+    pub origin: CatalogueOrigin,
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CatalogueFailure {
+    pub overlay: Option<CatalogueOverlay>,
+    pub reason: String,
+}
+/// A local receipt. No state in this type asserts server completeness.
+#[derive(Debug, Clone)]
+pub struct CatalogueReceipt {
+    pub origin: CatalogueOrigin,
+    pub authority: Option<ContentAccessSnapshot>,
+    pub observed: Vec<OverlayObservation>,
+    pub installed: Vec<OverlayObservation>,
+    pub failures: Vec<CatalogueFailure>,
+    pub invalidated: bool,
+}
+impl Default for CatalogueReceipt {
+    fn default() -> Self {
+        Self {
+            origin: CatalogueOrigin::Unknown,
+            authority: None,
+            observed: Vec::new(),
+            installed: Vec::new(),
+            failures: Vec::new(),
+            invalidated: false,
+        }
+    }
+}
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LocalCatalogueStatus {
+    Unavailable,
+    UnknownExhaustiveness,
+    Partial,
+}
+impl CatalogueReceipt {
+    pub fn status(&self) -> LocalCatalogueStatus {
+        if self.authority.is_none() {
+            LocalCatalogueStatus::Unavailable
+        } else if self.invalidated
+            || !self.failures.is_empty()
+            || self.observed.iter().any(|o| {
+                !self
+                    .installed
+                    .iter()
+                    .any(|i| i.overlay == o.overlay && i.version == o.version)
+            })
+        {
+            LocalCatalogueStatus::Partial
+        } else {
+            LocalCatalogueStatus::UnknownExhaustiveness
+        }
+    }
+}
+#[derive(Debug, Clone)]
+pub struct CatalogueRecord {
+    pub key: CatalogueKey,
+    pub media: Media,
+}
+#[derive(Debug, Clone)]
+pub struct LocalCatalogueSnapshot {
+    pub generation: u64,
+    pub records: Vec<CatalogueRecord>,
+    pub receipts: HashMap<LibraryId, CatalogueReceipt>,
+}
 
 /// Archived runtime media entry backed by an `AlignedVec` to enable zero-copy access.
 #[derive(Debug, Clone)]
@@ -118,6 +223,11 @@ impl RuntimeModifications {
 /// Single source of truth for all media data
 #[derive(Debug)]
 pub struct MediaRepo {
+    catalogue_generation: u64,
+    catalogue_receipts: HashMap<LibraryId, CatalogueReceipt>,
+    // Shares serialized runtime carts with legacy modifications; no second payload copy.
+    pub(super) catalogue_runtime: HashMap<CatalogueKey, RuntimeMediaEntry>,
+    pub(super) catalogue_deleted: HashSet<CatalogueKey>,
     /// Raw data buffer for libraries that must not be dropped
     libraries_buffer: Arc<AlignedVec>,
 
@@ -168,6 +278,10 @@ pub struct MediaRepo {
 impl MediaRepo {
     pub fn new_empty() -> Self {
         Self {
+            catalogue_generation: next_catalogue_generation(),
+            catalogue_receipts: HashMap::new(),
+            catalogue_runtime: HashMap::new(),
+            catalogue_deleted: HashSet::new(),
             libraries_buffer: Arc::new(AlignedVec::new()),
             libraries_index: Vec::new(),
             media_id_index: HashMap::new(),
@@ -207,6 +321,10 @@ impl MediaRepo {
         }
 
         Ok(Self {
+            catalogue_generation: next_catalogue_generation(),
+            catalogue_receipts: HashMap::new(),
+            catalogue_runtime: HashMap::new(),
+            catalogue_deleted: HashSet::new(),
             libraries_buffer: buffer,
             libraries_index,
             media_id_index,
@@ -220,6 +338,250 @@ impl MediaRepo {
             current_library_sort_states: None,
             library_episode_lens: Mutex::new(HashMap::new()).into(),
             library_episode_lens_dirty: Mutex::new(HashMap::new()).into(),
+        })
+    }
+
+    pub fn catalogue_generation(&self) -> u64 {
+        self.catalogue_generation
+    }
+
+    pub fn set_catalogue_receipts(
+        &mut self,
+        receipts: HashMap<LibraryId, CatalogueReceipt>,
+    ) {
+        self.catalogue_receipts = receipts;
+        self.catalogue_generation = next_catalogue_generation();
+    }
+
+    fn record_catalogue_install<T>(
+        &mut self,
+        library: LibraryId,
+        overlay: CatalogueOverlay,
+        result: &RepositoryResult<T>,
+    ) {
+        let receipt = self.catalogue_receipts.entry(library).or_default();
+        // Unversioned live install APIs cannot inherit the bootstrap version.
+        match result {
+            Ok(_) => {
+                receipt.installed.retain(|i| i.overlay != overlay);
+                receipt.installed.push(OverlayObservation {
+                    overlay,
+                    version: None,
+                    origin: CatalogueOrigin::Unknown,
+                });
+            }
+            Err(err) => receipt.failures.push(CatalogueFailure {
+                overlay: Some(overlay),
+                reason: err.to_string(),
+            }),
+        }
+    }
+
+    /// An unqualified delete cannot choose among equal IDs. Fence each known
+    /// library separately so one library's later upsert cannot revive another.
+    pub(super) fn suppress_catalogue_id(&mut self, media_id: MediaID) {
+        let libraries: HashSet<_> = self
+            .libraries_index
+            .iter()
+            .copied()
+            .map(LibraryId)
+            .chain(self.catalogue_runtime.keys().map(|key| key.library_id))
+            .collect();
+        for library_id in libraries {
+            let key = CatalogueKey {
+                library_id,
+                media_id,
+            };
+            let archived = self
+                .find_media_position(
+                    library_id.to_uuid(),
+                    media_id.to_uuid(),
+                    Some(media_id.media_type()),
+                )
+                .is_some();
+            let canonical = match media_id {
+                MediaID::Movie(id) => {
+                    self.movie_batches.carts_for_library(library_id).iter().any(
+                        |(_, cart)| {
+                            rkyv::access::<
+                                rkyv::Archived<MovieReferenceBatchResponse>,
+                                Error,
+                            >(cart)
+                            .is_ok_and(|batch| {
+                                batch
+                                    .movies
+                                    .iter()
+                                    .any(|m| m.id.to_uuid() == id.to_uuid())
+                            })
+                        },
+                    )
+                }
+                MediaID::Series(id) => self
+                    .series_bundles
+                    .carts_for_library(library_id)
+                    .iter()
+                    .any(|(key, _)| key.series_id == id),
+                _ => false,
+            };
+            if archived
+                || canonical
+                || self.catalogue_runtime.contains_key(&key)
+            {
+                self.catalogue_deleted.insert(key);
+            }
+        }
+    }
+
+    pub(super) fn catalogue_fetch_failed(
+        &mut self,
+        library_id: LibraryId,
+        overlay: CatalogueOverlay,
+        reason: String,
+    ) {
+        self.invalidate_catalogue(Some(library_id));
+        self.catalogue_receipts
+            .entry(library_id)
+            .or_default()
+            .failures
+            .push(CatalogueFailure {
+                overlay: Some(overlay),
+                reason,
+            });
+    }
+
+    pub(super) fn invalidate_catalogue(
+        &mut self,
+        library_id: Option<LibraryId>,
+    ) {
+        self.catalogue_generation = next_catalogue_generation();
+        for (id, receipt) in &mut self.catalogue_receipts {
+            if library_id.is_none_or(|wanted| wanted == *id) {
+                receipt.invalidated = true;
+            }
+        }
+    }
+
+    /// Caller must supply the current authenticated authority, not a cached grant.
+    /// Recheck authority and generation before exposing records or image demand.
+    pub fn local_catalogue_snapshot(
+        &self,
+        authority: &ContentAccessSnapshot,
+        expected_generation: Option<u64>,
+    ) -> RepositoryResult<LocalCatalogueSnapshot> {
+        if expected_generation.is_some_and(|g| g != self.catalogue_generation)
+            || !authority.is_current_at(std::time::SystemTime::now().into())
+        {
+            return Err(RepositoryError::QueryFailed(
+                "Stale catalogue generation or authority".into(),
+            ));
+        }
+        let mut records = HashMap::new();
+        let mut receipts = HashMap::new();
+        for library in self.get_libraries_internal().into_iter().filter(|l| {
+            l.enabled
+                && self.libraries_index.contains(l.id.as_uuid())
+                && authority.permitted_library_ids.contains(&l.id)
+        }) {
+            let receipt = self
+                .catalogue_receipts
+                .get(&library.id)
+                .cloned()
+                .unwrap_or_default();
+            // Receipt times remain the original observation times. A fresh current
+            // grant may renew access without changing catalogue provenance.
+            if receipt.authority.as_ref().is_none_or(|a| {
+                a.account_id != authority.account_id
+                    || a.server_id != authority.server_id
+                    || a.policy_revision != authority.policy_revision
+                    || a.corpus_revision != authority.corpus_revision
+                    || a.permitted_library_ids.iter().collect::<HashSet<_>>()
+                        != authority
+                            .permitted_library_ids
+                            .iter()
+                            .collect::<HashSet<_>>()
+            }) {
+                receipts.insert(library.id, CatalogueReceipt::default());
+                continue;
+            }
+            let mut insert = |media: Media| {
+                let media_id = media.media_id();
+                let owner = match &media {
+                    Media::Movie(m) => m.library_id,
+                    Media::Series(m) => m.library_id,
+                    _ => return,
+                };
+                if owner == library.id {
+                    records.insert(
+                        CatalogueKey {
+                            library_id: library.id,
+                            media_id,
+                        },
+                        media,
+                    );
+                }
+            };
+            for media in library.media.unwrap_or_default() {
+                insert(media);
+            }
+            let mut batches = self.movie_batches.carts_for_library(library.id);
+            batches.sort_by_key(|(key, _)| key.batch_id.as_u32());
+            for (_, cart) in batches {
+                let batch = rkyv::access::<
+                    rkyv::Archived<MovieReferenceBatchResponse>,
+                    Error,
+                >(&cart)
+                .map_err(|e| {
+                    RepositoryError::DeserializationError(e.to_string())
+                })?;
+                for movie in batch.movies.iter() {
+                    insert(Media::Movie(Box::new(
+                        movie.try_to_model().map_err(|e| {
+                            RepositoryError::DeserializationError(e.to_string())
+                        })?,
+                    )));
+                }
+            }
+            let mut bundles = self.series_bundles.carts_for_library(library.id);
+            bundles.sort_by_key(|(key, _)| key.series_id.to_uuid());
+            for (_, cart) in bundles {
+                let bundle = rkyv::access::<
+                    rkyv::Archived<
+                        ferrex_core::player_prelude::SeriesBundleResponse,
+                    >,
+                    Error,
+                >(&cart)
+                .map_err(|e| {
+                    RepositoryError::DeserializationError(e.to_string())
+                })?;
+                insert(Media::Series(Box::new(
+                    bundle.series.try_to_model().map_err(|e| {
+                        RepositoryError::DeserializationError(e.to_string())
+                    })?,
+                )));
+            }
+            for (key, entry) in &self.catalogue_runtime {
+                if key.library_id == library.id {
+                    insert(entry.deserialize()?);
+                }
+            }
+            receipts.insert(library.id, receipt);
+        }
+        let mut records: Vec<_> = records
+            .into_iter()
+            .filter(|(key, _)| !self.catalogue_deleted.contains(key))
+            .map(|(key, media)| CatalogueRecord { key, media })
+            .collect();
+        records.sort_by_key(|r| {
+            (
+                r.key.library_id.to_uuid(),
+                matches!(r.key.media_id, MediaID::Series(_)),
+                r.key.media_id.to_uuid(),
+            )
+        });
+        Ok(LocalCatalogueSnapshot {
+            generation: self.catalogue_generation,
+            records,
+            receipts,
         })
     }
 
@@ -286,6 +648,10 @@ impl MediaRepo {
     }
 
     pub fn clear(&mut self) {
+        self.catalogue_generation = next_catalogue_generation();
+        self.catalogue_receipts.clear();
+        self.catalogue_runtime.clear();
+        self.catalogue_deleted.clear();
         self.libraries_index.clear();
         self.media_id_index.clear();
         let _ = self.modifications.clear();
@@ -358,14 +724,25 @@ impl MediaRepo {
             .is_some()
     }
 
-    pub(super) fn install_movie_reference_batch_internal(
+    pub fn install_movie_reference_batch_internal(
         &mut self,
         library_id: LibraryId,
         batch_id: MovieBatchId,
         bytes: AlignedVec,
     ) -> RepositoryResult<MovieBatchInstallOutcome> {
+        self.invalidate_catalogue(Some(library_id));
         let key = MovieBatchKey::new(library_id, batch_id);
-        let ids = self.movie_batches.upsert_batch(key, bytes)?;
+        let result = self.movie_batches.upsert_batch(key, bytes);
+        self.record_catalogue_install(
+            library_id,
+            CatalogueOverlay::MovieBatch(batch_id),
+            &result,
+        );
+        let ids = result?;
+        // The new canonical batch supersedes runtime data for this batch only.
+        self.catalogue_runtime.retain(|key, entry| {
+            key.library_id != library_id || !matches!(entry.deserialize(), Ok(Media::Movie(m)) if m.batch_id == Some(batch_id) || ids.contains(m.id.as_uuid()))
+        });
 
         let library_uuid = library_id.to_uuid();
 
@@ -375,6 +752,10 @@ impl MediaRepo {
         };
 
         for movie_uuid in ids.iter().copied() {
+            self.catalogue_deleted.remove(&CatalogueKey {
+                library_id,
+                media_id: MediaID::Movie(MovieID(movie_uuid)),
+            });
             self.media_id_index.insert(movie_uuid, library_uuid);
             self.materialized_media_remove(&movie_uuid);
 
@@ -403,15 +784,29 @@ impl MediaRepo {
         Ok(outcome)
     }
 
-    pub(super) fn install_series_bundle_internal(
+    pub fn install_series_bundle_internal(
         &mut self,
         library_id: LibraryId,
         series_id: ferrex_core::player_prelude::SeriesID,
         bytes: AlignedVec,
     ) -> RepositoryResult<SeriesBundleInstallOutcome> {
+        self.invalidate_catalogue(Some(library_id));
         let key = SeriesBundleKey::new(library_id, series_id);
-        let (series_uuid, season_ids, episode_ids) =
-            self.series_bundles.upsert_bundle(key, bytes)?;
+        let result = self.series_bundles.upsert_bundle(key, bytes);
+        self.record_catalogue_install(
+            library_id,
+            CatalogueOverlay::SeriesBundle(series_id),
+            &result,
+        );
+        let (series_uuid, season_ids, episode_ids) = result?;
+        self.catalogue_deleted.remove(&CatalogueKey {
+            library_id,
+            media_id: MediaID::Series(series_id),
+        });
+        self.catalogue_runtime.remove(&CatalogueKey {
+            library_id,
+            media_id: MediaID::Series(series_id),
+        });
 
         let library_uuid = library_id.to_uuid();
         let mut outcome = SeriesBundleInstallOutcome {

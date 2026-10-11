@@ -151,6 +151,8 @@ async fn successful_load_seeds_repo_with_libraries_index() {
     );
 
     let payload = LibrariesBootstrapPayload {
+        catalogue_receipts: Default::default(),
+        catalogue_load_boundary: None,
         content_access: None,
         libraries: vec![movies.clone(), series.clone()],
         movie_batches: Vec::new(),

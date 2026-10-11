@@ -31,7 +31,9 @@ use ferrex_core::player_prelude::{
 use ferrex_model::LibraryType;
 use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 use ferrex_player_repository::{
-    PlayerDiskMediaRepoCache, content_hash_u64_from_integrity,
+    CatalogueFailure, CatalogueOrigin, CatalogueOverlay, CatalogueReceipt,
+    OverlayObservation, PlayerDiskMediaRepoCache,
+    content_hash_u64_from_integrity,
 };
 use futures::{StreamExt, stream};
 use iced::Task;
@@ -41,6 +43,97 @@ use sha2::Digest;
 use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use std::time::Instant;
+
+#[derive(Debug, Default)]
+struct BootstrapEvidence(
+    parking_lot::Mutex<HashMap<LibraryId, CatalogueReceipt>>,
+);
+impl BootstrapEvidence {
+    fn observe(
+        &self,
+        library_id: LibraryId,
+        overlay: CatalogueOverlay,
+        version: u64,
+        origin: CatalogueOrigin,
+    ) {
+        let mut receipts = self.0.lock();
+        let receipt = receipts.entry(library_id).or_default();
+        receipt.observed.retain(|o| o.overlay != overlay);
+        receipt.observed.push(OverlayObservation {
+            overlay,
+            version: (version != 0).then_some(version),
+            origin,
+        });
+    }
+    fn remove(&self, library_id: LibraryId, overlay: CatalogueOverlay) {
+        self.0
+            .lock()
+            .entry(library_id)
+            .or_default()
+            .observed
+            .retain(|o| o.overlay != overlay);
+    }
+    fn finish<T>(
+        &self,
+        library_id: LibraryId,
+        result: anyhow::Result<Vec<T>>,
+    ) -> Vec<T> {
+        match result {
+            Ok(items) => items,
+            Err(err) => {
+                self.0.lock().entry(library_id).or_default().failures.push(
+                    CatalogueFailure {
+                        overlay: None,
+                        reason: err.to_string(),
+                    },
+                );
+                Vec::new()
+            }
+        }
+    }
+    fn receipts(
+        &self,
+        libraries: &[Library],
+        authority: &ferrex_core::domain::content_access::ContentAccessSnapshot,
+        origin: CatalogueOrigin,
+        movies: &[MovieBatchInstallCart],
+        series: &[SeriesBundleInstallCart],
+    ) -> HashMap<LibraryId, CatalogueReceipt> {
+        let mut receipts = self.0.lock().clone();
+        for library in libraries.iter().filter(|l| l.enabled) {
+            let receipt = receipts.entry(library.id).or_default();
+            receipt.origin = origin;
+            receipt.authority = Some(authority.clone());
+        }
+        for (library, overlay, version) in movies
+            .iter()
+            .map(|m| {
+                (
+                    m.library_id,
+                    CatalogueOverlay::MovieBatch(m.batch_id),
+                    m.version,
+                )
+            })
+            .chain(series.iter().map(|s| {
+                (
+                    s.library_id,
+                    CatalogueOverlay::SeriesBundle(s.series_id),
+                    s.version,
+                )
+            }))
+        {
+            let receipt = receipts.entry(library).or_default();
+            if !receipt.observed.iter().any(|o| o.overlay == overlay) {
+                receipt.observed.push(OverlayObservation {
+                    overlay,
+                    version: (version != 0).then_some(version),
+                    origin,
+                });
+            }
+        }
+        receipts
+    }
+}
 
 fn encode_libraries_seed_snapshot(
     libraries: &[Library],
@@ -81,8 +174,13 @@ pub async fn fetch_libraries(
     api_service: Arc<dyn ApiService>,
     media_repo_cache: Option<Arc<PlayerDiskMediaRepoCache>>,
 ) -> anyhow::Result<LibrariesBootstrapPayload> {
+    let boundary = ferrex_player_repository::catalogue_load_boundary();
     let libraries = fetch_libraries_list(api_service.clone()).await?;
-    fetch_libraries_bootstrap(api_service, media_repo_cache, libraries).await
+    let mut payload =
+        fetch_libraries_bootstrap(api_service, media_repo_cache, libraries)
+            .await?;
+    payload.catalogue_load_boundary = Some(boundary);
+    Ok(payload)
 }
 
 /// Bootstrap local media cache overlays (movie batches + series bundles) for the provided libraries.
@@ -94,6 +192,7 @@ pub async fn fetch_libraries_bootstrap(
     media_repo_cache: Option<Arc<PlayerDiskMediaRepoCache>>,
     libraries: Vec<Library>,
 ) -> anyhow::Result<LibrariesBootstrapPayload> {
+    let load_boundary = ferrex_player_repository::catalogue_load_boundary();
     let now = Instant::now();
     let identity = api_service.content_cache_identity().await;
     let retained = media_repo_cache
@@ -160,6 +259,8 @@ pub async fn fetch_libraries_bootstrap(
         .map(|library| library.id)
         .collect::<Vec<_>>();
 
+    let evidence = BootstrapEvidence::default();
+    let evidence = &evidence;
     if !online {
         let cache = media_repo_cache.as_ref().ok_or_else(|| {
             anyhow::anyhow!("Verified cache unavailable while offline")
@@ -168,9 +269,18 @@ pub async fn fetch_libraries_bootstrap(
             cache,
             &movie_library_ids,
             &series_library_ids,
+            evidence,
         )
         .await?;
         return Ok(LibrariesBootstrapPayload {
+            catalogue_load_boundary: Some(load_boundary),
+            catalogue_receipts: evidence.receipts(
+                &libraries,
+                &content_access,
+                CatalogueOrigin::VerifiedCache,
+                &movie_batches,
+                &series_bundles,
+            ),
             content_access: Some(content_access),
             libraries,
             movie_batches,
@@ -248,13 +358,17 @@ pub async fn fetch_libraries_bootstrap(
                         let api_service = api_service.clone();
                         let cache = cache.clone();
                         async move {
-                            sync_movie_batches_from_seed(
-                                api_service,
-                                cache,
+                            evidence.finish(
                                 library_id,
-                                seed,
+                                sync_movie_batches_from_seed(
+                                    api_service,
+                                    cache,
+                                    library_id,
+                                    seed,
+                                    evidence,
+                                )
+                                .await,
                             )
-                            .await
                         }
                     })
                     .buffer_unordered(parallelism)
@@ -265,13 +379,17 @@ pub async fn fetch_libraries_bootstrap(
                         let api_service = api_service.clone();
                         let cache = cache.clone();
                         async move {
-                            sync_series_bundles_from_seed(
-                                api_service,
-                                cache,
+                            evidence.finish(
                                 library_id,
-                                seed,
+                                sync_series_bundles_from_seed(
+                                    api_service,
+                                    cache,
+                                    library_id,
+                                    seed,
+                                    evidence,
+                                )
+                                .await,
                             )
-                            .await
                         }
                     })
                     .buffer_unordered(parallelism)
@@ -280,15 +398,9 @@ pub async fn fetch_libraries_bootstrap(
                 let (movie_batches_res, series_bundles_res) =
                     tokio::join!(movie_batches_fut, series_bundles_fut);
 
-                movie_batches = movie_batches_res
-                    .into_iter()
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_iter()
-                    .flatten()
-                    .collect::<Vec<_>>();
+                movie_batches =
+                    movie_batches_res.into_iter().flatten().collect::<Vec<_>>();
                 series_bundles = series_bundles_res
-                    .into_iter()
-                    .collect::<Result<Vec<_>, _>>()?
                     .into_iter()
                     .flatten()
                     .collect::<Vec<_>>();
@@ -314,12 +426,16 @@ pub async fn fetch_libraries_bootstrap(
                 let api_service = api_service.clone();
                 let cache = media_repo_cache.clone();
                 async move {
-                    bootstrap_movie_batches_for_library(
-                        api_service,
-                        cache,
+                    evidence.finish(
                         library_id,
+                        bootstrap_movie_batches_for_library(
+                            api_service,
+                            cache,
+                            library_id,
+                            evidence,
+                        )
+                        .await,
                     )
-                    .await
                 }
             })
             .buffer_unordered(parallelism)
@@ -330,12 +446,16 @@ pub async fn fetch_libraries_bootstrap(
                 let api_service = api_service.clone();
                 let cache = media_repo_cache.clone();
                 async move {
-                    bootstrap_series_bundles_for_library(
-                        api_service,
-                        cache,
+                    evidence.finish(
                         library_id,
+                        bootstrap_series_bundles_for_library(
+                            api_service,
+                            cache,
+                            library_id,
+                            evidence,
+                        )
+                        .await,
                     )
-                    .await
                 }
             })
             .buffer_unordered(parallelism)
@@ -344,18 +464,10 @@ pub async fn fetch_libraries_bootstrap(
         let (movie_batches_res, series_bundles_res) =
             tokio::join!(movie_batches_fut, series_bundles_fut);
 
-        movie_batches = movie_batches_res
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
-        series_bundles = series_bundles_res
-            .into_iter()
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .flatten()
-            .collect::<Vec<_>>();
+        movie_batches =
+            movie_batches_res.into_iter().flatten().collect::<Vec<_>>();
+        series_bundles =
+            series_bundles_res.into_iter().flatten().collect::<Vec<_>>();
     }
 
     log::info!(
@@ -365,7 +477,35 @@ pub async fn fetch_libraries_bootstrap(
         now.elapsed(),
     );
 
-    if let Some(cache) = media_repo_cache.as_ref() {
+    let observations = evidence.receipts(
+        &libraries,
+        &content_access,
+        CatalogueOrigin::Online,
+        &movie_batches,
+        &series_bundles,
+    );
+    let fetched_all_observed = observations.iter().all(|(library, receipt)| {
+        receipt.failures.is_empty()
+            && receipt.observed.iter().all(|o| match o.overlay {
+                CatalogueOverlay::MovieBatch(id) => {
+                    movie_batches.iter().any(|m| {
+                        m.library_id == *library
+                            && m.batch_id == id
+                            && (m.version != 0).then_some(m.version)
+                                == o.version
+                    })
+                }
+                CatalogueOverlay::SeriesBundle(id) => {
+                    series_bundles.iter().any(|m| {
+                        m.library_id == *library
+                            && m.series_id == id
+                            && (m.version != 0).then_some(m.version)
+                                == o.version
+                    })
+                }
+            })
+    });
+    if fetched_all_observed && let Some(cache) = media_repo_cache.as_ref() {
         let snapshot_bytes =
             encode_repo_snapshot(&movie_batches, &series_bundles);
         if let Err(err) = cache.put_repo_snapshot(&snapshot_bytes).await {
@@ -377,6 +517,14 @@ pub async fn fetch_libraries_bootstrap(
     }
 
     Ok(LibrariesBootstrapPayload {
+        catalogue_load_boundary: Some(load_boundary),
+        catalogue_receipts: evidence.receipts(
+            &libraries,
+            &content_access,
+            CatalogueOrigin::Online,
+            &movie_batches,
+            &series_bundles,
+        ),
         content_access: Some(content_access),
         libraries,
         movie_batches,
@@ -390,6 +538,7 @@ async fn load_verified_offline_overlays(
     cache: &Arc<PlayerDiskMediaRepoCache>,
     movie_libraries: &[LibraryId],
     series_libraries: &[LibraryId],
+    evidence: &BootstrapEvidence,
 ) -> anyhow::Result<(Vec<MovieBatchInstallCart>, Vec<SeriesBundleInstallCart>)>
 {
     if let Some(bytes) = cache.read_repo_snapshot().await
@@ -407,6 +556,12 @@ async fn load_verified_offline_overlays(
     let mut series = Vec::new();
     for &library_id in movie_libraries {
         for entry in cache.list_movie_batches_for_library(library_id).await {
+            evidence.observe(
+                library_id,
+                CatalogueOverlay::MovieBatch(entry.batch_id),
+                entry.version,
+                CatalogueOrigin::VerifiedCache,
+            );
             if let Ok(bytes) = cache.read_hash(&entry.integrity).await {
                 movies.push(MovieBatchInstallCart {
                     library_id,
@@ -419,6 +574,12 @@ async fn load_verified_offline_overlays(
     }
     for &library_id in series_libraries {
         for entry in cache.list_series_bundles_for_library(library_id).await {
+            evidence.observe(
+                library_id,
+                CatalogueOverlay::SeriesBundle(entry.series_id),
+                entry.version,
+                CatalogueOrigin::VerifiedCache,
+            );
             if let Ok(bytes) = cache.read_hash(&entry.integrity).await {
                 series.push(SeriesBundleInstallCart {
                     library_id,
@@ -433,6 +594,154 @@ async fn load_verified_offline_overlays(
         anyhow::bail!("Content access changed during offline cache load");
     }
     Ok((movies, series))
+}
+
+fn publish_catalogue_repo(
+    repo: &parking_lot::RwLock<Option<MediaRepo>>,
+    boundary: Option<u64>,
+    next: MediaRepo,
+) -> RepositoryResult<()> {
+    let boundary = boundary.ok_or_else(|| {
+        RepositoryError::QueryFailed("Unscoped catalogue load".into())
+    })?;
+    let mut current = repo.write();
+    if current
+        .as_ref()
+        .is_some_and(|r| r.catalogue_generation() >= boundary)
+    {
+        return Err(RepositoryError::QueryFailed(
+            "Catalogue changed during bootstrap".into(),
+        ));
+    }
+    *current = Some(next);
+    Ok(())
+}
+
+fn assemble_catalogue_repo(
+    libraries: &[Library],
+    authority: &ferrex_core::domain::content_access::ContentAccessSnapshot,
+    mut catalogue_receipts: HashMap<LibraryId, CatalogueReceipt>,
+    movie_batches: Vec<MovieBatchInstallCart>,
+    series_bundles: Vec<SeriesBundleInstallCart>,
+) -> RepositoryResult<MediaRepo> {
+    for receipt in catalogue_receipts.values_mut() {
+        receipt.installed.clear();
+    }
+    let seed = encode_libraries_seed_snapshot(&libraries)
+        .map_err(|err| RepositoryError::SerializationError(err.to_string()))?;
+    let mut media_repo = MediaRepo::new(seed).map_err(|err| {
+        RepositoryError::DeserializationError(err.to_string())
+    })?;
+
+    // Install movie batch payloads before initializing Home/carousels so
+    // the initial UI snapshots include movies.
+    for batch in movie_batches {
+        let result = media_repo.install_movie_reference_batch_internal(
+            batch.library_id,
+            batch.batch_id,
+            batch.cart,
+        );
+        record_overlay_install(
+            &mut catalogue_receipts,
+            batch.library_id,
+            CatalogueOverlay::MovieBatch(batch.batch_id),
+            batch.version,
+            &result,
+        );
+        if let Err(err) = result {
+            log::warn!(
+                "[Library] Failed to install movie batch (library {} batch {} v{}): {}",
+                batch.library_id,
+                batch.batch_id,
+                batch.version,
+                err
+            );
+        }
+    }
+
+    // Install series bundle payloads before initializing Home/carousels so
+    // the initial UI snapshots include series.
+    for bundle in series_bundles {
+        let result = media_repo.install_series_bundle_internal(
+            bundle.library_id,
+            bundle.series_id,
+            bundle.cart,
+        );
+        record_overlay_install(
+            &mut catalogue_receipts,
+            bundle.library_id,
+            CatalogueOverlay::SeriesBundle(bundle.series_id),
+            bundle.version,
+            &result,
+        );
+        if let Err(err) = result {
+            log::warn!(
+                "[Library] Failed to install series bundle (library {} series {} v{}): {}",
+                bundle.library_id,
+                bundle.series_id,
+                bundle.version,
+                err
+            );
+        }
+    }
+
+    catalogue_receipts
+        .retain(|id, _| libraries.iter().any(|l| l.enabled && l.id == *id));
+    for library in libraries.iter().filter(|l| l.enabled) {
+        let receipt = catalogue_receipts.entry(library.id).or_default();
+        receipt.authority = Some(authority.clone());
+        for observed in &receipt.observed {
+            if !receipt.installed.iter().any(|i| {
+                i.overlay == observed.overlay && i.version == observed.version
+            }) && !receipt
+                .failures
+                .iter()
+                .any(|f| f.overlay == Some(observed.overlay))
+            {
+                receipt.failures.push(CatalogueFailure {
+                    overlay: Some(observed.overlay),
+                    reason: "Observed payload unavailable at installation"
+                        .into(),
+                });
+            }
+        }
+    }
+    media_repo.set_catalogue_receipts(catalogue_receipts);
+    // Publish all carts and their final local receipt under one lock.
+    Ok(media_repo)
+}
+
+fn record_overlay_install<T>(
+    receipts: &mut HashMap<LibraryId, CatalogueReceipt>,
+    library: LibraryId,
+    overlay: CatalogueOverlay,
+    version: u64,
+    result: &RepositoryResult<T>,
+) {
+    let receipt = receipts.entry(library).or_default();
+    match result {
+        Ok(_) => {
+            let observation = receipt
+                .observed
+                .iter()
+                .find(|o| o.overlay == overlay)
+                .cloned()
+                .unwrap_or(OverlayObservation {
+                    overlay,
+                    version: (version != 0).then_some(version),
+                    origin: receipt.origin,
+                });
+            // The actual cart version must agree with the observation, never upgrade evidence by label.
+            receipt.installed.push(OverlayObservation {
+                version: (version != 0).then_some(version),
+                ..observation
+            });
+        }
+        Err(err) => receipt.failures.push(CatalogueFailure {
+            overlay: Some(overlay),
+            reason: err.to_string(),
+        }),
+    }
 }
 
 /// Handles LibrariesLoaded message
@@ -450,6 +759,8 @@ pub fn install_libraries_bootstrap_payload(
 ) -> RepositoryResult<()> {
     let LibrariesBootstrapPayload {
         content_access,
+        catalogue_receipts,
+        catalogue_load_boundary,
         mut libraries,
         mut movie_batches,
         mut series_bundles,
@@ -513,77 +824,23 @@ pub fn install_libraries_bootstrap_payload(
         authority.permitted_library_ids.contains(&bundle.library_id)
     });
 
-    state.domains.library.state.libraries = libraries.clone();
-    state.tab_manager.set_libraries(&libraries);
-
     // Create and populate MediaRepo with library metadata first so admin
     // views can render library cards, while media content comes from
     // movie batches / series bundles.
-    let seed = encode_libraries_seed_snapshot(&libraries)
-        .map_err(|err| RepositoryError::SerializationError(err.to_string()))?;
-    let media_repo = MediaRepo::new(seed).map_err(|err| {
-        RepositoryError::DeserializationError(err.to_string())
-    })?;
-
-    // Store MediaRepo in State
-    {
-        let mut repo_lock = state.media_repo.write();
-        *repo_lock = Some(media_repo);
-        log::info!(
-            "Initialized MediaRepo seed + overlays (libraries={} movie_batches={} series_bundles={})",
-            libraries.len(),
-            movie_batches.len(),
-            series_bundles.len()
-        );
-    }
-
-    // Install movie batch payloads before initializing Home/carousels so
-    // the initial UI snapshots include movies.
-    for batch in movie_batches {
-        if let Err(err) = state
-            .domains
-            .library
-            .state
-            .repo_accessor
-            .install_movie_reference_batch(
-                batch.library_id,
-                batch.batch_id,
-                batch.cart,
-            )
-        {
-            log::warn!(
-                "[Library] Failed to install movie batch (library {} batch {} v{}): {}",
-                batch.library_id,
-                batch.batch_id,
-                batch.version,
-                err
-            );
-        }
-    }
-
-    // Install series bundle payloads before initializing Home/carousels so
-    // the initial UI snapshots include series.
-    for bundle in series_bundles {
-        if let Err(err) = state
-            .domains
-            .library
-            .state
-            .repo_accessor
-            .install_series_bundle(
-                bundle.library_id,
-                bundle.series_id,
-                bundle.cart,
-            )
-        {
-            log::warn!(
-                "[Library] Failed to install series bundle (library {} series {} v{}): {}",
-                bundle.library_id,
-                bundle.series_id,
-                bundle.version,
-                err
-            );
-        }
-    }
+    let media_repo = assemble_catalogue_repo(
+        &libraries,
+        &authority,
+        catalogue_receipts,
+        movie_batches,
+        series_bundles,
+    )?;
+    publish_catalogue_repo(
+        &state.media_repo,
+        catalogue_load_boundary,
+        media_repo,
+    )?;
+    state.domains.library.state.libraries = libraries.clone();
+    state.tab_manager.set_libraries(&libraries);
 
     // Initialize All-tab (curated + per-library) and emit initial snapshots
     init_all_tab_view(state);
@@ -652,9 +909,16 @@ async fn bootstrap_movie_batches_for_library(
     api_service: Arc<dyn ApiService>,
     cache: Option<Arc<PlayerDiskMediaRepoCache>>,
     library_id: LibraryId,
+    evidence: &BootstrapEvidence,
 ) -> anyhow::Result<Vec<MovieBatchInstallCart>> {
     if let Some(cache) = cache {
-        bootstrap_movie_batches_with_cache(api_service, cache, library_id).await
+        bootstrap_movie_batches_with_cache(
+            api_service,
+            cache,
+            library_id,
+            evidence,
+        )
+        .await
     } else {
         let cart = api_service
             .fetch_movie_reference_batch_bundle(library_id)
@@ -668,9 +932,16 @@ async fn sync_movie_batches_from_seed(
     cache: Arc<PlayerDiskMediaRepoCache>,
     library_id: LibraryId,
     mut installed: Vec<MovieBatchInstallCart>,
+    evidence: &BootstrapEvidence,
 ) -> anyhow::Result<Vec<MovieBatchInstallCart>> {
     let mut manifest = Vec::with_capacity(installed.len());
     for entry in &installed {
+        evidence.observe(
+            library_id,
+            CatalogueOverlay::MovieBatch(entry.batch_id),
+            entry.version,
+            CatalogueOrigin::VerifiedCache,
+        );
         manifest.push(MovieBatchVersionManifestEntry {
             batch_id: entry.batch_id,
             version: entry.version,
@@ -685,6 +956,17 @@ async fn sync_movie_batches_from_seed(
             MovieBatchSyncRequest { batches: manifest },
         )
         .await?;
+    for id in &sync.removals {
+        evidence.remove(library_id, CatalogueOverlay::MovieBatch(*id));
+    }
+    for update in &sync.updates {
+        evidence.observe(
+            library_id,
+            CatalogueOverlay::MovieBatch(update.batch_id),
+            update.version,
+            CatalogueOrigin::Online,
+        );
+    }
     log::debug!(
         "[Library] movie batch sync complete; library={} removals={} updates={} elapsed={:?}",
         library_id,
@@ -832,6 +1114,7 @@ async fn bootstrap_movie_batches_with_cache(
     api_service: Arc<dyn ApiService>,
     cache: Arc<PlayerDiskMediaRepoCache>,
     library_id: LibraryId,
+    evidence: &BootstrapEvidence,
 ) -> anyhow::Result<Vec<MovieBatchInstallCart>> {
     let cached_entries = cache.list_movie_batches_for_library(library_id).await;
 
@@ -842,6 +1125,12 @@ async fn bootstrap_movie_batches_with_cache(
     let mut cached_versions_by_id =
         HashMap::with_capacity(cached_entries.len());
     for entry in &cached_entries {
+        evidence.observe(
+            library_id,
+            CatalogueOverlay::MovieBatch(entry.batch_id),
+            entry.version,
+            CatalogueOrigin::VerifiedCache,
+        );
         manifest.push(MovieBatchVersionManifestEntry {
             batch_id: entry.batch_id,
             version: entry.version,
@@ -857,6 +1146,17 @@ async fn bootstrap_movie_batches_with_cache(
             MovieBatchSyncRequest { batches: manifest },
         )
         .await?;
+    for id in &sync.removals {
+        evidence.remove(library_id, CatalogueOverlay::MovieBatch(*id));
+    }
+    for update in &sync.updates {
+        evidence.observe(
+            library_id,
+            CatalogueOverlay::MovieBatch(update.batch_id),
+            update.version,
+            CatalogueOrigin::Online,
+        );
+    }
     log::debug!(
         "[Library] movie batch sync complete; library={} removals={} updates={} elapsed={:?}",
         library_id,
@@ -1078,10 +1378,16 @@ async fn bootstrap_series_bundles_for_library(
     api_service: Arc<dyn ApiService>,
     cache: Option<Arc<PlayerDiskMediaRepoCache>>,
     library_id: LibraryId,
+    evidence: &BootstrapEvidence,
 ) -> anyhow::Result<Vec<SeriesBundleInstallCart>> {
     if let Some(cache) = cache {
-        bootstrap_series_bundles_with_cache(api_service, cache, library_id)
-            .await
+        bootstrap_series_bundles_with_cache(
+            api_service,
+            cache,
+            library_id,
+            evidence,
+        )
+        .await
     } else {
         let cart = api_service.fetch_series_bundle_bundle(library_id).await?;
         extract_series_bundles_from_bundle_cart(library_id, 0, &cart)
@@ -1093,9 +1399,16 @@ async fn sync_series_bundles_from_seed(
     cache: Arc<PlayerDiskMediaRepoCache>,
     library_id: LibraryId,
     mut installed: Vec<SeriesBundleInstallCart>,
+    evidence: &BootstrapEvidence,
 ) -> anyhow::Result<Vec<SeriesBundleInstallCart>> {
     let mut manifest = Vec::with_capacity(installed.len());
     for entry in &installed {
+        evidence.observe(
+            library_id,
+            CatalogueOverlay::SeriesBundle(entry.series_id),
+            entry.version,
+            CatalogueOrigin::VerifiedCache,
+        );
         manifest.push(SeriesBundleVersionManifestEntry {
             series_id: entry.series_id,
             version: entry.version,
@@ -1109,6 +1422,17 @@ async fn sync_series_bundles_from_seed(
             SeriesBundleSyncRequest { bundles: manifest },
         )
         .await?;
+    for id in &sync.removals {
+        evidence.remove(library_id, CatalogueOverlay::SeriesBundle(*id));
+    }
+    for update in &sync.updates {
+        evidence.observe(
+            library_id,
+            CatalogueOverlay::SeriesBundle(update.series_id),
+            update.version,
+            CatalogueOrigin::Online,
+        );
+    }
     log::debug!(
         "[Library] series bundle sync complete; library={} removals={} updates={} elapsed={:?}",
         library_id,
@@ -1190,6 +1514,7 @@ async fn bootstrap_series_bundles_with_cache(
     api_service: Arc<dyn ApiService>,
     cache: Arc<PlayerDiskMediaRepoCache>,
     library_id: LibraryId,
+    evidence: &BootstrapEvidence,
 ) -> anyhow::Result<Vec<SeriesBundleInstallCart>> {
     let cached_entries =
         cache.list_series_bundles_for_library(library_id).await;
@@ -1201,6 +1526,12 @@ async fn bootstrap_series_bundles_with_cache(
     let mut cached_versions_by_id =
         HashMap::with_capacity(cached_entries.len());
     for entry in &cached_entries {
+        evidence.observe(
+            library_id,
+            CatalogueOverlay::SeriesBundle(entry.series_id),
+            entry.version,
+            CatalogueOrigin::VerifiedCache,
+        );
         manifest.push(SeriesBundleVersionManifestEntry {
             series_id: entry.series_id,
             version: entry.version,
@@ -1215,6 +1546,17 @@ async fn bootstrap_series_bundles_with_cache(
             SeriesBundleSyncRequest { bundles: manifest },
         )
         .await?;
+    for id in &sync.removals {
+        evidence.remove(library_id, CatalogueOverlay::SeriesBundle(*id));
+    }
+    for update in &sync.updates {
+        evidence.observe(
+            library_id,
+            CatalogueOverlay::SeriesBundle(update.series_id),
+            update.version,
+            CatalogueOrigin::Online,
+        );
+    }
     log::debug!(
         "[Library] series bundle sync complete; library={} removals={} updates={} elapsed={:?}",
         library_id,
@@ -1487,4 +1829,214 @@ fn aligned_from_slice(bytes: &[u8]) -> AlignedVec {
         aligned.shrink_to_fit();
     }
     aligned
+}
+
+#[cfg(test)]
+mod catalogue_bootstrap_tests {
+    use super::*;
+    use ferrex_core::{
+        domain::content_access::ContentAccessSnapshot,
+        player_prelude::{
+            MovieReferenceBatchBlob, MovieReferenceBatchResponse,
+        },
+    };
+    use ferrex_model::LibraryLikeMut;
+    use ferrex_player_repository::LocalCatalogueStatus;
+    fn fixture() -> (Library, ContentAccessSnapshot) {
+        let library = Library::new(
+            "Movies".into(),
+            LibraryType::Movies,
+            vec!["/tmp".into()],
+        );
+        let now = chrono::Utc::now();
+        let grant = ContentAccessSnapshot {
+            account_id: uuid::Uuid::now_v7(),
+            server_id: uuid::Uuid::now_v7(),
+            policy_revision: 1,
+            corpus_revision: 1,
+            permitted_library_ids: vec![library.id],
+            verified_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        };
+        (library, grant)
+    }
+    #[test]
+    fn catalogue_delayed_bootstrap_cannot_replace_newer_local_generation() {
+        let (library, grant) = fixture();
+        let current = assemble_catalogue_repo(
+            std::slice::from_ref(&library),
+            &grant,
+            HashMap::new(),
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        let lock = parking_lot::RwLock::new(Some(current));
+        let boundary = ferrex_player_repository::catalogue_load_boundary();
+        let delayed = assemble_catalogue_repo(
+            std::slice::from_ref(&library),
+            &grant,
+            HashMap::new(),
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        lock.write()
+            .as_mut()
+            .unwrap()
+            .set_catalogue_receipts(HashMap::new());
+        let newer = lock.read().as_ref().unwrap().catalogue_generation();
+        assert!(
+            publish_catalogue_repo(&lock, Some(boundary), delayed).is_err()
+        );
+        assert_eq!(lock.read().as_ref().unwrap().catalogue_generation(), newer);
+        let boundary = ferrex_player_repository::catalogue_load_boundary();
+        let replacement = assemble_catalogue_repo(
+            std::slice::from_ref(&library),
+            &grant,
+            HashMap::new(),
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        publish_catalogue_repo(&lock, Some(boundary), replacement).unwrap();
+        assert!(lock.read().as_ref().unwrap().catalogue_generation() > newer);
+    }
+
+    #[test]
+    fn catalogue_partial_response_and_failed_install_preserve_observed_receipts()
+     {
+        let (library, grant) = fixture();
+        let evidence = BootstrapEvidence::default();
+        let good = MovieBatchId::new(1).unwrap();
+        let missing = MovieBatchId::new(2).unwrap();
+        let bad = MovieBatchId::new(3).unwrap();
+        for id in [good, missing, bad] {
+            evidence.observe(
+                library.id,
+                CatalogueOverlay::MovieBatch(id),
+                7,
+                CatalogueOrigin::Online,
+            );
+        }
+        let good_bytes =
+            rkyv::to_bytes::<RkyvError>(&MovieReferenceBatchResponse {
+                library_id: library.id,
+                batch_id: good,
+                movies: vec![],
+            })
+            .unwrap();
+        // Real bundle extraction: requested batch 2 is omitted; batch 3 is malformed.
+        let response =
+            rkyv::to_bytes::<RkyvError>(&MovieReferenceBatchBundleResponse {
+                library_id: library.id,
+                batches: vec![
+                    MovieReferenceBatchBlob {
+                        batch_id: good,
+                        bytes: good_bytes.to_vec(),
+                    },
+                    MovieReferenceBatchBlob {
+                        batch_id: bad,
+                        bytes: vec![1, 2, 3],
+                    },
+                ],
+            })
+            .unwrap();
+        let carts = extract_movie_batches_from_bundle_cart_filtered(
+            library.id,
+            &HashMap::from([(good, 7), (missing, 7), (bad, 7)]),
+            &response,
+        )
+        .unwrap();
+        let receipts = evidence.receipts(
+            std::slice::from_ref(&library),
+            &grant,
+            CatalogueOrigin::Online,
+            &carts,
+            &[],
+        );
+        let repo = assemble_catalogue_repo(
+            std::slice::from_ref(&library),
+            &grant,
+            receipts,
+            carts,
+            vec![],
+        )
+        .unwrap();
+        let snapshot = repo.local_catalogue_snapshot(&grant, None).unwrap();
+        let receipt = &snapshot.receipts[&library.id];
+        assert_eq!(receipt.observed.len(), 3);
+        assert_eq!(receipt.installed.len(), 1);
+        assert_eq!(
+            receipt.installed[0].overlay,
+            CatalogueOverlay::MovieBatch(good)
+        );
+        assert_eq!(receipt.installed[0].version, Some(7));
+        assert_eq!(receipt.failures.len(), 2);
+        assert!(
+            receipt
+                .failures
+                .iter()
+                .any(|f| f.overlay
+                    == Some(CatalogueOverlay::MovieBatch(missing)))
+        );
+        assert!(
+            receipt
+                .failures
+                .iter()
+                .any(|f| f.overlay == Some(CatalogueOverlay::MovieBatch(bad)))
+        );
+        assert_eq!(receipt.status(), LocalCatalogueStatus::Partial);
+        assert!(snapshot.records.is_empty());
+    }
+    #[test]
+    fn catalogue_empty_and_failed_cache_fetch_are_distinct_and_never_complete()
+    {
+        let (library, grant) = fixture();
+        let empty = assemble_catalogue_repo(
+            std::slice::from_ref(&library),
+            &grant,
+            HashMap::new(),
+            vec![],
+            vec![],
+        )
+        .unwrap();
+        let empty_snapshot =
+            empty.local_catalogue_snapshot(&grant, None).unwrap();
+        assert_eq!(
+            empty_snapshot.receipts[&library.id].status(),
+            LocalCatalogueStatus::UnknownExhaustiveness
+        );
+        let evidence = BootstrapEvidence::default();
+        evidence.observe(
+            library.id,
+            CatalogueOverlay::MovieBatch(MovieBatchId::new(1).unwrap()),
+            9,
+            CatalogueOrigin::VerifiedCache,
+        );
+        let fetched: Vec<MovieBatchInstallCart> = evidence
+            .finish(library.id, Err(anyhow::anyhow!("cache blob unavailable")));
+        let receipts = evidence.receipts(
+            std::slice::from_ref(&library),
+            &grant,
+            CatalogueOrigin::VerifiedCache,
+            &fetched,
+            &[],
+        );
+        let failed = assemble_catalogue_repo(
+            std::slice::from_ref(&library),
+            &grant,
+            receipts,
+            fetched,
+            vec![],
+        )
+        .unwrap();
+        let snapshot = failed.local_catalogue_snapshot(&grant, None).unwrap();
+        let receipt = &snapshot.receipts[&library.id];
+        assert_eq!(receipt.origin, CatalogueOrigin::VerifiedCache);
+        assert_eq!(receipt.observed[0].origin, CatalogueOrigin::VerifiedCache);
+        assert!(receipt.installed.is_empty());
+        assert_eq!(receipt.status(), LocalCatalogueStatus::Partial);
+        assert!(snapshot.generation > empty_snapshot.generation);
+    }
 }

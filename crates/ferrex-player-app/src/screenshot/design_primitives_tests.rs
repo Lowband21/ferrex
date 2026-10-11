@@ -1147,3 +1147,103 @@ fn native_quiet_marker_state_and_input_matrix() {
     )
     .unwrap();
 }
+
+/// Layout reference only: direct production controls, no player surface/backend.
+#[test]
+#[ignore = "requires native WGPU renderer and isolated capture directory"]
+fn native_ordinary_player_controls_reference() {
+    use crate::domains::player::state::PlayerDomainState;
+    use ferrex_core::player_prelude::{LibraryId, MediaFile, MediaID, MovieID};
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let evidence = PathBuf::from(
+        std::env::var_os("FERREX_DESIGN_CAPTURE_DIR")
+            .expect("explicit isolated capture directory"),
+    );
+    fs::create_dir_all(&evidence).unwrap();
+    {
+        let mut fonts =
+            iced_wgpu::graphics::text::font_system().write().unwrap();
+        fonts.load_font(
+            include_bytes!("../../../../design/assets/fonts/Inter.ttf")
+                .as_slice()
+                .into(),
+        );
+        fonts.load_font(lucide_icons::lucide_font_bytes().into());
+    }
+    let mut renderer = executor::block_on(<Renderer as Headless>::new(
+        iced::Font::with_name("Inter"),
+        iced::Pixels(16.0),
+        None,
+    ))
+    .expect("native renderer required");
+    let mut player = PlayerDomainState::default();
+    let media_id = MediaID::Movie(MovieID(uuid::Uuid::from_u128(0x1101)));
+    player.current_media = Some(MediaFile {
+        id: uuid::Uuid::from_u128(0x1102),
+        media_id,
+        path: PathBuf::from("/fixture/aurora-transit.mkv"),
+        filename: "Aurora Transit (2024).mkv".into(),
+        size: 0,
+        discovered_at: chrono::Utc::now(),
+        created_at: chrono::Utc::now(),
+        media_file_metadata: None,
+        library_id: LibraryId(uuid::Uuid::from_u128(0x1103)),
+    });
+    player.current_media_id = Some(media_id);
+    player.controls = true;
+    player.last_valid_position = 1842.0;
+    player.last_valid_duration = 7260.0;
+    player.source_duration = Some(7260.0);
+    player.buffered_percentage = 0.6;
+    player.volume = 0.75;
+    // These helpers only populate a reduced snapshot. No process/session is
+    // started; the direct component reads is_playing() to choose its Pause icon.
+    player.begin_external_playback(
+        player.playback_generation,
+        1842.0,
+        7260.0,
+        false,
+    );
+    player.mark_external_playback_started();
+    assert!(player.is_playing());
+    assert!(player.video_opt.is_none() && player.external_mpv_handle.is_none());
+    let mut captures = Vec::new();
+    for (name, bounds) in [
+        ("desktop", Size::new(1440.0, 900.0)),
+        ("short-window", Size::new(1120.0, 560.0)),
+    ] {
+        // No rebuilt buttons or replacement glyphs: render the existing native
+        // top bar, seek bar and entire bottom controls row at their own spacing.
+        let element = container(
+            player
+                .build_controls()
+                .map(|_| Message::Action("player-control")),
+        )
+        .width(Length::Fill)
+        .height(Length::Fill);
+        let mut ui = UserInterface::build(
+            element,
+            bounds,
+            user_interface::Cache::default(),
+            &mut renderer,
+        );
+        let filename = format!("ordinary-player-controls-{name}.png");
+        capture(
+            &mut ui,
+            &mut renderer,
+            &evidence.join(&filename),
+            bounds,
+            1.0,
+            mouse::Cursor::Unavailable,
+        );
+        captures.push(serde_json::json!({"file":filename,"width":bounds.width,"height":bounds.height,"scale":1.0}));
+    }
+    fs::write(evidence.join("ordinary-player-controls.json"), serde_json::to_vec_pretty(&serde_json::json!({
+        "component":"PlayerDomainState::build_controls()",
+        "fixture":{"state":"Playing","snapshot_holder":"external_mpv_snapshot seeded with snapshot-only lifecycle helpers; no process","title":"Aurora Transit (2024).mkv","position_seconds":1842,"duration_seconds":7260,"volume":0.75,"muted":false,"fullscreen":false,"hdr":false,"controls_visible":true,"subtitle_tracks":0,"menus_open":false,"playback_context":"ordinary non-channel","backend_widget":false},
+        "fonts":["bundled Inter","original lucide_icons font bytes"],
+        "captures":captures,
+        "limits":["native control-component layout fixture only","no video pixels, decoder, process, whole-player composition or real playback","headless environment has no Wayland backend-toggle affordance","no input, keyboard, physical-device or accessibility acceptance"]
+    })).unwrap()).unwrap();
+}

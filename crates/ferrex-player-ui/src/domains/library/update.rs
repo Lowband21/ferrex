@@ -253,9 +253,27 @@ pub fn update_library(
             batch_id,
             result,
         } => {
+            let _ = state
+                .domains
+                .library
+                .state
+                .repo_accessor
+                .invalidate_local_catalogue(library_id);
             let bytes = match result {
                 Ok(bytes) => bytes,
                 Err(err) => {
+                    let _ = state
+                        .domains
+                        .library
+                        .state
+                        .repo_accessor
+                        .catalogue_fetch_failed(
+                        library_id,
+                        ferrex_player_repository::CatalogueOverlay::MovieBatch(
+                            batch_id,
+                        ),
+                        err.clone(),
+                    );
                     log::warn!(
                         "[Library] Movie batch load failed: library {} batch {} err={}",
                         library_id,
@@ -315,6 +333,12 @@ pub fn update_library(
             series_id,
             result,
         } => {
+            let _ = state
+                .domains
+                .library
+                .state
+                .repo_accessor
+                .invalidate_local_catalogue(library_id);
             let bytes = match result {
                 Ok(bytes) => {
                     log::debug!(
@@ -324,6 +348,8 @@ pub fn update_library(
                     bytes
                 }
                 Err(err) => {
+                    let _ = state.domains.library.state.repo_accessor.catalogue_fetch_failed(library_id,
+                        ferrex_player_repository::CatalogueOverlay::SeriesBundle(series_id), err.clone());
                     log::warn!(
                         "[Library] Series bundle load failed: library {} series {} err={}",
                         library_id,
@@ -1036,6 +1062,12 @@ fn refresh_tabs_for_libraries(
     let active_tab = state.tab_manager.active_tab_id();
 
     for library_id in libraries {
+        let _ = state
+            .domains
+            .library
+            .state
+            .repo_accessor
+            .invalidate_local_catalogue(*library_id);
         let tab_id = TabId::Library(*library_id);
 
         // Ensure the tab exists so downstream All-tab carousel helpers can read
@@ -1170,6 +1202,12 @@ fn mark_tabs_after_media_changes(
     let mut active_needs_refresh = false;
 
     for library_id in libraries {
+        let _ = state
+            .domains
+            .library
+            .state
+            .repo_accessor
+            .invalidate_local_catalogue(*library_id);
         let tab_id = TabId::Library(*library_id);
         let skip_active_refresh = inline_updated.contains(library_id)
             && (active_tab == tab_id || active_tab == TabId::Home);
@@ -1373,6 +1411,260 @@ mod tests {
                 panic!("expected Home tab")
             }
         }
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn catalogue_grant_timestamps_survive_bootstrap_and_root_renewal() {
+        use crate::common::messages::CrossDomainEvent;
+        use crate::domains::library::{
+            types::{LibrariesBootstrapPayload, MovieBatchInstallCart},
+            update_handlers::library_loaded::install_libraries_bootstrap_payload,
+        };
+        use ferrex_core::{
+            domain::content_access::ContentAccessSnapshot,
+            player_prelude::MovieReferenceBatchResponse,
+        };
+        use ferrex_model::LibraryLikeMut;
+        use ferrex_player_api::testing::TestApiService;
+        let api = Arc::new(TestApiService::new("http://127.0.0.1:9"));
+        let user = api.fetch_current_user().await.unwrap();
+        let library = Library::new(
+            "A".into(),
+            ferrex_model::LibraryType::Movies,
+            vec!["/tmp".into()],
+        );
+        let now = chrono::Utc::now();
+        let original = ContentAccessSnapshot {
+            account_id: user.id,
+            server_id: Uuid::now_v7(),
+            policy_revision: 1,
+            corpus_revision: 1,
+            permitted_library_ids: vec![library.id],
+            verified_at: now - chrono::Duration::minutes(5),
+            expires_at: now + chrono::Duration::minutes(55),
+        };
+        let mut state = State::new("http://127.0.0.1:9".into());
+        state.api_service = api;
+        state.is_authenticated = true;
+        state.domains.auth.state.auth_flow =
+            AuthenticationFlow::Authenticated {
+                user,
+                mode: ferrex_player_auth::types::AuthenticationMode::Online,
+            };
+        state.content_access = Some(original.clone());
+        let mut bootstrap_grant = original.clone();
+        bootstrap_grant.verified_at += chrono::Duration::minutes(1);
+        bootstrap_grant.expires_at += chrono::Duration::minutes(1);
+        let install = |state: &mut State, grant: &ContentAccessSnapshot| {
+            let batch_id = MovieBatchId::new(1).unwrap();
+            let cart = rkyv::to_bytes::<rkyv::rancor::Error>(
+                &MovieReferenceBatchResponse {
+                    library_id: library.id,
+                    batch_id,
+                    movies: vec![movie_reference(library.id, batch_id, 1)],
+                },
+            )
+            .unwrap();
+            install_libraries_bootstrap_payload(
+                state,
+                LibrariesBootstrapPayload {
+                    catalogue_load_boundary: Some(
+                        ferrex_player_repository::catalogue_load_boundary(),
+                    ),
+                    catalogue_receipts: Default::default(),
+                    content_access: Some(grant.clone()),
+                    libraries: vec![library.clone()],
+                    movie_batches: vec![MovieBatchInstallCart {
+                        library_id: library.id,
+                        batch_id,
+                        version: 1,
+                        cart,
+                    }],
+                    series_bundles: vec![],
+                },
+            )
+            .unwrap();
+        };
+        install(&mut state, &bootstrap_grant);
+        let initial = state
+            .domains
+            .library
+            .state
+            .repo_accessor
+            .local_catalogue_snapshot(
+                state.content_access.as_ref().unwrap(),
+                None,
+            )
+            .unwrap();
+        assert_eq!(
+            initial.records.len(),
+            1,
+            "new bootstrap times must work with the equivalent retained State grant"
+        );
+        assert_eq!(
+            initial.receipts[&library.id].authority.as_ref(),
+            Some(&bootstrap_grant)
+        );
+        let mut renewed = original.clone();
+        renewed.verified_at = now;
+        renewed.expires_at = now + chrono::Duration::hours(1);
+        let _ = crate::update::update(
+            &mut state,
+            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
+                account_id: renewed.account_id,
+                server_url: "http://127.0.0.1:9".into(),
+                snapshot: Some(renewed.clone()),
+                unreachable: false,
+            }),
+        );
+        assert_eq!(state.content_access.as_ref(), Some(&renewed));
+        let after = state
+            .domains
+            .library
+            .state
+            .repo_accessor
+            .local_catalogue_snapshot(
+                state.content_access.as_ref().unwrap(),
+                Some(initial.generation),
+            )
+            .unwrap();
+        assert_eq!(after.records.len(), 1);
+        assert_eq!(
+            after.receipts[&library.id].authority.as_ref(),
+            Some(&bootstrap_grant),
+            "renewal must not rewrite historical receipt timestamps"
+        );
+        let mut revised = renewed.clone();
+        revised.policy_revision += 1;
+        let _ = crate::update::update(
+            &mut state,
+            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
+                account_id: revised.account_id,
+                server_url: "http://127.0.0.1:9".into(),
+                snapshot: Some(revised.clone()),
+                unreachable: false,
+            }),
+        );
+        assert!(!state.domains.library.state.repo_accessor.is_initialized());
+        install(&mut state, &revised);
+        assert_eq!(
+            state
+                .domains
+                .library
+                .state
+                .repo_accessor
+                .local_catalogue_snapshot(&revised, None)
+                .unwrap()
+                .records
+                .len(),
+            1
+        );
+        let _ = crate::update::update(
+            &mut state,
+            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
+                account_id: revised.account_id,
+                server_url: "http://127.0.0.1:9".into(),
+                snapshot: None,
+                unreachable: false,
+            }),
+        );
+        assert!(state.content_access.is_none());
+        assert!(!state.domains.library.state.repo_accessor.is_initialized());
+    }
+
+    #[tokio::test(flavor = "current_thread")]
+    async fn catalogue_live_batch_failure_invalidates_only_affected_library() {
+        use ferrex_model::LibraryLikeMut;
+        use ferrex_player_repository::{
+            CatalogueOrigin, CatalogueReceipt, LocalCatalogueStatus, MediaRepo,
+        };
+        let libraries = vec![
+            Library::new(
+                "A".into(),
+                ferrex_model::LibraryType::Movies,
+                vec!["/tmp".into()],
+            ),
+            Library::new(
+                "B".into(),
+                ferrex_model::LibraryType::Movies,
+                vec!["/tmp".into()],
+            ),
+        ];
+        let now = chrono::Utc::now();
+        let authority =
+            ferrex_core::domain::content_access::ContentAccessSnapshot {
+                account_id: Uuid::now_v7(),
+                server_id: Uuid::now_v7(),
+                policy_revision: 1,
+                corpus_revision: 1,
+                permitted_library_ids: libraries.iter().map(|l| l.id).collect(),
+                verified_at: now,
+                expires_at: now + chrono::Duration::hours(1),
+            };
+        let mut repo = MediaRepo::new(
+            rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap(),
+        )
+        .unwrap();
+        repo.set_catalogue_receipts(
+            libraries
+                .iter()
+                .map(|l| {
+                    (
+                        l.id,
+                        CatalogueReceipt {
+                            authority: Some(authority.clone()),
+                            origin: CatalogueOrigin::Online,
+                            ..Default::default()
+                        },
+                    )
+                })
+                .collect(),
+        );
+        let mut state = State::new("http://127.0.0.1:9".into());
+        *state.media_repo.write() = Some(repo);
+        state.tab_manager.set_libraries(&libraries);
+        state
+            .tab_manager
+            .set_active_tab(TabId::Library(libraries[1].id));
+        let old = state
+            .domains
+            .library
+            .state
+            .repo_accessor
+            .local_catalogue_snapshot(&authority, None)
+            .unwrap();
+        let _ = update_library(
+            &mut state,
+            LibraryMessage::MovieBatchLoaded {
+                library_id: libraries[0].id,
+                batch_id: MovieBatchId::new(1).unwrap(),
+                result: Err("unavailable".into()),
+            },
+        );
+        let current = state
+            .domains
+            .library
+            .state
+            .repo_accessor
+            .local_catalogue_snapshot(&authority, None)
+            .unwrap();
+        assert!(current.generation > old.generation);
+        assert_eq!(
+            current.receipts[&libraries[0].id].status(),
+            LocalCatalogueStatus::Partial
+        );
+        assert_eq!(
+            current.receipts[&libraries[0].id].failures[0].reason,
+            "unavailable"
+        );
+        assert_eq!(
+            current.receipts[&libraries[1].id].status(),
+            LocalCatalogueStatus::UnknownExhaustiveness
+        );
+        assert_eq!(
+            state.tab_manager.active_tab_id(),
+            TabId::Library(libraries[1].id)
+        );
     }
 
     #[tokio::test(flavor = "current_thread")]
