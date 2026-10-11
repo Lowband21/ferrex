@@ -61,6 +61,13 @@ pub struct SeriesBundleOverlay {
 }
 
 impl SeriesBundleOverlay {
+    pub(crate) fn cart_for_key(
+        &self,
+        key: SeriesBundleKey,
+    ) -> Option<Arc<AlignedVec>> {
+        self.bundles.get(&key).map(Arc::clone)
+    }
+
     /// Qualified source for typed snapshots; never traverse global UUID indexes.
     pub(crate) fn carts_for_library(
         &self,

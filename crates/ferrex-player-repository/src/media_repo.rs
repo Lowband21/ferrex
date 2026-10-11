@@ -32,6 +32,13 @@ use super::{
 };
 
 use ferrex_core::domain::content_access::ContentAccessSnapshot;
+#[path = "qualified_lookup.rs"]
+mod qualified_lookup;
+use qualified_lookup::QualifiedIndex;
+pub use qualified_lookup::{
+    QualifiedMedia, QualifiedMediaLookup, QualifiedMediaQuery,
+    QualifiedMediaRecord,
+};
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 // Process-local, including replacement repositories. Never reused during a process.
@@ -223,6 +230,7 @@ impl RuntimeModifications {
 /// Single source of truth for all media data
 #[derive(Debug)]
 pub struct MediaRepo {
+    qualified_index: QualifiedIndex,
     catalogue_generation: u64,
     catalogue_receipts: HashMap<LibraryId, CatalogueReceipt>,
     // Shares serialized runtime carts with legacy modifications; no second payload copy.
@@ -278,6 +286,7 @@ pub struct MediaRepo {
 impl MediaRepo {
     pub fn new_empty() -> Self {
         Self {
+            qualified_index: QualifiedIndex::default(),
             catalogue_generation: next_catalogue_generation(),
             catalogue_receipts: HashMap::new(),
             catalogue_runtime: HashMap::new(),
@@ -321,6 +330,7 @@ impl MediaRepo {
         }
 
         Ok(Self {
+            qualified_index: QualifiedIndex::archive(&buffer),
             catalogue_generation: next_catalogue_generation(),
             catalogue_receipts: HashMap::new(),
             catalogue_runtime: HashMap::new(),
@@ -380,6 +390,12 @@ impl MediaRepo {
     /// An unqualified delete cannot choose among equal IDs. Fence each known
     /// library separately so one library's later upsert cannot revive another.
     pub(super) fn suppress_catalogue_id(&mut self, media_id: MediaID) {
+        for library_id in self.qualified_index.owners(media_id) {
+            self.catalogue_deleted.insert(CatalogueKey {
+                library_id,
+                media_id,
+            });
+        }
         let libraries: HashSet<_> = self
             .libraries_index
             .iter()
@@ -648,6 +664,7 @@ impl MediaRepo {
     }
 
     pub fn clear(&mut self) {
+        self.qualified_index = QualifiedIndex::default();
         self.catalogue_generation = next_catalogue_generation();
         self.catalogue_receipts.clear();
         self.catalogue_runtime.clear();
@@ -739,6 +756,13 @@ impl MediaRepo {
             &result,
         );
         let ids = result?;
+        self.qualified_index.movie_batch(
+            library_id,
+            batch_id,
+            self.movie_batches
+                .cart_for_key(key)
+                .expect("installed batch"),
+        );
         // The new canonical batch supersedes runtime data for this batch only.
         self.catalogue_runtime.retain(|key, entry| {
             key.library_id != library_id || !matches!(entry.deserialize(), Ok(Media::Movie(m)) if m.batch_id == Some(batch_id) || ids.contains(m.id.as_uuid()))
@@ -799,6 +823,13 @@ impl MediaRepo {
             &result,
         );
         let (series_uuid, season_ids, episode_ids) = result?;
+        self.qualified_index.series_bundle(
+            library_id,
+            series_id,
+            self.series_bundles
+                .cart_for_key(key)
+                .expect("installed bundle"),
+        );
         self.catalogue_deleted.remove(&CatalogueKey {
             library_id,
             media_id: MediaID::Series(series_id),
@@ -807,6 +838,18 @@ impl MediaRepo {
             library_id,
             media_id: MediaID::Series(series_id),
         });
+        for media_id in season_ids
+            .iter()
+            .map(|id| MediaID::Season(SeasonID(*id)))
+            .chain(episode_ids.iter().map(|id| {
+                MediaID::Episode(ferrex_core::player_prelude::EpisodeID(*id))
+            }))
+        {
+            self.catalogue_deleted.remove(&CatalogueKey {
+                library_id,
+                media_id,
+            });
+        }
 
         let library_uuid = library_id.to_uuid();
         let mut outcome = SeriesBundleInstallOutcome {

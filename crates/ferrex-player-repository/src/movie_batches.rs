@@ -50,6 +50,13 @@ pub struct MovieBatchOverlay {
 }
 
 impl MovieBatchOverlay {
+    pub(crate) fn cart_for_key(
+        &self,
+        key: MovieBatchKey,
+    ) -> Option<Arc<AlignedVec>> {
+        self.batches.get(&key).map(Arc::clone)
+    }
+
     /// Qualified source for typed snapshots; never traverse global UUID indexes.
     pub(crate) fn carts_for_library(
         &self,

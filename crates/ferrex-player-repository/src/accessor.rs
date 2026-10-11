@@ -195,6 +195,22 @@ impl<R: ReadCap> Accessor<R> {
         })
     }
 
+    /// Resolve only requested typed identities under one current-authority read lock.
+    pub fn qualified_media(
+        &self,
+        authority: &ferrex_core::domain::content_access::ContentAccessSnapshot,
+        expected_generation: Option<u64>,
+        queries: &[super::QualifiedMediaQuery],
+    ) -> RepositoryResult<super::QualifiedMediaLookup> {
+        self.with_repo(|repo| {
+            repo.qualified_media_internal(
+                authority,
+                expected_generation,
+                queries,
+            )
+        })
+    }
+
     /// Get all media from a library
     pub fn get_library_media(
         &self,
@@ -441,6 +457,7 @@ impl<R: WriteCap> Accessor<R> {
                     media_id: typed_id,
                 };
                 repo.catalogue_deleted.remove(&key);
+                repo.record_qualified_runtime(key, &entry);
                 repo.catalogue_runtime.insert(key, entry.clone());
             }
             repo.invalidate_catalogue(Some(*library_id));
@@ -553,6 +570,7 @@ impl<R: WriteCap> Accessor<R> {
     /// Clear all runtime modifications
     pub fn clear_modifications(&self) -> RepositoryResult<()> {
         self.with_repo_mut(|repo| {
+            repo.clear_qualified_runtime();
             repo.catalogue_runtime.clear();
             repo.catalogue_deleted.clear();
             repo.invalidate_catalogue(None);
@@ -1179,6 +1197,199 @@ mod catalogue_tests {
                 .receipts[&libraries[0].id]
                 .status(),
             LocalCatalogueStatus::Partial
+        );
+    }
+    #[test]
+    fn qualified_viewport_archived_typed_identity_authority_and_ambiguity() {
+        use super::super::{QualifiedMedia, QualifiedMediaQuery};
+        let batch = MovieBatchId::new(1).unwrap();
+        let mut libraries = vec![library("A"), library("B")];
+        let id = MediaID::Movie(MovieID(Uuid::from_u128(10001)));
+        for library in &mut libraries {
+            library.media = Some(vec![
+                Media::Movie(Box::new(movie_reference(library.id, batch, 1))),
+                Media::Series(Box::new(series(
+                    library.id,
+                    id.to_uuid(),
+                    "Same UUID, different kind",
+                ))),
+            ]);
+        }
+        let grant = authority(&libraries);
+        let access = Accessor::<ReadWrite>::new(Arc::new(RwLock::new(Some(
+            repo(&libraries, &grant),
+        ))));
+        // Legacy owned lookup drops archived-only media. The viewport seam must
+        // retain it while still rejecting an unqualified duplicate owner.
+        assert!(access.get(&id).is_err());
+        let queries = [
+            QualifiedMediaQuery {
+                media_id: id,
+                expected_library: None,
+            },
+            QualifiedMediaQuery {
+                media_id: id,
+                expected_library: Some(libraries[0].id),
+            },
+            QualifiedMediaQuery {
+                media_id: id,
+                expected_library: Some(libraries[1].id),
+            },
+            QualifiedMediaQuery {
+                media_id: MediaID::Series(SeriesID(id.to_uuid())),
+                expected_library: Some(libraries[0].id),
+            },
+            QualifiedMediaQuery {
+                media_id: MediaID::Episode(ferrex_model::EpisodeID(
+                    id.to_uuid(),
+                )),
+                expected_library: Some(libraries[0].id),
+            },
+            QualifiedMediaQuery {
+                media_id: id,
+                expected_library: Some(LibraryId(Uuid::now_v7())),
+            },
+        ];
+        let loaded = access.qualified_media(&grant, None, &queries).unwrap();
+        assert_eq!(loaded.records.len(), queries.len());
+        assert!(loaded.records[0].is_none());
+        assert_eq!(
+            loaded.records[1].as_ref().unwrap().key.library_id,
+            libraries[0].id
+        );
+        assert_eq!(
+            loaded.records[2].as_ref().unwrap().key.library_id,
+            libraries[1].id
+        );
+        assert!(matches!(
+            loaded.records[3].as_ref().unwrap().media,
+            QualifiedMedia::Series(_)
+        ));
+        assert!(loaded.records[4..].iter().all(Option::is_none));
+        for field in 0..4 {
+            let mut stale = grant.clone();
+            match field {
+                0 => stale.account_id = Uuid::now_v7(),
+                1 => stale.server_id = Uuid::now_v7(),
+                2 => stale.policy_revision += 1,
+                _ => stale.corpus_revision += 1,
+            }
+            assert!(
+                access
+                    .qualified_media(&stale, None, &queries)
+                    .unwrap()
+                    .records
+                    .iter()
+                    .all(Option::is_none)
+            );
+        }
+        let mut expired = grant.clone();
+        expired.expires_at = expired.verified_at;
+        assert!(access.qualified_media(&expired, None, &queries).is_err());
+        access.delete(&id).unwrap();
+        assert!(
+            access
+                .qualified_media(&grant, Some(loaded.generation), &queries)
+                .is_err()
+        );
+        let deleted = access.qualified_media(&grant, None, &queries).unwrap();
+        assert!(deleted.records[..3].iter().all(Option::is_none));
+        assert!(
+            deleted.records[3].is_some(),
+            "a Movie delete must not hide Series with equal UUID"
+        );
+        access
+            .upsert(
+                Media::Movie(Box::new(movie_reference(
+                    libraries[0].id,
+                    batch,
+                    1,
+                ))),
+                &libraries[0].id,
+            )
+            .unwrap();
+        let returned = access.qualified_media(&grant, None, &queries).unwrap();
+        assert!(returned.records[0].is_some());
+        assert!(returned.records[1].is_some());
+        assert!(
+            returned.records[2].is_none(),
+            "A's upsert must not release B's deletion fence"
+        );
+    }
+
+    #[test]
+    fn qualified_viewport_batch_runtime_replacement_missing_and_owner_validation()
+     {
+        use super::super::{QualifiedMedia, QualifiedMediaQuery};
+        let libraries = vec![library("A"), library("B")];
+        let grant = authority(&libraries);
+        let access = Accessor::<ReadWrite>::new(Arc::new(RwLock::new(Some(
+            repo(&libraries, &grant),
+        ))));
+        let batch_id = MovieBatchId::new(1).unwrap();
+        let id = MediaID::Movie(MovieID(Uuid::from_u128(10001)));
+        let query = [QualifiedMediaQuery {
+            media_id: id,
+            expected_library: Some(libraries[0].id),
+        }];
+        assert!(
+            access
+                .qualified_media(&grant, None, &query)
+                .unwrap()
+                .records[0]
+                .is_none()
+        );
+        let install = |movies| {
+            access
+                .install_movie_reference_batch(
+                    libraries[0].id,
+                    batch_id,
+                    rkyv::to_bytes::<Error>(&MovieReferenceBatchResponse {
+                        library_id: libraries[0].id,
+                        batch_id,
+                        movies,
+                    })
+                    .unwrap(),
+                )
+                .unwrap()
+        };
+        install(vec![movie_reference(libraries[1].id, batch_id, 1)]);
+        assert!(
+            access
+                .qualified_media(&grant, None, &query)
+                .unwrap()
+                .records[0]
+                .is_none(),
+            "nested payload owner must match its envelope"
+        );
+        install(vec![movie_reference(libraries[0].id, batch_id, 1)]);
+        let loaded = access.qualified_media(&grant, None, &query).unwrap();
+        let cart = loaded.records[0].as_ref().unwrap().media.clone();
+        let mut patch = movie_reference(libraries[0].id, batch_id, 1);
+        patch.title = MovieTitle::from("Runtime title".to_string());
+        access
+            .upsert(Media::Movie(Box::new(patch)), &libraries[0].id)
+            .unwrap();
+        let runtime = access.qualified_media(&grant, None, &query).unwrap();
+        assert!(
+            matches!(&runtime.records[0].as_ref().unwrap().media, QualifiedMedia::Movie(m) if m.get().title.as_ref() == "Runtime title")
+        );
+        install(vec![movie_reference(libraries[0].id, batch_id, 1)]);
+        let canonical = access.qualified_media(&grant, None, &query).unwrap();
+        assert!(
+            matches!(&canonical.records[0].as_ref().unwrap().media, QualifiedMedia::Movie(m) if m.get().title.as_ref() == "Movie 001")
+        );
+        install(vec![]);
+        assert!(
+            access
+                .qualified_media(&grant, None, &query)
+                .unwrap()
+                .records[0]
+                .is_none()
+        );
+        assert!(
+            matches!(cart, QualifiedMedia::Movie(m) if m.get().title.as_ref() == "Movie 001"),
+            "borrowed cart remains valid after replacement"
         );
     }
 }
