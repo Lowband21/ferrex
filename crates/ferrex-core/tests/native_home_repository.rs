@@ -424,6 +424,16 @@ fn enrollment_wire_support_is_explicit_and_old_hashes_stay_identical()
         "catalog_revision":"old","layout_revision":0,"taste":{"supported":false,"enabled":false},"rows":[]});
     let old: HomeResponse = serde_json::from_value(response.clone())?;
     assert!(old.suggestions.is_none());
+    assert!(old.row_sources.is_none());
+    response["row_sources"] =
+        json!({"version":2,"max_rows":{"future":"shape"}});
+    assert!(
+        !serde_json::from_value::<HomeResponse>(response.clone())?
+            .row_sources
+            .unwrap()
+            .supports_v1()
+    );
+    response.as_object_mut().unwrap().remove("row_sources");
     response["suggestions"] =
         json!({"version":2,"enrollment":{"future":"shape"}});
     let unknown: HomeResponse = serde_json::from_value(response.clone())?;
@@ -450,7 +460,7 @@ async fn enrollment_skip_save_zero_races_replay_and_refresh_preserve_choices(
     let (revision, rows, state) = repo.snapshot(&c).await?;
     assert_eq!(revision, 0);
     assert_eq!(state, HomeSuggestionEnrollment::Pending);
-    assert_eq!(rows.len(), 9);
+    assert_eq!(rows.len(), 17);
     assert!(rows.iter().skip(1).all(|r| r.hidden));
     assert_eq!(
         cat.recommendations(),
@@ -805,6 +815,530 @@ async fn eight_suggestion_rules_match_boundaries_missing_metadata_and_stable_lim
     assert_eq!(
         repo.evaluate(&c, "movies_up_to_90", 1).await?.2[0].media_id,
         tie_ids[0]
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn attachments_use_same_collection_and_replay_never_resurrects(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::domain::home::collection_row_key;
+    let c = account(&pool).await?;
+    let cat = Arc::new(HomeCatalog::production());
+    let repo = HomeRepository::new(pool.clone(), cat.clone());
+    let id = repo
+        .copy(&c, "recently_added_movies", copy_request(&cat))
+        .await?
+        .collection_id
+        .unwrap();
+    let (revision, mut rows, _) = repo.snapshot(&c).await?;
+    rows.push(HomePreference {
+        row_key: collection_row_key(id),
+        hidden: false,
+        pinned: false,
+        position: rows.len() as u32,
+    });
+    let request = HomeAttachRequest {
+        schema_version: 1,
+        mutation_id: Uuid::now_v7(),
+        expected_revision: revision,
+        expected_catalog_revision: cat.revision().into(),
+        collection_id: id,
+        rows,
+    };
+    // Ordinary layout writes cannot introduce an arbitrary source association.
+    assert!(matches!(
+        repo.layout(
+            &c,
+            HomeLayoutRequest {
+                schema_version: 1,
+                mutation_id: Uuid::now_v7(),
+                expected_revision: revision,
+                expected_catalog_revision: cat.revision().into(),
+                rows: request.rows.clone(),
+                suggestion_action: Some(HomeSuggestionAction::SaveChoices)
+            }
+        )
+        .await,
+        Err(HomeError::Invalid(_))
+    ));
+    let (a, b) = tokio::join!(
+        repo.attach(&c, request.clone()),
+        repo.attach(&c, request.clone())
+    );
+    let a = a?;
+    let b = b?;
+    assert_eq!(
+        serde_json::to_value(&a.layout.receipt)?,
+        serde_json::to_value(&b.layout.receipt)?
+    );
+    assert!(a.source_present && b.source_present);
+    assert_eq!(a.layout.rows.len(), 18);
+    assert_ne!(a.layout.catalog_revision, cat.revision());
+    assert!(matches!(
+        repo.attach(
+            &c,
+            HomeAttachRequest {
+                mutation_id: Uuid::now_v7(),
+                ..request.clone()
+            }
+        )
+        .await,
+        Err(HomeError::Conflict(_))
+    ));
+    let other = account(&pool).await?;
+    let (_, mut other_rows, _) = repo.snapshot(&other).await?;
+    other_rows.push(HomePreference {
+        row_key: collection_row_key(id),
+        hidden: false,
+        pinned: false,
+        position: other_rows.len() as u32,
+    });
+    assert!(matches!(
+        repo.attach(
+            &other,
+            HomeAttachRequest {
+                rows: other_rows,
+                ..request.clone()
+            }
+        )
+        .await,
+        Err(HomeError::NotFound)
+    ));
+    sqlx::query("UPDATE collection_definitions SET title='Same collection edited',revision=revision+1 WHERE id=$1").bind(id.0).execute(&pool).await?;
+    let source = repo.collection_snapshot(&c, id, None).await?.unwrap();
+    assert_eq!(source.collection_id, id);
+    assert_eq!(source.title, "Same collection edited");
+    assert!(source.items.is_empty() && source.membership_fingerprint.is_none());
+    assert_eq!(
+        cat.revision_for(&repo.snapshot(&c).await?.1),
+        a.layout.catalog_revision
+    );
+    // Removing an unavailable source is allowed; its old attach receipt cannot recreate it.
+    sqlx::query("UPDATE collection_definitions SET archived_at=now(),revision=revision+1 WHERE id=$1").bind(id.0).execute(&pool).await?;
+    assert!(repo.collection_snapshot(&c, id, None).await?.is_none());
+    let detach = HomeDetachRequest {
+        schema_version: 1,
+        mutation_id: Uuid::now_v7(),
+        expected_revision: a.layout.layout_revision,
+        expected_catalog_revision: a.layout.catalog_revision,
+        collection_id: id,
+    };
+    let removed = repo.detach(&c, detach.clone()).await?;
+    assert!(!removed.source_present);
+    assert_eq!(removed.layout.rows.len(), 17);
+    assert_eq!(removed.layout.catalog_revision, cat.revision());
+    assert!(repo.detach(&c, detach).await?.layout.replayed);
+    let replay = repo.attach(&c, request).await?;
+    assert!(replay.layout.replayed && !replay.source_present);
+    assert_eq!(
+        serde_json::to_value(&replay.layout.receipt)?,
+        serde_json::to_value(&a.layout.receipt)?
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn attached_dynamic_source_is_fresh_authorized_and_one_connection_safe(
+    pool: PgPool,
+) -> Result<()> {
+    let c = account(&pool).await?;
+    let allowed = library(&pool).await?;
+    let forbidden = library(&pool).await?;
+    let first = movie(&pool, allowed, "Allowed", 301, 2).await?;
+    movie(&pool, forbidden, "Forbidden newer", 302, 0).await?;
+    let c = restrict(&pool, &c, vec![allowed]).await?;
+    let cat = catalog(false);
+    let repo = HomeRepository::new(pool.clone(), cat.clone());
+    let id = repo
+        .copy(&c, "fixture_movies", copy_request(&cat))
+        .await?
+        .collection_id
+        .unwrap();
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
+    let repo = HomeRepository::new(single.clone(), cat);
+    let source = tokio::time::timeout(
+        std::time::Duration::from_secs(5),
+        repo.collection_snapshot(&c, id, Some(1)),
+    )
+    .await??
+    .unwrap();
+    assert_eq!(source.items.len(), 1);
+    assert_eq!(source.items[0].media_id, first);
+    let again = repo.collection_snapshot(&c, id, Some(1)).await?.unwrap();
+    assert_eq!(again.membership_fingerprint, source.membership_fingerprint);
+    let newer = movie(&pool, allowed, "Fresh permitted", 303, 0).await?;
+    let fresh = repo.collection_snapshot(&c, id, Some(1)).await?.unwrap();
+    assert_eq!(fresh.items[0].media_id, newer);
+    assert_eq!(fresh.definition_revision, source.definition_revision);
+    assert_ne!(fresh.membership_fingerprint, source.membership_fingerprint);
+    restrict(&pool, &c, vec![]).await?;
+    assert!(matches!(
+        repo.collection_snapshot(&c, id, Some(1)).await,
+        Err(HomeError::Conflict(_))
+    ));
+    single.close().await;
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn basic_movie_presets_keep_resume_boundaries_and_completed_semantics(
+    pool: PgPool,
+) -> Result<()> {
+    let c = account(&pool).await?;
+    let lib = library(&pool).await?;
+    let c = restrict(&pool, &c, vec![lib]).await?;
+    let mut expected = vec![];
+    for (index, progress) in [1, 2, 94, 95].into_iter().enumerate() {
+        let id = suggestion_movie(
+            &pool,
+            lib,
+            &format!("Progress {progress}"),
+            Some(100),
+            Some("2020-01-01"),
+            &[],
+            true,
+        )
+        .await?;
+        sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,0,$3,100,1234,1234)").bind(c.account_id()).bind(id.as_uuid()).bind(progress as f32).execute(&pool).await?;
+        if index == 1 || index == 2 {
+            expected.push(id);
+        }
+    }
+    let completed = suggestion_movie(
+        &pool,
+        lib,
+        "Completed newest rated",
+        Some(100),
+        Some("2025-01-01"),
+        &[],
+        true,
+    )
+    .await?;
+    let rated = suggestion_movie(
+        &pool,
+        lib,
+        "Rated unknown release",
+        Some(100),
+        None,
+        &[],
+        true,
+    )
+    .await?;
+    for id in [completed, rated] {
+        sqlx::query(
+            "UPDATE movie_metadata SET vote_average=9 WHERE movie_id=$1",
+        )
+        .bind(id.as_uuid())
+        .execute(&pool)
+        .await?;
+    }
+    sqlx::query("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) VALUES($1,$2,0,1234)").bind(c.account_id()).bind(completed.as_uuid()).execute(&pool).await?;
+    let repo =
+        HomeRepository::new(pool.clone(), Arc::new(HomeCatalog::production()));
+    assert_eq!(
+        repo.evaluate(&c, "resume_progress", 40)
+            .await?
+            .2
+            .into_iter()
+            .map(|m| m.media_id)
+            .collect::<Vec<_>>(),
+        expected
+    );
+    let released = repo.evaluate(&c, "recently_released_movies", 40).await?.2;
+    assert_eq!(released.first().unwrap().media_id, completed);
+    assert_eq!(released.last().unwrap().media_id, rated);
+    assert!(
+        repo.evaluate(&c, "recently_added_movies", 40)
+            .await?
+            .2
+            .iter()
+            .any(|m| m.media_id == completed)
+    );
+    assert_eq!(
+        repo.evaluate(&c, "audience_rating_picks", 40)
+            .await?
+            .2
+            .into_iter()
+            .map(|m| m.media_id)
+            .collect::<Vec<_>>(),
+        vec![rated]
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn attached_capacity_counts_hidden_rows_and_detach_releases_slot(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::domain::home::collection_row_key;
+    let c = account(&pool).await?;
+    let cat = Arc::new(HomeCatalog::production());
+    let repo = HomeRepository::new(pool.clone(), cat.clone());
+    let mut first = None;
+    let mut last_request = None;
+    for index in 0..17 {
+        let (revision, mut rows, _) = repo.snapshot(&c).await?;
+        let catalog_revision = cat.revision_for(&rows);
+        let id = repo
+            .copy(
+                &c,
+                "recently_added_movies",
+                HomeCopyRequest {
+                    expected_catalog_revision: catalog_revision.clone(),
+                    ..copy_request(&cat)
+                },
+            )
+            .await?
+            .collection_id
+            .unwrap();
+        first.get_or_insert(id);
+        rows.push(HomePreference {
+            row_key: collection_row_key(id),
+            hidden: true,
+            pinned: false,
+            position: rows.len() as u32,
+        });
+        let request = HomeAttachRequest {
+            schema_version: 1,
+            mutation_id: Uuid::now_v7(),
+            expected_revision: revision,
+            expected_catalog_revision: catalog_revision,
+            collection_id: id,
+            rows,
+        };
+        if index < 16 {
+            assert!(repo.attach(&c, request).await?.source_present);
+        } else {
+            assert!(repo.attach(&c, request.clone()).await.is_err());
+            last_request = Some(request);
+        }
+    }
+    let (revision, rows, _) = repo.snapshot(&c).await?;
+    assert_eq!(rows.len(), 33);
+    let removed = repo
+        .detach(
+            &c,
+            HomeDetachRequest {
+                schema_version: 1,
+                mutation_id: Uuid::now_v7(),
+                expected_revision: revision,
+                expected_catalog_revision: cat.revision_for(&rows),
+                collection_id: first.unwrap(),
+            },
+        )
+        .await?;
+    let mut request = last_request.unwrap();
+    request.expected_revision = removed.layout.layout_revision;
+    request.expected_catalog_revision = removed.layout.catalog_revision;
+    request.rows = removed.layout.rows;
+    request.rows.push(HomePreference {
+        row_key: collection_row_key(request.collection_id),
+        hidden: true,
+        pinned: false,
+        position: request.rows.len() as u32,
+    });
+    assert!(repo.attach(&c, request).await?.source_present);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn basic_series_presets_and_episode_resume_use_current_account_watch_state(
+    pool: PgPool,
+) -> Result<()> {
+    let c = account(&pool).await?;
+    let lib = library(&pool).await?;
+    let c = restrict(&pool, &c, vec![lib]).await?;
+    let mut series_ids = vec![];
+    let mut resumed = None;
+    for (index, date) in [Some("2025-01-01"), None].into_iter().enumerate() {
+        let series = Uuid::now_v7();
+        let season = Uuid::now_v7();
+        let episode = Uuid::now_v7();
+        let file = Uuid::now_v7();
+        sqlx::query("INSERT INTO series(id,library_id,tmdb_id,title) VALUES($1,$2,$3,$4)").bind(series).bind(lib.0).bind(500_i64+index as i64).bind(format!("Series {index}")).execute(&pool).await?;
+        let art = Uuid::now_v7();
+        sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'poster',$2,$3,'series',100,150,0,0)").bind(art).bind(format!("/{art}.jpg")).bind(series).execute(&pool).await?;
+        sqlx::query("INSERT INTO series_metadata(series_id,tmdb_id,name,first_air_date,primary_poster_image_id) VALUES($1,$2,$3,$4,$5)").bind(series).bind(500_i64+index as i64).bind(format!("Series {index}")).bind(date.map(|d|chrono::NaiveDate::parse_from_str(d,"%Y-%m-%d").unwrap())).bind(art).execute(&pool).await?;
+        sqlx::query("INSERT INTO season_references(id,series_id,season_number,tmdb_series_id,library_id) VALUES($1,$2,1,$4,$3)").bind(season).bind(series).bind(lib.0).bind(500_i64+index as i64).execute(&pool).await?;
+        sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,$3,'episode',$4,$4,10)").bind(file).bind(lib.0).bind(episode).bind(file.to_string()).execute(&pool).await?;
+        sqlx::query("INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id) VALUES($1,$2,$3,$4,1,1,$5)").bind(episode).bind(series).bind(season).bind(file).bind(500_i64+index as i64).execute(&pool).await?;
+        if index == 0 {
+            sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,3,50,100,1234,1234)").bind(c.account_id()).bind(episode).execute(&pool).await?;
+            resumed =
+                Some(MediaID::Episode(ferrex_core::types::EpisodeID(episode)));
+        }
+        series_ids.push(MediaID::Series(ferrex_core::types::SeriesID(series)));
+    }
+    let repo =
+        HomeRepository::new(pool.clone(), Arc::new(HomeCatalog::production()));
+    assert_eq!(
+        repo.evaluate(&c, "recently_released_series", 40)
+            .await?
+            .2
+            .into_iter()
+            .map(|m| m.media_id)
+            .collect::<Vec<_>>(),
+        series_ids
+    );
+    assert_eq!(
+        repo.evaluate(&c, "recently_added_series", 40)
+            .await?
+            .2
+            .len(),
+        2
+    );
+    assert_eq!(
+        repo.evaluate(&c, "continue_series", 40)
+            .await?
+            .2
+            .into_iter()
+            .map(|m| m.media_id)
+            .collect::<Vec<_>>(),
+        vec![series_ids[0]]
+    );
+    assert_eq!(
+        repo.evaluate(&c, "unwatched_series", 40)
+            .await?
+            .2
+            .into_iter()
+            .map(|m| m.media_id)
+            .collect::<Vec<_>>(),
+        vec![series_ids[1]]
+    );
+    assert_eq!(
+        repo.evaluate(&c, "resume_progress", 40)
+            .await?
+            .2
+            .into_iter()
+            .map(|m| m.media_id)
+            .collect::<Vec<_>>(),
+        vec![resumed.unwrap()]
+    );
+
+    // A real editable copy must describe the same Series scope as its rule,
+    // and Home must attach that exact collection instead of forking it again.
+    use ferrex_core::{
+        api::types::collections::{
+            CollectionMediaKind, CollectionMediaScope,
+            GetCollectionDetailRequest, UpdateCollectionRequest,
+        },
+        database::{
+            repositories::collections::PostgresCollectionRepository,
+            repository_ports::collections::{
+                CollectionReadMode, CollectionRepository,
+            },
+        },
+        domain::home::collection_row_key,
+    };
+    let (original_id, original_hash, _) =
+        repo.evaluate(&c, "recently_released_series", 40).await?;
+    let id = repo
+        .copy(&c, "recently_released_series", copy_request(repo.catalog()))
+        .await?
+        .collection_id
+        .unwrap();
+    assert_ne!(id, original_id);
+    let collections = PostgresCollectionRepository::new(pool.clone());
+    let inspect = GetCollectionDetailRequest {
+        include_rule: true,
+        ..Default::default()
+    };
+    let copied = collections
+        .get_collection_detail(id, inspect.clone(), CollectionReadMode::Normal)
+        .await?
+        .unwrap();
+    assert_eq!(copied.summary.identity.id, id);
+    assert_eq!(
+        copied.summary.media_scope,
+        CollectionMediaScope::Types {
+            media_types: vec![CollectionMediaKind::Series]
+        }
+    );
+    let copied_rule = copied.rule.unwrap();
+    assert_eq!(
+        copied_rule.rule_hash()?,
+        repo.catalog()
+            .definition("recently_released_series")
+            .unwrap()
+            .rule(c.account_id())
+            .rule_hash()?
+    );
+    let (revision, mut rows, _) = repo.snapshot(&c).await?;
+    rows.push(HomePreference {
+        row_key: collection_row_key(id),
+        hidden: false,
+        pinned: false,
+        position: rows.len() as u32,
+    });
+    let attached = repo
+        .attach(
+            &c,
+            HomeAttachRequest {
+                schema_version: 1,
+                mutation_id: Uuid::now_v7(),
+                expected_revision: revision,
+                expected_catalog_revision: repo.catalog().revision().into(),
+                collection_id: id,
+                rows,
+            },
+        )
+        .await?;
+    assert!(attached.source_present);
+    let snapshot = repo.collection_snapshot(&c, id, Some(40)).await?.unwrap();
+    assert_eq!(snapshot.collection_id, id);
+    assert_eq!(snapshot.rule_hash, Some(copied_rule.rule_hash()?));
+    assert_eq!(
+        snapshot
+            .items
+            .iter()
+            .map(|m| m.media_id)
+            .collect::<Vec<_>>(),
+        series_ids
+    );
+    assert_eq!(snapshot.items[0].title, "Series 0");
+    assert_eq!(snapshot.items[1].title, "Series 1");
+
+    let mut edited_rule = copied_rule;
+    edited_rule.limit.max_items = Some(1);
+    collections
+        .update_collection(
+            id,
+            UpdateCollectionRequest {
+                title: Some("Edited release collection".into()),
+                rule: Some(edited_rule),
+                expected_revision: Some(copied.summary.version.revision),
+                ..Default::default()
+            },
+        )
+        .await?;
+    let edited = repo.collection_snapshot(&c, id, Some(40)).await?.unwrap();
+    assert_eq!(edited.collection_id, id);
+    assert_eq!(edited.title, "Edited release collection");
+    assert_eq!(edited.items.len(), 1);
+    assert_eq!(edited.items[0].media_id, series_ids[0]);
+    assert!(edited.definition_revision > snapshot.definition_revision);
+    assert_eq!(
+        repo.catalog().revision_for(&repo.snapshot(&c).await?.1),
+        attached.layout.catalog_revision
+    );
+    // Inspect the original persisted definition before evaluate could reseed it.
+    let original = collections
+        .get_collection_detail(original_id, inspect, CollectionReadMode::Normal)
+        .await?
+        .unwrap();
+    assert_eq!(original.rule.unwrap().rule_hash()?, original_hash);
+    assert_eq!(original.summary.title, "Recently released series");
+    assert_eq!(
+        repo.evaluate(&c, "recently_released_series", 40)
+            .await?
+            .2
+            .len(),
+        2
     );
     Ok(())
 }

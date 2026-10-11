@@ -461,7 +461,7 @@ pub fn system_recently_released_movies_collection(
     )
 }
 
-fn system_audience_rating_picks_collection(
+pub fn system_audience_rating_picks_collection(
     user_id: Uuid,
     library_id: Option<LibraryId>,
 ) -> SystemCollectionDefinition {
@@ -494,23 +494,36 @@ fn system_continue_series_collection(
     user_id: Uuid,
     library_id: LibraryId,
 ) -> SystemCollectionDefinition {
+    system_continue_series_for_scope(user_id, Some(library_id))
+}
+
+pub fn system_continue_series_for_scope(
+    user_id: Uuid,
+    library_id: Option<LibraryId>,
+) -> SystemCollectionDefinition {
     system_definition(
         user_id,
-        Some(library_id),
+        library_id,
         SystemDiscoveryShelf::ContinueSeries,
-        CollectionScope::Library,
-        scoped_media_scope(Some(library_id), CollectionMediaKind::Series),
+        scope_for_library(library_id),
+        scoped_media_scope(library_id, CollectionMediaKind::Series),
         all_rule(
-            vec![
-                media_type_predicate(CollectionMediaKind::Series),
-                library_predicate(library_id),
-                availability_available_predicate(),
-                watch_status_predicate(
-                    user_id,
-                    CollectionRuleOperator::In,
-                    vec![CollectionWatchStatus::InProgress],
-                ),
-            ],
+            {
+                let mut predicates =
+                    vec![media_type_predicate(CollectionMediaKind::Series)];
+                if let Some(id) = library_id {
+                    predicates.push(library_predicate(id));
+                }
+                predicates.extend([
+                    availability_available_predicate(),
+                    watch_status_predicate(
+                        user_id,
+                        CollectionRuleOperator::In,
+                        vec![CollectionWatchStatus::InProgress],
+                    ),
+                ]);
+                predicates
+            },
             vec![
                 sort_key_for_user(
                     CollectionSortField::LastWatchedAt,
@@ -531,23 +544,36 @@ fn system_unwatched_series_collection(
     user_id: Uuid,
     library_id: LibraryId,
 ) -> SystemCollectionDefinition {
+    system_unwatched_series_for_scope(user_id, Some(library_id))
+}
+
+pub fn system_unwatched_series_for_scope(
+    user_id: Uuid,
+    library_id: Option<LibraryId>,
+) -> SystemCollectionDefinition {
     system_definition(
         user_id,
-        Some(library_id),
+        library_id,
         SystemDiscoveryShelf::UnwatchedSeries,
-        CollectionScope::Library,
-        scoped_media_scope(Some(library_id), CollectionMediaKind::Series),
+        scope_for_library(library_id),
+        scoped_media_scope(library_id, CollectionMediaKind::Series),
         all_rule(
-            vec![
-                media_type_predicate(CollectionMediaKind::Series),
-                library_predicate(library_id),
-                availability_available_predicate(),
-                watch_status_predicate(
-                    user_id,
-                    CollectionRuleOperator::Equals,
-                    vec![CollectionWatchStatus::Unwatched],
-                ),
-            ],
+            {
+                let mut predicates =
+                    vec![media_type_predicate(CollectionMediaKind::Series)];
+                if let Some(id) = library_id {
+                    predicates.push(library_predicate(id));
+                }
+                predicates.extend([
+                    availability_available_predicate(),
+                    watch_status_predicate(
+                        user_id,
+                        CollectionRuleOperator::Equals,
+                        vec![CollectionWatchStatus::Unwatched],
+                    ),
+                ]);
+                predicates
+            },
             vec![
                 sort_key(
                     CollectionSortField::RecentlyAdded,

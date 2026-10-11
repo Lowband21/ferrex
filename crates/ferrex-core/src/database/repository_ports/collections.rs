@@ -30,6 +30,19 @@ use crate::api::types::system_collections::{
 };
 use crate::error::{MediaError, Result};
 
+/// Current authorized Home window, not a full collection/channel membership token.
+#[derive(Debug, Clone)]
+pub struct CollectionSourceSnapshot {
+    pub collection_id: CollectionId,
+    pub title: String,
+    pub definition_revision: u64,
+    pub rule_hash: Option<String>,
+    pub window_limit: Option<u16>,
+    pub membership_fingerprint: Option<String>,
+    pub evaluated_at: chrono::DateTime<chrono::Utc>,
+    pub items: Vec<crate::api::types::collections::CollectionMember>,
+}
+
 /// Read projection mode for collection membership availability.
 ///
 /// Normal user-facing reads hide unavailable/tombstoned/missing members by
@@ -129,6 +142,18 @@ pub trait CollectionRepository: Send + Sync {
         Err(MediaError::InvalidMedia(
             "collection deletion is not supported by this repository"
                 .to_string(),
+        ))
+    }
+
+    /// Private, caller-owned source projection. None limit reads metadata only.
+    async fn home_source_snapshot(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+        _id: CollectionId,
+        _limit: Option<u16>,
+    ) -> Result<Option<CollectionSourceSnapshot>> {
+        Err(MediaError::InvalidMedia(
+            "collection source snapshots unsupported".into(),
         ))
     }
 

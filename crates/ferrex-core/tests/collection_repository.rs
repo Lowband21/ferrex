@@ -2142,3 +2142,91 @@ async fn dynamic_rule_text_values_are_parameters_not_sql_fragments(
 
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn home_manual_source_filters_before_limit_and_hides_foreign_metadata(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::api::types::content_access::UpdateContentAccessRequest;
+    use ferrex_core::database::{
+        repositories::content_access::PostgresContentAccessRepository,
+        repository_ports::content_access::ContentAccessRepository,
+    };
+    let owner = Uuid::now_v7();
+    let other = Uuid::now_v7();
+    for id in [owner, other] {
+        sqlx::query(
+            "INSERT INTO users(id,username,display_name) VALUES($1,$2,$2)",
+        )
+        .bind(id)
+        .bind(id.to_string())
+        .execute(&pool)
+        .await?;
+    }
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let c = access.resolve_corpus(owner).await?;
+    access
+        .update_policy(
+            owner,
+            owner,
+            UpdateContentAccessRequest {
+                expected_revision: c.policy_revision(),
+                all_libraries: false,
+                library_ids: vec![movie_library_id()],
+            },
+        )
+        .await?;
+    let c = access.resolve_corpus(owner).await?;
+    let mut request = create_request("Private attached source");
+    request.owner = CollectionOwner {
+        owner_type:
+            ferrex_core::api::types::collections::CollectionOwnerType::User,
+        user_id: Some(owner),
+        ..Default::default()
+    };
+    let created = repo.create_collection(request).await?;
+    let id = created.summary.identity.id;
+    let missing = Uuid::now_v7();
+    let allowed = Uuid::now_v7();
+    seed_movie(&pool, missing, Uuid::now_v7(), "Unavailable first", false)
+        .await?;
+    seed_movie(&pool, allowed, Uuid::now_v7(), "Available second", true)
+        .await?;
+    repo.manual_add_collection_items(
+        id,
+        manual_add_request(
+            &[
+                (MediaID::Movie(MovieID(missing)), Some(0)),
+                (MediaID::Movie(MovieID(allowed)), Some(1)),
+            ],
+            None,
+            None,
+        ),
+        Some(owner),
+    )
+    .await?;
+    let snapshot = repo.home_source_snapshot(&c, id, Some(1)).await?.unwrap();
+    assert_eq!(snapshot.items.len(), 1);
+    assert_eq!(snapshot.items[0].media_id, MediaID::Movie(MovieID(allowed)));
+    assert!(snapshot.rule_hash.is_none());
+    let outsider = access.resolve_corpus(other).await?;
+    assert!(
+        repo.home_source_snapshot(&outsider, id, None)
+            .await?
+            .is_none()
+    );
+    let hidden = repo.home_source_snapshot(&c, id, None).await?.unwrap();
+    assert!(hidden.items.is_empty() && hidden.membership_fingerprint.is_none());
+    sqlx::query(
+        "UPDATE collection_definitions SET visibility='public' WHERE id=$1",
+    )
+    .bind(id.0)
+    .execute(&pool)
+    .await?;
+    assert!(repo.home_source_snapshot(&c, id, None).await?.is_none());
+    Ok(())
+}

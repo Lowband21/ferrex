@@ -25,7 +25,10 @@ use ferrex_core::{
     database::repositories::home::{HomeError, HomeRepository},
     domain::{
         content_access::AuthorizedCorpus,
-        home::{CONTINUE_WATCHING, HomeCatalog},
+        home::{
+            CONTINUE_WATCHING, HomeCatalog, MAX_ATTACHED_COLLECTIONS,
+            MAX_HOME_ROWS, attached_collection,
+        },
     },
     types::Media,
 };
@@ -35,6 +38,8 @@ pub fn routes(catalog: Arc<HomeCatalog>) -> Router<AppState> {
     Router::new()
         .route(v1::home::ROOT, get(read))
         .route(v1::home::LAYOUT, put(layout))
+        .route(v1::home::ATTACH, post(attach))
+        .route(v1::home::DETACH, post(detach))
         // matchit rejects a parameter followed by a colon suffix; capture the
         // segment and admit only the exact public :copy action below.
         .route("/api/v1/home/rows/{row_action}", post(copy))
@@ -95,7 +100,24 @@ async fn project(
                 };
                 s.library_id
             }
-            _ => return Err(AppError::internal("home_unsupported_projection")),
+            Media::Season(s) => {
+                item.title = s.details.name;
+                item.poster_iid = s.details.primary_poster_iid;
+                item.release_date = s.details.air_date;
+                item.runtime_minutes = s.details.runtime;
+                s.library_id
+            }
+            Media::Episode(e) => {
+                item.title = e.details.name;
+                item.backdrop_iid = e.details.primary_still_iid;
+                item.release_date = e.details.air_date;
+                item.runtime_minutes = e.details.runtime;
+                item.ratings = DiscoveryRatingSummary {
+                    audience: e.details.vote_average,
+                    critic: None,
+                };
+                e.library_id
+            }
         };
         if !c.permits_library(library) {
             return Err(AppError::conflict("home_authority_changed"));
@@ -132,6 +154,7 @@ pub async fn read(
         HomeRepository::new(state.postgres().pool().clone(), catalog.clone());
     let (layout_revision, prefs, enrollment) =
         repo.snapshot(&c).await.map_err(error)?;
+    let catalog_revision = catalog.revision_for(&prefs);
     // One budget across all rows; never reset a per-row timer into an unbounded GET.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
     let mut rows = vec![];
@@ -141,6 +164,7 @@ pub async fn read(
         }
         let resume = pref.row_key == CONTINUE_WATCHING;
         let definition = catalog.definition(&pref.row_key);
+        let attached = attached_collection(&pref.row_key);
         let mut row = HomeRow {
             row_key: pref.row_key.clone(),
             kind: if resume {
@@ -148,9 +172,14 @@ pub async fn read(
             } else {
                 HomeRowKind::Collection
             },
-            title: definition
-                .map(|d| d.title.clone())
-                .unwrap_or_else(|| "Continue watching".into()),
+            title: definition.map(|d| d.title.clone()).unwrap_or_else(|| {
+                if resume {
+                    "Continue watching"
+                } else {
+                    "Collection unavailable"
+                }
+                .into()
+            }),
             reason: definition.map(|d| d.reason.clone()),
             collection_id: None,
             definition_revision: None,
@@ -164,12 +193,46 @@ pub async fn read(
             },
             items: vec![],
             evaluated_at: None,
-            can_copy: !resume,
+            can_copy: definition.is_some(),
+            source: if resume {
+                Some(HomeRowSource::Operational)
+            } else {
+                None
+            },
             unavailable_reason: None,
         };
-        if !pref.hidden {
+        if !pref.hidden || attached.is_some() {
             let result = tokio::time::timeout_at(deadline, async {
-                if resume {
+                if let Some(id) = attached {
+                    let snapshot = repo
+                        .collection_snapshot(
+                            &c,
+                            id,
+                            (!pref.hidden).then_some(limit as u16),
+                        )
+                        .await
+                        .map_err(error)?
+                        .ok_or_else(|| {
+                            AppError::not_found("home_source_unavailable")
+                        })?;
+                    row.title = snapshot.title;
+                    row.collection_id = Some(id);
+                    row.definition_revision =
+                        Some(snapshot.definition_revision.to_string());
+                    row.evaluated_at = Some(snapshot.evaluated_at);
+                    row.source = Some(HomeRowSource::Collection {
+                        collection_id: id,
+                        definition_revision: snapshot.definition_revision,
+                        rule_hash: snapshot.rule_hash,
+                        window_limit: snapshot.window_limit,
+                        membership_fingerprint: snapshot.membership_fingerprint,
+                        evaluated_at: snapshot.evaluated_at,
+                    });
+                    if !pref.hidden {
+                        row.items =
+                            project(&state, &c, snapshot.items, "").await?;
+                    }
+                } else if resume {
                     let watch = state
                         .unit_of_work()
                         .watch_status
@@ -185,6 +248,9 @@ pub async fn read(
                         .await
                         .map_err(error)?;
                     row.collection_id = Some(id);
+                    row.source = Some(HomeRowSource::Catalog {
+                        definition_revision: hash.clone(),
+                    });
                     row.definition_revision = Some(hash);
                     row.items = project(
                         &state,
@@ -199,12 +265,16 @@ pub async fn read(
             .await;
             match result {
                 Ok(Ok(())) => {
-                    row.state = if row.items.is_empty() {
+                    row.state = if pref.hidden {
+                        HomeRowState::Hidden
+                    } else if row.items.is_empty() {
                         HomeRowState::Empty
                     } else {
                         HomeRowState::Ready
                     };
-                    row.evaluated_at = Some(chrono::Utc::now());
+                    if !pref.hidden && row.evaluated_at.is_none() {
+                        row.evaluated_at = Some(chrono::Utc::now());
+                    }
                 }
                 Ok(Err(e)) if e.status == StatusCode::CONFLICT => {
                     return Err(e);
@@ -248,13 +318,18 @@ pub async fn read(
         } else {
             HomeCatalogStatus::Unconfigured
         },
-        catalog_revision: catalog.revision().into(),
+        catalog_revision,
         layout_revision,
         taste: HomeTaste {
             supported: false,
             enabled: false,
         },
         rows,
+        row_sources: Some(HomeRowSourceSupport {
+            version: 1,
+            max_rows: MAX_HOME_ROWS as u32,
+            max_attached_collections: MAX_ATTACHED_COLLECTIONS as u32,
+        }),
         suggestions: Some(HomeSuggestions::new(
             enrollment,
             catalog.recommendations(),
@@ -287,6 +362,33 @@ pub async fn copy(
     Ok(Json(ApiResponse::success(
         HomeRepository::new(state.postgres().pool().clone(), catalog)
             .copy(&c, key, r)
+            .await
+            .map_err(error)?,
+    )))
+}
+
+pub async fn attach(
+    State(state): State<AppState>,
+    Extension(c): Extension<AuthorizedCorpus>,
+    Extension(catalog): Extension<Arc<HomeCatalog>>,
+    Json(r): Json<HomeAttachRequest>,
+) -> AppResult<Json<ApiResponse<HomeSourceMutationResponse>>> {
+    Ok(Json(ApiResponse::success(
+        HomeRepository::new(state.postgres().pool().clone(), catalog)
+            .attach(&c, r)
+            .await
+            .map_err(error)?,
+    )))
+}
+pub async fn detach(
+    State(state): State<AppState>,
+    Extension(c): Extension<AuthorizedCorpus>,
+    Extension(catalog): Extension<Arc<HomeCatalog>>,
+    Json(r): Json<HomeDetachRequest>,
+) -> AppResult<Json<ApiResponse<HomeSourceMutationResponse>>> {
+    Ok(Json(ApiResponse::success(
+        HomeRepository::new(state.postgres().pool().clone(), catalog)
+            .detach(&c, r)
             .await
             .map_err(error)?,
     )))

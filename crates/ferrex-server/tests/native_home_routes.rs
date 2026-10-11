@@ -368,7 +368,7 @@ async fn production_suggestions_require_explicit_save_and_skip_stays_continue_on
     let support = offered.suggestions.as_ref().unwrap().v1().unwrap();
     assert_eq!(support.enrollment, HomeSuggestionEnrollment::Pending);
     assert_eq!(support.recommended_row_keys.len(), 4);
-    assert_eq!(offered.rows.len(), 9);
+    assert_eq!(offered.rows.len(), 17);
     assert!(
         offered
             .rows
@@ -483,5 +483,243 @@ async fn production_suggestions_require_explicit_save_and_skip_stays_continue_on
         read.suggestions.unwrap().v1().unwrap().enrollment,
         HomeSuggestionEnrollment::Configured
     );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn attached_collection_routes_preserve_identity_hidden_metadata_and_replay(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::domain::home::collection_row_key;
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let server = server(router.with_state(state.clone()))?;
+    let (_, token) =
+        common::create_test_account(&server, &state, "source-owner").await?;
+    let (_, other) =
+        common::create_test_account(&server, &state, "source-other").await?;
+    let bearer = format!("Bearer {token}");
+    let offered = server
+        .get("/api/v1/home?include_hidden=true")
+        .add_header("authorization", bearer.as_str())
+        .await
+        .json::<ApiResponse<HomeResponse>>()
+        .data
+        .unwrap();
+    assert_eq!(offered.row_sources.as_ref().unwrap().max_rows, 33);
+    let copied = server
+        .post("/api/v1/home/rows/recently_added_movies:copy")
+        .add_header("authorization", bearer.as_str())
+        .json(&HomeCopyRequest {
+            schema_version: 1,
+            request_id: Uuid::now_v7(),
+            expected_catalog_revision: offered.catalog_revision.clone(),
+            title: "My row source".into(),
+        })
+        .await;
+    copied.assert_status_ok();
+    let id = copied
+        .json::<ApiResponse<HomeCopyResponse>>()
+        .data
+        .unwrap()
+        .collection_id
+        .unwrap();
+    let mut rows: Vec<_> = offered
+        .rows
+        .iter()
+        .map(|r| HomePreference {
+            row_key: r.row_key.clone(),
+            hidden: r.hidden,
+            pinned: r.pinned,
+            position: r.position,
+        })
+        .collect();
+    rows.push(HomePreference {
+        row_key: collection_row_key(id),
+        hidden: true,
+        pinned: false,
+        position: rows.len() as u32,
+    });
+    let request = HomeAttachRequest {
+        schema_version: 1,
+        mutation_id: Uuid::now_v7(),
+        expected_revision: offered.layout_revision,
+        expected_catalog_revision: offered.catalog_revision,
+        collection_id: id,
+        rows,
+    };
+    server
+        .post(v1::home::ATTACH)
+        .json(&request)
+        .await
+        .assert_status_unauthorized();
+    server
+        .post(v1::home::ATTACH)
+        .add_header("authorization", format!("Bearer {other}"))
+        .json(&request)
+        .await
+        .assert_status_not_found();
+    let added = server
+        .post(v1::home::ATTACH)
+        .add_header("authorization", bearer.as_str())
+        .json(&request)
+        .await;
+    added.assert_status_ok();
+    let added = added
+        .json::<ApiResponse<HomeSourceMutationResponse>>()
+        .data
+        .unwrap();
+    assert!(added.source_present);
+    sqlx::query("UPDATE collection_definitions SET title='Edited source title',revision=revision+1 WHERE id=$1").bind(id.0).execute(&pool).await?;
+    let read = server
+        .get("/api/v1/home?include_hidden=true")
+        .add_header("authorization", bearer.as_str())
+        .await;
+    read.assert_status_ok();
+    let read = read.json::<ApiResponse<HomeResponse>>().data.unwrap();
+    let row = read
+        .rows
+        .iter()
+        .find(|r| r.row_key == collection_row_key(id))
+        .unwrap();
+    assert_eq!(row.title, "Edited source title");
+    assert_eq!(row.state, HomeRowState::Hidden);
+    assert!(!row.can_copy && row.items.is_empty());
+    assert!(matches!(
+        &row.source,
+        Some(HomeRowSource::Collection {
+            window_limit: None,
+            membership_fingerprint: None,
+            ..
+        })
+    ));
+    assert_eq!(read.catalog_revision, added.layout.catalog_revision);
+    sqlx::query("UPDATE collection_definitions SET archived_at=now(),revision=revision+1 WHERE id=$1").bind(id.0).execute(&pool).await?;
+    let read = server
+        .get("/api/v1/home?include_hidden=true")
+        .add_header("authorization", bearer.as_str())
+        .await
+        .json::<ApiResponse<HomeResponse>>()
+        .data
+        .unwrap();
+    let row = read
+        .rows
+        .iter()
+        .find(|r| r.row_key == collection_row_key(id))
+        .unwrap();
+    assert_eq!(row.state, HomeRowState::Unavailable);
+    assert!(
+        row.collection_id.is_none()
+            && row.source.is_none()
+            && row.items.is_empty()
+    );
+    assert_eq!(row.title, "Collection unavailable");
+    let removed = server
+        .post(v1::home::DETACH)
+        .add_header("authorization", bearer.as_str())
+        .json(&HomeDetachRequest {
+            schema_version: 1,
+            mutation_id: Uuid::now_v7(),
+            expected_revision: read.layout_revision,
+            expected_catalog_revision: read.catalog_revision,
+            collection_id: id,
+        })
+        .await;
+    removed.assert_status_ok();
+    assert!(
+        !removed
+            .json::<ApiResponse<HomeSourceMutationResponse>>()
+            .data
+            .unwrap()
+            .source_present
+    );
+    let replay = server
+        .post(v1::home::ATTACH)
+        .add_header("authorization", bearer.as_str())
+        .json(&request)
+        .await;
+    replay.assert_status_ok();
+    let replay = replay
+        .json::<ApiResponse<HomeSourceMutationResponse>>()
+        .data
+        .unwrap();
+    assert!(!replay.source_present && replay.layout.replayed);
+    assert_eq!(replay.layout.receipt.mutation_id, request.mutation_id);
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn optional_resume_projects_episode_without_operational_playback_state(
+    pool: PgPool,
+) -> Result<()> {
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let server = server(router.with_state(state.clone()))?;
+    let (owner, token) =
+        common::create_test_account(&server, &state, "episode-row-owner")
+            .await?;
+    let bearer = format!("Bearer {token}");
+    let lib = Uuid::now_v7();
+    let series = Uuid::now_v7();
+    let season = Uuid::now_v7();
+    let episode = Uuid::now_v7();
+    let file = Uuid::now_v7();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Series','tvshows',ARRAY['/fixture'])").bind(lib).execute(&pool).await?;
+    sqlx::query("INSERT INTO series(id,library_id,tmdb_id,title) VALUES($1,$2,500,'Resume series')").bind(series).bind(lib).execute(&pool).await?;
+    sqlx::query("INSERT INTO season_references(id,series_id,season_number,tmdb_series_id,library_id) VALUES($1,$2,1,500,$3)").bind(season).bind(series).bind(lib).execute(&pool).await?;
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,$3,'episode',$4,$4,10)").bind(file).bind(lib).bind(episode).bind(file.to_string()).execute(&pool).await?;
+    sqlx::query("INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id) VALUES($1,$2,$3,$4,1,1,500)").bind(episode).bind(series).bind(season).bind(file).execute(&pool).await?;
+    sqlx::query("INSERT INTO episode_metadata(episode_id,tmdb_id,name) VALUES($1,501,'Episode in progress')").bind(episode).execute(&pool).await?;
+    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,3,50,100,1234,1234)").bind(owner).bind(episode).execute(&pool).await?;
+    let offered = server
+        .get("/api/v1/home?include_hidden=true")
+        .add_header("authorization", bearer.as_str())
+        .await
+        .json::<ApiResponse<HomeResponse>>()
+        .data
+        .unwrap();
+    server
+        .put(v1::home::LAYOUT)
+        .add_header("authorization", bearer.as_str())
+        .json(&HomeLayoutRequest {
+            schema_version: 1,
+            mutation_id: Uuid::now_v7(),
+            expected_revision: offered.layout_revision,
+            expected_catalog_revision: offered.catalog_revision,
+            rows: offered
+                .rows
+                .iter()
+                .map(|r| HomePreference {
+                    row_key: r.row_key.clone(),
+                    hidden: r.row_key != "resume_progress",
+                    pinned: r.pinned,
+                    position: r.position,
+                })
+                .collect(),
+            suggestion_action: Some(HomeSuggestionAction::SaveChoices),
+        })
+        .await
+        .assert_status_ok();
+    let read = server
+        .get(v1::home::ROOT)
+        .add_header("authorization", bearer.as_str())
+        .await;
+    read.assert_status_ok();
+    let read = read.json::<ApiResponse<HomeResponse>>().data.unwrap();
+    assert_eq!(read.rows.len(), 1);
+    assert_eq!(read.rows[0].kind, HomeRowKind::Collection);
+    assert_eq!(read.rows[0].state, HomeRowState::Ready, "{read:?}");
+    assert_eq!(read.rows[0].items[0].title, "Episode in progress");
+    assert_eq!(
+        read.rows[0].items[0].media_id,
+        ferrex_core::types::MediaID::Episode(ferrex_core::types::EpisodeID(
+            episode
+        ))
+    );
+    assert!(read.rows[0].items[0].playback.is_none());
     Ok(())
 }

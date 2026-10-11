@@ -33,6 +33,8 @@ pub struct HomeRow {
     pub evaluated_at: Option<DateTime<Utc>>,
     pub can_copy: bool,
     pub unavailable_reason: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<HomeRowSource>,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct HomeAuthority {
@@ -62,6 +64,8 @@ pub struct HomeResponse {
     pub rows: Vec<HomeRow>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub suggestions: Option<HomeSuggestions>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub row_sources: Option<HomeRowSourceSupport>,
 }
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -206,4 +210,97 @@ impl<'de> Deserialize<'de> for HomeSuggestions {
             Ok(Self::Unsupported { version })
         }
     }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum HomeRowSource {
+    Operational,
+    Catalog {
+        definition_revision: String,
+    },
+    Collection {
+        collection_id: CollectionId,
+        definition_revision: u64,
+        rule_hash: Option<String>,
+        window_limit: Option<u16>,
+        membership_fingerprint: Option<String>,
+        evaluated_at: DateTime<Utc>,
+    },
+    #[serde(other)]
+    Unsupported,
+}
+#[derive(Debug, Clone, Serialize)]
+pub struct HomeRowSourceSupport {
+    pub version: u32,
+    #[serde(default)]
+    pub max_rows: u32,
+    #[serde(default)]
+    pub max_attached_collections: u32,
+}
+impl<'de> Deserialize<'de> for HomeRowSourceSupport {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        let version = value
+            .get("version")
+            .and_then(|v| v.as_u64())
+            .and_then(|v| u32::try_from(v).ok())
+            .ok_or_else(|| {
+                serde::de::Error::custom(
+                    "missing or invalid Home row sources version",
+                )
+            })?;
+        if version != 1 {
+            return Ok(Self {
+                version,
+                max_rows: 0,
+                max_attached_collections: 0,
+            });
+        }
+        #[derive(Deserialize)]
+        struct V1 {
+            max_rows: u32,
+            max_attached_collections: u32,
+        }
+        let supported: V1 =
+            serde_json::from_value(value).map_err(serde::de::Error::custom)?;
+        Ok(Self {
+            version,
+            max_rows: supported.max_rows,
+            max_attached_collections: supported.max_attached_collections,
+        })
+    }
+}
+impl HomeRowSourceSupport {
+    pub fn supports_v1(&self) -> bool {
+        self.version == 1
+    }
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeAttachRequest {
+    pub schema_version: u32,
+    pub mutation_id: Uuid,
+    pub expected_revision: i64,
+    pub expected_catalog_revision: String,
+    pub collection_id: CollectionId,
+    pub rows: Vec<HomePreference>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HomeDetachRequest {
+    pub schema_version: u32,
+    pub mutation_id: Uuid,
+    pub expected_revision: i64,
+    pub expected_catalog_revision: String,
+    pub collection_id: CollectionId,
+}
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HomeSourceMutationResponse {
+    pub schema_version: u32,
+    pub collection_id: CollectionId,
+    pub source_present: bool,
+    pub layout: HomeLayoutResponse,
 }

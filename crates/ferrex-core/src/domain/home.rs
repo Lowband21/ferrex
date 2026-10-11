@@ -9,12 +9,28 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashSet};
 use uuid::Uuid;
 pub const CONTINUE_WATCHING: &str = "continue_watching";
+pub const MAX_HOME_ROWS: usize = 33;
+pub const MAX_ATTACHED_COLLECTIONS: usize = 16;
+pub fn collection_row_key(id: CollectionId) -> String {
+    format!("collection_{}", id.0.simple())
+}
+pub fn attached_collection(key: &str) -> Option<CollectionId> {
+    let raw = key.strip_prefix("collection_")?;
+    let id = CollectionId(Uuid::parse_str(raw).ok()?);
+    (collection_row_key(id) == key).then_some(id)
+}
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HomeRuleKind {
     RecentlyAddedMovies,
     RecentlyAddedSeries,
     NewestMovieReleases,
+    RecentlyReleasedMovies,
+    RecentlyReleasedSeries,
+    AudienceRatingPicks,
+    ContinueSeries,
+    UnwatchedSeries,
+    ResumeProgress,
     MoviesUpTo90,
     ComedyMoviesUpTo110,
     Thrillers90To120,
@@ -41,6 +57,14 @@ impl HomeCatalog {
     pub fn production() -> Self {
         use HomeRuleKind::*;
         let definitions = [
+            ("resume_progress", "Resume (2–94%)", "Available movies and episodes at 2–94% progress, most recently watched first. This collection is distinct from Continue watching.", ResumeProgress),
+            ("recently_added_movies", "Recently added movies", "Available movies, including completed titles, ordered by when their files were added.", RecentlyAddedMovies),
+            ("recently_released_movies", "Recently released movies", "Available movies, including completed titles, newest release date first; unknown dates last. Up to 40 items.", RecentlyReleasedMovies),
+            ("audience_rating_picks", "Audience rating picks", "Available movies excluding completed titles, with a stored audience rating, highest first. No score or vote-count threshold.", AudienceRatingPicks),
+            ("continue_series", "Continue series", "Available series in progress for this account, most recently watched first.", ContinueSeries),
+            ("unwatched_series", "Unwatched series", "Available series not started by this account, most recently added first.", UnwatchedSeries),
+            ("recently_added_series", "Recently added series", "Series with available episodes, most recently added first.", RecentlyAddedSeries),
+            ("recently_released_series", "Recently released series", "Series with available episodes, newest first-air date first; unknown dates last. Up to 40 items.", RecentlyReleasedSeries),
             ("movies_up_to_90", "90 minutes or less", "Available movies with runtime 1–90 minutes, most recently added first.", MoviesUpTo90),
             ("comedy_movies_up_to_110", "Comedy under two hours", "Available movies tagged comedy with runtime 1–110 minutes, most recently added first.", ComedyMoviesUpTo110),
             ("thrillers_90_to_120", "Thriller night", "Available movies tagged thriller with runtime 90–120 minutes, newest release date first; unknown release dates last.", Thrillers90To120),
@@ -57,11 +81,12 @@ impl HomeCatalog {
     /// Trusted server construction, never deserialized from an HTTP request.
     pub fn new(definitions: Vec<HomeDefinition>) -> Result<Self> {
         let mut keys = HashSet::new();
-        if definitions.len() > 8
+        if definitions.len() > 16
             || definitions.iter().any(|d| {
                 d.row_key.is_empty()
                     || d.row_key.len() > 80
                     || d.row_key == CONTINUE_WATCHING
+                    || d.row_key.starts_with("collection_")
                     || !d.row_key.bytes().all(|b| {
                         b.is_ascii_lowercase()
                             || b.is_ascii_digit()
@@ -110,6 +135,21 @@ impl HomeCatalog {
     pub fn definition(&self, key: &str) -> Option<&HomeDefinition> {
         self.definitions().find(|d| d.row_key == key)
     }
+    pub fn revision_for(&self, stored: &[HomePreference]) -> String {
+        let mut keys: Vec<_> = stored
+            .iter()
+            .filter(|p| attached_collection(&p.row_key).is_some())
+            .map(|p| p.row_key.as_str())
+            .collect();
+        keys.sort_unstable();
+        keys.dedup();
+        if keys.is_empty() {
+            self.revision.clone()
+        } else {
+            canonical_hash(&(self.revision(), keys))
+                .expect("serializable catalog identities")
+        }
+    }
     pub fn preferences(
         &self,
         stored: &[HomePreference],
@@ -117,7 +157,13 @@ impl HomeCatalog {
         let by_key: BTreeMap<_, _> =
             stored.iter().map(|p| (p.row_key.as_str(), p)).collect();
         let keys = std::iter::once(CONTINUE_WATCHING)
-            .chain(self.definitions().map(|d| d.row_key.as_str()));
+            .chain(self.definitions().map(|d| d.row_key.as_str()))
+            .chain(
+                stored
+                    .iter()
+                    .filter(|p| attached_collection(&p.row_key).is_some())
+                    .map(|p| p.row_key.as_str()),
+            );
         let mut rows: Vec<_> = keys
             .enumerate()
             .map(|(position, key)| {
@@ -137,9 +183,13 @@ impl HomeCatalog {
         }
         rows
     }
-    pub fn validate_layout(&self, rows: &[HomePreference]) -> Result<()> {
+    pub fn validate_layout(
+        &self,
+        rows: &[HomePreference],
+        stored: &[HomePreference],
+    ) -> Result<()> {
         let expected: HashSet<_> = self
-            .preferences(&[])
+            .preferences(stored)
             .into_iter()
             .map(|p| p.row_key)
             .collect();
@@ -177,7 +227,15 @@ impl HomeDefinition {
         let mut rule = self.base_definition(account).rule;
         // Home recency means all available titles, including completed ones. Preserve
         // the legacy Explore factories' viewing-status behavior for their callers.
-        if let CollectionRulePredicate::All { clauses } = &mut rule.predicate {
+        if !matches!(
+            self.rule,
+            HomeRuleKind::AudienceRatingPicks
+                | HomeRuleKind::ContinueSeries
+                | HomeRuleKind::UnwatchedSeries
+                | HomeRuleKind::ResumeProgress
+        ) && let CollectionRulePredicate::All { clauses } =
+            &mut rule.predicate
+        {
             clauses.retain(|p| {
                 !matches!(
                     p,
@@ -245,6 +303,12 @@ impl HomeDefinition {
             HomeRuleKind::RecentlyAddedMovies
                 | HomeRuleKind::RecentlyAddedSeries
                 | HomeRuleKind::NewestMovieReleases
+                | HomeRuleKind::RecentlyReleasedMovies
+                | HomeRuleKind::RecentlyReleasedSeries
+                | HomeRuleKind::AudienceRatingPicks
+                | HomeRuleKind::ContinueSeries
+                | HomeRuleKind::UnwatchedSeries
+                | HomeRuleKind::ResumeProgress
         ) {
             rule.limit.max_items = Some(20);
             rule.sort.keys[0].field = if matches!(
@@ -256,11 +320,30 @@ impl HomeDefinition {
                 CollectionSortField::RecentlyAdded
             };
         }
+        if matches!(
+            self.rule,
+            HomeRuleKind::RecentlyReleasedMovies
+                | HomeRuleKind::RecentlyReleasedSeries
+        ) {
+            rule.sort.keys[0].field = CollectionSortField::ReleaseDate;
+        }
         rule
     }
     fn base_definition(&self, account: Uuid) -> SystemCollectionDefinition {
         match self.rule {
-            HomeRuleKind::RecentlyAddedSeries | HomeRuleKind::ComedySeries => {
+            HomeRuleKind::AudienceRatingPicks => {
+                system_audience_rating_picks_collection(account, None)
+            }
+            HomeRuleKind::ContinueSeries => {
+                system_continue_series_for_scope(account, None)
+            }
+            HomeRuleKind::UnwatchedSeries => {
+                system_unwatched_series_for_scope(account, None)
+            }
+            HomeRuleKind::ResumeProgress => system_resume_collection(account),
+            HomeRuleKind::RecentlyAddedSeries
+            | HomeRuleKind::ComedySeries
+            | HomeRuleKind::RecentlyReleasedSeries => {
                 system_recently_added_series_for_scope(account, None)
             }
             HomeRuleKind::NewestMovieReleases => {
@@ -313,7 +396,20 @@ impl HomeDefinition {
             visibility: CollectionVisibility::Private,
             presentation: CollectionPresentationMode::Shelf,
             media_scope: match self.rule {
+                HomeRuleKind::ResumeProgress => CollectionMediaScope::Types {
+                    media_types: vec![
+                        CollectionMediaKind::Movie,
+                        CollectionMediaKind::Episode,
+                    ],
+                },
+                HomeRuleKind::ContinueSeries
+                | HomeRuleKind::UnwatchedSeries => {
+                    CollectionMediaScope::Types {
+                        media_types: vec![CollectionMediaKind::Series],
+                    }
+                }
                 HomeRuleKind::RecentlyAddedSeries
+                | HomeRuleKind::RecentlyReleasedSeries
                 | HomeRuleKind::ComedySeries => CollectionMediaScope::Types {
                     media_types: vec![CollectionMediaKind::Series],
                 },

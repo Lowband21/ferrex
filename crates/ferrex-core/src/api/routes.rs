@@ -7,6 +7,8 @@ macro_rules! v1_path {
 /// Versioned API route definitions shared across Ferrex services
 pub mod v1 {
     pub mod home {
+        pub const ATTACH: &str = v1_path!("/home/rows:attach");
+        pub const DETACH: &str = v1_path!("/home/rows:detach");
         pub const ROOT: &str = v1_path!("/home");
         pub const LAYOUT: &str = v1_path!("/home/layout");
         pub const COPY: &str = v1_path!("/home/rows/{row_key}:copy");

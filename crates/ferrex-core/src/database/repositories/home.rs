@@ -6,10 +6,15 @@ use super::{
 use crate::{
     api::types::{collections::*, home::*},
     application::lab_selection::canonical_hash,
-    database::repository_ports::collections::CollectionRepository,
+    database::repository_ports::collections::{
+        CollectionRepository, CollectionSourceSnapshot,
+    },
     domain::{
         content_access::AuthorizedCorpus,
-        home::{CONTINUE_WATCHING, HomeCatalog},
+        home::{
+            CONTINUE_WATCHING, HomeCatalog, MAX_ATTACHED_COLLECTIONS,
+            MAX_HOME_ROWS, attached_collection, collection_row_key,
+        },
     },
     error::MediaError,
 };
@@ -116,13 +121,87 @@ impl HomeRepository {
         c: &AuthorizedCorpus,
         r: HomeLayoutRequest,
     ) -> Result<HomeLayoutResponse> {
+        let hash = canonical_hash(&r)?;
+        self.mutate(c, r, hash, None).await
+    }
+    pub async fn attach(
+        &self,
+        c: &AuthorizedCorpus,
+        r: HomeAttachRequest,
+    ) -> Result<HomeSourceMutationResponse> {
+        let hash = canonical_hash(&("home_attach_v1", &r))?;
+        let id = r.collection_id;
+        let layout = self
+            .mutate(
+                c,
+                HomeLayoutRequest {
+                    schema_version: r.schema_version,
+                    mutation_id: r.mutation_id,
+                    expected_revision: r.expected_revision,
+                    expected_catalog_revision: r.expected_catalog_revision,
+                    rows: r.rows,
+                    suggestion_action: Some(HomeSuggestionAction::SaveChoices),
+                },
+                hash,
+                Some((id, true)),
+            )
+            .await?;
+        Ok(HomeSourceMutationResponse {
+            schema_version: 1,
+            collection_id: id,
+            source_present: layout
+                .rows
+                .iter()
+                .any(|p| p.row_key == collection_row_key(id)),
+            layout,
+        })
+    }
+    pub async fn detach(
+        &self,
+        c: &AuthorizedCorpus,
+        r: HomeDetachRequest,
+    ) -> Result<HomeSourceMutationResponse> {
+        let hash = canonical_hash(&("home_detach_v1", &r))?;
+        let id = r.collection_id;
+        let layout = self
+            .mutate(
+                c,
+                HomeLayoutRequest {
+                    schema_version: r.schema_version,
+                    mutation_id: r.mutation_id,
+                    expected_revision: r.expected_revision,
+                    expected_catalog_revision: r.expected_catalog_revision,
+                    rows: vec![],
+                    suggestion_action: None,
+                },
+                hash,
+                Some((id, false)),
+            )
+            .await?;
+        Ok(HomeSourceMutationResponse {
+            schema_version: 1,
+            collection_id: id,
+            source_present: layout
+                .rows
+                .iter()
+                .any(|p| p.row_key == collection_row_key(id)),
+            layout,
+        })
+    }
+    async fn mutate(
+        &self,
+        c: &AuthorizedCorpus,
+        mut r: HomeLayoutRequest,
+        hash: String,
+        change: Option<(CollectionId, bool)>,
+    ) -> Result<HomeLayoutResponse> {
         version(r.schema_version)?;
-        if r.rows.len() > 9 {
+        if r.rows.len() > MAX_HOME_ROWS {
             return Err(HomeError::Invalid("home_invalid_layout"));
         }
-        let hash = canonical_hash(&r)?;
         let mut tx = self.begin(c).await?;
-        let (revision, stored, enrollment) = Self::scope(&mut tx, c).await?;
+        let (revision, mut stored, enrollment) =
+            Self::scope(&mut tx, c).await?;
         if let Some(old) = sqlx::query!(
             "SELECT payload_hash,receipt FROM native_home_layout_mutations WHERE server_id=$1 AND account_id=$2 AND mutation_id=$3",
             c.server_id(),
@@ -138,21 +217,57 @@ impl HomeRepository {
             return Ok(HomeLayoutResponse {
                 schema_version: 1,
                 layout_revision: revision,
-                catalog_revision: self.catalog.revision().into(),
+                catalog_revision: self.catalog.revision_for(&stored),
                 rows: self.catalog.preferences(&stored),
                 receipt: serde_json::from_value(old.receipt)?,
                 replayed: true,
                 suggestion_enrollment: Some(enrollment),
             });
         }
-        if r.expected_catalog_revision != self.catalog.revision() {
+        if r.expected_catalog_revision != self.catalog.revision_for(&stored) {
             return Err(HomeError::Conflict("home_catalog_conflict"));
         }
         if r.expected_revision != revision {
             return Err(HomeError::Conflict("home_layout_conflict"));
         }
+        if let Some((id, attach)) = change {
+            let key = collection_row_key(id);
+            if attach {
+                if !PostgresCollectionRepository::lock_home_source(
+                    &mut tx, c, id,
+                )
+                .await?
+                {
+                    return Err(HomeError::NotFound);
+                }
+                if !stored.iter().any(|p| p.row_key == key) {
+                    if stored
+                        .iter()
+                        .filter(|p| attached_collection(&p.row_key).is_some())
+                        .count()
+                        >= MAX_ATTACHED_COLLECTIONS
+                    {
+                        return Err(HomeError::Conflict(
+                            "home_attachment_limit",
+                        ));
+                    }
+                    stored.push(HomePreference {
+                        row_key: key,
+                        hidden: false,
+                        pinned: false,
+                        position: MAX_HOME_ROWS as u32 - 1,
+                    });
+                }
+            } else {
+                if !stored.iter().any(|p| p.row_key == key) {
+                    return Err(HomeError::NotFound);
+                }
+                stored.retain(|p| p.row_key != key);
+                r.rows = self.catalog.preferences(&stored);
+            }
+        }
         self.catalog
-            .validate_layout(&r.rows)
+            .validate_layout(&r.rows, &stored)
             .map_err(|_| HomeError::Invalid("home_invalid_layout"))?;
         let any_selected = r
             .rows
@@ -226,7 +341,7 @@ impl HomeRepository {
         let receipt = HomeLayoutReceipt {
             mutation_id: r.mutation_id,
             revision: next,
-            catalog_revision: self.catalog.revision().into(),
+            catalog_revision: self.catalog.revision_for(&merged),
         };
         let value = serde_json::to_value(&receipt)?;
         sqlx::query!(
@@ -243,12 +358,28 @@ impl HomeRepository {
         Ok(HomeLayoutResponse {
             schema_version: 1,
             layout_revision: next,
-            catalog_revision: self.catalog.revision().into(),
+            catalog_revision: self.catalog.revision_for(&merged),
             rows: self.catalog.preferences(&merged),
             receipt,
             replayed: false,
             suggestion_enrollment: Some(next_enrollment),
         })
+    }
+    pub async fn collection_snapshot(
+        &self,
+        c: &AuthorizedCorpus,
+        id: CollectionId,
+        limit: Option<u16>,
+    ) -> Result<Option<CollectionSourceSnapshot>> {
+        PostgresCollectionRepository::new(self.pool.clone())
+            .home_source_snapshot(c, id, limit)
+            .await
+            .map_err(|error| match error {
+                MediaError::Conflict(_) => {
+                    HomeError::Conflict("home_source_or_authority_changed")
+                }
+                other => HomeError::Core(other),
+            })
     }
     pub async fn evaluate(
         &self,
@@ -312,7 +443,7 @@ impl HomeRepository {
         }
         let hash = canonical_hash(&(key, &r))?;
         let mut tx = self.begin(c).await?;
-        Self::scope(&mut tx, c).await?;
+        let (_, stored, _) = Self::scope(&mut tx, c).await?;
         if let Some(old) = sqlx::query!(
             "SELECT payload_hash,collection_id FROM native_home_copy_requests WHERE server_id=$1 AND account_id=$2 AND request_id=$3",
             c.server_id(),
@@ -344,7 +475,7 @@ impl HomeRepository {
                 collection_revision: revision,
             });
         }
-        if r.expected_catalog_revision != self.catalog.revision() {
+        if r.expected_catalog_revision != self.catalog.revision_for(&stored) {
             return Err(HomeError::Conflict("home_catalog_conflict"));
         }
         let def = self.catalog.definition(key).ok_or(HomeError::NotFound)?;

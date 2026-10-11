@@ -22,11 +22,12 @@ use crate::api::types::collections::{
     CollectionMediaKind, CollectionMediaScope, CollectionMember,
     CollectionMemberAvailability, CollectionMemberAvailabilityStatus,
     CollectionMemberKey, CollectionOwner, CollectionOwnerType,
-    CollectionPageInfo, CollectionPresentationMode, CollectionProvenance,
-    CollectionScope, CollectionSource, CollectionSummary, CollectionTheme,
-    CollectionTimestamps, CollectionVersion, CreateCollectionRequest,
-    CreateManualCollectionOnceRequest, CreateManualCollectionOnceResponse,
-    DeleteCollectionRequest, DeleteCollectionResponse, DynamicCollectionRule,
+    CollectionPageInfo, CollectionPagination, CollectionPresentationMode,
+    CollectionProvenance, CollectionScope, CollectionSource, CollectionSummary,
+    CollectionTheme, CollectionTimestamps, CollectionVersion,
+    CreateCollectionRequest, CreateManualCollectionOnceRequest,
+    CreateManualCollectionOnceResponse, DeleteCollectionRequest,
+    DeleteCollectionResponse, DynamicCollectionRule,
     GetCollectionDetailRequest, ListCollectionItemsRequest,
     ListCollectionItemsResponse, ListCollectionsRequest,
     ListCollectionsResponse, ListShelfPlacementsRequest,
@@ -53,9 +54,9 @@ use crate::application::collection_creation::{
 };
 use crate::database::repository_ports::collections::{
     CollectionItemIdentity, CollectionReadMode, CollectionRepository,
-    CollectionResolvedItem, clamp_collection_page_limit,
-    manual_position_key_for_index, page_info_for_slice,
-    parse_collection_cursor,
+    CollectionResolvedItem, CollectionSourceSnapshot,
+    clamp_collection_page_limit, manual_position_key_for_index,
+    page_info_for_slice, parse_collection_cursor,
 };
 use crate::error::{MediaError, Result};
 
@@ -428,6 +429,20 @@ impl PostgresCollectionRepository {
         })?;
 
         Ok(())
+    }
+
+    /// Called with Home's existing transaction; never acquires another connection.
+    pub(super) async fn lock_home_source(
+        connection: &mut sqlx::PgConnection,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        id: CollectionId,
+    ) -> Result<bool> {
+        let libraries: Vec<_> =
+            corpus.library_ids().iter().map(|id| id.0).collect();
+        Ok(sqlx::query_scalar!(
+            "SELECT id FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND kind<>'system' AND archived_at IS NULL AND deleted_at IS NULL AND (library_id IS NULL OR library_id=ANY($3)) FOR SHARE",
+            id.0, corpus.account_id(), &libraries,
+        ).fetch_optional(connection).await?.is_some())
     }
 
     fn pool(&self) -> &PgPool {
@@ -2820,6 +2835,161 @@ impl CollectionRepository for PostgresCollectionRepository {
                 row.etag,
             )?,
         })
+    }
+
+    async fn home_source_snapshot(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        id: CollectionId,
+        limit: Option<u16>,
+    ) -> Result<Option<CollectionSourceSnapshot>> {
+        use crate::api::types::collections::CollectionVisibility;
+        use crate::application::lab_selection::canonical_hash;
+        use crate::database::repository_ports::content_access::ContentAccessRepository;
+        if limit.is_some_and(|limit| !(1..=40).contains(&limit)) {
+            return Err(MediaError::InvalidMedia("home_invalid_limit".into()));
+        }
+        let access =
+            super::content_access::PostgresContentAccessRepository::new(
+                self.pool.clone(),
+            );
+        let check =
+            |current: &crate::domain::content_access::AuthorizedCorpus| {
+                if current.server_id() != corpus.server_id()
+                    || current.policy_revision() != corpus.policy_revision()
+                    || current.corpus_revision() != corpus.corpus_revision()
+                {
+                    Err(MediaError::Conflict("home_authority_changed".into()))
+                } else {
+                    Ok(())
+                }
+            };
+        check(&access.resolve_corpus(corpus.account_id()).await?)?;
+        let scoped = Self {
+            pool: self.pool.clone(),
+            corpus: Some(corpus.clone()),
+        };
+        let Some(row) = scoped.load_definition_row(id).await? else {
+            return Ok(None);
+        };
+        let summary = Self::map_definition_row(row)?;
+        let eligible = |s: &CollectionSummary| {
+            s.owner.owner_type == CollectionOwnerType::User
+                && s.owner.user_id == Some(corpus.account_id())
+                && s.visibility == CollectionVisibility::Private
+                && s.kind != CollectionKind::System
+                && s.timestamps.archived_at.is_none()
+        };
+        if !eligible(&summary) {
+            return Ok(None);
+        }
+        let rule = if summary.kind == CollectionKind::DynamicRule {
+            scoped.load_rule(id).await?
+        } else {
+            None
+        };
+        let rule_hash = rule.as_ref().map(|r| r.rule_hash()).transpose()?;
+        let items = if let Some(limit) = limit {
+            if summary.kind == CollectionKind::DynamicRule {
+                let mut rule = rule.clone().ok_or_else(|| {
+                    MediaError::NotFound("home_source_unavailable".into())
+                })?;
+                rule.limit.max_items = Some(
+                    u32::from(limit)
+                        .min(rule.limit.max_items.unwrap_or(u32::from(limit))),
+                );
+                DynamicCollectionEvaluator::for_home(&self.pool, corpus)
+                    .evaluate(&rule)
+                    .await?
+                    .items
+                    .into_iter()
+                    .filter(|item| item.visible)
+                    .map(|item| item.member)
+                    .collect()
+            } else {
+                scoped
+                    .list_collection_items(
+                        id,
+                        ListCollectionItemsRequest {
+                            page: CollectionPagination {
+                                cursor: None,
+                                limit,
+                            },
+                            availability: Some(
+                                CollectionMemberAvailabilityStatus::Available,
+                            ),
+                        },
+                        CollectionReadMode::Normal,
+                    )
+                    .await?
+                    .items
+            }
+        } else {
+            Vec::new()
+        };
+        // Do not retain a connection across calls to pooled legacy services.
+        let Some(after) = scoped.load_definition_row(id).await? else {
+            return Ok(None);
+        };
+        let after = Self::map_definition_row(after)?;
+        if !eligible(&after) {
+            return Ok(None);
+        }
+        let after_hash = if summary.kind == CollectionKind::DynamicRule {
+            scoped
+                .load_rule(id)
+                .await?
+                .as_ref()
+                .map(|r| r.rule_hash())
+                .transpose()?
+        } else {
+            None
+        };
+        if after.version != summary.version
+            || after.kind != summary.kind
+            || after_hash != rule_hash
+        {
+            return Err(MediaError::Conflict("home_source_changed".into()));
+        }
+        check(&access.resolve_corpus(corpus.account_id()).await?)?;
+        // checked_at timestamps are observational, not membership semantics.
+        let identities: Vec<_> = items
+            .iter()
+            .map(|m| {
+                (
+                    &m.item_key,
+                    m.media_id,
+                    m.position,
+                    m.availability.status,
+                    &m.title,
+                    &m.subtitle,
+                )
+            })
+            .collect();
+        let fingerprint = limit
+            .map(|limit| {
+                canonical_hash(&(
+                    1,
+                    id,
+                    summary.version.revision,
+                    &rule_hash,
+                    corpus.policy_revision(),
+                    corpus.corpus_revision(),
+                    limit,
+                    identities,
+                ))
+            })
+            .transpose()?;
+        Ok(Some(CollectionSourceSnapshot {
+            collection_id: id,
+            title: summary.title,
+            definition_revision: summary.version.revision,
+            rule_hash,
+            window_limit: limit,
+            membership_fingerprint: fingerprint,
+            evaluated_at: Utc::now(),
+            items,
+        }))
     }
 
     async fn get_collection_detail(
