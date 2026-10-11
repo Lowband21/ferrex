@@ -508,6 +508,7 @@ mod service_journey {
         library: ferrex_core::player_prelude::LibraryId,
         latest: Rc<RefCell<Value>>,
         scrolls: RefCell<Vec<(iced::widget::Id, f32)>>,
+        extra: Box<dyn Fn(&State) -> Value>,
     }
     fn filter_event(message: &DomainMessage) -> Option<Value> {
         match message {
@@ -593,6 +594,7 @@ mod service_journey {
                 _ => (None, vec![]),
             };
             let observation = json!({
+                "extra":(self.extra)(state),
                 "filter_events":self.latest.borrow().get("filter_events").cloned().unwrap_or_else(||json!([])),
                 "selected_resolution":format!("{:?}",state.domains.ui.state.selected_resolution),
                 "ui_error":state.domains.ui.state.error_message,
@@ -938,6 +940,7 @@ mod service_journey {
             library,
             latest: latest.clone(),
             scrolls: RefCell::new(vec![]),
+            extra: Box::new(|_| Value::Null),
         };
         {
             let mut fonts =
@@ -1351,4 +1354,6 @@ mod service_journey {
         )
         .unwrap();
     }
+
+    include!("catalog_service_journey.rs");
 }

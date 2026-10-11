@@ -1,0 +1,450 @@
+// Included in service_journey to reuse its production program adapter, renderer,
+// bounded runtime draining and sanitized trace writer. No fixture state injection.
+#[test]
+#[ignore = "explicit isolated real server, private credentials and native renderer required"]
+fn native_catalog_index_cold_details_save_and_return() {
+    use crate::domains::auth::{
+        manager::DeviceIdentity, messages::AuthMessage,
+    };
+    use crate::domains::ui::library_ui::all_libraries;
+    use collections::CollectionsMessage as C;
+    use ferrex_core::api::types::collections::CollectionId;
+    use ferrex_core::player_prelude::{LibraryId, SortBy, UiGenre};
+    use ferrex_player_repository::QualifiedMediaQuery;
+
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    let _context = runtime.enter();
+    let manifest_path = PathBuf::from(
+        std::env::var_os("FERREX_NATIVE_SERVICE_MANIFEST").expect("manifest"),
+    );
+    let manifest: Value =
+        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
+    let source = std::env::var("FERREX_NATIVE_SOURCE_REVISION").unwrap();
+    assert_eq!(manifest["source_revision"], source);
+    assert_eq!(manifest["schema_version"], 1);
+    let root = manifest_path.parent().unwrap();
+    let origin = manifest["origin"].as_str().unwrap();
+    assert!(
+        origin
+            .strip_prefix("http://127.0.0.1:")
+            .unwrap()
+            .parse::<u16>()
+            .unwrap()
+            > 0
+    );
+    for key in [
+        "XDG_CONFIG_HOME",
+        "XDG_DATA_HOME",
+        "XDG_STATE_HOME",
+        "XDG_CACHE_HOME",
+    ] {
+        assert!(
+            PathBuf::from(std::env::var_os(key).unwrap()).starts_with(root)
+        );
+    }
+    let output =
+        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
+    assert!(output.starts_with(root));
+    fs::create_dir_all(&output).unwrap();
+    assert!(
+        fs::read_dir(&output).unwrap().next().is_none(),
+        "preserve any previous run"
+    );
+    #[derive(Deserialize)]
+    struct Credentials {
+        username: String,
+        password: String,
+        device_id: uuid::Uuid,
+    }
+    let credentials_path = PathBuf::from(
+        std::env::var_os("FERREX_NATIVE_SERVICE_CREDENTIALS").unwrap(),
+    );
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(
+            fs::metadata(&credentials_path)
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+    }
+    let credentials: Credentials =
+        serde_json::from_slice(&fs::read(credentials_path).unwrap()).unwrap();
+    executor::block_on(
+        DeviceIdentity {
+            id: credentials.device_id,
+            fingerprint: format!(
+                "catalog-integration-{}",
+                manifest["run_id"].as_str().unwrap()
+            ),
+            created_at: chrono::Utc::now(),
+            name: "Isolated catalog integration".into(),
+        }
+        .save(),
+    )
+    .unwrap();
+    let library: LibraryId =
+        serde_json::from_value(manifest["library_id"].clone()).unwrap();
+    let collection: CollectionId =
+        serde_json::from_value(manifest["collection_id"].clone()).unwrap();
+    let cold_media: MediaID =
+        serde_json::from_value(manifest["cold_media"].clone()).unwrap();
+    let latest = Rc::new(RefCell::new(Value::Null));
+    let program = ServiceHarness {
+        inner: app::application(AppConfig::new(origin).with_test_stubs(false)),
+        library,
+        latest: latest.clone(),
+        scrolls: RefCell::new(vec![]),
+        extra: Box::new(move |state| {
+            let all = all_libraries::applied(state);
+            let cold_loaded = state.content_access.as_ref().and_then(|grant| {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .repo_accessor
+                    .qualified_media(
+                        grant,
+                        None,
+                        &[QualifiedMediaQuery {
+                            media_id: cold_media,
+                            expected_library: Some(library),
+                        }],
+                    )
+                    .ok()
+                    .map(|lookup| {
+                        lookup.records.first().is_some_and(Option::is_some)
+                    })
+            });
+            let key = collections::collections_tab(state)
+                .and_then(|t| t.workspaces.get(&collection))
+                .and_then(|w| w.published())
+                .and_then(|p| {
+                    p.members.iter().find(|m| m.media_id == cold_media)
+                })
+                .map(|m| m.item_key.clone());
+            let detail_id = match state.domains.ui.state.view {
+                ViewState::MovieDetail { movie_id, .. } => {
+                    Some(MediaID::Movie(movie_id))
+                }
+                _ => None,
+            };
+            let all_scroll =
+                crate::domains::ui::views::library_surface::retained(state)
+                    .surfaces
+                    .get(&SurfaceId::BrowseAll)
+                    .map_or(0.0, |s| s.scroll_y);
+            json!({"cold_loaded":cold_loaded, "cold_item_key":key, "detail_id":detail_id,
+                "all_count":all.map(|a|a.index.movies.len()+a.index.series.len()),
+                "all_counts":all.map(|a|json!(a.counts)),
+                "all_query":all.map(|a|json!(a.normalized_query)),
+                "all_error":all_libraries::retained(state).error,
+                "all_scroll":all_scroll})
+        }),
+    };
+    {
+        let mut fonts =
+            iced_wgpu::graphics::text::font_system().write().unwrap();
+        for font in program.settings().fonts {
+            fonts.load_font(font);
+        }
+    }
+    let (sender, mut receiver) = mpsc::channel(100);
+    let size = Size::new(1440.0, 900.0);
+    let mut emulator =
+        create_emulator(sender, &program, Mode::Immediate, size, None).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(180);
+    let path = output.join("catalog-service-trace.json");
+    let mut trace = vec![
+        json!({"source_revision":source,"run_id":manifest["run_id"],"stubs":false,
+        "input_boundary":"Production reducer messages for query/Save/member actions; native header pointer for Back. Separate owner captures verify toolbar input/layout.",
+        "data_boundary":"Isolated HTTP/PostgreSQL fixture; no production account mutation, provider inference or playback assets."}),
+    ];
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "normal preauth boot",
+        |s| s["preauth"] == true,
+    );
+    for message in [
+        DomainMessage::Ui(
+            UiShellMessage::MainWindowOpened(window::Id::unique()).into(),
+        ),
+        DomainMessage::Ui(WindowUiMessage::WindowResized(size).into()),
+        DomainMessage::Auth(AuthMessage::PreAuthUpdateUsername(
+            credentials.username,
+        )),
+        DomainMessage::Auth(AuthMessage::UpdateCredential(
+            credentials.password,
+        )),
+        DomainMessage::Auth(AuthMessage::PreAuthSubmit),
+    ] {
+        send(&mut emulator, &program, message);
+    }
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "authenticated repository",
+        |s| {
+            s["authenticated"] == true
+                && s["grant"]["account_id"] == manifest["account_id"]
+                && s["grant"]["server_id"] == manifest["server_id"]
+                && s["extra"]["cold_loaded"] == false
+        },
+    );
+    checkpoint(&path, "cold-reference-absent", &latest, &mut trace);
+    send(
+        &mut emulator,
+        &program,
+        DomainMessage::Ui(UiShellMessage::ViewCollection(collection).into()),
+    );
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "collection hydration",
+        |s| {
+            s["collection_id"] == manifest["collection_id"]
+                && s["extra"]["cold_loaded"] == true
+                && !s["extra"]["cold_item_key"].is_null()
+        },
+    );
+    checkpoint(
+        &path,
+        "server-available-member-hydrated",
+        &latest,
+        &mut trace,
+    );
+    capture(
+        &emulator,
+        &program,
+        &output.join("01-hydrated-collection.png"),
+        size,
+    );
+    let collection_origin = latest.borrow().clone();
+    let key = serde_json::from_value(
+        collection_origin["extra"]["cold_item_key"].clone(),
+    )
+    .unwrap();
+    send(
+        &mut emulator,
+        &program,
+        DomainMessage::Ui(
+            C::MemberAction {
+                collection_id: collection,
+                item_key: key,
+                play: false,
+            }
+            .into(),
+        ),
+    );
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "exact movie details",
+        |s| s["extra"]["detail_id"] == manifest["cold_media"],
+    );
+    checkpoint(&path, "correct-details", &latest, &mut trace);
+    capture(
+        &emulator,
+        &program,
+        &output.join("02-cold-member-details.png"),
+        size,
+    );
+    input(&mut emulator, &program, &mut receiver, "click (52, 32)");
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "collection Back",
+        |s| {
+            s["collection_id"] == collection_origin["collection_id"]
+                && s["history"] == collection_origin["history"]
+        },
+    );
+    checkpoint(&path, "exact-collection-return", &latest, &mut trace);
+    send(
+        &mut emulator,
+        &program,
+        DomainMessage::Ui(UiShellMessage::SelectScope(Scope::BrowseAll).into()),
+    );
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "complete server index",
+        |s| s["extra"]["all_count"] == manifest["expected_total"],
+    );
+    assert_eq!(
+        latest.borrow()["extra"]["all_counts"]["movies"]["total"],
+        manifest["expected_movies"]
+    );
+    assert_eq!(
+        latest.borrow()["extra"]["all_counts"]["series"]["total"],
+        manifest["expected_series"]
+    );
+    checkpoint(&path, "complete-all-libraries", &latest, &mut trace);
+    capture(
+        &emulator,
+        &program,
+        &output.join("03-complete-all-libraries.png"),
+        size,
+    );
+    for message in [
+        LibraryUiMessage::SetSortBy(SortBy::Title),
+        LibraryUiMessage::ToggleFilterGenre(UiGenre::Action),
+        LibraryUiMessage::ApplyFilters,
+    ] {
+        send(&mut emulator, &program, DomainMessage::Ui(message.into()));
+    }
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "applied genre index",
+        |s| s["extra"]["all_count"] == manifest["expected_filtered"],
+    );
+    checkpoint(&path, "applied-filter", &latest, &mut trace);
+    capture(
+        &emulator,
+        &program,
+        &output.join("04-filtered-all-libraries.png"),
+        size,
+    );
+    // Change the unsubmitted draft: Save must still capture the installed Action query.
+    send(
+        &mut emulator,
+        &program,
+        DomainMessage::Ui(
+            LibraryUiMessage::ToggleFilterGenre(UiGenre::Drama).into(),
+        ),
+    );
+    let caller = latest.borrow().clone();
+    send(
+        &mut emulator,
+        &program,
+        DomainMessage::Ui(LibraryUiMessage::BeginBrowseSave.into()),
+    );
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "matching Save preview",
+        |s| s["phase"] == "ready",
+    );
+    assert_eq!(
+        latest.borrow()["preview_count"],
+        manifest["expected_filtered"]
+    );
+    assert_eq!(
+        latest.borrow()["query"]["query"],
+        caller["extra"]["all_query"]
+    );
+    checkpoint(&path, "save-captured-installed-query", &latest, &mut trace);
+    capture(
+        &emulator,
+        &program,
+        &output.join("05-save-installed-query.png"),
+        size,
+    );
+    send(
+        &mut emulator,
+        &program,
+        DomainMessage::Ui(
+            C::BrowseSaveTitleChanged(format!(
+                "Indexed native {}",
+                manifest["run_id"].as_str().unwrap()
+            ))
+            .into(),
+        ),
+    );
+    send(
+        &mut emulator,
+        &program,
+        DomainMessage::Ui(C::SubmitBrowseSave.into()),
+    );
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "one Save receipt",
+        |s| s["phase"] == "saved",
+    );
+    checkpoint(&path, "saved-once", &latest, &mut trace);
+    let receipt = latest.borrow()["receipt"].clone();
+    send(
+        &mut emulator,
+        &program,
+        DomainMessage::Ui(C::OpenBrowseSaved.into()),
+    );
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "saved collection opened",
+        |s| {
+            s["collection_id"] == receipt["collection_id"]
+                && s["members"].as_array().is_some_and(|m| !m.is_empty())
+        },
+    );
+    checkpoint(&path, "saved-collection-opened", &latest, &mut trace);
+    capture(
+        &emulator,
+        &program,
+        &output.join("06-saved-collection.png"),
+        size,
+    );
+    input(&mut emulator, &program, &mut receiver, "click (52, 32)");
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "exact All libraries return",
+        |s| {
+            s["library_view"] == true
+                && s["scope"] == caller["scope"]
+                && s["history"] == caller["history"]
+                && s["extra"]["all_query"] == caller["extra"]["all_query"]
+                && s["extra"]["all_count"] == caller["extra"]["all_count"]
+                && (s["extra"]["all_scroll"].as_f64().unwrap_or(0.0)
+                    - caller["extra"]["all_scroll"].as_f64().unwrap_or(0.0))
+                .abs()
+                    < 1.0
+        },
+    );
+    checkpoint(&path, "exact-all-libraries-return", &latest, &mut trace);
+    capture(
+        &emulator,
+        &program,
+        &output.join("07-returned-all-libraries.png"),
+        size,
+    );
+}
