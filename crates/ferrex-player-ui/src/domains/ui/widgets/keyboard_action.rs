@@ -43,16 +43,19 @@ struct KeyboardAction<'a, Message> {
     scale: f32,
 }
 #[derive(Default)]
-struct ActionFocus(bool);
+struct ActionFocus {
+    focused: bool,
+    identity: Option<iced::advanced::widget::Id>,
+}
 impl iced::advanced::widget::operation::Focusable for ActionFocus {
     fn is_focused(&self) -> bool {
-        self.0
+        self.focused
     }
     fn focus(&mut self) {
-        self.0 = true;
+        self.focused = true;
     }
     fn unfocus(&mut self) {
-        self.0 = false;
+        self.focused = false;
     }
 }
 impl<Message: Clone>
@@ -63,12 +66,23 @@ impl<Message: Clone>
         iced::advanced::widget::tree::Tag::of::<ActionFocus>()
     }
     fn state(&self) -> iced::advanced::widget::tree::State {
-        iced::advanced::widget::tree::State::new(ActionFocus::default())
+        iced::advanced::widget::tree::State::new(ActionFocus {
+            focused: false,
+            identity: self.id.clone(),
+        })
     }
     fn children(&self) -> Vec<iced::advanced::widget::Tree> {
         vec![iced::advanced::widget::Tree::new(&self.content)]
     }
     fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        let focus = tree.state.downcast_mut::<ActionFocus>();
+        if focus.identity != self.id {
+            // A native Row may reuse a sibling slot for a different action.
+            // Never let that action inherit focus or pointer interaction state.
+            focus.focused = false;
+            focus.identity.clone_from(&self.id);
+            tree.children.clear();
+        }
         tree.diff_children(std::slice::from_ref(&self.content));
     }
     fn size(&self) -> iced::Size<iced::Length> {
@@ -117,7 +131,7 @@ impl<Message: Clone>
         viewport: &iced::Rectangle,
     ) {
         if !shell.is_event_captured()
-            && tree.state.downcast_ref::<ActionFocus>().0
+            && tree.state.downcast_ref::<ActionFocus>().focused
             && matches!(
                 event,
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
@@ -165,7 +179,7 @@ impl<Message: Clone>
             cursor,
             viewport,
         );
-        if tree.state.downcast_ref::<ActionFocus>().0 {
+        if tree.state.downcast_ref::<ActionFocus>().focused {
             use iced::advanced::Renderer;
             renderer.fill_quad(
                 iced::advanced::renderer::Quad {
@@ -196,5 +210,262 @@ impl<Message: Clone>
             viewport,
             renderer,
         )
+    }
+}
+
+/// An opt-in native horizontal row whose child state follows stable identities.
+/// Use the same keys as named actions, including stable keys for non-actions.
+/// Keys must be unique within this row. Surviving children retain focus and
+/// pointer/overlay state across reordering; removed children are dropped. The
+/// owner chooses any focus fallback for a removed action via its current scene.
+/// Anonymous keyboard_action callers and ordinary Row callers are unchanged.
+pub fn keyed_action_row<
+    'a,
+    Message: 'a,
+    Key: Into<iced::advanced::widget::Id>,
+>(
+    children: impl IntoIterator<Item = (Key, iced::Element<'a, Message>)>,
+) -> KeyedActionRow<'a, Message> {
+    let (keys, children): (Vec<_>, Vec<_>) = children
+        .into_iter()
+        .map(|(key, child)| (key.into(), child))
+        .unzip();
+    assert!(
+        keys.iter()
+            .enumerate()
+            .all(|(i, key)| !keys[..i].contains(key)),
+        "keyed_action_row requires unique child identities"
+    );
+    KeyedActionRow {
+        keys,
+        row: iced::widget::Row::with_children(children),
+        fallback: None,
+    }
+}
+
+pub struct KeyedActionRow<'a, Message> {
+    keys: Vec<iced::advanced::widget::Id>,
+    row: iced::widget::Row<'a, Message>,
+    fallback: Option<
+        Box<
+            dyn Fn(
+                    &iced::advanced::widget::Id,
+                ) -> Option<iced::advanced::widget::Id>
+                + 'a,
+        >,
+    >,
+}
+impl<'a, Message> KeyedActionRow<'a, Message> {
+    /// Called only when a previously focused native ID no longer has focus after
+    /// reconciliation. Return a visible native target inside this row, or None.
+    /// This also covers native text inputs; no feature mapping is built in.
+    pub fn focus_fallback(
+        mut self,
+        fallback: impl Fn(
+            &iced::advanced::widget::Id,
+        ) -> Option<iced::advanced::widget::Id>
+        + 'a,
+    ) -> Self {
+        self.fallback = Some(Box::new(fallback));
+        self
+    }
+    pub fn spacing(mut self, value: impl Into<iced::Pixels>) -> Self {
+        self.row = self.row.spacing(value);
+        self
+    }
+    pub fn padding(mut self, value: impl Into<iced::Padding>) -> Self {
+        self.row = self.row.padding(value);
+        self
+    }
+    pub fn width(mut self, value: impl Into<iced::Length>) -> Self {
+        self.row = self.row.width(value);
+        self
+    }
+    pub fn height(mut self, value: impl Into<iced::Length>) -> Self {
+        self.row = self.row.height(value);
+        self
+    }
+    pub fn align_y(
+        mut self,
+        value: impl Into<iced::alignment::Vertical>,
+    ) -> Self {
+        self.row = self.row.align_y(value);
+        self
+    }
+    pub fn clip(mut self, value: bool) -> Self {
+        self.row = self.row.clip(value);
+        self
+    }
+}
+struct ActionRowKeys {
+    keys: Vec<iced::advanced::widget::Id>,
+    focused: Option<iced::advanced::widget::Id>,
+}
+#[derive(Default)]
+struct FocusedNativeId(Option<iced::advanced::widget::Id>);
+impl iced::advanced::widget::Operation for FocusedNativeId {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+    ) {
+        operate(self);
+    }
+    fn focusable(
+        &mut self,
+        id: Option<&iced::advanced::widget::Id>,
+        _: iced::Rectangle,
+        state: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        if state.is_focused() {
+            self.0 = id.cloned();
+        }
+    }
+}
+impl<Message> iced::advanced::Widget<Message, iced::Theme, iced::Renderer>
+    for KeyedActionRow<'_, Message>
+{
+    fn tag(&self) -> iced::advanced::widget::tree::Tag {
+        iced::advanced::widget::tree::Tag::of::<ActionRowKeys>()
+    }
+    fn state(&self) -> iced::advanced::widget::tree::State {
+        iced::advanced::widget::tree::State::new(ActionRowKeys {
+            keys: self.keys.clone(),
+            focused: None,
+        })
+    }
+    fn children(&self) -> Vec<iced::advanced::widget::Tree> {
+        self.row.children()
+    }
+    fn diff(&self, tree: &mut iced::advanced::widget::Tree) {
+        let state = tree.state.downcast_mut::<ActionRowKeys>();
+        if state.keys != self.keys {
+            let mut retained: Vec<_> = state
+                .keys
+                .iter()
+                .cloned()
+                .zip(std::mem::take(&mut tree.children))
+                .collect();
+            tree.children = self
+                .keys
+                .iter()
+                .zip(self.row.children())
+                .map(|(key, fresh)| {
+                    retained
+                        .iter()
+                        .position(|(old, _)| old == key)
+                        .map_or(fresh, |index| retained.remove(index).1)
+                })
+                .collect();
+            state.keys.clone_from(&self.keys);
+        }
+        self.row.diff(tree);
+    }
+    fn size(&self) -> iced::Size<iced::Length> {
+        self.row.size()
+    }
+    fn size_hint(&self) -> iced::Size<iced::Length> {
+        self.row.size_hint()
+    }
+    fn layout(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        renderer: &iced::Renderer,
+        limits: &iced::advanced::layout::Limits,
+    ) -> iced::advanced::layout::Node {
+        let node = self.row.layout(tree, renderer, limits);
+        let layout = iced::advanced::Layout::new(&node);
+        let previous =
+            tree.state.downcast_ref::<ActionRowKeys>().focused.clone();
+        let mut focused = FocusedNativeId::default();
+        self.row.operate(tree, layout, renderer, &mut focused);
+        if focused.0.is_none() {
+            if let Some(target) = previous.as_ref().and_then(|old| {
+                self.fallback.as_ref().and_then(|fallback| fallback(old))
+            }) {
+                self.row.operate(tree, layout, renderer, &mut iced::advanced::widget::operation::focusable::focus::<()>(target));
+                self.row.operate(tree, layout, renderer, &mut focused);
+            }
+        }
+        tree.state.downcast_mut::<ActionRowKeys>().focused = focused.0;
+        node
+    }
+    fn operate(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        renderer: &iced::Renderer,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        self.row.operate(tree, layout, renderer, operation);
+        let mut focused = FocusedNativeId::default();
+        self.row.operate(tree, layout, renderer, &mut focused);
+        tree.state.downcast_mut::<ActionRowKeys>().focused = focused.0;
+    }
+    fn update(
+        &mut self,
+        tree: &mut iced::advanced::widget::Tree,
+        event: &iced::Event,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn iced::advanced::Clipboard,
+        shell: &mut iced::advanced::Shell<'_, Message>,
+        viewport: &iced::Rectangle,
+    ) {
+        self.row.update(
+            tree, event, layout, cursor, renderer, clipboard, shell, viewport,
+        );
+        let mut focused = FocusedNativeId::default();
+        self.row.operate(tree, layout, renderer, &mut focused);
+        tree.state.downcast_mut::<ActionRowKeys>().focused = focused.0;
+    }
+    fn draw(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &iced::advanced::renderer::Style,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+    ) {
+        self.row
+            .draw(tree, renderer, theme, style, layout, cursor, viewport);
+    }
+    fn mouse_interaction(
+        &self,
+        tree: &iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'_>,
+        cursor: iced::advanced::mouse::Cursor,
+        viewport: &iced::Rectangle,
+        renderer: &iced::Renderer,
+    ) -> iced::advanced::mouse::Interaction {
+        self.row
+            .mouse_interaction(tree, layout, cursor, viewport, renderer)
+    }
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut iced::advanced::widget::Tree,
+        layout: iced::advanced::Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &iced::Rectangle,
+        translation: iced::Vector,
+    ) -> Option<
+        iced::advanced::overlay::Element<
+            'b,
+            Message,
+            iced::Theme,
+            iced::Renderer,
+        >,
+    > {
+        self.row
+            .overlay(tree, layout, renderer, viewport, translation)
+    }
+}
+impl<'a, Message: 'a> From<KeyedActionRow<'a, Message>>
+    for iced::Element<'a, Message>
+{
+    fn from(row: KeyedActionRow<'a, Message>) -> Self {
+        Self::new(row)
     }
 }

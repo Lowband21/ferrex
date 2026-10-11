@@ -32,6 +32,8 @@ mod episode_inspection_tests;
 #[cfg(test)]
 mod input_tests;
 #[cfg(test)]
+mod keyboard_action_tests;
+#[cfg(test)]
 mod pair_tests;
 #[cfg(test)]
 mod poster_save_tests;

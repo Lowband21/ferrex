@@ -402,7 +402,7 @@ fn section<'a>(
         }
     };
     if !status.is_empty() {
-        controls = controls.push(text(status).size(14.0 * scale).color(
+        let label = text(status).size(14.0 * scale).color(
             if matches!(
                 bg.phase,
                 Phase::GenerationError | Phase::ApplyError | Phase::Uncertain
@@ -411,7 +411,21 @@ fn section<'a>(
             } else {
                 COPY
             },
-        ));
+        );
+        let status: Element<'a, UiMessage> = if bg.phase == Phase::Checking {
+            row![
+                iced::widget::canvas(CheckingMarker)
+                    .width(10.0 * scale)
+                    .height(10.0 * scale),
+                label
+            ]
+            .spacing(10.0 * scale)
+            .align_y(iced::Alignment::Center)
+            .into()
+        } else {
+            label.into()
+        };
+        controls = controls.push(status);
     }
     let detail = if !bg.loaded && bg.error.is_some() {
         "Your bundled background preview is shown. Restart the player to try loading again."
@@ -598,4 +612,50 @@ fn background_hue_rail() -> iced::Background {
             .add_stop(index as f32 / 6.0, iced::Color::from_rgb8(r, g, b));
     }
     iced::Background::Gradient(gradient.into())
+}
+
+/// Source028's small static progress ring; no timer or new interaction state.
+struct CheckingMarker;
+impl iced::widget::canvas::Program<UiMessage> for CheckingMarker {
+    type State = ();
+    fn draw(
+        &self,
+        _: &(),
+        renderer: &iced::Renderer,
+        _: &iced::Theme,
+        bounds: iced::Rectangle,
+        _: iced::advanced::mouse::Cursor,
+    ) -> Vec<iced::widget::canvas::Geometry> {
+        use iced::widget::canvas::{Frame, Path, Stroke};
+        let mut frame = Frame::new(renderer, bounds.size());
+        frame.scale(bounds.width / 10.0);
+        frame.stroke(
+            &Path::circle(iced::Point::new(5.0, 5.0), 4.0),
+            Stroke::default()
+                .with_color(iced::Color::from_rgb8(133, 198, 200))
+                .with_width(2.0),
+        );
+        let right = Path::new(|path| {
+            for index in 0..=8 {
+                let angle = -std::f32::consts::FRAC_PI_4
+                    + index as f32 * std::f32::consts::FRAC_PI_2 / 8.0;
+                let point = iced::Point::new(
+                    5.0 + 4.0 * angle.cos(),
+                    5.0 + 4.0 * angle.sin(),
+                );
+                if index == 0 {
+                    path.move_to(point);
+                } else {
+                    path.line_to(point);
+                }
+            }
+        });
+        frame.stroke(
+            &right,
+            Stroke::default()
+                .with_color(iced::Color::from_rgb8(41, 60, 68))
+                .with_width(2.0),
+        );
+        vec![frame.into_geometry()]
+    }
 }
