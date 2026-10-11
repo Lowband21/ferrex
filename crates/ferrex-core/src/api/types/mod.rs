@@ -4,6 +4,7 @@
 
 pub mod admin;
 pub mod channels;
+pub mod catalog_indices;
 mod collection_rule_validation;
 pub mod collections;
 pub mod demo;

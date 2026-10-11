@@ -243,6 +243,8 @@ pub mod v1 {
         pub const DISCOVERY: &str = v1_path!("/libraries/{id}/discovery");
         pub const MEDIA: &str = v1_path!("/libraries/{id}/media");
         pub const SORTED_IDS: &str = v1_path!("/libraries/{id}/sorted-ids");
+        pub const INDEX_CAPABILITIES: &str = v1_path!("/libraries/indices/capabilities");
+        pub const ALL_INDICES: &str = v1_path!("/libraries/indices/all");
         pub const SORTED_INDICES: &str =
             v1_path!("/libraries/{id}/indices/sorted");
         pub const FILTERED_INDICES: &str =

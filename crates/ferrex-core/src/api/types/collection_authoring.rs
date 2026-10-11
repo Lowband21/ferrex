@@ -206,7 +206,7 @@ fn preserves_keys(
         _ => true,
     }
 }
-fn strict_fields<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+pub(crate) fn strict_fields<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: serde::de::DeserializeOwned + Serialize,
