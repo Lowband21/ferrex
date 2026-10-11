@@ -5,6 +5,8 @@ use uuid::Uuid;
 
 pub const MEDIA_REFERENCES_VERSION: u16 = 1;
 pub const MEDIA_REFERENCES_LIMIT: usize = 50;
+/// Finite encoded JSON envelope ceiling shared with native hydration adapters.
+pub const MEDIA_REFERENCES_MAX_RESPONSE_BYTES: usize = 32 * 1024 * 1024;
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct MediaReferenceAuthority {

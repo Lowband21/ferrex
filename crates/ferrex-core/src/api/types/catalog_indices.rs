@@ -1,5 +1,10 @@
 //! Server-owned, authorized combined Browse indices. Positions belong to one response.
-use super::{collection_authoring::{BrowseCollectionObservation, CollectionBrowseQuery}, FilterIndicesRequest};
+use super::{
+    FilterIndicesRequest,
+    collection_authoring::{
+        BrowseCollectionObservation, CollectionBrowseQuery,
+    },
+};
 use crate::query::types::SortBy;
 use ferrex_model::{LibraryId, MediaID};
 use serde::{Deserialize, Serialize};

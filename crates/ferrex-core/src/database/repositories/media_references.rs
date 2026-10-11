@@ -41,6 +41,30 @@ impl PostgresMediaReferencesRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
     }
+    async fn visible_reference_owner(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        id: &MediaID,
+    ) -> Result<Option<Uuid>> {
+        let scope = corpus
+            .library_ids()
+            .iter()
+            .map(|id| id.0)
+            .collect::<Vec<_>>();
+        let kind = match id {
+            MediaID::Movie(_) => "movie",
+            MediaID::Series(_) => "series",
+            MediaID::Season(_) => "season",
+            MediaID::Episode(_) => "episode",
+        };
+        Ok(sqlx::query_scalar!(r#"SELECT library_id AS "library_id!" FROM (
+            SELECT r.library_id FROM movie_references r JOIN media_files f ON f.id=r.file_id AND f.library_id=r.library_id WHERE $3='movie' AND r.id=$1 AND r.library_id=ANY($2) AND f.is_available AND f.tombstoned_at IS NULL
+            UNION ALL SELECT r.library_id FROM series r WHERE $3='series' AND r.id=$1 AND r.library_id=ANY($2) AND EXISTS(SELECT 1 FROM episode_references e JOIN media_files f ON f.id=e.file_id AND f.library_id=r.library_id WHERE e.series_id=r.id AND f.is_available AND f.tombstoned_at IS NULL)
+            UNION ALL SELECT r.library_id FROM season_references r JOIN series s ON s.id=r.series_id AND s.library_id=r.library_id WHERE $3='season' AND r.id=$1 AND r.library_id=ANY($2) AND EXISTS(SELECT 1 FROM episode_references e JOIN media_files f ON f.id=e.file_id AND f.library_id=r.library_id WHERE e.season_id=r.id AND e.series_id=s.id AND f.is_available AND f.tombstoned_at IS NULL)
+            UNION ALL SELECT s.library_id FROM episode_references r JOIN series s ON s.id=r.series_id JOIN media_files f ON f.id=r.file_id AND f.library_id=s.library_id WHERE $3='episode' AND r.id=$1 AND s.library_id=ANY($2) AND f.is_available AND f.tombstoned_at IS NULL
+        ) visible"#,id.as_uuid(),&scope,kind).fetch_optional(&self.pool).await?)
+    }
+
     /// Store MovieReference within an existing transaction
     /// Get movie with optional full metadata
     pub async fn get_movie(&self, id: &MovieID) -> Result<MovieReference> {
@@ -61,7 +85,7 @@ impl PostgresMediaReferencesRepository {
                 mf.filename,
                 mf.file_size,
                 mf.discovered_at AS "file_discovered_at!",
-                mf.created_at AS "file_created_at!",
+                COALESCE(mf.created_at,mf.discovered_at) AS "file_created_at!",
                 mf.technical_metadata
             FROM movie_references mr
             JOIN media_files mf ON mr.file_id = mf.id
@@ -92,6 +116,47 @@ impl PostgresMediaReferencesRepository {
 
 #[async_trait]
 impl MediaReferencesRepository for PostgresMediaReferencesRepository {
+    async fn get_media_reference_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        id: &MediaID,
+    ) -> Result<Option<(LibraryId, Media)>> {
+        use crate::database::repository_ports::content_access::ContentAccessRepository;
+        let access =
+            super::content_access::PostgresContentAccessRepository::new(
+                self.pool.clone(),
+            );
+        if !access.ensure_media_access(corpus, *id).await? {
+            return Ok(None);
+        }
+        let Some(owner) = self.visible_reference_owner(corpus, id).await?
+        else {
+            return Ok(None);
+        };
+        let reference = match self.get_media_reference(id).await {
+            Ok(reference) => reference,
+            Err(MediaError::NotFound(_)) => return Ok(None),
+            Err(error) => return Err(error),
+        };
+        let library = match &reference {
+            Media::Movie(r) => r.library_id,
+            Media::Series(r) => r.library_id,
+            Media::Season(r) => r.library_id,
+            Media::Episode(r) => r.library_id,
+        };
+        if library.0 != owner
+            || !corpus.permits_library(library)
+            || !access.ensure_media_access(corpus, *id).await?
+        {
+            return Ok(None);
+        }
+        // Recheck physical availability after the existing multi-query loader.
+        if self.visible_reference_owner(corpus, id).await? != Some(owner) {
+            return Ok(None);
+        }
+        Ok(Some((library, reference)))
+    }
+
     async fn get_library_media_references(
         &self,
         library_id: LibraryId,
@@ -435,7 +500,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 sr.library_id,
                 sr.tmdb_series_id,
                 sr.discovered_at AS "discovered_at!",
-                sr.created_at AS "created_at!",
+                COALESCE(sr.created_at,sr.discovered_at) AS "created_at!",
                 sr.theme_color
             FROM season_references sr
             WHERE sr.id = ANY($1)
@@ -697,7 +762,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 sr.title,
                 sr.theme_color,
                 sr.discovered_at AS "discovered_at!",
-                sr.created_at AS "created_at!"
+                COALESCE(sr.created_at,sr.discovered_at) AS "created_at!"
             FROM series sr
             WHERE sr.id = $1
             "#,
@@ -732,7 +797,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 library_id,
                 tmdb_series_id,
                 discovered_at AS "discovered_at!",
-                created_at AS "created_at!",
+                COALESCE(created_at,discovered_at) AS "created_at!",
                 theme_color
             FROM season_references
             WHERE id = $1
@@ -776,7 +841,7 @@ impl MediaReferencesRepository for PostgresMediaReferencesRepository {
                 mf.filename,
                 mf.file_size,
                 mf.discovered_at AS "file_discovered_at!",
-                mf.created_at AS "file_created_at!",
+                COALESCE(mf.created_at,mf.discovered_at) AS "file_created_at!",
                 mf.technical_metadata
             FROM episode_references er
             JOIN media_files mf ON er.file_id = mf.id

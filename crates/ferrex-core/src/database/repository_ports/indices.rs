@@ -12,6 +12,17 @@ use crate::{
 /// `movie_sort_positions` and filtered index lookups.
 #[async_trait]
 pub trait IndicesRepository: Send + Sync {
+    async fn fetch_all_indices_authorized(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+        _request: crate::api::types::catalog_indices::AllLibraryIndicesRequest,
+    ) -> Result<crate::api::types::catalog_indices::AllLibraryIndicesResponse>
+    {
+        Err(crate::error::MediaError::InvalidMedia(
+            "Combined indices unavailable".into(),
+        ))
+    }
+
     /// Shared expressive engine, fenced by server-derived catalog authority.
     async fn fetch_filtered_indices_authorized(
         &self,

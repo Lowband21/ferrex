@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT library_id AS \"library_id!\" FROM (\n            SELECT r.library_id FROM movie_references r JOIN media_files f ON f.id=r.file_id AND f.library_id=r.library_id WHERE $3='movie' AND r.id=$1 AND r.library_id=ANY($2) AND f.is_available AND f.tombstoned_at IS NULL\n            UNION ALL SELECT r.library_id FROM series r WHERE $3='series' AND r.id=$1 AND r.library_id=ANY($2) AND EXISTS(SELECT 1 FROM episode_references e JOIN media_files f ON f.id=e.file_id AND f.library_id=r.library_id WHERE e.series_id=r.id AND f.is_available AND f.tombstoned_at IS NULL)\n            UNION ALL SELECT r.library_id FROM season_references r JOIN series s ON s.id=r.series_id AND s.library_id=r.library_id WHERE $3='season' AND r.id=$1 AND r.library_id=ANY($2) AND EXISTS(SELECT 1 FROM episode_references e JOIN media_files f ON f.id=e.file_id AND f.library_id=r.library_id WHERE e.season_id=r.id AND e.series_id=s.id AND f.is_available AND f.tombstoned_at IS NULL)\n            UNION ALL SELECT s.library_id FROM episode_references r JOIN series s ON s.id=r.series_id JOIN media_files f ON f.id=r.file_id AND f.library_id=s.library_id WHERE $3='episode' AND r.id=$1 AND s.library_id=ANY($2) AND f.is_available AND f.tombstoned_at IS NULL\n        ) visible",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library_id!",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray",
+        "Text"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "f31fdae77b51259f4290869ce125d43a26596d51045b02acf725c11f5f33aa29"
+}

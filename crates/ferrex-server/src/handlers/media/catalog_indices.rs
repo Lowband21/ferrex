@@ -1,0 +1,138 @@
+//! Protected lightweight Browse indices and bounded typed-reference hydration.
+use crate::infra::{app_state::AppState, errors::AppError};
+use axum::{
+    Extension, Json,
+    extract::State,
+    response::{IntoResponse, Response},
+};
+use ferrex_core::{
+    api::{
+        ApiResponse,
+        types::{catalog_indices::*, media_references::*},
+    },
+    database::repositories::indices::catalog,
+    domain::content_access::AuthorizedCorpus,
+    error::MediaError,
+};
+use std::collections::HashSet;
+
+fn authority(corpus: &AuthorizedCorpus) -> MediaReferenceAuthority {
+    MediaReferenceAuthority {
+        account_id: corpus.account_id(),
+        server_id: corpus.server_id(),
+        policy_revision: corpus.policy_revision(),
+        corpus_revision: corpus.corpus_revision(),
+    }
+}
+async fn current(
+    state: &AppState,
+    corpus: &AuthorizedCorpus,
+) -> Result<(), AppError> {
+    let fresh = state
+        .unit_of_work()
+        .content_access
+        .resolve_corpus(corpus.account_id())
+        .await?;
+    if authority(&fresh) != authority(corpus)
+        || fresh.library_ids() != corpus.library_ids()
+    {
+        return Err(AppError::conflict("catalog_authority_changed"));
+    }
+    Ok(())
+}
+pub async fn capabilities_handler()
+-> Json<ApiResponse<CatalogIndicesCapabilities>> {
+    Json(ApiResponse::success(catalog::capabilities()))
+}
+pub async fn all_handler(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Json(request): Json<AllLibraryIndicesRequest>,
+) -> Result<Json<ApiResponse<AllLibraryIndicesResponse>>, AppError> {
+    let response = tokio::time::timeout(
+        std::time::Duration::from_secs(6),
+        state
+            .unit_of_work()
+            .indices
+            .fetch_all_indices_authorized(&corpus, request),
+    )
+    .await
+    .map_err(|_| AppError::conflict("catalog_index_timeout"))?
+    .map_err(|error| match &error {
+        MediaError::Database(sqlx::Error::Database(db))
+            if matches!(
+                db.code().as_deref(),
+                Some("40001" | "40P01" | "57014")
+            ) =>
+        {
+            AppError::conflict("catalog_index_changed_or_timeout")
+        }
+        _ => AppError::from(error),
+    })?;
+    current(&state, &corpus).await?;
+    Ok(Json(ApiResponse::success(response)))
+}
+pub async fn resolve_handler(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Json(request): Json<ResolveMediaReferencesRequest>,
+) -> Result<Response, AppError> {
+    if request.schema_version != MEDIA_REFERENCES_VERSION {
+        return Err(AppError::conflict("media_references_upgrade_required"));
+    }
+    if request.request_id.is_nil()
+        || request.media_ids.is_empty()
+        || request.media_ids.len() > MEDIA_REFERENCES_LIMIT
+        || request.media_ids.iter().any(|id| id.as_uuid().is_nil())
+        || request.media_ids.iter().collect::<HashSet<_>>().len()
+            != request.media_ids.len()
+    {
+        return Err(AppError::bad_request("invalid_media_reference_request"));
+    }
+    let started = std::time::Instant::now();
+    let authority = authority(&corpus);
+    if request.expected.as_ref().is_some_and(|v| *v != authority) {
+        return Err(AppError::conflict("catalog_authority_changed"));
+    }
+    let items =
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            let mut items = Vec::with_capacity(request.media_ids.len());
+            for media_id in request.media_ids {
+                let found = state
+                    .unit_of_work()
+                    .media_refs
+                    .get_media_reference_authorized(&corpus, &media_id)
+                    .await?;
+                items.push(ResolvedMediaReference {
+                    media_id,
+                    library_id: found.as_ref().map(|(id, _)| *id),
+                    reference: found.map(|(_, media)| media),
+                });
+            }
+            Ok::<_, MediaError>(items)
+        })
+        .await
+        .map_err(|_| AppError::conflict("media_reference_timeout"))??;
+    current(&state, &corpus).await?;
+    let response = ApiResponse::success(ResolveMediaReferencesResponse {
+        schema_version: 1,
+        request_id: request.request_id,
+        authority,
+        items,
+    });
+    let bytes = serde_json::to_vec(&response)
+        .map_err(|_| AppError::internal("media_reference_serialization"))?;
+    if bytes.len() > MEDIA_REFERENCES_MAX_RESPONSE_BYTES {
+        return Err(AppError::bad_request(
+            "media_reference_response_too_large; request fewer identities",
+        ));
+    }
+    if started.elapsed() >= std::time::Duration::from_secs(5) {
+        return Err(AppError::conflict("media_reference_timeout"));
+    }
+    Ok((
+        [(axum::http::header::CONTENT_TYPE, "application/json")],
+        bytes,
+    )
+        .into_response())
+}

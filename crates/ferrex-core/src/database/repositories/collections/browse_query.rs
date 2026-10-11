@@ -48,6 +48,11 @@ pub(super) fn check_scope(
             "collection_query_scope_unavailable".into(),
         ));
     }
+    if query.expression.is_none() {
+        return crate::database::repositories::indices::catalog::validate(
+            query,
+        );
+    }
     library_expression(&media_query(query))
         .map_err(|e| MediaError::InvalidMedia(e.to_string()))?;
     Ok(())
@@ -97,8 +102,27 @@ pub(super) async fn observe_on(
     query: &CollectionBrowseQuery,
 ) -> Result<(BrowseCollectionObservation, Vec<MediaID>)> {
     check_scope(query, corpus)?;
-    let items = evaluate_on(connection, &media_query(query), corpus).await?;
-    let ids = items.into_iter().map(|v| v.id).collect::<Vec<_>>();
+    let ids = if query.expression.is_none() {
+        let _ = crate::database::repositories::indices::catalog::prepare_on(
+            connection,
+            corpus,
+            &query.filters.library_ids,
+        )
+        .await?;
+        crate::database::repositories::indices::catalog::entries_on(
+            connection, corpus, query,
+        )
+        .await?
+        .into_iter()
+        .map(|v| v.media_id)
+        .collect::<Vec<_>>()
+    } else {
+        evaluate_on(connection, &media_query(query), corpus)
+            .await?
+            .into_iter()
+            .map(|v| v.id)
+            .collect::<Vec<_>>()
+    };
     let observation = BrowseCollectionObservation {
         query_hash: canonical_hash(query)?,
         authority: authority(corpus),

@@ -561,6 +561,18 @@ fn create_libraries_routes(state: AppState) -> Router<AppState> {
             post(post_series_bundle_fetch_handler),
         )
         .route(
+            v1::libraries::INDEX_CAPABILITIES,
+            get(crate::handlers::media::catalog_indices::capabilities_handler),
+        )
+        .route(
+            v1::libraries::ALL_INDICES,
+            post(crate::handlers::media::catalog_indices::all_handler),
+        )
+        .route(
+            v1::media::RESOLVE_REFERENCES,
+            post(crate::handlers::media::catalog_indices::resolve_handler),
+        )
+        .route(
             v1::libraries::SORTED_INDICES,
             get(get_library_sorted_indices_handler),
         )

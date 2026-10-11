@@ -61,6 +61,15 @@ pub trait MediaReferencesRepository: Send + Sync {
         episode: &EpisodeReference,
     ) -> Result<MediaID>;
 
+    /// Bounded resolver calls this before exposing ownership or metadata.
+    async fn get_media_reference_authorized(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+        _id: &MediaID,
+    ) -> Result<Option<(LibraryId, Media)>> {
+        Ok(None)
+    }
+
     // Individual lookups
     async fn get_media_reference(&self, id: &MediaID) -> Result<Media>;
 

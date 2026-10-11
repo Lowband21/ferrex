@@ -1,3 +1,4 @@
+pub mod catalog;
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use sqlx::PgPool;
@@ -238,6 +239,24 @@ impl PostgresIndicesRepository {
 
 #[async_trait]
 impl IndicesRepository for PostgresIndicesRepository {
+    async fn fetch_all_indices_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        request: crate::api::types::catalog_indices::AllLibraryIndicesRequest,
+    ) -> Result<crate::api::types::catalog_indices::AllLibraryIndicesResponse>
+    {
+        let mut tx = self.pool.begin().await?;
+        sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ")
+            .execute(&mut *tx)
+            .await?;
+        sqlx::query!("SET LOCAL statement_timeout='5s'")
+            .execute(&mut *tx)
+            .await?;
+        let response = catalog::all_on(&mut tx, corpus, request).await?;
+        tx.commit().await?;
+        Ok(response)
+    }
+
     async fn fetch_filtered_indices_authorized(
         &self,
         corpus: &crate::domain::content_access::AuthorizedCorpus,

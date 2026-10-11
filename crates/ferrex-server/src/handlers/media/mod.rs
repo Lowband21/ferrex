@@ -1,3 +1,4 @@
+pub mod catalog_indices;
 pub mod collections;
 pub mod handle_image;
 pub mod handle_library;
