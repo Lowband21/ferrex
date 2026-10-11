@@ -214,6 +214,8 @@ pub fn update_browse(
                     title: String::new(),
                     error: None,
                     phase: P::Loading,
+                    result_checked: false,
+                    checking_result: false,
                 });
             Task::perform(
                 async move {
@@ -230,7 +232,10 @@ pub fn update_browse(
                     let pending = pending(scope)
                         .await?
                         .into_iter()
-                        .find(|r| matches!(r.phase, Phase::Dispatching))
+                        .find(|r| {
+                            matches!(r.phase, Phase::Dispatching)
+                                && r.intent.collection_id().is_none()
+                        })
                         .map(|r| r.intent);
                     let preview = if pending.is_none() {
                         Some(
@@ -274,11 +279,18 @@ pub fn update_browse(
                     session,
                     pending: Some(intent),
                     ..
-                }) => P::Unknown {
-                    session,
-                    operation_id: intent.operation_id(),
-                    intent,
-                },
+                }) => {
+                    // Display the retained operation's own name and scope after restart.
+                    if let Ok(request) = serde_json::from_slice::<ferrex_player_api::collection_authoring::CreateBrowseCollectionRequest>(intent.request_bytes()) {
+                        draft.title = request.title;
+                        draft.input = request.input;
+                    }
+                    P::Unknown {
+                        session,
+                        operation_id: intent.operation_id(),
+                        intent,
+                    }
+                }
                 Ok(BrowseReady {
                     session,
                     preview: Some(preview),
@@ -401,6 +413,10 @@ pub fn update_browse(
             else {
                 return DomainUpdateResult::task(Task::none());
             };
+            if retry && !d.result_checked {
+                return DomainUpdateResult::task(Task::none());
+            }
+            d.checking_result = !retry;
             let generation = d.generation;
             let operation = *operation_id;
             let session = session.clone();
@@ -450,6 +466,12 @@ pub fn update_browse(
                 .browse_save
                 .as_mut()
                 .unwrap();
+            if d.checking_result
+                && matches!(&result, Ok(outcome) if matches!(outcome.result,WriteResult::Unknown(_)))
+            {
+                d.result_checked = true;
+            }
+            d.checking_result = false;
             if let Some((phase, error)) =
                 completed_browse_phase(&d.phase, operation, result)
             {

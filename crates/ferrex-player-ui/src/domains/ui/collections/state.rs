@@ -138,6 +138,9 @@ pub struct BrowseSaveDraft {
     pub title: String,
     pub error: Option<String>,
     pub phase: BrowseSavePhase,
+    /// A deliberate receipt check completed before exposing original retry.
+    pub result_checked: bool,
+    pub(crate) checking_result: bool,
 }
 #[derive(Debug, Clone)]
 pub enum BrowseSavePhase {

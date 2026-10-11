@@ -282,7 +282,11 @@ fn native_collection_shared_library_read_and_return() {
     );
     state = stage(
         state,
-        &[I("click \"Reset view\""), I("click \"Posters\"")],
+        &[
+            I("click \"Filters\""),
+            I("click \"Reset view\""),
+            I("click \"Posters\""),
+        ],
         &evidence.join("03-posters.png"),
         size,
     );
@@ -367,6 +371,117 @@ fn native_collection_shared_library_read_and_return() {
         &evidence.join("06c-return-after-keyboard.png"),
         size,
     );
+    // Extend only this final focus case with the remaining curated titles.
+    // The target must be absent from the top-of-list virtual window.
+    let extra = crate::domains::ui::views::library::catalogue_cards(&state)
+        .unwrap()
+        .into_iter()
+        .filter_map(|card| {
+            let media = card.media?.media_id;
+            (media != MediaID::Movie(movie)
+                && media != MediaID::Movie(additional_movie))
+            .then_some(CollectionManualAddItem {
+                media_id: media,
+                title_override: Some(card.title),
+                position: None,
+            })
+        })
+        .collect();
+    executor::block_on(api.manual_add_collection_items(
+        collection,
+        ManualAddCollectionItemsRequest {
+            items: extra,
+            duplicate_policy: None,
+            expected_revision: None,
+        },
+    ))
+    .unwrap();
+    let focus_size = Size::new(1100.0, 900.0);
+    state = stage(
+        state,
+        &[message(CollectionsMessage::ReloadAfterConflict(collection))],
+        &evidence.join("08-virtualized-top.png"),
+        focus_size,
+    );
+    let members = collections::collections_tab(&state).unwrap().workspaces
+        [&collection]
+        .published()
+        .unwrap()
+        .members
+        .clone();
+    let target = members
+        .get(8)
+        .expect("enough curated members for off-screen focus")
+        .clone();
+    use crate::domains::ui::views::library_surface::{
+        self, SurfaceGeometry, SurfaceId, SurfaceState, ViewMode,
+    };
+    let layout = &state.domains.ui.state.scaled_layout;
+    let geometry = SurfaceGeometry::new(
+        ViewMode::Wide,
+        focus_size.width - 32.0,
+        layout.scale,
+        layout.container_width,
+        layout.poster_total_height + 2.0 * layout.v_animation_padding,
+    );
+    let surface_id = SurfaceId::Collection(collection);
+    let viewport =
+        library_surface::retained(&state).surfaces[&surface_id].viewport_height;
+    assert!(
+        !geometry
+            .visible(
+                members.len(),
+                &SurfaceState {
+                    viewport_height: viewport,
+                    ..Default::default()
+                }
+            )
+            .contains(&8),
+        "target must start outside the virtualized tree"
+    );
+    let offset = (8 / geometry.columns) as f32 * geometry.row_height;
+    library_surface::retained_mut(&mut state)
+        .surface_mut(surface_id)
+        .scroll_y = offset;
+    state = offscreen_focus_stage(
+        state,
+        collection,
+        target.item_key.clone(),
+        focus_size,
+        &evidence.join("09-offscreen-back-focus-ring.png"),
+        false,
+    );
+    let returned =
+        library_surface::retained(&state).surfaces[&surface_id].scroll_y;
+    assert!(
+        returned > geometry.row_height,
+        "Back must retain a nonzero collection scroll"
+    );
+    assert!(
+        (returned - offset).abs() < 2.0,
+        "Back must preserve the target row offset: {returned} vs {offset}"
+    );
+    assert_details_return_focus(&state, collection, focus_size);
+    state = offscreen_focus_stage(
+        state,
+        collection,
+        target.item_key,
+        focus_size,
+        &evidence.join("10-offscreen-back-enter.png"),
+        true,
+    );
+    assert!(
+        matches!(state.domains.ui.state.view,ViewState::MovieDetail {movie_id,..} if MediaID::Movie(movie_id)==target.media_id),
+        "same-cache Enter must reopen the exact off-screen member"
+    );
+    state = stage(
+        state,
+        &[Step::Message(DomainMessage::Ui(
+            UiShellMessage::NavigateBack.into(),
+        ))],
+        &evidence.join("11-offscreen-return.png"),
+        focus_size,
+    );
     state = stage(
         state,
         &[Step::Message(DomainMessage::Ui(
@@ -376,11 +491,122 @@ fn native_collection_shared_library_read_and_return() {
         size,
     );
     assert_eq!(format!("{:?}", state.domains.ui.state.view), origin);
+    // A settled, matching-content visual comparison is separate from the
+    // missing-details and off-screen focus acceptance fixtures above.
+    let comparison_members: std::collections::HashSet<_> =
+        crate::domains::ui::views::library::catalogue_cards(&state)
+            .unwrap()
+            .iter()
+            .take(3)
+            .filter_map(|card| card.media.map(|media| media.media_id))
+            .collect();
+    let comparison_remove =
+        collections::collections_tab(&state).unwrap().workspaces[&collection]
+            .published()
+            .unwrap()
+            .members
+            .iter()
+            .filter(|member| !comparison_members.contains(&member.media_id))
+            .map(|member| member.item_key.clone())
+            .collect();
+    executor::block_on(api.manual_remove_collection_items(collection,
+        ferrex_core::api::types::collections::ManualRemoveCollectionItemsRequest {
+            item_keys:comparison_remove,expected_revision:None,
+        }
+    )).unwrap();
+    state = stage(
+        state,
+        &[
+            Step::Message(DomainMessage::Ui(
+                UiShellMessage::ViewCollection(collection).into(),
+            )),
+            message(CollectionsMessage::ReloadAfterConflict(collection)),
+            intent(Command::ResetView),
+        ],
+        &evidence.join("12-source-content-comparison.png"),
+        size,
+    );
+    let mut reachability = vec![collection_toolbar_reachability(&state, size)];
+    for (name, bounds, scale) in [
+        ("13-toolbar-lower-width", Size::new(1100.0, 900.0), 1.0),
+        ("14-toolbar-minimum-window", Size::new(400.0, 360.0), 1.0),
+        ("15-toolbar-large-text", size, 1.5),
+    ] {
+        state.domains.ui.state.scaling_context.set_user_scale(scale);
+        crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+        state =
+            stage(state, &[], &evidence.join(format!("{name}.png")), bounds);
+        reachability.push(collection_toolbar_reachability(&state, bounds));
+    }
+    // The production refresh updates shared poster runtime scale as well.
+    state.domains.ui.state.scaling_context.set_user_scale(1.0);
+    crate::domains::settings::update::refresh_scaled_runtime(&mut state);
+    fs::write(
+        evidence.join("toolbar-reachability.json"),
+        serde_json::to_vec_pretty(&reachability).unwrap(),
+    )
+    .unwrap();
     fs::write(evidence.join("collection-library-acceptance.json"), serde_json::to_vec_pretty(&serde_json::json!({
         "fixture":"isolated TestApiService with curated local cinema assets and deliberate missing-detail rows",
-        "verified":["visible Collections tab and collection card open", "shared Wide and shader Posters", "filter/reset preserve published identity and order", "short window", "movie Details Back restores one exact action; Enter emits Details only", "Back restores original caller", "view actions add no create/add calls", "legacy pages remain read-only"],
+        "verified":["visible Collections tab and collection card open", "shared Wide and shader Posters", "filter/reset preserve published identity and order", "short window", "movie Details Back restores one exact action; Enter emits Details only", "off-screen virtualized member retains nonzero scroll and exact Details target across same-cache Back/Enter", "same-cache focus ring capture", "Back restores original caller", "view actions add no create/add calls", "legacy pages remain read-only"],
         "not_established":["atomic server Save", "coherent editable read", "live service", "physical input", "phone/TV"]
     })).unwrap()).unwrap();
+}
+
+/// Record clipped native control targets without dispatching their messages.
+/// These diagnostics expose unapproved responsive composition gaps.
+fn collection_toolbar_reachability(
+    state: &State,
+    size: Size,
+) -> serde_json::Value {
+    let program = app::application_with_presets(
+        AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+        vec![],
+    );
+    let window = state
+        .windows
+        .get(crate::domains::ui::windows::WindowKind::Main)
+        .unwrap();
+    let mut controls = vec![];
+    for label in [
+        "Filters",
+        "Saved order",
+        "Wide",
+        "Posters",
+        "Edit",
+        "Details ▾",
+    ] {
+        let mut ui = iced_test::Simulator::with_size(
+            Program::settings(&program),
+            size,
+            program.view(state, window),
+        );
+        let target = ui.find(label).unwrap();
+        let bounds = target.bounds();
+        // The selector can retain bounds beyond the physical viewport.
+        // A real pointer can only click its intersection with the window.
+        let visible = target.visible_bounds().and_then(|bounds| {
+            bounds.intersection(&iced::Rectangle::with_size(size))
+        });
+        let click = visible.is_some_and(|bounds| {
+            ui.point_at(bounds.center());
+            ui.simulate(iced_test::simulator::click())
+                .contains(&iced::event::Status::Captured)
+        });
+        let emitted: Vec<_> = ui
+            .into_messages()
+            .map(|message| format!("{message:?}"))
+            .collect();
+        controls.push(serde_json::json!({
+            "label":label,
+            "bounds":{"x":bounds.x,"y":bounds.y,"width":bounds.width,"height":bounds.height},
+            "visible_bounds":visible.map(|b|serde_json::json!({"x":b.x,"y":b.y,"width":b.width,"height":b.height})),
+            "native_click_captured":click,
+            "emitted_but_not_dispatched":emitted,
+            "messages_dispatched":0,
+        }));
+    }
+    serde_json::json!({"width":size.width,"height":size.height,"user_scale":state.domains.ui.state.scaling_context.user_scale,"controls":controls})
 }
 
 /// Inspect the production widget tree and exact production return operation.
@@ -482,4 +708,81 @@ fn inspect_details_return_focus<
         matches!(&messages[0], DomainMessage::Ui(crate::domains::ui::messages::UiMessage::Collections(CollectionsMessage::MemberAction { collection_id, play: false, .. })) if *collection_id == collection),
         "Enter must emit Details, never Play: {messages:?}"
     );
+}
+
+/// The pinned screenshot consumes the cache, so capture only at the end. This
+/// keeps actual Back operations and optional Enter in one emulator widget tree.
+fn offscreen_focus_stage(
+    mut state: State,
+    collection: ferrex_core::api::types::collections::CollectionId,
+    key: ferrex_core::api::types::collections::CollectionMemberKey,
+    size: Size,
+    output: &Path,
+    enter: bool,
+) -> State {
+    state.windows = crate::domains::ui::windows::WindowManager::default();
+    let theme = crate::domains::ui::theme::MediaServerTheme::theme_for_state(
+        &state, None,
+    );
+    let retained = std::cell::RefCell::new(Some(state));
+    let preset = iced::Preset::new("OffscreenCollectionFocus", move || {
+        let state = retained.borrow_mut().take().unwrap();
+        let task =
+            collections::restore_collection_detail_scroll(&state, collection);
+        (state, task)
+    });
+    let program = app::application_with_presets(
+        AppConfig::new("http://127.0.0.1:9").with_test_stubs(true),
+        vec![preset],
+    );
+    let (sender, mut receiver) = mpsc::channel(100);
+    let mut emulator = create_emulator(
+        sender,
+        &program,
+        Mode::Immediate,
+        size,
+        Program::presets(&program).first(),
+    )
+    .unwrap();
+    wait_until_ready(&mut emulator, &program, &mut receiver, None).unwrap();
+    ensure_main_window(&mut emulator, &program, &mut receiver).unwrap();
+    inject_viewport(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        Viewport {
+            width: size.width as u32,
+            height: size.height as u32,
+        },
+    )
+    .unwrap();
+    settle(&mut emulator, &program, &mut receiver, 150).unwrap();
+    emulator.update(
+        &program,
+        DomainMessage::Ui(
+            CollectionsMessage::MemberAction {
+                collection_id: collection,
+                item_key: key,
+                play: false,
+            }
+            .into(),
+        ),
+    );
+    settle(&mut emulator, &program, &mut receiver, 150).unwrap();
+    emulator.update(
+        &program,
+        DomainMessage::Ui(UiShellMessage::NavigateBack.into()),
+    );
+    settle(&mut emulator, &program, &mut receiver, 150).unwrap();
+    if enter {
+        emulator.run(
+            &program,
+            iced_test::Instruction::parse("type enter").unwrap(),
+        );
+        wait_until_ready(&mut emulator, &program, &mut receiver, None).unwrap();
+        settle(&mut emulator, &program, &mut receiver, 150).unwrap();
+    }
+    let pixels = emulator.screenshot(&program, &theme, 1.0);
+    write_png(output, &pixels).unwrap();
+    emulator.into_state().0
 }
