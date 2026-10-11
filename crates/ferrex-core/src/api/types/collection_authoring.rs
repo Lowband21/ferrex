@@ -26,7 +26,7 @@ pub struct CollectionAuthoringCapabilities {
     pub max_batch_edits: usize,
 }
 #[derive(Debug, Clone, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[serde(try_from = "serde_json::Value")]
 pub struct CollectionBrowseQuery {
     pub filters: MediaFilters,
     pub search: Option<SearchQuery>,
@@ -38,6 +38,7 @@ pub struct CollectionBrowseQuery {
 pub enum BrowseCollectionInput {
     LibraryControls {
         library_id: LibraryId,
+        #[serde(deserialize_with = "strict_fields")]
         filters: FilterIndicesRequest,
     },
     Expression {
@@ -113,6 +114,10 @@ pub enum CollectionAuthoringDefinition {
         rule: DynamicCollectionRule,
     },
     Manual,
+    /// Live ownership/version is known, but policy references are not disclosable.
+    LiveRestricted {
+        version: LiveCollectionVersion,
+    },
     Live {
         version: LiveCollectionVersion,
         policy: LiveCollectionPolicyState,
@@ -147,4 +152,109 @@ pub struct CollectionAuthoringOutcome {
     pub client_key: Option<String>,
     pub member_key: Option<CollectionMemberKey>,
     pub status: String,
+}
+
+/// A complete edit base, never a viewport or a permission-filtered prefix.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectionEditableSnapshot {
+    pub schema_version: u16,
+    pub state: CollectionAuthoringState,
+    pub observation: CollectionEditObservation,
+    pub items: Vec<CollectionEditableMember>,
+    pub complete: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct CollectionEditObservation {
+    pub definition_revision: u64,
+    pub authority: CollectionAuthoringAuthority,
+    pub live_version: Option<LiveCollectionVersion>,
+    pub ordered_membership_hash: String,
+    pub member_count: usize,
+}
+
+// Existing shared query DTOs predate deny_unknown_fields. Preserve every input
+// key recursively so future/hidden clauses cannot disappear during decoding.
+fn preserves_keys(
+    input: &serde_json::Value,
+    output: &serde_json::Value,
+) -> bool {
+    match input {
+        serde_json::Value::Object(fields) => {
+            output.as_object().is_some_and(|out| {
+                fields.iter().all(|(key, value)| {
+                    out.get(key).is_some_and(|v| preserves_keys(value, v))
+                })
+            })
+        }
+        serde_json::Value::Array(values) => {
+            output.as_array().is_some_and(|out| {
+                out.len() == values.len()
+                    && values.iter().zip(out).all(|(a, b)| preserves_keys(a, b))
+            })
+        }
+        _ => true,
+    }
+}
+fn strict_fields<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: serde::de::DeserializeOwned + Serialize,
+{
+    let value = serde_json::Value::deserialize(deserializer)?;
+    let parsed: T = serde_json::from_value(value.clone())
+        .map_err(serde::de::Error::custom)?;
+    let output =
+        serde_json::to_value(&parsed).map_err(serde::de::Error::custom)?;
+    if !preserves_keys(&value, &output) {
+        return Err(serde::de::Error::custom(
+            "unsupported query field; refusing lossy decoding",
+        ));
+    }
+    Ok(parsed)
+}
+impl TryFrom<serde_json::Value> for CollectionBrowseQuery {
+    type Error = String;
+    fn try_from(value: serde_json::Value) -> Result<Self, Self::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Fields {
+            filters: MediaFilters,
+            search: Option<SearchQuery>,
+            expression: Option<QueryExpression>,
+            sort: SortCriteria,
+        }
+        let fields: Fields =
+            serde_json::from_value(value.clone()).map_err(|e| e.to_string())?;
+        let query = Self {
+            filters: fields.filters,
+            search: fields.search,
+            expression: fields.expression,
+            sort: fields.sort,
+        };
+        let output = serde_json::to_value(&query).map_err(|e| e.to_string())?;
+        if !preserves_keys(&value, &output) {
+            return Err(
+                "unsupported query field; refusing lossy decoding".into()
+            );
+        }
+        Ok(query)
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectionEditableMember {
+    /// Collection-scoped opaque identity; never decode this into a media UUID.
+    pub item_key: CollectionMemberKey,
+    pub position: u32,
+    pub media_id: Option<MediaID>,
+    pub title: Option<String>,
+    pub availability: CollectionEditableAvailability,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum CollectionEditableAvailability {
+    Available,
+    Unavailable,
+    Restricted,
 }
