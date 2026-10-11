@@ -286,6 +286,28 @@ impl ApiClient {
         body: Option<&[u8]>,
         mutation: bool,
     ) -> std::result::Result<T, crate::history::HistoryError> {
+        self.native_request_bounded(
+            lineage,
+            method,
+            path,
+            query,
+            body,
+            mutation,
+            1024 * 1024,
+        )
+        .await
+    }
+
+    pub(crate) async fn native_request_bounded<T: DeserializeOwned>(
+        &self,
+        lineage: &NativeLineage,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&[u8]>,
+        mutation: bool,
+        response_limit: usize,
+    ) -> std::result::Result<T, crate::history::HistoryError> {
         use crate::history::{Delivery, HistoryError, HistoryFailure};
         let after_dispatch = if mutation {
             Delivery::Uncertain
@@ -380,7 +402,7 @@ impl ApiClient {
             }
             let status = response.status();
             let limit = if status.is_success() {
-                1024 * 1024
+                response_limit.min(32 * 1024 * 1024)
             } else {
                 8192
             };
