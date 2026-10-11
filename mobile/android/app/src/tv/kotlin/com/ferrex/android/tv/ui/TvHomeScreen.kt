@@ -65,16 +65,18 @@ import com.ferrex.android.tv.ui.foundation.rememberTvFocusRestorer
 import com.ferrex.android.ui.components.rememberScopedImageLoader
 import com.ferrex.android.ui.components.rememberVisibleImageResolutionState
 import kotlinx.coroutines.launch
+import com.ferrex.android.core.home.*
 import okhttp3.OkHttpClient
 
 @Composable
-fun TvHomeScreen(
+internal fun TvHomeScreen(
     state: SessionState.Authenticated,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
     imageRepository: ImageRepository? = null,
     imagePipeline: FerrexImagePipeline? = null,
     searchRepository: MediaSearchRepository? = null,
+    homeController: com.ferrex.android.core.home.HomeController? = null,
     continueWatchingRepository: ContinueWatchingRepository? = null,
     watchRepository: WatchRepository? = null,
     watchStateInvalidationBus: WatchStateInvalidationBus? = null,
@@ -97,8 +99,11 @@ fun TvHomeScreen(
     val scope = remember(state.serverUrl, state.user.id) { ServerCacheScope.from(state.serverUrl, state.user.id) }
     val emptyRepositoryState = remember { mutableStateOf<LibraryRepositoryState?>(null) }
     val repositoryState by libraryRepository?.state?.collectAsState() ?: emptyRepositoryState
-    val emptyContinueState = remember { mutableStateOf(ContinueWatchingState()) }
-    val continueState by continueWatchingRepository?.state?.collectAsState() ?: emptyContinueState
+    val emptyHomeState = remember { mutableStateOf(HomeState(status = HomeStatus.Unsupported)) }
+    val observedHomeState by homeController?.state?.collectAsState() ?: emptyHomeState
+    val homeFeature = remember(observedHomeState, repositoryState, state) {
+        HomeFeatureState.project(homeController, state, repositoryState)
+    }
     val emptyWatchState = remember { mutableStateOf(WatchRepositoryState()) }
     val watchState by watchRepository?.state?.collectAsState() ?: emptyWatchState
     val coroutineScope = rememberCoroutineScope()
@@ -153,13 +158,12 @@ fun TvHomeScreen(
     LaunchedEffect(libraryRepository, scope) {
         libraryRepository?.refreshLibraries(scope)
     }
-    LaunchedEffect(continueWatchingRepository, state.serverUrl, state.user.id) {
-        continueWatchingRepository?.refresh()
+    val homeVisible = childScreen == null
+    LaunchedEffect(homeController, state.sessionKey, homeVisible, homeFeature.status == HomeStatus.Unbound) {
+        if (homeVisible && homeFeature.status !in listOf(HomeStatus.Unbound, HomeStatus.Loading)) homeController?.load()?.await()
     }
-    LaunchedEffect(watchStateInvalidationBus, continueWatchingRepository) {
-        watchStateInvalidationBus?.events?.collect {
-            continueWatchingRepository?.refresh()
-        }
+    LaunchedEffect(watchStateInvalidationBus, homeController) {
+        watchStateInvalidationBus?.events?.collect { homeController?.load()?.await() }
     }
 
     val movieLibraries = repositoryState?.movieLibraries.orEmpty()
@@ -249,9 +253,6 @@ fun TvHomeScreen(
     val collectionCards = remember(movieLibraries,seriesLibraries) {
         movieLibraries.flatMap { LibraryBrowseModels.movieGridCards(it) } + seriesLibraries.flatMap { LibraryBrowseModels.seriesGridCards(it) }
     }
-    val shelves = remember(movieLibraries, seriesLibraries) {
-        LibraryBrowseModels.homeShelves(movieLibraries, seriesLibraries)
-    }
     val imageLoader = rememberScopedImageLoader(imagePipeline, scope)
 
     val detailScreen = childScreen as? TvHomeChild.Detail
@@ -299,12 +300,11 @@ fun TvHomeScreen(
             prefetchLimit = GRID_IMAGE_PREFETCH_LIMIT,
         )
     }
-    val browseImageKeys = remember(continueState, shelves, gridCardsForImages, gridImageKeys) {
+    val browseImageKeys = remember(homeFeature, gridCardsForImages, gridImageKeys) {
         buildList {
-            HomeBackdropModels.keys(HomeBackdropModels.candidatesFromShelves(shelves)).forEach(::add)
+            HomeBackdropModels.keys(HomeBackdropModels.candidatesFromCards(homeFeature.cards)).forEach(::add)
             HomeBackdropModels.keys(HomeBackdropModels.candidatesFromCards(gridCardsForImages)).forEach(::add)
-            continueState.cards.mapNotNullTo(this) { it.imageKey }
-            shelves.flatMap { it.items }.mapNotNullTo(this) { it.imageKey }
+            homeFeature.cards.mapNotNullTo(this) { it.imageKey }
             addAll(gridImageKeys)
         }.distinctBy { it.cacheKey }
     }
@@ -421,7 +421,7 @@ fun TvHomeScreen(
             if (imageRepository != null && imageKeys.isNotEmpty()) {
                 visibleImageState.retryVisibleNow()
             }
-            continueWatchingRepository?.refresh()
+            homeController?.load()?.await()
             refreshVisibleWatchState(detailResult)
         }
     }
@@ -607,7 +607,7 @@ fun TvHomeScreen(
         null -> TvHomeContent(
             state = state,
             repositoryState = repositoryState,
-            continueState = continueState,
+            homeFeature = homeFeature,
             movieLibraryInfos = movieLibraryInfos,
             seriesLibraryInfos = seriesLibraryInfos,
             movieLibraries = movieLibraries,
@@ -620,7 +620,6 @@ fun TvHomeScreen(
             selectedSeriesInfo = selectedSeriesInfo,
             onSelectedMovieLibrary = { selectedMovieLibraryId = it },
             onSelectedSeriesLibrary = { selectedSeriesLibraryId = it },
-            shelves = shelves,
             imageResolutions = imageResolutions,
             imageLoader = imageLoader,
             scope = scope,
@@ -628,7 +627,7 @@ fun TvHomeScreen(
             searchAvailable = searchRepository != null,
             playbackNotice = playbackNotice,
             connectionStatus = homeConnectionUi,
-            onRetryContinueWatching = { coroutineScope.launch { continueWatchingRepository?.refresh() } },
+            onRetryContinueWatching = { coroutineScope.launch { homeController?.load()?.await() } },
             onRetryConnection = onRetryConnection,
             onOpenSearch = { childScreen = TvHomeChild.Search },
             onOpenCollections = if (collectionSaveController != null) { { if (collectionSaveController.state.value.authority == collectionAuthority) { collectionSaveController.loadDirectory(); childScreen = TvHomeChild.Collections } } } else null,
@@ -637,6 +636,9 @@ fun TvHomeScreen(
                 childScreen = TvHomeChild.Grid(it)
             },
             onOpenDetail = { openDetail(it, TvReturnTarget.Home) },
+            onSelectHome = { row, item ->
+                HomeFeatureState.open(homeController, state, libraryRepository?.state?.value, row, item)?.let { openDetail(it, TvReturnTarget.Home) }
+            },
             onRetryLibraries = { syncSelectedLibrary(selectedTab) },
             onSyncSelected = { syncSelectedLibrary(selectedTab) },
             onClearSelected = {

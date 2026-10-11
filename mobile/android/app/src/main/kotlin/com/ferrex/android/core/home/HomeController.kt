@@ -99,6 +99,26 @@ internal class HomeController(
             result.complete(HomeActionResult.Rejected("Home is unbound, closed, or busy; not accepted"))
         return result
     }
+    /** UI reads require the exact caller identity, even before the DI binding collector catches up. */
+    fun admittedState(origin: String, account: String, sessionKey: String): HomeState = synchronized(stateLock) {
+        val b = binding.get()
+        if (b != null && valid(b) && b.scope.origin == com.ferrex.android.core.library.ServerCacheScope.canonicalizeServerUrl(origin) &&
+            b.scope.account == account && b.route.sessionKey == sessionKey) mutable.value else HomeState()
+    }
+    fun discardDraft(expectedDraftId: String) = submit { b ->
+        if (mutable.value.draft?.id != expectedDraftId) HomeActionResult.Rejected("Draft changed")
+        else { publish(b) { it.copy(draft = null) }; HomeActionResult.Done }
+    }
+    fun dismissConflict(expectedOperation: String) = submit { b ->
+        val operation = when (val conflict = mutable.value.conflict) {
+            is HomeActionConflict.Copy -> conflict.request.request_id
+            is HomeActionConflict.Attach -> conflict.request.mutation_id
+            is HomeActionConflict.Detach -> conflict.request.mutation_id
+            null -> null
+        }
+        if (operation != expectedOperation) HomeActionResult.Rejected("Conflict changed")
+        else { publish(b) { it.copy(conflict = null) }; HomeActionResult.Done }
+    }
     private fun restore(b: HomeBinding): HomeStored = store.read(b.scope).also { stored ->
         publish(b) { it.copy(
             recovery = (stored as? HomeStored.Record)?.value?.let { r -> HomeRecovery(r.command.operation, r.command.kind, r.state == HomeRecordState.Resolved) },

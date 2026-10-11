@@ -50,7 +50,7 @@ object FerrexRoutes {
 
 /** Auth startup belongs to the application session runtime, not graph composition. */
 @Composable
-fun FerrexNavGraph(
+internal fun FerrexNavGraph(
     authManager: AuthManager,
     playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel,
     shell: PhoneShellViewModel,
@@ -60,6 +60,7 @@ fun FerrexNavGraph(
     imagePipeline: FerrexImagePipeline? = null,
     searchRepository: MediaSearchRepository? = null,
     collectionSaveController: CollectionSaveController? = null,
+    homeController: com.ferrex.android.core.home.HomeController? = null,
     continueWatchingRepository: ContinueWatchingRepository? = null,
     watchRepository: WatchRepository? = null,
     watchStateInvalidationBus: WatchStateInvalidationBus? = null,
@@ -141,6 +142,7 @@ fun FerrexNavGraph(
                         imagePipeline = imagePipeline,
                         searchRepository = searchRepository,
                         collectionSaveController = collectionSaveController,
+                        homeController = homeController,
                         continueWatchingRepository = continueWatchingRepository,
                         watchRepository = watchRepository,
                         watchStateInvalidationBus = watchStateInvalidationBus,

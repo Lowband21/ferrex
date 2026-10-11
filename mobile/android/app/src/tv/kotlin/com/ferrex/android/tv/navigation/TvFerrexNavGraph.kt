@@ -39,7 +39,7 @@ import okhttp3.OkHttpClient
 
 /** Auth startup belongs to the application session runtime, not graph composition. */
 @Composable
-fun TvFerrexNavGraph(
+internal fun TvFerrexNavGraph(
     authManager: AuthManager,
     playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel,
     collectionSaveController: CollectionSaveController? = null,
@@ -48,6 +48,7 @@ fun TvFerrexNavGraph(
     imageRepository: ImageRepository? = null,
     imagePipeline: FerrexImagePipeline? = null,
     searchRepository: MediaSearchRepository? = null,
+    homeController: com.ferrex.android.core.home.HomeController? = null,
     continueWatchingRepository: ContinueWatchingRepository? = null,
     watchRepository: WatchRepository? = null,
     watchStateInvalidationBus: WatchStateInvalidationBus? = null,
@@ -111,6 +112,7 @@ fun TvFerrexNavGraph(
             imageRepository = imageRepository,
             imagePipeline = imagePipeline,
             searchRepository = searchRepository,
+            homeController = homeController,
             continueWatchingRepository = continueWatchingRepository,
             watchRepository = watchRepository,
             watchStateInvalidationBus = watchStateInvalidationBus,

@@ -280,4 +280,53 @@ class HomeControllerTest {
         } finally { controller.close(); controller.awaitClosed(); parent.toFile().deleteRecursively() }
     }
 
+    @Test fun correlatedDraftDiscardCannotEraseNewerEditsOrUnresolvedJournal() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.ready(); h.controller.beginChoices().await(); val old = h.controller.state.value.draft!!.id
+            h.controller.editChoices(homeRows().map { it.preference() }).await()
+            assertTrue(h.controller.discardDraft(old).await() is HomeActionResult.Rejected)
+            assertNotNull(h.controller.state.value.draft)
+            h.mutation = { _, _ -> MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) }
+            h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.SaveChoices).await()
+            val pending = h.controller.state.value.recovery
+            val id = h.controller.state.value.draft!!.id
+            assertEquals(HomeActionResult.Done, h.controller.discardDraft(id).await())
+            assertNull(h.controller.state.value.draft); assertEquals(pending, h.controller.state.value.recovery)
+            assertTrue(HomePendingStore(h.root).read(h.current.get()!!.scope) is HomeStored.Record)
+            assertEquals(1, h.writes.size)
+        } finally { h.close() }
+    }
+    @Test fun conflictDismissalMatchesOperationAndLeavesLayoutDraftUntouched() = runBlocking {
+        val h = HomeHarness()
+        try {
+            h.ready(); h.controller.beginChoices().await(); val draft = h.controller.state.value.draft
+            h.mutation = { _, _ -> MockResponse().setResponseCode(409).setBody("""{"error":{"message":"home_catalog_conflict","status":409}}""") }
+            h.controller.copy("movies_up_to_90", "First").await()
+            val old = (h.controller.state.value.conflict as HomeActionConflict.Copy).request.request_id
+            h.controller.copy("movies_up_to_90", "Second").await()
+            val current = (h.controller.state.value.conflict as HomeActionConflict.Copy).request.request_id
+            assertTrue(h.controller.dismissConflict(old).await() is HomeActionResult.Rejected)
+            assertEquals(current, (h.controller.state.value.conflict as HomeActionConflict.Copy).request.request_id)
+            assertEquals(HomeActionResult.Done, h.controller.dismissConflict(current).await())
+            assertNull(h.controller.state.value.conflict); assertEquals(draft, h.controller.state.value.draft)
+        } finally { h.close() }
+    }
+    @Test fun discardDuringAcceptedWriteCannotCancelOrRollbackThatWrite() = runBlocking {
+        val h = HomeHarness(); val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        try {
+            h.ready(); h.mutation = { _, body ->
+                entered.countDown(); check(release.await(3, TimeUnit.SECONDS))
+                homeResponse(homeLayoutResult(body.getValue("mutation_id").jsonPrimitive.content))
+            }
+            val saving = h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.SaveChoices)
+            assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
+            val discarding = h.controller.discardDraft(h.controller.state.value.draft!!.id)
+            assertFalse(discarding.isCompleted); assertEquals(1, h.writes.size)
+            release.countDown(); assertEquals(HomeActionResult.Done, saving.await())
+            assertTrue(discarding.await() is HomeActionResult.Rejected)
+            assertNull(h.controller.state.value.recovery); assertEquals(1, h.writes.size)
+        } finally { release.countDown(); h.close() }
+    }
+
 }

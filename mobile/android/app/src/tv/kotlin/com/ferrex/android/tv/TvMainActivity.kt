@@ -35,6 +35,7 @@ class TvMainActivity : ComponentActivity() {
                     imageRepository = dependencies.imageRepository,
                     imagePipeline = dependencies.imagePipeline,
                     searchRepository = dependencies.searchRepository,
+                    homeController = dependencies.homeController,
                     continueWatchingRepository = dependencies.continueWatchingRepository,
                     watchRepository = dependencies.watchRepository,
                     watchStateInvalidationBus = dependencies.watchStateInvalidationBus,

@@ -14,6 +14,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.key
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
@@ -23,7 +24,7 @@ import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.browse.HomeBackdropModels
 import com.ferrex.android.core.browse.HomeLibraryTab
-import com.ferrex.android.core.browse.HomeShelf
+import com.ferrex.android.core.home.*
 import com.ferrex.android.core.browse.LibraryBrowseModels
 import com.ferrex.android.core.browse.MediaRouteArgs
 import com.ferrex.android.core.image.ImageRequestKey
@@ -63,7 +64,10 @@ private val tvHomeTheaterPlateViewport = TheaterPlateViewport.of(1920, 1080)
 internal fun TvHomeContent(
     state: SessionState.Authenticated,
     repositoryState: LibraryRepositoryState?,
-    continueState: ContinueWatchingState,
+    homeFeature: HomeFeatureState? = null,
+    // Explicit design-story inputs only; production TvHomeScreen always supplies homeFeature.
+    continueState: ContinueWatchingState = ContinueWatchingState(),
+    shelves: List<com.ferrex.android.core.browse.HomeShelf> = emptyList(),
     movieLibraryInfos: List<LibraryInfo>,
     seriesLibraryInfos: List<LibraryInfo>,
     movieLibraries: List<CachedMovieLibrary>,
@@ -76,7 +80,6 @@ internal fun TvHomeContent(
     selectedSeriesInfo: LibraryInfo?,
     onSelectedMovieLibrary: (String) -> Unit,
     onSelectedSeriesLibrary: (String) -> Unit,
-    shelves: List<com.ferrex.android.core.browse.HomeShelf>,
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
@@ -90,6 +93,7 @@ internal fun TvHomeContent(
     onOpenCollections: (() -> Unit)? = null,
     onOpenGrid: (HomeLibraryTab) -> Unit,
     onOpenDetail: (MediaRouteArgs) -> Unit,
+    onSelectHome: ((String, String) -> Unit)? = null,
     onRetryLibraries: () -> Unit,
     onSyncSelected: () -> Unit,
     onClearSelected: () -> Unit,
@@ -99,7 +103,8 @@ internal fun TvHomeContent(
     onResetConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
 ) {
-    val continueEntries = remember(continueState.cards) { continueState.cards.map { it.toPosterEntry() } }
+    val renderedHome = homeFeature ?: previewHomeRows(continueState, shelves)
+    val continueEntries = renderedHome.rows.firstOrNull { it.kind == HomeRowKind.ContinueWatching }?.items.orEmpty().map { it.toHomePosterEntry() }
     val cachedIds = when (selectedTab) {
         HomeLibraryTab.Movies -> movieLibraries.map { it.library.id }.toSet()
         HomeLibraryTab.Series -> seriesLibraries.map { it.library.id }.toSet()
@@ -134,13 +139,14 @@ internal fun TvHomeContent(
         homeActionKeys = homeActionKeys,
     )
     val availableSurfaces = buildSet {
+        if (renderedHome.status != HomeStatus.Ready || renderedHome.rows.isEmpty()) add("home-service-status")
         if (continueEntries.isNotEmpty()) add(TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING)
         if (homeActionKeys.isNotEmpty()) add(TvHomeFocusPolicy.SURFACE_HOME_ACTIONS)
         if (movieLibraryInfos.isNotEmpty() || seriesLibraryInfos.isNotEmpty()) add("library-tabs")
         if (selectedTab == HomeLibraryTab.Movies && (movieLibraryInfos.isNotEmpty() || movieLibraries.isNotEmpty())) add("library-chooser")
         if (selectedTab == HomeLibraryTab.Series && (seriesLibraryInfos.isNotEmpty() || seriesLibraries.isNotEmpty())) add("library-chooser")
         if (libraryActionKeys.isNotEmpty()) add(TvHomeFocusPolicy.SURFACE_LIBRARY_ACTIONS)
-        shelves.forEach { add(shelfSurfaceKey(it)) }
+        renderedHome.rows.filter { it.items.isNotEmpty() }.forEach { add(it.surfaceKey) }
         add(TvHomeFocusPolicy.SURFACE_RECOVERY_ACTIONS)
     }
     val lastHomeTarget = focusRestorer.state.lastTarget(TvHomeFocusPolicy.SCREEN_HOME)
@@ -148,16 +154,15 @@ internal fun TvHomeContent(
     val stageContext = remember {
         TheaterPlateSourceContext.missingBackdrop(viewport = tvHomeTheaterPlateViewport)
     }
-    val backdropCandidates = remember(shelves) {
-        HomeBackdropModels.candidatesFromShelves(shelves)
+    val backdropCandidates = remember(renderedHome) {
+        HomeBackdropModels.candidatesFromCards(renderedHome.cards)
     }
-    val backdropStageState = remember(backdropCandidates, imageResolutions, connectionStatus.visible, repositoryState?.freshness?.label, continueState.status.label) {
+    val backdropStageState = remember(backdropCandidates, imageResolutions, connectionStatus.visible, repositoryState?.freshness?.label, renderedHome.status) {
         HomeBackdropModels.resolveStage(
             candidates = backdropCandidates,
             resolutions = imageResolutions,
             forceStaleOffline = connectionStatus.visible ||
-                repositoryState?.freshness is LibraryFreshness.StaleOffline ||
-                continueState.status is ContinueWatchingStatus.StaleOffline,
+                repositoryState?.freshness is LibraryFreshness.StaleOffline,
         )
     }
     val resolvedBackdropState = rememberTheaterPlateResolvedBackdropState(
@@ -258,35 +263,27 @@ internal fun TvHomeContent(
                 surfaceKey = TvHomeFocusPolicy.SURFACE_HOME_ACTIONS,
                 autoFocus = preferredSurface == TvHomeFocusPolicy.SURFACE_HOME_ACTIONS,
             )
-            ContinueWatchingSection(
-                continueState = continueState,
-                entries = continueEntries,
-                imageResolutions = imageResolutions,
-                imageLoader = imageLoader,
-                scope = scope,
-                focusRestorer = focusRestorer,
-                autoFocus = preferredSurface == TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
-                onRetry = onRetryContinueWatching,
-                onSelect = { it.route?.let(onOpenDetail) },
-            )
-            if (shelves.isEmpty()) {
-                TvStateCopy(
-                    title = "Local shelves are waiting for cached datasets",
-                    body = "Home shelves are built from cached complete movie batches and series bundles. Browse all remains available once a library cache exists.",
+            if (renderedHome.status != HomeStatus.Ready || renderedHome.rows.isEmpty()) {
+                TvActionPanel(
+                    title = renderedHome.title,
+                    supportingText = renderedHome.message,
+                    actions = listOf(TvActionPanelAction("retry-home", "Retry Home", TvActionRole.Retry, onSelect = onRetryContinueWatching)),
+                    focusRestorer = focusRestorer, surfaceKey = "home-service-status",
+                    autoFocus = preferredSurface == "home-service-status",
                 )
-            } else {
-                shelves.forEach { shelf ->
-                    TvShelfSection(
-                        shelf = shelf,
-                        imageResolutions = imageResolutions,
-                        imageLoader = imageLoader,
-                        scope = scope,
-                        focusRestorer = focusRestorer,
-                        autoFocus = preferredSurface == shelfSurfaceKey(shelf),
-                        onSelect = { it.route?.let(onOpenDetail) },
-                    )
-                }
             }
+            renderedHome.rows.forEach { row -> key(row.key) {
+                if (row.kind == HomeRowKind.ContinueWatching) {
+                    ContinueWatchingSection(row.continueState, row.items.map { it.toHomePosterEntry() }, imageResolutions,
+                        imageLoader, scope, focusRestorer, preferredSurface == row.surfaceKey, onRetryContinueWatching,
+                        { if (onSelectHome != null) onSelectHome(row.key, it.stableKey) else it.route?.let(onOpenDetail) })
+                } else if (row.items.isEmpty()) {
+                    TvStateCopy(title = row.title, body = row.subtitle)
+                } else {
+                    TvShelfSection(row, imageResolutions, imageLoader, scope, focusRestorer,
+                        preferredSurface == row.surfaceKey, { if (onSelectHome != null) onSelectHome(row.key, it.stableKey) else it.route?.let(onOpenDetail) })
+                }
+            } }
             TvLibraryEntrySection(
                 selectedTab = selectedTab,
                 onSelectedTab = onSelectedTab,
@@ -394,12 +391,6 @@ private fun TvShelfStatusLine(text: String) {
     )
 }
 
-private fun HomeShelf.tvFlatShelfCopy(): String = if (fullItemCount > items.size) {
-    "Preview ${items.size}/$fullItemCount • Browse all for the full grid."
-} else {
-    "$fullItemCount cached item(s)."
-}
-
 @Composable
 internal fun ContinueWatchingSection(
     continueState: ContinueWatchingState,
@@ -417,7 +408,7 @@ internal fun ContinueWatchingSection(
         ContinueWatchingStatus.Idle,
         ContinueWatchingStatus.Loading -> TvStateCopy(
             title = "Loading Continue Watching",
-            body = "The /api/v1/watch/continue shelf loads independently and never blocks library browsing.",
+            body = "Loading this server Home row.",
             loading = status == ContinueWatchingStatus.Loading,
         )
         ContinueWatchingStatus.Empty -> TvActionPanel(
@@ -464,7 +455,7 @@ internal fun ContinueWatchingSection(
 
 @Composable
 internal fun TvShelfSection(
-    shelf: com.ferrex.android.core.browse.HomeShelf,
+    shelf: HomeFeatureRow,
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
@@ -472,10 +463,10 @@ internal fun TvShelfSection(
     autoFocus: Boolean,
     onSelect: (TvPosterEntry) -> Unit,
 ) {
-    val entries = remember(shelf.items) { shelf.items.map { it.toPosterEntry() } }
+    val entries = remember(shelf.items) { shelf.items.map { it.toHomePosterEntry() } }
     TvPosterRow(
         title = shelf.title,
-        supportingText = shelf.tvFlatShelfCopy(),
+        supportingText = shelf.subtitle,
         entries = entries,
         imageResolutions = imageResolutions,
         imageLoader = imageLoader,
@@ -643,5 +634,27 @@ internal fun TvLibraryRecoveryPanel(
     )
 }
 
-internal fun shelfSurfaceKey(shelf: com.ferrex.android.core.browse.HomeShelf): String =
-    "shelf-${shelf.title.lowercase().replace(Regex("[^a-z0-9]+"), "-").trim('-')}"
+internal fun shelfSurfaceKey(shelf: HomeFeatureRow): String = shelf.surfaceKey
+
+private fun HomeFeatureCard.toHomePosterEntry() = TvPosterEntry(
+    stableKey = card.stableKey, title = card.title, subtitle = card.subtitle,
+    tertiary = continueCard.progressLabel.takeIf { it.isNotBlank() }, imageKey = card.imageKey,
+    publicFallbackPath = null, route = openRoute,
+    badges = if (openRoute == null) listOf("Unavailable") else emptyList(),
+)
+
+/** Preserves the existing explicit fixture caller; never invoked by the native screen binding. */
+private fun previewHomeRows(continueState: ContinueWatchingState, shelves: List<com.ferrex.android.core.browse.HomeShelf>): HomeFeatureState {
+    val rows = buildList {
+        add(HomeFeatureRow("continue_watching", "Continue Watching", "", HomeRowKind.ContinueWatching,
+            if (continueState.cards.isEmpty()) HomeRowState.Empty else HomeRowState.Ready,
+            continueState.cards.map { card -> HomeFeatureCard(
+                com.ferrex.android.core.browse.LibraryMediaCard(card.stableKey, card.title, card.subtitle, "", card.route, card.imageKey, null, null),
+                card.route, card) }))
+        shelves.forEachIndexed { index, shelf -> add(HomeFeatureRow("preview-$index", shelf.title, shelf.subtitle,
+            HomeRowKind.Collection, HomeRowState.Ready, shelf.items.map { card -> HomeFeatureCard(card, card.route,
+                com.ferrex.android.core.watch.ContinueWatchingCard(card.stableKey, card.title, card.subtitle, "", null,
+                    com.ferrex.android.core.watch.ContinueWatchingProgressState.Pending, card.imageKey, card.route)) })) }
+    }
+    return HomeFeatureState(HomeStatus.Ready, "Home preview", "", rows)
+}

@@ -157,10 +157,11 @@ import com.ferrex.android.ui.theaterplate.toTheaterPlateBackdropAdaptation
 import com.ferrex.android.ui.theaterplate.tokens
 import com.ferrex.android.ui.theme.FerrexDesignTokens
 import kotlinx.coroutines.launch
+import com.ferrex.android.core.home.*
 import okhttp3.OkHttpClient
 
 @Composable
-fun PhoneHomeScreen(
+internal fun PhoneHomeScreen(
     state: SessionState.Authenticated,
     shell: PhoneShellViewModel? = null,
     libraryRepository: LibraryRepository? = null,
@@ -169,6 +170,7 @@ fun PhoneHomeScreen(
     imagePipeline: FerrexImagePipeline? = null,
     searchRepository: MediaSearchRepository? = null,
     collectionSaveController: CollectionSaveController? = null,
+    homeController: com.ferrex.android.core.home.HomeController? = null,
     continueWatchingRepository: ContinueWatchingRepository? = null,
     watchRepository: WatchRepository? = null,
     watchStateInvalidationBus: WatchStateInvalidationBus? = null,
@@ -189,8 +191,11 @@ fun PhoneHomeScreen(
     val scope = remember(state.serverUrl, state.user.id) { ServerCacheScope.from(state.serverUrl, state.user.id) }
     val emptyRepositoryState = remember { mutableStateOf<LibraryRepositoryState?>(null) }
     val repositoryState by libraryRepository?.state?.collectAsState() ?: emptyRepositoryState
-    val emptyContinueState = remember { mutableStateOf(ContinueWatchingState()) }
-    val continueState by continueWatchingRepository?.state?.collectAsState() ?: emptyContinueState
+    val emptyHomeState = remember { mutableStateOf(HomeState(status = HomeStatus.Unsupported)) }
+    val observedHomeState by homeController?.state?.collectAsState() ?: emptyHomeState
+    val homeFeature = remember(observedHomeState, repositoryState, state) {
+        HomeFeatureState.project(homeController, state, repositoryState)
+    }
     val emptyWatchState = remember { mutableStateOf(WatchRepositoryState()) }
     val watchState by watchRepository?.state?.collectAsState() ?: emptyWatchState
     val coroutineScope = rememberCoroutineScope()
@@ -243,13 +248,12 @@ fun PhoneHomeScreen(
     LaunchedEffect(libraryRepository, scope) {
         libraryRepository?.refreshLibraries(scope)
     }
-    LaunchedEffect(continueWatchingRepository, state.serverUrl, state.user.id) {
-        continueWatchingRepository?.refresh()
+    val homeVisible = selectedDestination == PhoneShellDestination.Home && selectedDetailRoute == null && activePlaybackContract == null
+    LaunchedEffect(homeController, state.sessionKey, homeVisible, homeFeature.status == HomeStatus.Unbound) {
+        if (homeVisible && homeFeature.status !in listOf(HomeStatus.Unbound, HomeStatus.Loading)) homeController?.load()?.await()
     }
-    LaunchedEffect(watchStateInvalidationBus, continueWatchingRepository) {
-        watchStateInvalidationBus?.events?.collect {
-            continueWatchingRepository?.refresh()
-        }
+    LaunchedEffect(watchStateInvalidationBus, homeController) {
+        watchStateInvalidationBus?.events?.collect { homeController?.load()?.await() }
     }
     LaunchedEffect(selectedDetailRoute) {
         playbackNotice = null
@@ -339,9 +343,6 @@ fun PhoneHomeScreen(
     val selectedSeriesCards = remember(selectedSeriesLibrary) {
         selectedSeriesLibrary?.let(LibraryBrowseModels::seriesGridCards).orEmpty()
     }
-    val shelves = remember(movieLibraries, seriesLibraries) {
-        LibraryBrowseModels.homeShelves(movieLibraries, seriesLibraries)
-    }
     val collectionCards = remember(movieLibraries, seriesLibraries) {
         movieLibraries.flatMap { LibraryBrowseModels.movieGridCards(it) } +
             seriesLibraries.flatMap { LibraryBrowseModels.seriesGridCards(it) }
@@ -403,12 +404,11 @@ fun PhoneHomeScreen(
             prefetchLimit = GRID_IMAGE_PREFETCH_LIMIT,
         )
     }
-    val imageKeys = remember(continueState, shelves, activeGridCardsForImages, gridImageKeys, detailResult, collectionState.inspection, collectionCards) {
+    val imageKeys = remember(homeFeature, activeGridCardsForImages, gridImageKeys, detailResult, collectionState.inspection, collectionCards) {
         buildList {
-            HomeBackdropModels.keys(HomeBackdropModels.candidatesFromShelves(shelves)).forEach(::add)
+            HomeBackdropModels.keys(HomeBackdropModels.candidatesFromCards(homeFeature.cards)).forEach(::add)
             HomeBackdropModels.keys(HomeBackdropModels.candidatesFromCards(activeGridCardsForImages)).forEach(::add)
-            continueState.cards.mapNotNullTo(this) { it.imageKey }
-            shelves.flatMap { it.items }.mapNotNullTo(this) { it.imageKey }
+            homeFeature.cards.mapNotNullTo(this) { it.imageKey }
             addAll(gridImageKeys)
             DetailCache.imageKeys(detailResult).forEach(::add)
             if (collectionState.inspection != null) {
@@ -490,7 +490,7 @@ fun PhoneHomeScreen(
             if (imageRepository != null && imageKeys.isNotEmpty()) {
                 visibleImageState.retryVisibleNow()
             }
-            continueWatchingRepository?.refresh()
+            homeController?.load()?.await()
             refreshVisibleWatchState(detailResult)
         }
     }
@@ -678,15 +678,15 @@ fun PhoneHomeScreen(
                         connectionStatus = homeConnectionUi,
                         playbackNotice = playbackNotice,
                         freshness = repositoryState?.freshness ?: LibraryFreshness.Empty,
-                        continueState = continueState,
+                        homeFeature = homeFeature,
                         imageResolutions = imageResolutions,
                         imageLoaderAvailable = imageLoader != null,
                         imageLoader = imageLoader,
                         scope = scope,
-                        shelves = shelves,
-                        onRetryContinue = { coroutineScope.launch { continueWatchingRepository?.refresh() } },
-                        onSelectContinue = { routes.selectDetail(it.route) },
-                        onSelectShelf = { routes.selectDetail(it.route) },
+                        onRetryContinue = { coroutineScope.launch { homeController?.load()?.await() } },
+                        onSelectHome = { row, item ->
+                            HomeFeatureState.open(homeController, state, libraryRepository?.state?.value, row, item)?.let(routes::selectDetail)
+                        },
                         onOpenLibraries = { routes.selectDestination(PhoneShellDestination.Libraries) },
                         onOpenSearch = { routes.selectDestination(PhoneShellDestination.Search) },
                         onOpenAccountServer = { routes.selectDestination(PhoneShellDestination.AccountServer) },
@@ -821,15 +821,13 @@ private fun HomeDestinationContent(
     connectionStatus: AuthenticatedConnectionUi,
     playbackNotice: String?,
     freshness: LibraryFreshness,
-    continueState: ContinueWatchingState,
+    homeFeature: HomeFeatureState,
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
     imageLoaderAvailable: Boolean,
     imageLoader: coil.ImageLoader?,
     scope: ServerCacheScope,
-    shelves: List<com.ferrex.android.core.browse.HomeShelf>,
     onRetryContinue: () -> Unit,
-    onSelectContinue: (ContinueWatchingCard) -> Unit,
-    onSelectShelf: (LibraryMediaCard) -> Unit,
+    onSelectHome: (String, String) -> Unit,
     onOpenLibraries: () -> Unit,
     onOpenSearch: () -> Unit,
     onOpenAccountServer: () -> Unit,
@@ -848,8 +846,8 @@ private fun HomeDestinationContent(
         val stageContext = remember(viewport, connectionStatus.health, freshness.label) {
             homeStageSourceContext(viewport, connectionStatus, freshness)
         }
-        val backdropCandidates = remember(shelves) {
-            HomeBackdropModels.candidatesFromShelves(shelves)
+        val backdropCandidates = remember(homeFeature) {
+            HomeBackdropModels.candidatesFromCards(homeFeature.cards)
         }
         val backdropStageState = remember(backdropCandidates, imageResolutions, connectionStatus.health, freshness.label) {
             HomeBackdropModels.resolveStage(
@@ -906,39 +904,23 @@ private fun HomeDestinationContent(
                         )
                     }
                 }
-                item {
-                    ContinueWatchingSection(
-                        continueState = continueState,
-                        imageResolutions = imageResolutions,
-                        imageLoaderAvailable = imageLoaderAvailable,
-                        imageLoader = imageLoader,
-                        scope = scope,
-                        density = density,
-                        onRetry = onRetryContinue,
-                        onSelect = onSelectContinue,
-                    )
-                }
-                if (shelves.isNotEmpty()) {
-                    items(shelves, key = { it.title }) { shelf ->
-                        HomeShelfSection(
-                            shelf = shelf,
-                            imageResolutions = imageResolutions,
-                            imageLoaderAvailable = imageLoaderAvailable,
-                            imageLoader = imageLoader,
-                            scope = scope,
-                            density = density,
-                            onSelect = onSelectShelf,
-                        )
+                if (homeFeature.status != HomeStatus.Ready || homeFeature.rows.isEmpty()) {
+                    item("home-service-status") {
+                        HomeStageStatusBand(homeFeature.title, homeFeature.message, density,
+                            loading = homeFeature.status in listOf(HomeStatus.Idle, HomeStatus.Loading, HomeStatus.Unbound),
+                            action = HomeStageAction("Retry Home", FerrexActionRole.Retry, onRetryContinue))
                     }
-                } else {
-                    item {
-                        HomeStageStatusBand(
-                            title = "Local shelves are waiting for cached datasets",
-                            body = "Home shelves are built only from cached complete movie batches and series bundles; no backend discovery shelves are shown here.",
-                            density = density,
-                            variant = FerrexStageSurfaceVariant.EmptyState,
-                            tone = FerrexStatusTone.StaleOffline,
-                        )
+                }
+                items(homeFeature.rows, key = { it.key }) { row ->
+                    if (row.kind == HomeRowKind.ContinueWatching) {
+                        ContinueWatchingSection(row.continueState, imageResolutions, imageLoaderAvailable, imageLoader,
+                            scope, density, onRetryContinue, { onSelectHome(row.key, it.stableKey) })
+                    } else if (row.items.isEmpty()) {
+                        HomeStageStatusBand(row.title, row.subtitle, density,
+                            variant = FerrexStageSurfaceVariant.EmptyState)
+                    } else {
+                        HomeShelfSection(row, imageResolutions, imageLoaderAvailable, imageLoader, scope, density,
+                            onSelect = { onSelectHome(row.key, it.card.stableKey) })
                     }
                 }
                 item {
@@ -1770,7 +1752,7 @@ private fun ContinueWatchingSection(
                 ContinueWatchingStatus.Idle,
                 ContinueWatchingStatus.Loading -> HomeStageStatusBand(
                     title = "Loading Continue Watching",
-                    body = "The /api/v1/watch/continue shelf loads independently and never blocks library browsing.",
+                    body = "Loading this server Home row.",
                     density = density,
                     variant = FerrexStageSurfaceVariant.StatusSlab,
                     tone = FerrexStatusTone.Secondary,
@@ -1854,33 +1836,34 @@ private fun ContinueWatchingSection(
 
 @Composable
 private fun HomeShelfSection(
-    shelf: com.ferrex.android.core.browse.HomeShelf,
+    shelf: HomeFeatureRow,
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
     imageLoaderAvailable: Boolean,
     imageLoader: coil.ImageLoader?,
     scope: ServerCacheScope,
     density: FerrexStageDensityFamily,
-    onSelect: (LibraryMediaCard) -> Unit,
+    onSelect: (HomeFeatureCard) -> Unit,
 ) {
     FerrexMobileMediaRail(
-        railKey = shelf.title,
+        railKey = shelf.key,
         title = shelf.title,
-        subtitle = "${shelf.subtitle} ${shelf.limitCopy}",
+        subtitle = shelf.subtitle,
         items = shelf.items,
-        itemStableId = { it.stableKey },
+        itemStableId = { it.card.stableKey },
         density = density,
         modifier = Modifier.fillMaxWidth(),
         contentDescription = "${shelf.title} Home shelf rail",
     ) { card, identity ->
         HomeMediaRailCard(
-            card = card,
+            card = card.card,
+            enabled = card.openRoute != null,
             imageResolutions = imageResolutions,
             imageLoaderAvailable = imageLoaderAvailable,
             imageLoader = imageLoader,
             scope = scope,
             density = density,
             itemIdentity = identity,
-            semanticLabel = identity.semanticLabel(card.title),
+            semanticLabel = identity.semanticLabel(card.card.title),
             onClick = { onSelect(card) },
         )
     }
@@ -2516,6 +2499,7 @@ private fun ContinueWatchingCardView(
 @Composable
 private fun HomeMediaRailCard(
     card: LibraryMediaCard,
+    enabled: Boolean,
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
     imageLoaderAvailable: Boolean,
     imageLoader: coil.ImageLoader?,
@@ -2545,9 +2529,9 @@ private fun HomeMediaRailCard(
         serverUrl = scope.canonicalServerUrl,
         density = density,
         layout = MobileMediaCardLayout.CompactRail,
-        state = libraryCardState(actionRole = FerrexActionRole.Secondary),
+        state = libraryCardState(actionRole = FerrexActionRole.Secondary).copy(enabled = enabled, actionLabel = if (enabled) "Open" else "Unavailable"),
         modifier = Modifier.width(FerrexDesignTokens.Poster.PhoneCompactWidth),
-        contentDescription = "$semanticLabel. ${card.subtitle}. ${card.libraryName}. Action: Open",
+        contentDescription = "$semanticLabel. ${card.subtitle}. ${card.libraryName}. Action: ${if (enabled) "Open" else "Unavailable"}",
         onClick = onClick,
     )
 }
@@ -2595,6 +2579,7 @@ private fun continueWatchingCardState(
     card: ContinueWatchingCard,
     actionRole: FerrexActionRole = FerrexActionRole.Secondary,
 ): MobileMediaCardState = MobileMediaCardState(
+    enabled = card.route.libraryId != null,
     progressFraction = card.progressFraction,
     progressLabel = card.progressLabel,
     watchState = card.progressState.toMobileWatchState(),

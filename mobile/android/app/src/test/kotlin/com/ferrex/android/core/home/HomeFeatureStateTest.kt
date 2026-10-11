@@ -1,0 +1,130 @@
+package com.ferrex.android.core.home
+
+import com.ferrex.android.core.api.*
+import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.browse.*
+import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.core.contentaccess.*
+import com.ferrex.android.core.library.*
+import com.ferrex.android.core.tvfocus.*
+import com.google.flatbuffers.FlatBufferBuilder
+import ferrex.library.*
+import ferrex.media.*
+import kotlinx.coroutines.*
+import okhttp3.mockwebserver.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.nio.file.Files
+import java.time.Instant
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
+
+class HomeFeatureStateTest {
+    private suspend fun fixture(block: suspend (HomeController, SessionState.Authenticated, LibraryRepositoryState, AtomicReference<HomeResponse>, AtomicInteger) -> Unit) {
+        val server = MockWebServer(); server.start()
+        val origin = server.url("/").newBuilder().host("127.0.0.1").build().toString().trimEnd('/')
+        val parent = Files.createTempDirectory("native-home-")
+        val session = SessionState.Authenticated(origin, CurrentUser(HOME_ACCOUNT, "fixture"), false, sessionKey = "login", loginGeneration = "login")
+        ContentAccessAuthority.beginSession(origin, HOME_ACCOUNT)
+        ContentAccessAuthority.observe(origin, HOME_ACCOUNT, ContentAccessSnapshot(HOME_ACCOUNT, HOME_SERVER, 1, 1, listOf(HOME_SERVER),
+            Instant.now().minusSeconds(1).toString(), Instant.now().plusSeconds(3600).toString()))
+        val scope = ServerCacheScope.from(origin, HOME_ACCOUNT)
+        val binding = homeBinding(origin)
+        val commands = AtomicInteger()
+        val first = HomeItem("movie:$HOME_COLLECTION", CollectionMediaId("movie", HOME_COLLECTION), HomeMediaType.Movie, "Server title",
+            poster_iid = HOME_ACCOUNT, playback = HomePlayback(HOME_OPERATION, HomeMediaType.Movie, HomePlaybackHint.Resume),
+            watch = HomeWatch(HomeWatchState.InProgress, .2f))
+        val row = HomeRow("optional", HomeRowKind.Collection, "Same title", 1, false, false, HomeRowState.Ready, listOf(first), true, source = HomeSource.Catalog("1"))
+        val response = AtomicReference(homeFixture(rows = listOf(
+            HomeRow("continue_watching", HomeRowKind.ContinueWatching, "Continue", 0, true, false, HomeRowState.Ready, listOf(first), false, source = HomeSource.Operational()),
+            row,
+            row.copy(row_key = "hidden", position = 2, hidden = true, state = HomeRowState.Hidden),
+            row.copy(row_key = "empty", position = 3, state = HomeRowState.Empty, items = emptyList()),
+            row.copy(row_key = "unavailable", position = 4, state = HomeRowState.Unavailable, items = emptyList(), unavailable_reason = "Source deleted"),
+        )))
+        server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse = when {
+            request.path == "/api/v1/native-capabilities" -> homeResponse(HomeCapabilities(1, HOME_SERVER, HomeServiceVersion(1)))
+            request.path == "/api/v1/home?include_hidden=true&limit=20" -> homeResponse(response.get())
+            else -> { commands.incrementAndGet(); MockResponse().setResponseCode(500) }
+        } }
+        val controller = HomeController(OkHttpHomeTransport({ HomeCredentials("test") { true } }), HomePendingStore(parent.resolve("v1")), { it == binding && ContentAccessAuthority.isCurrent(scope) }, {})
+        controller.bind(binding)
+        try {
+            assertEquals(HomeActionResult.Done, controller.load().await())
+            block(controller, session, repository(scope), response, commands)
+        } finally { controller.close(); controller.awaitClosed(); server.shutdown(); parent.toFile().deleteRecursively(); ContentAccessAuthority.revoke() }
+    }
+    @Test fun actualServerRowsDriveBothNativeProjectionsWithoutLocalMembershipOrFakeTargets() = runBlocking {
+        fixture { controller, session, repo, _, commands ->
+            val view = HomeFeatureState.project(controller, session, repo)
+            assertEquals(listOf("continue_watching", "optional", "empty", "unavailable"), view.rows.map { it.key })
+            assertEquals(HOME_OPERATION, view.rows[0].items.single().openRoute!!.mediaId) // Continue action target.
+            assertEquals(HOME_COLLECTION, view.rows[1].items.single().openRoute!!.mediaId) // Ordinary card identity.
+            assertEquals(HOME_SERVER, view.rows[1].items.single().openRoute!!.libraryId)
+            assertEquals("Server title", view.rows[1].items.single().card.title)
+            assertEquals(HOME_ACCOUNT, view.rows[1].items.single().card.imageKey!!.iid)
+            assertTrue(view.rows[1].subtitle.startsWith("Preview")); assertFalse(view.rows[1].subtitle.contains("all"))
+            assertTrue(view.rows[2].items.isEmpty()); assertEquals("Source deleted", view.rows[3].subtitle)
+            assertEquals(0, commands.get())
+            assertEquals(view.rows[0].items.single().openRoute, HomeFeatureState.open(controller, session, repo, "continue_watching", "movie:$HOME_COLLECTION"))
+        }
+    }
+    @Test fun missingRevokedAndForeignCachesCannotSupplyExecutableTargetsOrLeakOldAccountFrames() = runBlocking {
+        fixture { controller, session, repo, _, commands ->
+            val missing = HomeFeatureState.project(controller, session, null)
+            assertNull(missing.rows.first().items.single().openRoute)
+            assertTrue(missing.rows.first().items.single().card.subtitle.contains("unavailable"))
+            val foreign = repo.copy(scope = ServerCacheScope.from(session.serverUrl, HOME_COLLECTION))
+            assertNull(HomeFeatureState.project(controller, session, foreign).rows.first().items.single().openRoute)
+            assertTrue(HomeFeatureState.project(controller, session.copy(sessionKey = "replacement"), repo).rows.isEmpty())
+            ContentAccessAuthority.revoke()
+            assertTrue(HomeFeatureState.project(controller, session, repo).rows.isEmpty())
+            controller.bind(null)
+            assertNull(HomeFeatureState.open(controller, session, repo, "optional", "movie:$HOME_COLLECTION"))
+            assertTrue(HomeFeatureState.project(controller, session, repo).rows.isEmpty()); assertEquals(0, commands.get())
+        }
+    }
+    @Test fun readRefreshRenameAndReorderPreserveRowItemFocusAndNeverSubmitMutations() = runBlocking {
+        fixture { controller, session, repo, response, commands ->
+            val first = HomeFeatureState.project(controller, session, repo).rows[1]
+            val focus = TvFocusRestoreState().record(TvFocusKey("home", first.surfaceKey, first.items.single().card.stableKey))
+            response.set(response.get().copy(layout_revision = 1, rows = response.get().rows.map {
+                if (it.row_key == "optional") it.copy(title = "Renamed", position = 0, pinned = true)
+                else if (it.row_key == "continue_watching") it.copy(position = 1, pinned = false) else it
+            }))
+            controller.load().await()
+            val next = HomeFeatureState.project(controller, session, repo).rows.first()
+            assertEquals(first.key, next.key); assertEquals(first.surfaceKey, next.surfaceKey)
+            val restored = focus.restore("home", next.surfaceKey, next.items.map { it.card.stableKey }, next.items.first().card.stableKey)
+            assertFalse(restored.usedFallback); assertEquals(first.items.single().card.stableKey, restored.target.item)
+            assertEquals(0, commands.get())
+        }
+    }
+    @Test fun unsupportedServerDoesNotSubstituteCachedHomeShelves() = runBlocking {
+        fixture { _, session, repo, _, commands ->
+            val view = HomeFeatureState.project(null, session, repo)
+            assertEquals(HomeStatus.Unsupported, view.status); assertTrue(view.rows.isEmpty()); assertEquals(0, commands.get())
+        }
+    }
+    @OptIn(ExperimentalUnsignedTypes::class)
+    private fun repository(scope: ServerCacheScope): LibraryRepositoryState {
+        val builder = FlatBufferBuilder(1024)
+        val media = listOf(HOME_OPERATION, HOME_COLLECTION).map { id ->
+            val title = builder.createString("Cached movie")
+            MovieReference.startMovieReference(builder); MovieReference.addBatchId(builder, 1u); MovieReference.addTitle(builder, title)
+            MovieReference.addLibraryId(builder, UUID.fromString(HOME_SERVER).toFlatBufferUuid(builder))
+            MovieReference.addId(builder, UUID.fromString(id).toFlatBufferUuid(builder))
+            Media.createMedia(builder, MediaVariant.MovieReference, MovieReference.endMovieReference(builder))
+        }.toIntArray()
+        val items = MediaBatchData.createItemsVector(builder, media)
+        val batch = MediaBatchData.createMediaBatchData(builder, 1u, 1UL, items)
+        val batches = BatchFetchResponse.createBatchesVector(builder, intArrayOf(batch))
+        builder.finish(BatchFetchResponse.createBatchFetchResponse(builder, batches))
+        val accessor = MovieLibraryAccessor(LibraryFlatBuffers.parseMoviePayload(ByteBuffer.wrap(builder.sizedByteArray()).order(ByteOrder.LITTLE_ENDIAN)).getOrThrow())
+        val library = LibraryInfo(HOME_SERVER, "Fixture", LibraryKind.Movies)
+        return LibraryRepositoryState(scope = scope, libraries = listOf(library), movieLibraries = listOf(CachedMovieLibrary(library, accessor)))
+    }
+}
