@@ -43,5 +43,6 @@ pub mod collection_authoring;
 /// Server-prepared combined Browse transport.
 pub mod catalog_indices;
 
+pub mod media_cards;
 /// Bounded current-authority reference hydration.
 pub mod media_references;

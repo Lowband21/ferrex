@@ -94,6 +94,8 @@ impl ViewPreferences {
 }
 #[derive(Debug, Default)]
 pub struct LibrarySurfaces {
+    pub card_summaries: super::card_summaries::Cache,
+    pub(super) wide_text: super::wide_text::Cache,
     pub display_pixel_ratio: Option<f32>,
     pub display_pixel_ratio_request: u64,
     pub wide_image_demand_at: Option<std::time::Instant>,

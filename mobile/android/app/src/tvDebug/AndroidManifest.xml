@@ -1,5 +1,7 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
     <application>
+        <activity android:name=".qa.TvCompactQaActivity" android:exported="true" android:launchMode="singleTop"
+            android:label="TV compact isolated leaf preview" />
         <activity android:name=".qa.TvCollectionSaveQaActivity" android:exported="true"
             android:label="TV Collection isolated preview" android:process=":tv_collection_preview" />
     </application>

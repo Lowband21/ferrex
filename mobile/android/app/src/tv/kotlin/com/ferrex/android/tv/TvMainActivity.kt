@@ -30,6 +30,7 @@ class TvMainActivity : ComponentActivity() {
                     authManager = dependencies.authManager,
                     playbackSession = playbackSession,
                     collectionSaveController = dependencies.collectionSaveController,
+                    collectionOccurrenceResolver = dependencies.collectionOccurrenceResolver,
                     libraryRepository = dependencies.libraryRepository,
                     libraryIndexTransport = dependencies.libraryIndexTransport,
                     imageRepository = dependencies.imageRepository,

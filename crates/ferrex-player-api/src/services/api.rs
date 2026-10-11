@@ -148,6 +148,14 @@ pub trait ApiService: Send + Sync + Debug {
     }
 
     /// Fetch all libraries from the server
+    fn card_capabilities(&self) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_cards::CardCapabilities>> + Send + 'static>> {
+        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed("Card capabilities are unavailable".into()))))
+    }
+    fn resolve_media_cards(&self, _request: crate::media_cards::CardSummaryRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_cards::CardSummaryResponse>> + Send + 'static>> {
+        Box::pin(std::future::ready(Err(RepositoryError::QueryFailed("Card summaries are unavailable".into()))))
+    }
+
+    /// Fetch all libraries from the server
     async fn fetch_libraries(&self) -> RepositoryResult<Vec<Library>>;
 
     /// Fetch media for a specific library

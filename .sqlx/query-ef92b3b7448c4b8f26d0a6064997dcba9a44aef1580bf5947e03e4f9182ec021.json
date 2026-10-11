@@ -1,6 +1,6 @@
 {
   "db_name": "PostgreSQL",
-  "query": "\n\t            SELECT\n\t                ci.image_id,\n\t                ci.image_variant AS \"image_variant!: ImageVariant\",\n\t                ci.width,\n\t                ci.height,\n\t                ci.size_variant AS \"size_variant!: SqlxImageSizeVariant\",\n\t                ci.theme_color,\n\t                ci.cache_key,\n\t                ci.integrity,\n\t                ci.byte_len,\n\t                ci.created_at as \"created_at!: DateTime<Utc>\",\n\t                ci.modified_at as \"modified_at!: DateTime<Utc>\"\n\t            FROM cached_images ci\n            WHERE ci.image_id = $1\n              AND ci.width = $2\n            ORDER BY ci.modified_at DESC\n            LIMIT 1\n            ",
+  "query": "\n\t            SELECT\n\t                ci.image_id,\n\t                ci.image_variant AS \"image_variant!: ImageVariant\",\n\t                ci.width,\n\t                ci.height,\n\t                ci.size_variant AS \"size_variant!: SqlxImageSizeVariant\",\n\t                ci.theme_color,\n\t                ci.cache_key,\n\t                ci.integrity,\n\t                ci.byte_len,\n\t                ci.created_at as \"created_at!: DateTime<Utc>\",\n\t                ci.modified_at as \"modified_at!: DateTime<Utc>\"\n\t            FROM cached_images ci\n            WHERE ci.image_id = $1\n              AND ci.cache_key = $2\n            ORDER BY ci.modified_at DESC\n            LIMIT 1\n            ",
   "describe": {
     "columns": [
       {
@@ -85,7 +85,7 @@
     "parameters": {
       "Left": [
         "Uuid",
-        "Int2"
+        "Text"
       ]
     },
     "nullable": [
@@ -102,5 +102,5 @@
       false
     ]
   },
-  "hash": "cdb36f0d97546f47dcba3c330181a1c81fca721760e3d74c4d5078aa7c01fae4"
+  "hash": "ef92b3b7448c4b8f26d0a6064997dcba9a44aef1580bf5947e03e4f9182ec021"
 }

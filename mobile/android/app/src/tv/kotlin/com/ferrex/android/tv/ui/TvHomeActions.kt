@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxScope
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -26,8 +27,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
 import com.ferrex.android.tv.ui.foundation.TvActionRole
+import com.ferrex.android.tv.ui.foundation.TvActionPanel
+import com.ferrex.android.tv.ui.foundation.TvActionPanelAction
+import com.ferrex.android.tv.ui.foundation.TvControlPresentation
 import com.ferrex.android.tv.ui.foundation.TvFocusableButton
 import com.ferrex.android.tv.ui.foundation.TvFocusableStyle
 import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
@@ -51,6 +61,10 @@ internal fun TvButtonRow(
     focusRestorer: TvFocusRestorer? = null,
     surfaceKey: String = "actions",
     autoFocus: Boolean = false,
+    compact: Boolean = false,
+    entryFocusRequester: FocusRequester? = null,
+    onMoveDown: (() -> Boolean)? = null,
+    onMoveUp: (() -> Boolean)? = null,
 ) {
     if (actions.isEmpty()) return
     val keys = actions.map { it.key }
@@ -62,7 +76,7 @@ internal fun TvButtonRow(
     val focusAllowed = LocalTvFocusAllowed.current
     LaunchedEffect(focusAllowed, autoFocus, restoredKey, keys) {
         if (focusAllowed && autoFocus && restoredKey != null) {
-            runCatching { requesters[restoredKey]?.requestFocus() }
+            runCatching { (entryFocusRequester ?: requesters[restoredKey])?.requestFocus() }
         }
     }
     Column(
@@ -73,7 +87,7 @@ internal fun TvButtonRow(
     ) {
         title?.let { TvSectionHeader(it) }
         supportingText?.takeIf { it.isNotBlank() }?.let {
-            TheaterPlateText(
+            if (compact) TvCompactText(it, maxLines = 2) else TheaterPlateText(
                 text = it,
                 role = TheaterPlateTypographyRole.ActionSubtitle,
                 densityRole = TheaterPlateDensityRole.Tv1080p,
@@ -83,12 +97,29 @@ internal fun TvButtonRow(
             modifier = Modifier
                 .fillMaxWidth()
                 .horizontalScroll(rememberScrollState())
+                .onPreviewKeyEvent { event ->
+                    event.type == KeyEventType.KeyDown && when (event.key) {
+                        Key.DirectionDown -> onMoveDown?.invoke() ?: false
+                        Key.DirectionUp -> onMoveUp?.invoke() ?: false
+                        else -> false
+                    }
+                }
                 .focusGroup(),
             horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Md),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             actions.forEach { action ->
-                TvFocusableButton(
+                if (compact) TvCompactButton(
+                    label = action.label,
+                    onClick = action.onSelect,
+                    enabled = action.enabled,
+                    role = action.role,
+                    focusRequester = if (action.key == restoredKey) entryFocusRequester ?: requesters[action.key] else requesters[action.key],
+                    testTag = FerrexQaTags.Tv.action(surfaceKey, action.key),
+                    onFocused = { focusRestorer?.record(surfaceKey, action.key) },
+                    selected = action.selected,
+                    modifier = Modifier.widthIn(min = 32.dp, max = 320.dp),
+                ) else TvFocusableButton(
                     label = action.label,
                     onClick = action.onSelect,
                     enabled = action.enabled,
@@ -108,7 +139,14 @@ internal fun TvButtonRow(
 }
 
 @Composable
-internal fun TvStateCopy(title: String, body: String, loading: Boolean = false) {
+internal fun TvStateCopy(title: String, body: String, loading: Boolean = false, compact: Boolean = false) {
+    if (compact) {
+        Column(Modifier.fillMaxWidth(), verticalArrangement=Arrangement.spacedBy(4.dp)) {
+            TvCompactText(title,TvCompactTextRole.Section)
+            TvCompactText(if(loading) "$body Loading…" else body)
+        }
+        return
+    }
     val isError = title.contains("failed", ignoreCase = true) || title.contains("unavailable", ignoreCase = true)
     FerrexStageSurface(
         variant = if (loading) FerrexStageSurfaceVariant.StatusSlab else FerrexStageSurfaceVariant.EmptyState,
@@ -133,16 +171,35 @@ internal fun TvStateCopy(title: String, body: String, loading: Boolean = false) 
 }
 
 @Composable
-internal fun TvSectionHeader(title: String) {
-    TheaterPlateText(
-        text = title,
-        role = TheaterPlateTypographyRole.SectionTitle,
-        densityRole = TheaterPlateDensityRole.Tv1080p,
-    )
+internal fun TvCompactActionPanel(
+    actions: List<TvActionPanelAction>,
+    modifier: Modifier = Modifier,
+    title: String? = null,
+    supportingText: String? = null,
+    focusRestorer: TvFocusRestorer? = null,
+    surfaceKey: String = "actions",
+    autoFocus: Boolean = true,
+    buttonMaxWidth: androidx.compose.ui.unit.Dp = 420.dp,
+) {
+    Column(modifier.fillMaxWidth(), verticalArrangement=Arrangement.spacedBy(8.dp)) {
+        title?.let { TvCompactText(it,TvCompactTextRole.Section) }
+        supportingText?.takeIf { it.isNotBlank() }?.let { TvCompactText(it) }
+        TvActionPanel(actions=actions,focusRestorer=focusRestorer,surfaceKey=surfaceKey,autoFocus=autoFocus,
+            buttonMaxWidth=buttonMaxWidth,presentation=TvControlPresentation.Compact)
+    }
 }
 
 @Composable
-internal fun TvFullScreenSurface(paintBackground: Boolean = true, content: @Composable BoxScope.() -> Unit) {
+internal fun TvSectionHeader(title: String) {
+    TvCompactText(title, TvCompactTextRole.Section)
+}
+
+@Composable
+internal fun TvFullScreenSurface(
+    paintBackground: Boolean = true,
+    contentPadding: PaddingValues? = null,
+    content: @Composable BoxScope.() -> Unit,
+) {
     Surface(
         modifier = Modifier.fillMaxSize().then(if (paintBackground) Modifier.background(FerrexDesignTokens.Palette.SlateCanvas) else Modifier),
         color = if (paintBackground) MaterialTheme.colorScheme.background else androidx.compose.ui.graphics.Color.Transparent,
@@ -153,10 +210,10 @@ internal fun TvFullScreenSurface(paintBackground: Boolean = true, content: @Comp
                 .fillMaxSize()
                 .then(if (paintBackground) Modifier.background(FerrexDesignTokens.privateCinemaGradient()) else Modifier)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
-                .padding(
+                .padding(contentPadding ?: PaddingValues(
                     horizontal = FerrexDesignTokens.Space.ScreenTvHorizontal,
                     vertical = FerrexDesignTokens.Tv.FullScreenVerticalPadding,
-                ),
+                )),
             content = content,
         )
     }
@@ -177,5 +234,6 @@ internal data class TvButtonAction(
     val label: String,
     val role: TvActionRole,
     val enabled: Boolean = true,
+    val selected: Boolean = false,
     val onSelect: () -> Unit,
 )

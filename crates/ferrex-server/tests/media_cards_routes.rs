@@ -87,6 +87,35 @@ fn plan_relations(
     }
 }
 
+fn assert_bounded_card_lookup(value: &Value, demand: u64) {
+    if let Some(object) = value.as_object() {
+        if object.get("Relation Name").and_then(Value::as_str)
+            == Some("catalog_index_entries")
+        {
+            assert!(matches!(
+                object.get("Node Type").and_then(Value::as_str),
+                Some("Index Scan" | "Bitmap Heap Scan")
+            ));
+            assert_eq!(object["Actual Loops"].as_u64(), Some(demand));
+            assert!(object["Actual Rows"].as_u64().unwrap() <= 1);
+        }
+        if let Some(condition) =
+            object.get("Index Cond").and_then(Value::as_str)
+        {
+            assert!(
+                condition.contains("kind") && condition.contains("media_id")
+            );
+        }
+        for value in object.values() {
+            assert_bounded_card_lookup(value, demand);
+        }
+    } else if let Some(array) = value.as_array() {
+        for value in array {
+            assert_bounded_card_lookup(value, demand);
+        }
+    }
+}
+
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
     pool: PgPool,
@@ -224,6 +253,7 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
         relations,
         ["catalog_index_entries".to_owned()].into_iter().collect()
     );
+    assert_bounded_card_lookup(&plan, 50);
     // Old capability responses remain a safe false default for new clients.
     let mut legacy = capability["data"].clone();
     legacy.as_object_mut().unwrap().remove("card_summaries_v1");

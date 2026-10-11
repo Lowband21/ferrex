@@ -202,7 +202,7 @@ class PhoneShellViewModel internal constructor(
         publish(value.copy(
             collections = restored.map { PhoneCollectionFrame(it.collectionId, it.navigationId,
                 it.caller.route?.let(MediaRoutePersistence::encode), it.caller.surfaceKey) },
-            viewports = value.viewports.map { anchor -> anchor.copy(key = replacements[anchor.key] ?: anchor.key) },
+            viewports = value.viewports.map { anchor -> anchor.copy(key = replacements.entries.firstOrNull { anchor.key == it.key || anchor.key.startsWith(it.key + ":") }?.let { it.value + anchor.key.removePrefix(it.key) } ?: anchor.key) },
         ))
         return true
     }

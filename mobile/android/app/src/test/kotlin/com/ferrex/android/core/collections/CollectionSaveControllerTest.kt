@@ -23,6 +23,8 @@ class CollectionSaveControllerTest {
 
     private inner class Transport : CollectionTransport {
         val members = mutableListOf<CollectionMember>()
+        var directory = listOf(destination)
+        var browseDirectory: List<CollectionSummary>? = null
         var revision = 1L
         val adds = mutableListOf<CollectionAddRequest>()
         val removes = mutableListOf<CollectionRemoveRequest>()
@@ -32,7 +34,8 @@ class CollectionSaveControllerTest {
         var addGate: CompletableDeferred<ApiResult<CollectionAddResponse>>? = null
         var loseAdd = false
         var loseUndo = false
-        override suspend fun destinations(authority: CollectionAuthority) = listGate?.await() ?: ApiResult.Success(listOf(destination))
+        override suspend fun destinations(authority: CollectionAuthority) = listGate?.await() ?: ApiResult.Success(directory)
+        override suspend fun directory(authority: CollectionAuthority) = browseDirectory?.let { ApiResult.Success(it) } ?: destinations(authority)
         override suspend fun snapshot(authority: CollectionAuthority, collectionId: String) = readGate?.await() ?: readResult ?: ApiResult.Success(CollectionSnapshot(collectionId, members.toList(), revision))
         override suspend fun add(authority: CollectionAuthority, collectionId: String, request: CollectionAddRequest): ApiResult<CollectionAddResponse> {
             adds += request
@@ -51,6 +54,87 @@ class CollectionSaveControllerTest {
             if (loseUndo) return ApiResult.NetworkError("Response lost")
             return ApiResult.Success(CollectionRemoveResponse(collectionId, request.itemKeys, emptyList(), CollectionVersion(revision)))
         }
+    }
+
+    @Test fun previewSelectionRaceDoesNotNavigateOrPublishPreviousSelection() = runTest {
+        val transport = Transport().apply { directory = listOf(destination, destination.copy(identity = CollectionIdentity("second"))) }
+        val controller = CollectionSaveController(transport, backgroundScope)
+        controller.bind(authority); controller.loadDirectory(); runCurrent()
+        controller.inspect("destination", "Keep", target(1).caller); runCurrent()
+        val inspection = controller.state.value.inspection
+        val first = CompletableDeferred<ApiResult<CollectionSnapshot>>()
+        val second = CompletableDeferred<ApiResult<CollectionSnapshot>>()
+        transport.readGate = first; controller.preview("destination"); runCurrent()
+        transport.readGate = second; controller.preview("second"); runCurrent()
+        second.complete(ApiResult.Success(CollectionSnapshot("second", emptyList(), 2))); runCurrent()
+        first.complete(ApiResult.Success(CollectionSnapshot("destination", emptyList(), 1))); runCurrent()
+        assertEquals("second", controller.state.value.preview!!.snapshot!!.collectionId)
+        assertEquals(inspection, controller.state.value.inspection)
+        assertTrue(controller.state.value.inspectionParents.isEmpty())
+        assertTrue(transport.adds.isEmpty()); assertTrue(transport.removes.isEmpty())
+    }
+
+    @Test fun clearedOrRevokedPreviewCannotPublishAndWrongIdentityIsRejected() = runTest {
+        val transport = Transport()
+        var admitted = true
+        val controller = CollectionSaveController(transport, backgroundScope) { admitted }
+        controller.bind(authority); controller.loadDirectory(); runCurrent()
+        val gate = CompletableDeferred<ApiResult<CollectionSnapshot>>()
+        transport.readGate = gate; controller.preview("destination"); runCurrent()
+        controller.preview(null)
+        gate.complete(ApiResult.Success(CollectionSnapshot("destination", emptyList(), 1))); runCurrent()
+        assertNull(controller.state.value.preview)
+        transport.readGate = null
+        transport.readResult = ApiResult.Success(CollectionSnapshot("other", emptyList(), 1))
+        controller.preview("destination"); runCurrent()
+        assertNull(controller.state.value.preview!!.snapshot)
+        assertNotNull(controller.state.value.preview!!.error)
+        val revoked = CompletableDeferred<ApiResult<CollectionSnapshot>>()
+        transport.readGate = revoked; controller.preview("destination"); runCurrent()
+        admitted = false
+        revoked.complete(ApiResult.Success(CollectionSnapshot("destination", emptyList(), 2))); runCurrent()
+        assertNull(controller.state.value.preview!!.snapshot)
+        controller.bind(null)
+        assertNull(controller.state.value.preview)
+    }
+
+    @Test fun availableColdOccurrenceActsWithoutMetadataButCannotCrossPreviewVisitOrGrant() = runTest {
+        val transport = Transport().apply {
+            directory = listOf(destination, destination.copy(identity = CollectionIdentity("second")))
+            members += CollectionMember(media(1).itemKey, media(1), "Cold movie", position = 0)
+            members += CollectionMember(media(1, "series").itemKey, media(1, "series"), "Cold series", position = 1)
+        }
+        val controller = CollectionSaveController(transport, backgroundScope)
+        controller.bind(authority); controller.loadDirectory(); runCurrent()
+        controller.preview("destination"); runCurrent()
+        val movie = controller.occurrence(transport.members[0])!!
+        val series = controller.occurrence(transport.members[1])!!
+        assertNotEquals(movie.mediaId, series.mediaId)
+        assertTrue(controller.isCurrentOccurrence(movie))
+        controller.preview("second"); runCurrent()
+        assertFalse(controller.isCurrentOccurrence(movie))
+        val second = controller.occurrence(transport.members[0])!!
+        controller.preview("second"); runCurrent()
+        assertFalse(controller.isCurrentOccurrence(second))
+        val current = controller.occurrence(transport.members[0])!!
+        controller.bind(authority.copy(sessionKey = "login-b"))
+        assertFalse(controller.isCurrentOccurrence(current))
+        assertNull(controller.state.value.inspection)
+        assertTrue(transport.adds.isEmpty()); assertTrue(transport.removes.isEmpty())
+    }
+
+    @Test fun readOnlyDiscoveryDirectoryDoesNotBroadenSaveDestinations() = runTest {
+        val discovery = destination.copy(identity = CollectionIdentity("discovery"), kind = "discovery")
+        val transport = Transport().apply { browseDirectory = listOf(destination, discovery) }
+        val controller = CollectionSaveController(transport, backgroundScope)
+        controller.bind(authority); controller.loadDirectory(); runCurrent()
+        assertEquals(listOf(destination, discovery), controller.state.value.destinations)
+        controller.preview("discovery"); runCurrent()
+        assertEquals("discovery", controller.state.value.preview!!.snapshot!!.collectionId)
+        controller.open(target(1)); runCurrent()
+        assertEquals(listOf(destination), controller.state.value.chooser!!.destinations)
+        controller.choose(controller.state.value.chooser!!.id, "discovery"); runCurrent()
+        assertTrue(transport.adds.isEmpty())
     }
 
     @Test fun twoIndependentSavesUndoOnlySecondDeltaAndInspectionReturnsExactCaller() = runTest {

@@ -6,10 +6,13 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
@@ -24,6 +27,7 @@ import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import com.ferrex.android.core.browse.LibraryMediaCard
 import com.ferrex.android.core.browse.MediaRouteArgs
@@ -58,6 +62,7 @@ internal fun TvPosterRow(
     surfaceKey: String,
     autoFocus: Boolean,
     onSelect: (TvPosterEntry) -> Unit,
+    wide: Boolean = false,
 ) {
     if (entries.isEmpty()) return
     val railItems = remember(surfaceKey, entries) {
@@ -85,16 +90,13 @@ internal fun TvPosterRow(
     ) {
         title?.let { TvSectionHeader(it) }
         supportingText.takeIf { it.isNotBlank() }?.let {
-            TheaterPlateText(
-                text = it,
-                role = TheaterPlateTypographyRole.RailSubtitle,
-                densityRole = TheaterPlateDensityRole.Tv1080p,
-                maxLines = 2,
-            )
+            TvCompactText(it, maxLines = 2)
         }
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val posterWidth = (maxWidth - TvCompactGeometry.gridGap * 9 - TvCompactGeometry.focusGutter * 2) / 10
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xl),
-            contentPadding = PaddingValues(vertical = FerrexDesignTokens.Space.Md),
+            horizontalArrangement = Arrangement.spacedBy(if (wide) 16.dp else TvCompactGeometry.gridGap),
+            contentPadding = PaddingValues(TvCompactGeometry.focusGutter),
             modifier = Modifier
                 .fillMaxWidth()
                 .testTag(FerrexQaTags.Tv.surface(surfaceKey))
@@ -112,10 +114,12 @@ internal fun TvPosterRow(
                     semanticLabel = railItem.identity.semanticLabel(entry.title),
                     onFocused = { focusRestorer.record(surfaceKey, itemKey) },
                     onSelect = { onSelect(entry) },
-                    modifier = Modifier.width(FerrexDesignTokens.Poster.TvWidth),
+                    modifier = Modifier.width(if (wide) TvCompactGeometry.continueWidth else posterWidth),
+                    density = if (wide) TvPosterCardDensity.Continue else TvPosterCardDensity.Standard,
                     testTag = FerrexQaTags.Tv.poster(surfaceKey, itemKey),
                 )
             }
+        }
         }
     }
 }
@@ -133,6 +137,7 @@ internal fun TvPosterCard(
     modifier: Modifier = Modifier,
     density: TvPosterCardDensity = TvPosterCardDensity.Standard,
     testTag: String? = null,
+    enabled: Boolean = true,
 ) {
     TvFocusableSurface(
         onClick = onSelect,
@@ -144,6 +149,9 @@ internal fun TvPosterCard(
         contentPadding = density.contentPadding,
         testTag = testTag,
         onFocused = onFocused,
+        enabled = enabled,
+        compact = true,
+        containerColor = androidx.compose.ui.graphics.Color.Transparent,
     ) {
         when (density) {
             TvPosterCardDensity.Standard -> StandardTvPosterCardContent(
@@ -158,6 +166,7 @@ internal fun TvPosterCard(
                 imageLoader = imageLoader,
                 scope = scope,
             )
+            TvPosterCardDensity.Continue -> ContinueTvPosterCardContent(entry, imageResolutions, imageLoader, scope)
         }
     }
 }
@@ -170,7 +179,7 @@ private fun StandardTvPosterCardContent(
     scope: ServerCacheScope,
 ) {
     Column(modifier = Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm)) {
-        Poster(
+        if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
             imageKey = entry.imageKey,
             title = entry.title,
             fallbackPath = entry.publicFallbackPath,
@@ -178,26 +187,10 @@ private fun StandardTvPosterCardContent(
             imageLoader = imageLoader,
             scope = scope,
         )
-        TheaterPlateText(
-            text = entry.title,
-            role = TheaterPlateTypographyRole.RailTitle,
-            densityRole = TheaterPlateDensityRole.Tv1080p,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
-        TheaterPlateText(
-            text = entry.subtitle,
-            role = TheaterPlateTypographyRole.RailSubtitle,
-            densityRole = TheaterPlateDensityRole.Tv1080p,
-            maxLines = 2,
-            overflow = TextOverflow.Ellipsis,
-        )
+        TvCompactText(entry.title, TvCompactTextRole.CardTitle, Modifier.heightIn(min = 32.dp), maxLines = 2)
+        TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, maxLines = 1)
         entry.tertiary?.let {
-            TheaterPlateText(
-                text = it,
-                role = TheaterPlateTypographyRole.FactLabel,
-                densityRole = TheaterPlateDensityRole.Tv1080p,
-            )
+            TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 1)
         }
     }
 }
@@ -211,9 +204,9 @@ private fun DenseTvPosterCardContent(
 ) {
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.DenseLibraryGrid.tvCopyGap),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
-        Poster(
+        if (entry.artworkNotLoaded) PosterPlaceholder("Artwork not loaded") else Poster(
             imageKey = entry.imageKey,
             title = entry.title,
             fallbackPath = entry.publicFallbackPath,
@@ -221,29 +214,24 @@ private fun DenseTvPosterCardContent(
             imageLoader = imageLoader,
             scope = scope,
         )
-        TheaterPlateText(
-            text = entry.title,
-            role = TheaterPlateTypographyRole.RailTitle,
-            densityRole = TheaterPlateDensityRole.Tv1080p,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        TheaterPlateText(
-            text = entry.subtitle,
-            role = TheaterPlateTypographyRole.RailSubtitle,
-            densityRole = TheaterPlateDensityRole.Tv1080p,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-        )
-        (entry.libraryName ?: entry.tertiary)?.let {
-            TheaterPlateText(
-                text = it,
-                role = TheaterPlateTypographyRole.FactLabel,
-                densityRole = TheaterPlateDensityRole.Tv1080p,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-            )
-        }
+        TvCompactText(entry.title, TvCompactTextRole.CardTitle, Modifier.heightIn(min = 32.dp), maxLines = 2)
+        TvCompactText(entry.subtitle, TvCompactTextRole.Metadata, maxLines = 1)
+    }
+}
+
+@Composable
+private fun ContinueTvPosterCardContent(
+    entry: TvPosterEntry,
+    imageResolutions: Map<ImageRequestKey, ImageResolution>,
+    imageLoader: ImageLoader?,
+    scope: ServerCacheScope,
+) {
+    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, imageResolutions, imageLoader, scope,
+            Modifier.fillMaxWidth().height(TvCompactGeometry.wideBackdropHeight))
+        TvCompactText(entry.title, TvCompactTextRole.CardTitle, maxLines = 2)
+        TvCompactText(listOfNotNull(entry.subtitle.takeIf { it.isNotBlank() }, entry.tertiary).joinToString(" · "),
+            TvCompactTextRole.Body, maxLines = 2)
     }
 }
 
@@ -283,7 +271,7 @@ internal fun PosterPlaceholder(label: String) {
             .background(FerrexDesignTokens.Palette.PosterFallback, FerrexDesignTokens.Shapes.PosterImage),
         contentAlignment = Alignment.Center,
     ) {
-        Text(label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, textAlign = TextAlign.Center)
+        TvCompactText(label, TvCompactTextRole.Body)
     }
 }
 
@@ -308,6 +296,8 @@ internal fun LibraryMediaCard.toPosterEntry(): TvPosterEntry = TvPosterEntry(
     route = route,
     libraryName = libraryName,
     badges = listOf(route.mediaType.displayName),
+    backdropKey = backdropKey,
+    backdropFallbackPath = backdropFallbackPath,
 )
 
 internal fun runtimeFallback(
@@ -338,11 +328,15 @@ internal data class TvPosterEntry(
     val route: MediaRouteArgs?,
     val libraryName: String? = null,
     val badges: List<String> = emptyList(),
+    val backdropKey: ImageRequestKey? = null,
+    val backdropFallbackPath: String? = null,
+    val artworkNotLoaded: Boolean = false,
 )
 
 internal enum class TvPosterCardDensity {
     Standard,
     DenseGrid,
+    Continue,
 }
 
 internal fun TvPosterEntry.contentDescription(
@@ -359,26 +353,18 @@ internal fun TvPosterEntry.contentDescription(
 
 internal val TvPosterCardDensity.minHeight
     get() = when (this) {
-        TvPosterCardDensity.Standard -> FerrexDesignTokens.Poster.TvCardMinHeight
-        TvPosterCardDensity.DenseGrid -> FerrexDesignTokens.DenseLibraryGrid.tv.cardMinHeight
+        TvPosterCardDensity.Standard, TvPosterCardDensity.DenseGrid, TvPosterCardDensity.Continue -> 0.dp
     }
 
 internal val TvPosterCardDensity.focusTreatmentRole
     get() = when (this) {
         TvPosterCardDensity.Standard,
-        TvPosterCardDensity.DenseGrid -> TvFocusTreatmentRole.MediaArt
+        TvPosterCardDensity.DenseGrid, TvPosterCardDensity.Continue -> TvFocusTreatmentRole.MediaArt
     }
 
 internal val TvPosterCardDensity.contentPadding
     get() = when (this) {
-        TvPosterCardDensity.Standard -> PaddingValues(
-            horizontal = FerrexDesignTokens.Space.Sm,
-            vertical = FerrexDesignTokens.Space.Sm,
-        )
-        TvPosterCardDensity.DenseGrid -> PaddingValues(
-            horizontal = FerrexDesignTokens.DenseLibraryGrid.tvCardHorizontalPadding,
-            vertical = FerrexDesignTokens.DenseLibraryGrid.tvCardVerticalPadding,
-        )
+        TvPosterCardDensity.Standard, TvPosterCardDensity.DenseGrid, TvPosterCardDensity.Continue -> PaddingValues(0.dp)
     }
 
 internal data class TvRailPosterItem(

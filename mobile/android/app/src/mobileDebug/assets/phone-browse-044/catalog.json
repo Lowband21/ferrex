@@ -1,0 +1,140 @@
+{
+  "boundary": "Authored043/044 visual fixture only; synthetic identities/callbacks, no server availability, watch history, route admission or playback claim.",
+  "source": "design/native-migration-001/collection-wide-correction-044/media.json",
+  "source_sha256": "d7a9bd42b9e9d12302b5af4e3901cc8711321cd22444116f14637f790a0d1037",
+  "artwork": "Original abstract artwork made for Ferrex, copied from design/assets/curated-cinema-001",
+  "media": [
+    {
+      "id": "lighthouse",
+      "title": "The Lighthouse",
+      "year": 2019,
+      "runtime_minutes": 109,
+      "poster": "lighthouse-poster.jpg",
+      "backdrop": "lighthouse-backdrop.jpg",
+      "synopsis": "Two keepers arrive on a remote island, where isolation, ritual and resentment begin to distort their world.",
+      "genres": [
+        "Thriller",
+        "Horror",
+        "Drama"
+      ]
+    },
+    {
+      "id": "arrival",
+      "title": "Arrival",
+      "year": 2016,
+      "runtime_minutes": 116,
+      "poster": "arrival-poster.jpg",
+      "backdrop": "arrival-backdrop.jpg",
+      "synopsis": "A linguist seeks a shared language with visitors from beyond Earth as fear spreads around their silent spacecraft.",
+      "genres": [
+        "Science Fiction",
+        "Thriller",
+        "Drama"
+      ]
+    },
+    {
+      "id": "annihilation",
+      "title": "Annihilation",
+      "year": 2018,
+      "runtime_minutes": 115,
+      "poster": "annihilation-poster.jpg",
+      "backdrop": "annihilation-backdrop.jpg",
+      "synopsis": "A biologist enters an expanding zone where familiar life mutates into beautiful and unsettling new forms.",
+      "genres": [
+        "Science Fiction",
+        "Thriller"
+      ]
+    },
+    {
+      "id": "spirited-away",
+      "title": "Spirited Away",
+      "year": 2001,
+      "runtime_minutes": 125,
+      "poster": "spirited-away-poster.jpg",
+      "backdrop": "spirited-away-backdrop.jpg",
+      "synopsis": "A girl finds work in a bathhouse for spirits while searching for a way to rescue her transformed parents.",
+      "genres": [
+        "Animation",
+        "Fantasy",
+        "Adventure"
+      ]
+    },
+    {
+      "id": "the-fall",
+      "title": "The Fall",
+      "year": 2006,
+      "runtime_minutes": 119,
+      "poster": "the-fall-poster.png",
+      "backdrop": "the-fall-backdrop.jpg",
+      "synopsis": "An injured stuntman tells a young patient an extravagant adventure that begins to entwine with both their lives.",
+      "genres": [
+        "Drama",
+        "Fantasy"
+      ]
+    },
+    {
+      "id": "stalker",
+      "title": "Stalker",
+      "year": 1979,
+      "runtime_minutes": 161,
+      "poster": "stalker-poster.jpg",
+      "backdrop": "stalker-backdrop.jpg",
+      "synopsis": "A guide leads a writer and a scientist through the forbidden Zone toward a room said to grant their deepest desires.",
+      "genres": [
+        "Drama",
+        "Avant-Garde",
+        "Science Fiction"
+      ]
+    },
+    {
+      "id": "grand-budapest-hotel",
+      "title": "The Grand Budapest Hotel",
+      "year": 2014,
+      "runtime_minutes": 99,
+      "poster": "grand-budapest-hotel-poster.jpg",
+      "backdrop": "grand-budapest-hotel-backdrop.jpg",
+      "synopsis": "A devoted concierge and his young prot\u00e9g\u00e9 navigate a disputed inheritance as their vanished Europe comes under threat.",
+      "genres": [
+        "Comedy",
+        "Drama"
+      ]
+    },
+    {
+      "id": "fantastic-mr-fox",
+      "title": "Fantastic Mr. Fox",
+      "year": 2009,
+      "runtime_minutes": 87,
+      "poster": "fantastic-mr-fox-poster.jpg",
+      "backdrop": "fantastic-mr-fox-backdrop.jpg",
+      "synopsis": "An irrepressible fox returns to stealing from three farmers, putting his family and the underground community in danger.",
+      "genres": [
+        "Animation",
+        "Comedy",
+        "Adventure"
+      ]
+    },
+    {
+      "id": "blade-runner-2049",
+      "title": "Blade Runner 2049",
+      "year": 2017,
+      "runtime_minutes": 164,
+      "poster": "blade-runner-2049-poster.jpg",
+      "backdrop": "blade-runner-2049-backdrop.jpg",
+      "synopsis": "An investigator uncovers a secret about manufactured life and follows it toward a missing blade runner.",
+      "genres": []
+    },
+    {
+      "id": "truman-show",
+      "title": "The Truman Show",
+      "year": 1998,
+      "runtime_minutes": 104,
+      "poster": "truman-show-poster.jpg",
+      "backdrop": "truman-show-backdrop.jpg",
+      "synopsis": "Small cracks in an idyllic town lead an ordinary man to question the elaborate reality built around his life.",
+      "genres": [
+        "Comedy",
+        "Drama"
+      ]
+    }
+  ]
+}

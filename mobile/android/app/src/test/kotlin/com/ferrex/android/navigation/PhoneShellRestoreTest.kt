@@ -111,6 +111,9 @@ class PhoneShellRestoreTest {
         fun routes() = PhoneRouteState({ owner.state!! }, owner::change, androidx.compose.runtime.mutableStateOf(null), detailAction = owner::selectDetail, libraryAction = owner::selectLibrary)
         routes().selectMovieSort(MovieSortMode.entries.last())
         owner.recordViewport(PhoneViewport("library:Movies:library", "movie", 9, 31))
+        owner.change { it.copy(browseLayout = "Posters", collectionLayout = "Wide") }
+        owner.recordViewport(PhoneViewport("collection:directory:Wide", "directory:first", 4, 19))
+        owner.recordViewport(PhoneViewport("collection:directory:Posters", "directory:other", 8, 27))
         routes().selectMovieLibrary("other")
         assertEquals(MovieSortMode.TitleAsc, routes().movieSort)
         routes().selectMovieLibrary("library")
@@ -120,6 +123,10 @@ class PhoneShellRestoreTest {
         runCurrent()
         assertEquals(PhoneViewport("library:Movies:library", "movie", 9, 31), owner.viewport("library:Movies:library"))
         assertEquals(MovieSortMode.entries.last(), routes().movieSort)
+        assertEquals("Posters", owner.state!!.browseLayout)
+        assertEquals("Wide", owner.state!!.collectionLayout)
+        assertEquals(4, owner.viewport("collection:directory:Wide")!!.index)
+        assertEquals(8, owner.viewport("collection:directory:Posters")!!.index)
     }
 
     @Test fun coldPlaybackIsRejectedWithoutDiscardingTheReadOnlySourceEnvelope() = runTest(dispatcher) {
@@ -263,7 +270,7 @@ class PhoneShellRestoreTest {
 
     @Test fun collectionAdmissionAndTransientReadFailuresCannotEraseCallerOrAnchor() = runTest(dispatcher) {
         val frame = PhoneCollectionFrame("collection", "old-navigation", MediaRoutePersistence.encode(detail), "Libraries")
-        val anchor = PhoneViewport("collection:old-navigation", "member", 7, 29)
+        val anchor = PhoneViewport("collection:old-navigation:Wide", "member", 7, 29)
         val saved = handle(candidate().copy(collections = listOf(frame), viewports = listOf(anchor)))
         val original = saved.get<String>(PhoneShellRestoreEnvelope.KEY)
         var admissionFails = true
@@ -317,7 +324,7 @@ class PhoneShellRestoreTest {
         assertTrue(restore.await())
         val restored = owner.state!!.collections.single()
         assertEquals(frame.callerDetail, restored.callerDetail)
-        assertEquals(anchor.copy(key = "collection:${restored.navigationId}"), owner.viewport("collection:${restored.navigationId}"))
+        assertEquals(anchor.copy(key = "collection:${restored.navigationId}:Wide"), owner.viewport("collection:${restored.navigationId}:Wide"))
         assertFalse(owner.collectionsPending)
         assertEquals(detail, controller.state.value.inspection!!.caller.route)
         // Revalidate a retained nested stack without duplicating its inspections or callers.

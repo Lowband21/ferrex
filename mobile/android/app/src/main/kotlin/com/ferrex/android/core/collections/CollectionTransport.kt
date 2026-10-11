@@ -15,6 +15,8 @@ import java.io.IOException
 
 interface CollectionTransport {
     suspend fun destinations(authority: CollectionAuthority): ApiResult<List<CollectionSummary>>
+    suspend fun directory(authority: CollectionAuthority): ApiResult<List<CollectionSummary>> = destinations(authority)
+    suspend fun browseSnapshot(authority: CollectionAuthority, collectionId: String): ApiResult<CollectionSnapshot> = snapshot(authority, collectionId)
     suspend fun snapshot(authority: CollectionAuthority, collectionId: String): ApiResult<CollectionSnapshot>
     suspend fun add(authority: CollectionAuthority, collectionId: String, request: CollectionAddRequest): ApiResult<CollectionAddResponse>
     suspend fun remove(authority: CollectionAuthority, collectionId: String, request: CollectionRemoveRequest): ApiResult<CollectionRemoveResponse>
@@ -25,14 +27,16 @@ class OkHttpCollectionTransport(
     private val credentials: () -> CollectionCredentials?,
     private val dispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : CollectionTransport {
-    override suspend fun destinations(authority: CollectionAuthority): ApiResult<List<CollectionSummary>> {
+    override suspend fun destinations(authority: CollectionAuthority) = readDirectory(authority, manualOnly = true)
+    override suspend fun directory(authority: CollectionAuthority) = readDirectory(authority, manualOnly = false)
+    private suspend fun readDirectory(authority: CollectionAuthority, manualOnly: Boolean): ApiResult<List<CollectionSummary>> {
         val all = mutableListOf<CollectionSummary>()
         val cursors = mutableSetOf<String?>()
         var cursor: String? = null
         do {
             if (!cursors.add(cursor) || cursors.size > 100) return ApiResult.ParseError("Incomplete collection list")
             val suffix = cursor?.let { "&cursor=${encode(it)}" }.orEmpty()
-            when (val result = execute<CollectionsPage>(authority, "/api/v1/collections?kind=manual&limit=250$suffix")) {
+            when (val result = execute<CollectionsPage>(authority, "/api/v1/collections?${if(manualOnly) "kind=manual&" else ""}limit=250$suffix")) {
                 is ApiResult.Success -> {
                     all += result.data.collections
                     cursor = result.data.page.nextCursor
@@ -42,11 +46,13 @@ class OkHttpCollectionTransport(
             }
         } while (cursor != null)
         if (all.map { it.identity.id }.distinct().size != all.size) return ApiResult.ParseError("Collection list changed; reload")
-        return ApiResult.Success(all.filter { it.kind == "manual" && it.owner.type == "user" && it.owner.userId == authority.userId })
+        return ApiResult.Success(if(manualOnly) all.filter { it.kind == "manual" && it.owner.type == "user" && it.owner.userId == authority.userId } else all)
     }
 
     /** mode=edit is essential: normal reads hide unavailable members and cannot establish absence. */
-    override suspend fun snapshot(authority: CollectionAuthority, collectionId: String): ApiResult<CollectionSnapshot> {
+    override suspend fun snapshot(authority: CollectionAuthority, collectionId: String) = readSnapshot(authority, collectionId, "edit")
+    override suspend fun browseSnapshot(authority: CollectionAuthority, collectionId: String) = readSnapshot(authority, collectionId, "normal")
+    private suspend fun readSnapshot(authority: CollectionAuthority, collectionId: String, mode: String): ApiResult<CollectionSnapshot> {
         val all = mutableListOf<CollectionMember>()
         val cursors = mutableSetOf<String?>()
         var cursor: String? = null
@@ -55,7 +61,7 @@ class OkHttpCollectionTransport(
         do {
             if (!cursors.add(cursor) || cursors.size > 100) return ApiResult.ParseError("Incomplete membership read")
             val suffix = cursor?.let { "&cursor=${encode(it)}" }.orEmpty()
-            when (val result = execute<CollectionItemsPage>(authority, "/api/v1/collections/${encode(collectionId)}/items?mode=edit&limit=250$suffix")) {
+            when (val result = execute<CollectionItemsPage>(authority, "/api/v1/collections/${encode(collectionId)}/items?mode=$mode&limit=250$suffix")) {
                 is ApiResult.Success -> {
                     val page = result.data
                     if (page.collectionId != collectionId || revision?.let { it != page.version.revision } == true || total?.let { it != page.page.total } == true) {

@@ -28,11 +28,20 @@ enum class BrowseImageCategory(
     }
 }
 
+enum class BackdropImageSize(val width: Int, val wireName: String) {
+    W300(300, "w300"), W780(780, "w780"), W1280(1280, "w1280");
+    companion object {
+        fun forWidth(pixels: Float): BackdropImageSize = entries.firstOrNull { pixels <= it.width } ?: W1280
+    }
+}
+
 data class ImageRequestKey(
     val iid: String,
     val category: BrowseImageCategory,
+    val backdropSize: BackdropImageSize? = null,
 ) {
-    val cacheKey: String = "${iid.trim().lowercase()}-${category.wireName}"
+    init { require(backdropSize == null || category == BrowseImageCategory.Backdrop) }
+    val cacheKey: String = "${iid.trim().lowercase()}-${category.wireName}" + (backdropSize?.let { "-${it.wireName}" } ?: "")
 }
 
 data class ImageManifestRecord(
@@ -106,12 +115,13 @@ object TmdbImageFallbackPolicy {
         publicPath: String?,
         category: BrowseImageCategory,
         productCopyAllowsPublicCdn: Boolean,
+        backdropSize: BackdropImageSize? = null,
     ): String? {
         val path = publicPath?.trim()?.takeIf { it.startsWith('/') } ?: return null
         if (!productCopyAllowsPublicCdn) return null
         val size = when (category) {
             BrowseImageCategory.Poster -> "w342"
-            BrowseImageCategory.Backdrop -> "original"
+            BrowseImageCategory.Backdrop -> backdropSize?.wireName ?: "original"
             BrowseImageCategory.Profile -> "w185"
             BrowseImageCategory.Episode -> "w500"
         }

@@ -310,6 +310,18 @@ impl ImageService {
         }
     }
 
+    /// Best-effort card preparation after persistence, shared by Movie/Series.
+    /// One standard Wide tier; missing tiers remain demand-driven manifest work.
+    pub fn prewarm_card_backdrop(&self, iid: Option<Uuid>) {
+        if let Some(iid) = iid.filter(|iid| !iid.is_nil()) {
+            self.enqueue_cache(
+                iid,
+                ImageSize::Backdrop(ferrex_model::BackdropSize::W780),
+                CachePolicy::Ensure,
+            );
+        }
+    }
+
     fn try_begin_enqueue(&self, key: &str) -> bool {
         let Ok(mut set) = self.in_flight.lock() else {
             return false;
@@ -1447,6 +1459,62 @@ fn encode_thumbnail_jpeg_rgb24(
 #[cfg(test)]
 mod tests {
     use super::encode_thumbnail_jpeg_rgb24;
+    use super::*;
+    use crate::database::repositories::{
+        images::PostgresImageRepository, media::PostgresMediaRepository,
+    };
+
+    #[tokio::test]
+    async fn card_prewarm_deduplicates_and_recovers_from_full_or_closed_queue()
+    {
+        // A lazy pool guarantees this admission-only test performs no DB/network IO.
+        let pool = sqlx::postgres::PgPoolOptions::new()
+            .connect_lazy("postgresql://localhost/unused")
+            .unwrap();
+        let directory = tempfile::tempdir().unwrap();
+        let mut service = ImageService::new(
+            Arc::new(PostgresMediaRepository::new(pool.clone())),
+            Arc::new(PostgresImageRepository::new(pool)),
+            directory.path().to_path_buf(),
+        );
+        let (tx, mut rx) = mpsc::channel(1);
+        service.cache_fill_tx = tx;
+        service.prewarm_card_backdrop(None);
+        service.prewarm_card_backdrop(Some(Uuid::nil()));
+        assert!(rx.try_recv().is_err());
+        let first = Uuid::now_v7();
+        for _ in 0..4 {
+            service.prewarm_card_backdrop(Some(first));
+        }
+        assert_eq!(service.cache_fill_enqueued.load(Ordering::Relaxed), 1);
+        let second = Uuid::now_v7();
+        service.prewarm_card_backdrop(Some(second));
+        assert_eq!(service.cache_fill_dropped.load(Ordering::Relaxed), 1);
+        let job = rx.try_recv().unwrap();
+        assert_eq!(job.iid, first);
+        assert_eq!(
+            job.imz,
+            ImageSize::Backdrop(ferrex_model::BackdropSize::W780)
+        );
+        assert_eq!(job.policy, CachePolicy::Ensure);
+        service.prewarm_card_backdrop(Some(first));
+        assert!(rx.try_recv().is_err());
+        service.finish_enqueue(&job.key);
+        service.prewarm_card_backdrop(Some(second));
+        assert_eq!(rx.try_recv().unwrap().iid, second);
+        drop(rx);
+        let third = Uuid::now_v7();
+        service.prewarm_card_backdrop(Some(third));
+        assert_eq!(service.cache_fill_dropped.load(Ordering::Relaxed), 2);
+        assert!(
+            !service
+                .in_flight
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|key| key.contains(&third.to_string()))
+        );
+    }
 
     #[test]
     fn rgb24_thumbnail_encoder_produces_valid_jpeg_with_expected_dimensions() {

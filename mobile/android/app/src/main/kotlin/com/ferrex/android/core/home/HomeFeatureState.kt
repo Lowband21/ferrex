@@ -23,7 +23,7 @@ internal data class HomeFeatureRow(val key: String, val title: String, val subti
 internal data class HomeFeatureState(val status: HomeStatus, val title: String, val message: String, val rows: List<HomeFeatureRow>) {
     val cards get() = rows.flatMap { it.items }.map { it.card }
     companion object {
-        fun project(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?): HomeFeatureState {
+        fun project(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?, backdropSize: BackdropImageSize? = null): HomeFeatureState {
             val state = controller?.admittedState(session.serverUrl, session.user.id, session.sessionKey)
                 ?: HomeState(status = HomeStatus.Unsupported)
             val home = state.home
@@ -40,7 +40,7 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
                         val unavailable = if (resolved == null) "Details unavailable until the authorized library cache is ready" else null
                         val subtitle = listOfNotNull(item.subtitle, unavailable).joinToString(" · ")
                         val poster = item.poster_iid?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }
-                        val backdrop = item.backdrop_iid?.let { ImageRequestKey(it, BrowseImageCategory.Backdrop) }
+                        val backdrop = item.backdrop_iid?.let { ImageRequestKey(it, BrowseImageCategory.Backdrop, backdropSize) }
                         val card = LibraryMediaCard(item.id, item.title, subtitle, "", resolved ?: route, poster, null, item.release_date,
                             backdropKey = backdrop)
                         val progress = item.watch?.progress?.takeIf { it.isFinite() && it in 0f..1f }

@@ -1,54 +1,52 @@
 package com.ferrex.android.ui.components
 
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
-import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.aspectRatio
-import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.heightIn
-import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
-import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.blur
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import coil.ImageLoader
+import coil.compose.AsyncImage
+import com.ferrex.android.core.browse.BrowseMediaPresentation
 import com.ferrex.android.core.image.ImageResolution
-import com.ferrex.android.core.mediaart.MediaArtFallback
-import com.ferrex.android.core.mediaart.MediaArtFallbackPolicy
-import com.ferrex.android.core.mediaart.MediaArtObject
-import com.ferrex.android.core.mediaart.MediaArtVisualState
-import com.ferrex.android.core.mediaart.MediaRailIdentityResolver
-import com.ferrex.android.core.mediaart.MediaRailItemIdentity
-import com.ferrex.android.core.mediaart.runtimeFallback
+import com.ferrex.android.core.mediaart.*
 import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
-import com.ferrex.android.ui.theaterplate.FerrexStageSurface
-import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceTone
-import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
-import com.ferrex.android.ui.theaterplate.tokens
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 
 /** Touch-native card layouts for phone Theater Plate media surfaces. */
 enum class MobileMediaCardLayout {
@@ -176,6 +174,7 @@ object MobileMediaCardPresenter {
     }
 }
 
+/** Source043 uses compact copy below the artwork, without another card shell or action badges. */
 @Composable
 fun FerrexMobileMediaCard(
     title: String,
@@ -197,120 +196,181 @@ fun FerrexMobileMediaCard(
     val fallback = remember(art, resolution, serverUrl, fallbackPolicy) {
         if (resolution is ImageResolution.Pending || resolution is ImageResolution.Failed) {
             art.runtimeFallback(serverUrl, fallbackPolicy)
-        } else {
-            null
-        }
+        } else null
     }
-    val baseState = state ?: MobileMediaCardPresenter.state(
-        art = art,
-        resolution = resolution,
-        fallback = fallback,
-        actionLabel = if (onClick != null) "Open" else null,
-    )
-    val cardState = if (baseState.artworkLabels.isEmpty()) {
-        baseState.copy(artworkLabels = MobileMediaCardPresenter.artworkLabels(art, resolution, fallback))
-    } else {
-        baseState
-    }
-    val description = contentDescription?.let { base ->
-        (listOf(base) + cardState.visibleBadges).filter { it.isNotBlank() }.distinct().joinToString(". ")
-    } ?: cardState.contentDescription(title, subtitle, metadata)
-
-    if (layout == MobileMediaCardLayout.DenseGrid) {
-        val clickableModifier = if (onClick != null) {
-            Modifier.clickable(
-                enabled = cardState.enabled,
-                role = Role.Button,
-                onClick = onClick,
-            )
-        } else {
-            Modifier
-        }
-        Column(
-            modifier = modifier
-                .then(if (testTag == null) Modifier else Modifier.testTag(testTag))
-                .then(clickableModifier)
-                .semantics(mergeDescendants = true) {
-                    this.contentDescription = description
-                    if (onClick != null) role = Role.Button
-                },
-            verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xs),
-        ) {
-            MobileMediaArtwork(
-                art = art,
-                resolution = resolution,
-                imageLoader = imageLoader,
-                fallback = fallback,
-                contentDescription = description,
-            )
-            MobileMediaCardCopy(
-                title = title,
-                subtitle = subtitle,
-                metadata = metadata,
-                state = cardState,
-                density = density,
-                layout = layout,
-                onClick = onClick,
-            )
-        }
-        return
-    }
-
-    val tone = cardState.surfaceTone()
-
-    FerrexStageSurface(
-        variant = FerrexStageSurfaceVariant.ProjectionShelf,
-        density = density,
-        tone = tone,
-        enabled = cardState.enabled,
-        modifier = modifier,
-        onClick = onClick,
-        contentDescription = description,
-        testTag = testTag,
+    val baseState = state ?: MobileMediaCardPresenter.state(art, resolution, fallback)
+    val cardState = if (baseState.artworkLabels.isEmpty()) baseState.copy(artworkLabels = MobileMediaCardPresenter.artworkLabels(art, resolution, fallback)) else baseState
+    val description = contentDescription ?: cardState.contentDescription(title, subtitle, metadata)
+    Column(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .then(if (testTag == null) Modifier else Modifier.testTag(testTag))
+            .then(if (onClick == null) Modifier else Modifier.clickable(
+                enabled = cardState.enabled, role = Role.Button, onClick = onClick,
+            ))
+            .semantics(mergeDescendants = true) {
+                this.contentDescription = description
+                if (onClick != null) role = Role.Button
+            },
+        verticalArrangement = Arrangement.spacedBy(3.dp),
     ) {
-        if (layout.horizontal) {
-            Row(
-                horizontalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                MobileMediaArtwork(
-                    art = art,
-                    resolution = resolution,
-                    imageLoader = imageLoader,
-                    fallback = fallback,
-                    contentDescription = description,
-                    modifier = Modifier.width(layout.heroArtWidth(density)),
-                )
-                MobileMediaCardCopy(
-                    title = title,
-                    subtitle = subtitle,
-                    metadata = metadata,
-                    state = cardState,
-                    density = density,
-                    layout = layout,
-                    modifier = Modifier.weight(1f),
-                    onClick = onClick,
-                )
+        MobileMediaArtwork(art, resolution, imageLoader, fallback, title)
+        cardState.progressFraction?.let { MobileMediaProgressBar(it, cardState.progressLabel ?: "$title progress") }
+        Text(
+            title, modifier = Modifier.padding(top = 4.dp),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.sp, fontWeight = FontWeight.SemiBold),
+            color = PhoneMediaColors.Primary, maxLines = layout.titleMaxLines, overflow = TextOverflow.Ellipsis,
+        )
+        listOfNotNull(subtitle?.takeIf(String::isNotBlank), metadata?.takeIf(String::isNotBlank)).distinct().forEach { copy ->
+            Text(copy, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 15.sp),
+                color = PhoneMediaColors.Secondary, maxLines = layout.subtitleMaxLines, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/** The complete real Continue row uses one wide artwork card per item, with no separate hero. */
+@Composable
+fun FerrexMobileContinueCard(
+    title: String,
+    subtitle: String?,
+    art: MediaArtObject,
+    resolution: ImageResolution?,
+    imageLoader: ImageLoader?,
+    serverUrl: String,
+    state: MobileMediaCardState,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier,
+    testTag: String? = null,
+) {
+    val fallback = remember(art, resolution, serverUrl) {
+        if (resolution is ImageResolution.Pending || resolution is ImageResolution.Failed) art.runtimeFallback(serverUrl) else null
+    }
+    Column(
+        modifier = modifier
+            .heightIn(min = 48.dp)
+            .then(if (testTag == null) Modifier else Modifier.testTag(testTag))
+            .clickable(enabled = state.enabled, role = Role.Button, onClick = onClick)
+            .semantics(mergeDescendants = true) {
+                contentDescription = state.copy(artworkLabels = MobileMediaCardPresenter.artworkLabels(art, resolution, fallback))
+                    .contentDescription(title, subtitle, state.progressLabel)
+            },
+    ) {
+        MobileMediaArtwork(art, resolution, imageLoader, fallback, title)
+        state.progressFraction?.let { MobileMediaProgressBar(it, state.progressLabel ?: "$title progress") }
+        Text(title, modifier = Modifier.padding(top = 7.dp),
+            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp, fontWeight = FontWeight.SemiBold),
+            color = PhoneMediaColors.Primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        val copy = listOfNotNull(subtitle?.takeIf(String::isNotBlank), state.progressLabel?.takeIf(String::isNotBlank)).distinct().joinToString(" · ")
+        if (copy.isNotBlank()) Text(copy, modifier = Modifier.padding(top = 3.dp),
+            style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary,
+            maxLines = 2, overflow = TextOverflow.Ellipsis)
+    }
+}
+
+/** Source044: full-width backdrop, overlapping poster, real metadata and independent actions. */
+@Composable
+fun FerrexMobileWideMediaCard(
+    title: String,
+    presentation: BrowseMediaPresentation?,
+    subtitle: String?,
+    poster: MediaArtObject,
+    backdrop: MediaArtObject,
+    posterResolution: ImageResolution?,
+    backdropResolution: ImageResolution?,
+    imageLoader: ImageLoader?,
+    serverUrl: String,
+    onDetails: (() -> Unit)?,
+    onPlay: (() -> Unit)?,
+    modifier: Modifier = Modifier,
+    availability: String? = null,
+    testTag: String? = null,
+) {
+    val posterFallback = remember(poster, posterResolution, serverUrl) {
+        if (posterResolution is ImageResolution.Pending || posterResolution is ImageResolution.Failed) poster.runtimeFallback(serverUrl) else null
+    }
+    val metadata = presentation?.identityLine() ?: subtitle
+    val genres = presentation?.genres?.asSequence()?.filter(String::isNotBlank)?.take(2)?.joinToString(" · ")
+    val resolvedBackdrop = MediaArtVisualState.from(backdrop, backdropResolution)
+    Surface(
+        modifier = modifier.fillMaxWidth().then(if (testTag == null) Modifier else Modifier.testTag(testTag)),
+        color = Color(0xFF111B23), contentColor = PhoneMediaColors.Primary,
+        shape = RoundedCornerShape(4.dp), border = BorderStroke(1.dp, Color(0xFF293C44)),
+    ) {
+        Column {
+            MobileMediaArtwork(
+                backdrop.copy(displaySize = MediaArtDisplaySize(16f / 9f, 148f, 148f)),
+                backdropResolution, imageLoader, null, "$title backdrop", Modifier.height(148.dp), cornerRadius = 0.dp,
+            )
+            Box {
+                // Reuse the exact already-resolved backdrop and scoped Coil cache; no image API work.
+                if (resolvedBackdrop is MediaArtVisualState.Loaded && imageLoader != null) {
+                    AsyncImage(
+                        model = resolvedBackdrop.url, imageLoader = imageLoader, contentDescription = null,
+                        contentScale = ContentScale.Crop,
+                        modifier = Modifier.matchParentSize().clip(RoundedCornerShape(bottomStart = 4.dp, bottomEnd = 4.dp))
+                            .graphicsLayer { scaleY = -1f; alpha = .42f }.blur(18.dp),
+                    )
+                }
+                Box(Modifier.matchParentSize().background(Color(0xB80A1117)))
+                Column(modifier = Modifier.padding(start = 12.dp, end = 12.dp, bottom = 6.dp)) {
+                    Row(modifier = Modifier.heightIn(min = 74.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.Top) {
+                        // Measure beyond the64dp slot from its top, then overlap20dp above the seam.
+                        Box(Modifier.width(56.dp).height(64.dp)) {
+                            MobileMediaArtwork(poster, posterResolution, imageLoader, posterFallback, "$title poster",
+                                Modifier.width(56.dp).wrapContentHeight(Alignment.Top, unbounded = true)
+                                    .height(84.dp).offset(y = (-20).dp), cornerRadius = 2.dp)
+                        }
+                        Column(modifier = Modifier.weight(1f).padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 21.sp),
+                                color = PhoneMediaColors.Primary)
+                            metadata?.takeIf(String::isNotBlank)?.let {
+                                Text(it, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp), color = PhoneMediaColors.Secondary)
+                            }
+                            genres?.takeIf(String::isNotBlank)?.let {
+                                Text(it, style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp, lineHeight = 16.sp), color = PhoneMediaColors.Secondary)
+                            }
+                        }
+                    }
+                    presentation?.synopsis?.takeIf(String::isNotBlank)?.let {
+                        Text(it, modifier = Modifier.padding(top = 10.dp, bottom = 4.dp).heightIn(min = 38.dp),
+                            style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 19.sp), color = PhoneMediaColors.Primary)
+                    }
+                    availability?.takeIf(String::isNotBlank)?.let {
+                        Text(it, modifier = Modifier.padding(top = 8.dp), style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        MobileMediaCardAction("Play", "▶", Color(0xFFB77A53), "Play $title", onPlay)
+                        MobileMediaCardAction("Details", "ⓘ", Color(0xFF1B343C), "Details for $title", onDetails)
+                    }
+                }
             }
-        } else {
-            Column(verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xs)) {
-                MobileMediaArtwork(
-                    art = art,
-                    resolution = resolution,
-                    imageLoader = imageLoader,
-                    fallback = fallback,
-                    contentDescription = description,
-                )
-                MobileMediaCardCopy(
-                    title = title,
-                    subtitle = subtitle,
-                    metadata = metadata,
-                    state = cardState,
-                    density = density,
-                    layout = layout,
-                    onClick = onClick,
-                )
+        }
+    }
+}
+
+@Composable
+private fun MobileMediaCardAction(label: String, icon: String, color: Color, description: String, onClick: (() -> Unit)?) {
+    Box(
+        modifier = Modifier.heightIn(min = 48.dp).widthIn(min = 48.dp)
+            .clickable(enabled = onClick != null, role = Role.Button) { onClick?.invoke() }
+            .semantics(mergeDescendants = true) { contentDescription = description },
+        contentAlignment = Alignment.Center,
+    ) {
+        Row(
+            modifier = Modifier.heightIn(min = 34.dp).background(color.copy(alpha = if (onClick == null) .4f else 1f), RoundedCornerShape(2.dp))
+                .border(1.dp, Color(0xFF52656B), RoundedCornerShape(2.dp)).padding(horizontal = 10.dp, vertical = 6.dp),
+            horizontalArrangement = Arrangement.spacedBy(7.dp), verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Canvas(Modifier.size(16.dp)) {
+                if (icon == "▶") {
+                    drawPath(Path().apply { moveTo(size.width * .22f, size.height * .12f); lineTo(size.width * .88f, size.height * .5f); lineTo(size.width * .22f, size.height * .88f); close() }, PhoneMediaColors.Primary)
+                } else {
+                    drawCircle(PhoneMediaColors.Primary, radius = size.minDimension * .44f, style = Stroke(1.2.dp.toPx()))
+                    drawCircle(PhoneMediaColors.Primary, radius = 1.dp.toPx(), center = Offset(size.width * .5f, size.height * .29f))
+                    drawLine(PhoneMediaColors.Primary, Offset(size.width * .5f, size.height * .45f), Offset(size.width * .5f, size.height * .74f), strokeWidth = 1.3.dp.toPx())
+                }
             }
+            Text(label, style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.sp), color = PhoneMediaColors.Primary)
         }
     }
 }
@@ -328,39 +388,14 @@ fun <T> FerrexMobileMediaRail(
     contentDescription: String? = null,
     itemContent: @Composable (item: T, identity: MediaRailItemIdentity) -> Unit,
 ) {
-    val identifiedItems = remember(railKey, items) { items.withRailIdentities(railKey, itemStableId) }
-    FerrexStageSurface(
-        variant = FerrexStageSurfaceVariant.RailBand,
-        density = density,
-        tone = FerrexStageSurfaceTone.Neutral,
-        modifier = modifier.fillMaxWidth(),
-        testTag = testTag,
-        contentDescription = contentDescription ?: "$title rail. ${items.size} item${if (items.size == 1) "" else "s"}.",
-    ) {
-        Column(verticalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap)) {
-            TheaterPlateText(
-                text = title,
-                role = TheaterPlateTypographyRole.SectionTitle,
-                densityRole = density.toMobileTypographyDensity(),
-                maxLines = 2,
-            )
-            subtitle?.takeIf { it.isNotBlank() }?.let {
-                TheaterPlateText(
-                    text = it,
-                    role = TheaterPlateTypographyRole.RailSubtitle,
-                    densityRole = density.toMobileTypographyDensity(),
-                    maxLines = 3,
-                )
-            }
-            LazyRow(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(density.tokens().surfaceGap),
-                contentPadding = PaddingValues(vertical = FerrexDesignTokens.Space.Xs),
-            ) {
-                items(identifiedItems, key = { it.identity.renderKey }) { identified ->
-                    itemContent(identified.item, identified.identity)
-                }
-            }
+    val identities = remember(railKey, items) { MediaRailIdentityResolver.assign(railKey, items.map(itemStableId)) }
+    Column(modifier = modifier.fillMaxWidth().then(if (testTag == null) Modifier else Modifier.testTag(testTag))) {
+        Text(title, modifier = Modifier.padding(vertical = 12.dp),
+            style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 24.sp), color = PhoneMediaColors.Primary)
+        subtitle?.takeIf(String::isNotBlank)?.let { Text(it, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary) }
+        LazyRow(modifier = Modifier.fillMaxWidth().semantics { this.contentDescription = contentDescription ?: "$title rail" },
+            horizontalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 3.dp)) {
+            items(items.size, key = { identities[it].renderKey }) { index -> itemContent(items[index], identities[index]) }
         }
     }
 }
@@ -375,31 +410,21 @@ fun <T> FerrexMobileMediaGrid(
     state: LazyGridState? = null,
     testTag: String? = null,
     contentDescription: String? = null,
-    contentPadding: PaddingValues = PaddingValues(FerrexDesignTokens.Space.None),
-    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(FerrexDesignTokens.Space.Md),
-    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(FerrexDesignTokens.Space.Md),
+    contentPadding: PaddingValues = PaddingValues(0.dp),
+    horizontalArrangement: Arrangement.Horizontal = Arrangement.spacedBy(10.dp),
+    verticalArrangement: Arrangement.Vertical = Arrangement.spacedBy(16.dp),
     itemContent: @Composable (item: T, identity: MediaRailItemIdentity) -> Unit,
 ) {
-    val identifiedItems = remember(gridKey, items) { items.withRailIdentities(gridKey, itemStableId) }
-    val gridState = state ?: rememberLazyGridState()
     LazyVerticalGrid(
-        columns = columns,
-        state = gridState,
-        modifier = modifier
-            .fillMaxWidth()
-            .then(if (testTag == null) Modifier else Modifier.testTag(testTag))
-            .then(
-                Modifier.semantics {
-                    this.contentDescription = contentDescription
-                        ?: "Media grid. ${items.size} item${if (items.size == 1) "" else "s"}."
-                },
-            ),
-        contentPadding = contentPadding,
-        horizontalArrangement = horizontalArrangement,
-        verticalArrangement = verticalArrangement,
+        columns = columns, state = state ?: rememberLazyGridState(),
+        modifier = modifier.fillMaxWidth().then(if (testTag == null) Modifier else Modifier.testTag(testTag))
+            .semantics { this.contentDescription = contentDescription ?: "Media grid. ${items.size} items." },
+        contentPadding = contentPadding, horizontalArrangement = horizontalArrangement, verticalArrangement = verticalArrangement,
     ) {
-        items(identifiedItems, key = { it.identity.renderKey }) { identified ->
-            itemContent(identified.item, identified.identity)
+        // Library/collection stable IDs are unique. Construct presentation identities only as cells compose.
+        items(count = items.size, key = { itemStableId(items[it]) }) { index ->
+            val item = items[index]
+            itemContent(item, MediaRailItemIdentity(gridKey, itemStableId(item), 0))
         }
     }
 }
@@ -412,219 +437,40 @@ private fun MobileMediaArtwork(
     fallback: MediaArtFallback?,
     contentDescription: String,
     modifier: Modifier = Modifier,
+    cornerRadius: Dp = 4.dp,
 ) {
+    val clipped = modifier.clip(RoundedCornerShape(cornerRadius))
     if (imageLoader != null) {
-        FerrexMediaArt(
-            art = art,
-            resolution = resolution,
-            imageLoader = imageLoader,
-            contentDescription = contentDescription,
-            modifier = modifier,
-            fallback = fallback,
-        )
+        FerrexMediaArt(art, resolution, imageLoader, contentDescription, clipped, fallback)
     } else {
-        MobileMediaArtworkPlaceholder(
-            art = art,
-            label = if (art.requestKey == null) art.fallbackLabel else "Images unavailable",
-            contentDescription = contentDescription,
-            modifier = modifier,
-        )
-    }
-}
-
-@Composable
-private fun MobileMediaArtworkPlaceholder(
-    art: MediaArtObject,
-    label: String,
-    contentDescription: String,
-    modifier: Modifier = Modifier,
-) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .aspectRatio(art.displaySize.aspectRatio)
-            .mobileMediaArtHeightBounds(art)
-            .background(FerrexDesignTokens.Palette.PosterFallback, FerrexDesignTokens.Shapes.PosterImage)
-            .semantics(mergeDescendants = true) { this.contentDescription = contentDescription },
-        contentAlignment = Alignment.Center,
-    ) {
-        TheaterPlateText(
-            modifier = Modifier.padding(FerrexDesignTokens.Space.Sm),
-            text = label,
-            role = TheaterPlateTypographyRole.Metadata,
-            maxLines = 3,
-        )
-    }
-}
-
-@Composable
-private fun MobileMediaCardCopy(
-    title: String,
-    subtitle: String?,
-    metadata: String?,
-    state: MobileMediaCardState,
-    density: FerrexStageDensityFamily,
-    layout: MobileMediaCardLayout,
-    modifier: Modifier = Modifier,
-    onClick: (() -> Unit)? = null,
-) {
-    val typographyDensity = density.toMobileTypographyDensity()
-    Column(
-        modifier = modifier,
-        verticalArrangement = Arrangement.spacedBy(layout.copyGap),
-    ) {
-        MobileMediaBadges(
-            labels = state.visibleBadges,
-            density = density,
-            maxVisible = layout.visibleBadgeLimit,
-            includeActionBadges = layout.showsActionBadge,
-        )
-        TheaterPlateText(
-            text = title,
-            role = TheaterPlateTypographyRole.RailTitle,
-            densityRole = typographyDensity,
-            maxLines = layout.titleMaxLines,
-        )
-        subtitle?.takeIf { it.isNotBlank() }?.let {
-            TheaterPlateText(
-                text = it,
-                role = TheaterPlateTypographyRole.RailSubtitle,
-                densityRole = typographyDensity,
-                maxLines = layout.subtitleMaxLines,
-            )
+        Box(clipped.fillMaxWidth().aspectRatio(art.displaySize.aspectRatio)
+            .heightIn(min = art.displaySize.minHeightDp?.dp ?: 0.dp, max = art.displaySize.maxHeightDp?.dp ?: Dp.Infinity)
+            .background(FerrexDesignTokens.Palette.PosterFallback, RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
+            Text(if (art.requestKey == null) art.fallbackLabel else "Images unavailable", modifier = Modifier.padding(8.dp),
+                style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary, maxLines = 3)
         }
-        metadata?.takeIf { it.isNotBlank() }?.let {
-            TheaterPlateText(
-                text = it,
-                role = TheaterPlateTypographyRole.Metadata,
-                densityRole = typographyDensity,
-                maxLines = layout.metadataMaxLines,
-            )
-        }
-        state.progressFraction?.let { progress ->
-            MobileMediaProgressBar(progress = progress, label = state.progressLabel ?: "$title progress")
-        }
-        if (layout == MobileMediaCardLayout.Hero && onClick != null && state.actionLabel != null) {
-            FerrexActionButton(
-                label = state.actionLabel,
-                role = state.actionRole,
-                enabled = state.enabled,
-                onClick = onClick,
-                modifier = Modifier.fillMaxWidth(),
-            )
-        }
-    }
-}
-
-@Composable
-private fun MobileMediaBadges(
-    labels: List<String>,
-    density: FerrexStageDensityFamily,
-    maxVisible: Int,
-    includeActionBadges: Boolean,
-) {
-    val visible = labels
-        .filter { it.isNotBlank() && (includeActionBadges || !it.startsWith("Action:")) }
-        .distinct()
-        .take(maxVisible.coerceAtLeast(0))
-    if (visible.isEmpty()) return
-
-    val scrollState = rememberScrollState()
-    Row(
-        modifier = if (visible.size > 1) Modifier.horizontalScroll(scrollState) else Modifier,
-        horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xs),
-    ) {
-        visible.forEach { label ->
-            MobileMediaBadge(label = label, density = density)
-        }
-    }
-}
-
-@Composable
-private fun MobileMediaBadge(label: String, density: FerrexStageDensityFamily) {
-    val colors = if (label.startsWith("Action:")) {
-        FerrexActionRole.Primary.statusTone().colors()
-    } else {
-        FerrexStatusTone.Secondary.colors()
-    }
-    androidx.compose.material3.Surface(
-        shape = FerrexDesignTokens.Shapes.Pill,
-        color = colors.container,
-        contentColor = colors.content,
-        border = null,
-        tonalElevation = 0.dp,
-        shadowElevation = 0.dp,
-    ) {
-        TheaterPlateText(
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
-            text = label,
-            role = TheaterPlateTypographyRole.Metadata,
-            densityRole = density.toMobileTypographyDensity(),
-            color = colors.accent,
-            maxLines = 1,
-        )
     }
 }
 
 @Composable
 private fun MobileMediaProgressBar(progress: Float, label: String) {
-    val coerced = progress.coerceIn(0f, 1f)
-    Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(6.dp)
-            .background(FerrexDesignTokens.Palette.SlateLine, FerrexDesignTokens.Shapes.Pill)
-            .semantics { contentDescription = label },
-    ) {
-        Box(
-            modifier = Modifier
-                .fillMaxWidth(coerced)
-                .height(6.dp)
-                .background(FerrexDesignTokens.Palette.SignalCyan, FerrexDesignTokens.Shapes.Pill),
-        )
+    Box(Modifier.fillMaxWidth().height(2.dp).background(Color(0xFF33464B)).semantics { contentDescription = label }) {
+        Box(Modifier.fillMaxWidth(progress.coerceIn(0f, 1f)).height(2.dp).background(PhoneMediaColors.Accent))
     }
 }
 
-private data class IdentifiedMobileRailItem<T>(
-    val item: T,
-    val identity: MediaRailItemIdentity,
-)
-
-private fun <T> List<T>.withRailIdentities(
-    railKey: String,
-    itemStableId: (T) -> String,
-): List<IdentifiedMobileRailItem<T>> {
-    val identities = MediaRailIdentityResolver.assign(railKey, map(itemStableId))
-    return zip(identities) { item, identity -> IdentifiedMobileRailItem(item, identity) }
-}
-
-private fun MobileMediaCardState.surfaceTone(): FerrexStageSurfaceTone = when {
-    !enabled -> FerrexStageSurfaceTone.StaleOffline
-    artworkLabels.any { it.contains("Failed", ignoreCase = true) } -> FerrexStageSurfaceTone.Warning
-    artworkLabels.any { it.contains("Stale/offline", ignoreCase = true) || it.contains("Offline", ignoreCase = true) } -> FerrexStageSurfaceTone.StaleOffline
-    watchState == MobileMediaWatchState.Watched -> FerrexStageSurfaceTone.Primary
-    progressFraction != null -> FerrexStageSurfaceTone.Cache
-    else -> FerrexStageSurfaceTone.Neutral
-}
-
-private fun MobileMediaCardLayout.heroArtWidth(density: FerrexStageDensityFamily): Dp = when (density) {
-    FerrexStageDensityFamily.Compact -> 104.dp
-    FerrexStageDensityFamily.Standard -> 124.dp
-    FerrexStageDensityFamily.TenFoot -> 154.dp
-}
-
-private fun Modifier.mobileMediaArtHeightBounds(art: MediaArtObject): Modifier {
-    val min = art.displaySize.minHeightDp?.dp
-    val max = art.displaySize.maxHeightDp?.dp
-    return if (min != null || max != null) {
-        heightIn(min = min ?: 0.dp, max = max ?: Dp.Infinity)
-    } else {
-        this
+/** Optional admitted cache facts; absent facts do not create synthetic metadata. */
+private fun BrowseMediaPresentation.identityLine(): String? = buildList {
+    year?.takeIf(String::isNotBlank)?.let(::add)
+    runtimeMinutes?.takeIf { it > 0 }?.let { minutes ->
+        add(if (minutes < 60) "${minutes}m" else "${minutes / 60}h ${minutes % 60}m")
     }
-}
+}.takeIf { it.isNotEmpty() }?.joinToString(" · ")
 
-private fun FerrexStageDensityFamily.toMobileTypographyDensity(): TheaterPlateDensityRole = when (this) {
-    FerrexStageDensityFamily.Compact -> TheaterPlateDensityRole.PhonePortrait
-    FerrexStageDensityFamily.Standard -> TheaterPlateDensityRole.PhoneLandscape
-    FerrexStageDensityFamily.TenFoot -> TheaterPlateDensityRole.Tv1080p
+/** Shared modern text/accent palette, with the approved043 divider color. */
+internal object PhoneMediaColors {
+    val Primary = ModernBrowseTheme.Text
+    val Secondary = ModernBrowseTheme.Muted
+    val Accent = ModernBrowseTheme.Teal
+    val Line = Color(0xFF30454B)
 }

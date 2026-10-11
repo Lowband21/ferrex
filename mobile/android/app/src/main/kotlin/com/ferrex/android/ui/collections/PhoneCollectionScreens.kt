@@ -10,11 +10,28 @@ import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.material3.*
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.remember
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import com.ferrex.android.ui.components.FerrexMobileWideMediaCard
+import com.ferrex.android.ui.components.PhoneMediaColors
+import com.ferrex.android.ui.home.PhoneSectionHeading
+import com.ferrex.android.ui.home.PhoneCatalogSectionHeading
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import com.ferrex.android.core.browse.LibraryMediaCard
+import com.ferrex.android.core.browse.BrowseMediaPresentation
+import com.ferrex.android.core.browse.CollectionViewMode
 import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
@@ -71,64 +88,123 @@ fun CollectionSaveDialog(state: CollectionSaveState, controller: CollectionSaveC
 fun PhoneCollectionsScreen(
     state: CollectionSaveState,
     controller: CollectionSaveController,
-    cachedCards: List<LibraryMediaCard>,
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
     imageLoader: ImageLoader?,
     serverUrl: String,
     gridState: LazyGridState,
     onInspect: (String, String) -> Unit,
-    onMember: (LibraryMediaCard) -> Unit,
-    onBack: () -> Unit,
+    cardForMember: (CollectionMember) -> LibraryMediaCard?,
+    onMemberIdentity: (CollectionMember) -> Unit,
+    onPlayMember: (CollectionMember) -> Unit,
     modifier: Modifier = Modifier,
+    layout: CollectionViewMode = CollectionViewMode.Wide,
+    onLayout: (CollectionViewMode) -> Unit = {},
+    presentationFor: (LibraryMediaCard) -> BrowseMediaPresentation? = { null },
+    playable: (CollectionMember) -> Boolean = { true },
 ) {
     val inspection = state.inspection
-    Column(modifier = modifier.fillMaxSize().then(if (inspection != null) Modifier.windowInsetsPadding(WindowInsets.safeDrawing) else Modifier).padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = androidx.compose.ui.Alignment.CenterVertically) {
-            if (inspection != null) TextButton(onClick = onBack) { Text("Back") }
-            Text(inspection?.title ?: "Collections", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
-            TextButton(onClick = { if (inspection == null) controller.loadDirectory() else controller.refreshInspection() }) { Text("Refresh") }
-        }
-        if (inspection == null) {
-            if (state.directoryLoading) CircularProgressIndicator()
-            state.directoryError?.let { Text(it) }
-            LazyColumn(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(state.destinations, key = { it.identity.id }) { collection ->
-                    TextButton(onClick = { if (controller.state.value.authority == state.authority) onInspect(collection.identity.id, collection.title) }, modifier = Modifier.fillMaxWidth()) { Text(collection.title) }
-                }
-                if (!state.directoryLoading && state.destinations.isEmpty() && state.directoryError == null) item { Text("No editable collections") }
-                if (state.operations.isNotEmpty()) item { Text("Recent saves", style = MaterialTheme.typography.titleMedium) }
-                items(state.operations.asReversed(), key = { it.id }) { operation ->
-                    TextButton(onClick = { controller.reopen(operation.id) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("${operation.target.title} · ${operation.destination.title}\n${operation.statusText()}")
+    val members = inspection?.snapshot?.members.orEmpty()
+    val memberSections = remember(members) { members.groupBy { it.mediaId.kind } }
+    val guard = {
+        controller.state.value.authority == state.authority &&
+            (inspection == null || controller.state.value.inspection?.id == inspection.id)
+    }
+    val columns = if (inspection == null || layout == CollectionViewMode.Wide) 1 else if (LocalDensity.current.fontScale >= 1.3f) 2 else 3
+    Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        if (inspection != null) {
+            Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).background(androidx.compose.ui.graphics.Color.Transparent), verticalAlignment = Alignment.CenterVertically) {
+                CollectionViewMode.entries.forEach { mode ->
+                    Column(Modifier.widthIn(min = 48.dp).width(IntrinsicSize.Max).clickable(role = Role.Tab) { onLayout(mode) }
+                        .semantics { contentDescription = "Show ${mode.name.lowercase()} collection layout"; selected = layout == mode }, horizontalAlignment = Alignment.CenterHorizontally) {
+                        Box(Modifier.heightIn(min = 46.dp).padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                            Text(mode.name, color = if (layout == mode) PhoneMediaColors.Accent else PhoneMediaColors.Secondary, fontSize = 13.sp)
+                        }
+                        Box(Modifier.fillMaxWidth().height(2.dp).background(if (layout == mode) PhoneMediaColors.Accent else androidx.compose.ui.graphics.Color.Transparent))
                     }
                 }
+                Spacer(Modifier.weight(1f))
+                TextButton(onClick = { controller.refreshInspection() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Refresh", fontSize = 12.sp) }
             }
-        } else {
-            if (inspection.loading) CircularProgressIndicator()
-            inspection.error?.let { Text(it) }
-            val members = inspection.snapshot?.members.orEmpty()
-            if (!inspection.loading && members.isEmpty() && inspection.error == null) Text("No members")
-            LazyVerticalGrid(columns = GridCells.Adaptive(120.dp), state = gridState, modifier = Modifier.weight(1f), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                items(members, key = { it.itemKey }) { member ->
-                    val card = cachedCards.firstOrNull { it.route.mediaId == member.mediaId.id && it.route.mediaType.routeValue == member.mediaId.kind }
-                    if (card != null) {
-                        FerrexMobileMediaCard(
-                            title = member.title, subtitle = member.subtitle ?: card.subtitle,
-                            metadata = if (member.availability.status == "available") member.mediaId.kind else member.availability.status,
-                            art = MediaArtObject.forCategory(BrowseImageCategory.Poster,
-                                request = card.imageKey?.let { MediaArtRequest(it) }, fallbackLabel = "No poster",
-                                targetIdentity = MediaArtTargetIdentity("collection-${inspection.collectionId}", member.itemKey, member.title)),
-                            resolution = card.imageKey?.let(imageResolutions::get), imageLoader = imageLoader, serverUrl = serverUrl,
-                            layout = MobileMediaCardLayout.Grid, state = MobileMediaCardState(),
-                            contentDescription = "${member.title}. ${member.subtitle ?: card.subtitle.orEmpty()}. Open",
-                            onClick = { if (controller.state.value.inspection?.id == inspection.id && controller.state.value.authority == state.authority) onMember(card) }, testTag = "collection-member-${member.itemKey}",
-                        )
-                    } else {
-                        Surface(tonalElevation = 1.dp) {
-                            Column(modifier = Modifier.padding(12.dp)) {
-                                Text(member.title, style = MaterialTheme.typography.titleSmall)
-                                Text(member.availability.status)
-                                Text("Details not cached", style = MaterialTheme.typography.bodySmall)
+            HorizontalDivider(color = PhoneMediaColors.Line)
+        }
+        LazyVerticalGrid(
+            columns = GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(bottom = 24.dp),
+            horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(if (inspection == null) 0.dp else 16.dp),
+        ) {
+            if (inspection == null) {
+                if (state.directoryLoading) item("collections-loading", span = { GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                state.directoryError?.let { error -> item("collections-error", span = { GridItemSpan(maxLineSpan) }) {
+                    Column {
+                        Text(error, color = MaterialTheme.colorScheme.error)
+                        TextButton(onClick = { controller.loadDirectory() }, modifier = Modifier.heightIn(min = 48.dp)) { Text("Retry") }
+                    }
+                } }
+                items(state.destinations, key = { "directory:${it.identity.id}" }) { collection ->
+                    Column(Modifier.fillMaxWidth().heightIn(min = 72.dp).clickable(role = Role.Button) {
+                        if (guard()) onInspect(collection.identity.id, collection.title)
+                    }.testTag("phone-collection-${collection.identity.id}").padding(vertical = 12.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Box(Modifier.size(width = 72.dp, height = 52.dp).background(androidx.compose.ui.graphics.Color(0xFF102129), androidx.compose.foundation.shape.RoundedCornerShape(4.dp)), contentAlignment = Alignment.Center) {
+                                Text("No artwork", fontSize = 10.sp, color = PhoneMediaColors.Secondary)
+                            }
+                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                                Text(collection.title, style = MaterialTheme.typography.titleSmall, color = PhoneMediaColors.Primary)
+                                Text(collection.kind.replaceFirstChar { it.uppercase() }, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
+                            }
+                            Text("›", color = PhoneMediaColors.Secondary, modifier = Modifier.padding(start = 12.dp))
+                        }
+                        HorizontalDivider(Modifier.padding(top = 12.dp), color = PhoneMediaColors.Line)
+                    }
+                }
+                if (!state.directoryLoading && state.destinations.isEmpty() && state.directoryError == null) item("collections-empty") { Text("No editable collections", modifier = Modifier.padding(vertical = 16.dp)) }
+                if (state.operations.isNotEmpty()) item("recent-saves") { PhoneSectionHeading("Recent saves") }
+                items(state.operations.asReversed(), key = { "save:${it.id}" }) { operation ->
+                    TextButton(onClick = { controller.reopen(operation.id) }, modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+                        Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                            Text(operation.target.title, color = PhoneMediaColors.Primary)
+                            Text("${operation.destination.title} · ${operation.statusText()}", style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
+                        }
+                    }
+                }
+            } else {
+                if (inspection.loading) item("collection-loading", span = { GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                inspection.error?.let { error -> item("collection-error", span = { GridItemSpan(maxLineSpan) }) { Text(error, color = MaterialTheme.colorScheme.error) } }
+                if (!inspection.loading && members.isEmpty() && inspection.error == null) item("collection-empty", span = { GridItemSpan(maxLineSpan) }) { Text("No members", modifier = Modifier.padding(vertical = 16.dp)) }
+                // Section order follows043; member order within each section remains server-owned.
+                listOf("movie" to "Movies", "series" to "Series", "season" to "Seasons", "episode" to "Episodes").forEach { (kind, title) ->
+                    val section = memberSections[kind].orEmpty()
+                    if (section.isNotEmpty()) {
+                        item("collection-section:$kind", span = { GridItemSpan(maxLineSpan) }) { PhoneCatalogSectionHeading(title) }
+                        items(section, key = { it.itemKey }) { member ->
+                            val card = cardForMember(member)
+                            val available = member.availability.status == "available"
+                            val openDetails = { if (guard()) onMemberIdentity(member) }
+                            val playMember: (() -> Unit)? = if (available && playable(member)) {
+                                { if (guard()) onPlayMember(member) }
+                            } else null
+                            val poster = MediaArtObject.forCategory(BrowseImageCategory.Poster,
+                                request = card?.imageKey?.let { MediaArtRequest(it, card.publicFallbackPath) }, fallbackLabel = "No poster",
+                                targetIdentity = MediaArtTargetIdentity("collection-${inspection.collectionId}", member.itemKey, member.title))
+                            if (layout == CollectionViewMode.Wide) {
+                                FerrexMobileWideMediaCard(
+                                    title = member.title, presentation = card?.let(presentationFor),
+                                    subtitle = member.subtitle ?: card?.subtitle, poster = poster,
+                                    backdrop = MediaArtObject.forCategory(BrowseImageCategory.Backdrop,
+                                        request = card?.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
+                                    posterResolution = card?.imageKey?.let(imageResolutions::get), backdropResolution = card?.backdropKey?.let(imageResolutions::get),
+                                    imageLoader = imageLoader, serverUrl = serverUrl,
+                                    onDetails = openDetails,
+                                    onPlay = playMember,
+                                    availability = when { !available -> member.availability.status; card == null -> "Details not loaded"; playMember == null -> "Open Details to choose playback"; else -> null },
+                                    testTag = "collection-member-${member.itemKey}",
+                                )
+                            } else {
+                                FerrexMobileMediaCard(member.title, member.subtitle ?: card?.subtitle,
+                                    if (!available) member.availability.status else if (card == null) "Details not loaded" else null, poster,
+                                    card?.imageKey?.let(imageResolutions::get), imageLoader, serverUrl,
+                                    layout = MobileMediaCardLayout.Grid, state = MobileMediaCardState(),
+                                    onClick = openDetails, testTag = "collection-member-${member.itemKey}")
                             }
                         }
                     }

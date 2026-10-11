@@ -414,6 +414,8 @@ impl TmdbMetadataActor {
             let mut series_ref =
                 self.build_series_reference(library_id, tmdb_id).await?;
             self.media_refs.store_series_reference(&series_ref).await?;
+            self.image_service
+                .prewarm_card_backdrop(series_ref.details.primary_backdrop_iid);
             if let Some(stored) = self
                 .media_refs
                 .get_series_by_tmdb_id(library_id, tmdb_id)
@@ -471,6 +473,9 @@ impl TmdbMetadataActor {
             slug: None,
             title: Some(series_ref.title.as_str().to_string()),
         });
+
+        self.image_service
+            .prewarm_card_backdrop(series_ref.details.primary_backdrop_iid);
 
         Ok(MediaReadyForIndex {
             library_id: command.job.library_id,
@@ -1932,7 +1937,10 @@ impl TmdbMetadataActor {
                 let mut image_jobs = Self::movie_primary_image_jobs(
                     library_id,
                     primary_poster_iid,
-                    movie_ref.details.primary_backdrop_iid,
+                );
+
+                self.image_service.prewarm_card_backdrop(
+                    stored_movie.details.primary_backdrop_iid,
                 );
 
                 self.queue_person_profile_jobs(
@@ -1987,26 +1995,13 @@ impl TmdbMetadataActor {
     fn movie_primary_image_jobs(
         library_id: LibraryId,
         primary_poster_iid: Uuid,
-        primary_backdrop_iid: Option<Uuid>,
     ) -> Vec<ImageFetchJob> {
-        let mut jobs = Vec::with_capacity(2);
-        jobs.push(ImageFetchJob {
+        vec![ImageFetchJob {
             library_id,
             iid: primary_poster_iid,
             imz: ImageSize::poster(),
             priority_hint: ImageFetchPriority::Poster,
-        });
-
-        if let Some(iid) = primary_backdrop_iid {
-            jobs.push(ImageFetchJob {
-                library_id,
-                iid,
-                imz: ImageSize::backdrop(),
-                priority_hint: ImageFetchPriority::Backdrop,
-            });
-        }
-
-        jobs
+        }]
     }
 
     async fn build_movie_reference(
@@ -2797,6 +2792,8 @@ impl TmdbMetadataActor {
                 self.build_series_reference(library_id, tmdb_id).await?;
 
             self.media_refs.store_series_reference(&series_ref).await?;
+            self.image_service
+                .prewarm_card_backdrop(series_ref.details.primary_backdrop_iid);
 
             if let Some(stored) = self
                 .media_refs
@@ -3732,37 +3729,17 @@ mod tests {
     use tmdb_api::tvshow::content_rating::ContentRating as TmdbContentRating;
 
     #[test]
-    fn movie_primary_image_jobs_skips_backdrop_when_missing() {
+    fn movie_primary_image_jobs_keeps_poster_work() {
         let library_id = LibraryId::new();
         let poster_iid = Uuid::new_v4();
 
-        let jobs = TmdbMetadataActor::movie_primary_image_jobs(
-            library_id, poster_iid, None,
-        );
+        let jobs =
+            TmdbMetadataActor::movie_primary_image_jobs(library_id, poster_iid);
 
         assert_eq!(jobs.len(), 1);
         assert_eq!(jobs[0].library_id, library_id);
         assert_eq!(jobs[0].iid, poster_iid);
         assert_eq!(jobs[0].imz, ImageSize::poster());
-    }
-
-    #[test]
-    fn movie_primary_image_jobs_includes_backdrop_when_present() {
-        let library_id = LibraryId::new();
-        let poster_iid = Uuid::new_v4();
-        let backdrop_iid = Uuid::new_v4();
-
-        let jobs = TmdbMetadataActor::movie_primary_image_jobs(
-            library_id,
-            poster_iid,
-            Some(backdrop_iid),
-        );
-
-        assert_eq!(jobs.len(), 2);
-        assert_eq!(jobs[0].iid, poster_iid);
-        assert_eq!(jobs[0].imz, ImageSize::poster());
-        assert_eq!(jobs[1].iid, backdrop_iid);
-        assert_eq!(jobs[1].imz, ImageSize::backdrop());
     }
 
     #[test]

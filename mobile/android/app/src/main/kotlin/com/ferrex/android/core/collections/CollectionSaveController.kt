@@ -39,6 +39,16 @@ data class CollectionInspection(
     val loading: Boolean = true, val snapshot: CollectionSnapshot? = null, val error: String? = null,
     val navigationId: String = id,
 )
+data class CollectionOccurrence(val authority: CollectionAuthority, val collectionId: String, val visitId: String, val itemKey: String, val mediaId: CollectionMediaId, val snapshotRevision: Long)
+
+/** A read-only directory selection; never owns an inspection/Back frame. */
+data class CollectionPreview(
+    val requestId: String,
+    val collectionId: String,
+    val loading: Boolean = true,
+    val snapshot: CollectionSnapshot? = null,
+    val error: String? = null,
+)
 data class CollectionSaveState(
     val authority: CollectionAuthority? = null,
     val chooser: CollectionChooser? = null,
@@ -51,6 +61,7 @@ data class CollectionSaveState(
     val directoryError: String? = null,
     val observedRevisions: Map<String, Long> = emptyMap(),
     val inspectionParents: List<CollectionInspection> = emptyList(),
+    val preview: CollectionPreview? = null,
 ) {
     val visibleOperation get() = operations.firstOrNull { it.id == visibleOperationId }
 }
@@ -215,13 +226,45 @@ class CollectionSaveController(private val transport: CollectionTransport, priva
         val generation = mutable.value.directoryGeneration + 1
         mutable.value = mutable.value.copy(directoryGeneration = generation, directoryLoading = true, directoryError = null)
         scope.launch {
-            val result = transport.destinations(authority)
+            val result = transport.directory(authority)
             synchronized(lock) {
                 if (!authorityStillCurrent(authority) || mutable.value.authority != authority || mutable.value.directoryGeneration != generation) return@synchronized
                 mutable.value = when (result) {
                     is ApiResult.Success -> mutable.value.copy(destinations = result.data, directoryLoading = false)
                     else -> mutable.value.copy(directoryLoading = false, directoryError = "Couldn't load collections")
                 }
+            }
+        }
+    }
+    /** Select a directory preview without navigating. Null clears and fences an in-flight reply. */
+    fun preview(collectionId: String?) = synchronized(lock) {
+        val authority = mutable.value.authority ?: return@synchronized
+        if (!authorityStillCurrent(authority)) return@synchronized
+        if (collectionId == null) {
+            mutable.value = mutable.value.copy(preview = null)
+            return@synchronized
+        }
+        // Only the server-owned admitted directory can supply an identifier for this surface.
+        if (mutable.value.destinations.none { it.identity.id == collectionId }) return@synchronized
+        val preview = CollectionPreview(UUID.randomUUID().toString(), collectionId)
+        mutable.value = mutable.value.copy(preview = preview)
+        scope.launch {
+            val result = gallerySnapshot(authority, collectionId)
+            synchronized(lock) {
+                if (!authorityStillCurrent(authority) || mutable.value.authority != authority ||
+                    mutable.value.preview?.requestId != preview.requestId) return@synchronized
+                val snapshot = (result as? ApiResult.Success)?.data
+                val next = when {
+                    snapshot == null -> preview.copy(loading = false, error = "Couldn't load collection preview")
+                    snapshot.collectionId != collectionId -> preview.copy(loading = false, error = "Collection preview did not match selection")
+                    snapshot.revision < (mutable.value.observedRevisions[collectionId] ?: -1L) ->
+                        preview.copy(loading = false, error = "Collection changed; select again to refresh")
+                    else -> {
+                        invalidateUndo(collectionId, snapshot.revision)
+                        preview.copy(loading = false, snapshot = snapshot)
+                    }
+                }
+                mutable.value = mutable.value.copy(preview = next)
             }
         }
     }
@@ -238,9 +281,17 @@ class CollectionSaveController(private val transport: CollectionTransport, priva
         mutable.value = mutable.value.copy(inspection = fresh)
         loadInspection(authority, fresh)
     }
+    private suspend fun gallerySnapshot(authority: CollectionAuthority, collectionId: String): ApiResult<CollectionSnapshot> {
+        val ownedManual = synchronized(lock) {
+            (mutable.value.destinations + mutable.value.operations.map { it.destination }).any {
+                it.identity.id == collectionId && it.kind == "manual" && it.owner.type == "user" && it.owner.userId == authority.userId
+            }
+        }
+        return if (ownedManual) transport.snapshot(authority, collectionId) else transport.browseSnapshot(authority, collectionId)
+    }
     private fun loadInspection(authority: CollectionAuthority, inspection: CollectionInspection) {
         scope.launch {
-            val result = transport.snapshot(authority, inspection.collectionId)
+            val result = gallerySnapshot(authority, inspection.collectionId)
             synchronized(lock) {
                 if (!authorityStillCurrent(authority) || mutable.value.authority != authority || mutable.value.inspection?.id != inspection.id) return@synchronized
                 val next = when (result) {
@@ -257,6 +308,27 @@ class CollectionSaveController(private val transport: CollectionTransport, priva
                 mutable.value = mutable.value.copy(inspection = next)
             }
         }
+    }
+    fun occurrence(member: CollectionMember): CollectionOccurrence? = synchronized(lock) {
+        val s = mutable.value
+        val authority = s.authority?.takeIf(authorityStillCurrent) ?: return@synchronized null
+        val snapshot = s.inspection?.snapshot ?: s.preview?.snapshot ?: return@synchronized null
+        val visit = s.inspection?.id ?: s.preview?.requestId ?: return@synchronized null
+        val actual = snapshot.members.firstOrNull { it.itemKey == member.itemKey && it.mediaId == member.mediaId }
+            ?.takeIf { it.availability.status == "available" } ?: return@synchronized null
+        CollectionOccurrence(authority, snapshot.collectionId, visit, actual.itemKey, actual.mediaId, snapshot.revision)
+    }
+    fun isCurrentOccurrence(occurrence: CollectionOccurrence): Boolean = synchronized(lock) {
+        val s = mutable.value
+        val snapshot = s.inspection?.snapshot ?: s.preview?.snapshot
+        val visit = s.inspection?.id ?: s.preview?.requestId
+        authorityStillCurrent(occurrence.authority) && s.authority == occurrence.authority &&
+            snapshot?.collectionId == occurrence.collectionId && snapshot.revision == occurrence.snapshotRevision && visit == occurrence.visitId &&
+            snapshot.members.any { it.itemKey == occurrence.itemKey && it.mediaId == occurrence.mediaId && it.availability.status == "available" }
+    }
+    /** Root destination selection discards navigation frames without refreshing old parents. */
+    fun clearInspection() = synchronized(lock) {
+        mutable.value = mutable.value.copy(inspection = null, inspectionParents = emptyList())
     }
     fun closeInspection(): CollectionCaller? = synchronized(lock) {
         val caller = mutable.value.inspection?.caller

@@ -1,6 +1,7 @@
 package com.ferrex.android.core.mediaart
 
 import com.ferrex.android.core.image.BrowseImageCategory
+import com.ferrex.android.core.image.BackdropImageSize
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.ui.components.FerrexActionRole
@@ -15,6 +16,25 @@ import org.junit.Test
 import java.util.UUID
 
 class MediaArtModelsTest {
+    @Test
+    fun boundedBackdropFallbackPreservesRequestTierAndPublicCdnOptIn() {
+        BackdropImageSize.entries.forEach { tier ->
+            val backdrop = MediaArtObject.forCategory(
+                BrowseImageCategory.Backdrop,
+                request = MediaArtRequest(ImageRequestKey("backdrop", BrowseImageCategory.Backdrop, tier), "/backdrop.jpg"),
+            )
+            assertNull(backdrop.runtimeFallback("https://isolated.invalid"))
+            assertEquals(
+                "https://image.tmdb.org/t/p/${tier.wireName}/backdrop.jpg",
+                backdrop.runtimeFallback("https://isolated.invalid", MediaArtFallbackPolicy(allowPublicTmdbCdn = true))?.url,
+            )
+        }
+        val detail = art(BrowseImageCategory.Backdrop, publicFallbackPath = "/detail.jpg")
+        assertEquals("https://image.tmdb.org/t/p/original/detail.jpg", detail.runtimeFallback(
+            "https://isolated.invalid", MediaArtFallbackPolicy(allowPublicTmdbCdn = true),
+        )?.url)
+    }
+
     @Test
     fun posterAndProfileTreatmentsContainWithoutCrop() {
         listOf(BrowseImageCategory.Poster, BrowseImageCategory.Profile).forEach { category ->

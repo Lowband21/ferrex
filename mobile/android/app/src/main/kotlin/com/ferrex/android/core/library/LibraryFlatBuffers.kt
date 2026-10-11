@@ -257,9 +257,8 @@ class MovieLibraryAccessor internal constructor(
 
     fun movieAt(index: Int): MovieReference? = movieReferences.getOrNull(index)
 
-    fun movieById(mediaId: String): MovieReference? = movieReferences.firstOrNull { movie ->
-        runCatching { movie.id.toUuidString() }.getOrNull() == mediaId
-    }
+    private val moviesById by lazy { movieReferences.associateBy { it.id.toUuidString() } }
+    fun movieById(mediaId: String): MovieReference? = moviesById[mediaId]
 
 
     fun findMovie(id: String): CachedMediaReference.Movie? {
@@ -386,9 +385,8 @@ class SeriesLibraryAccessor internal constructor(
 
     fun episodeAt(index: Int): EpisodeReference? = episodeReferences.getOrNull(index)
 
-    fun seriesById(seriesId: String): SeriesReference? = seriesReferences.firstOrNull { series ->
-        runCatching { series.id.toUuidString() }.getOrNull() == seriesId
-    }
+    private val seriesByIdentity by lazy { seriesReferences.associateBy { it.id.toUuidString() } }
+    fun seriesById(seriesId: String): SeriesReference? = seriesByIdentity[seriesId]
 
     fun episodeById(episodeId: String): EpisodeReference? = episodeReferences.firstOrNull { episode ->
         runCatching { episode.id.toUuidString() }.getOrNull() == episodeId

@@ -43,6 +43,7 @@ internal fun TvFerrexNavGraph(
     authManager: AuthManager,
     playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel,
     collectionSaveController: CollectionSaveController? = null,
+    collectionOccurrenceResolver: com.ferrex.android.core.collections.CollectionOccurrenceResolver? = null,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
     imageRepository: ImageRepository? = null,
@@ -107,6 +108,7 @@ internal fun TvFerrexNavGraph(
             TvHomeScreen(
             state = state,
             collectionSaveController = collectionSaveController,
+                        collectionOccurrenceResolver = collectionOccurrenceResolver,
             libraryRepository = libraryRepository,
             libraryIndexTransport = libraryIndexTransport,
             imageRepository = imageRepository,

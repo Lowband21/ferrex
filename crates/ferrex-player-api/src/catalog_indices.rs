@@ -43,6 +43,8 @@ impl ApiClient {
                 .map_err(mapped)?;
             if caps.schema_version != ALL_LIBRARY_INDEX_VERSION
                 || !caps.all_libraries_v1
+                || (request.library_id.is_some()
+                    && !caps.library_scoped_indices_v1)
                 || caps.max_members == 0
                 || request
                     .filters
@@ -106,6 +108,7 @@ mod tests {
     }
     fn request() -> AllLibraryIndicesRequest {
         AllLibraryIndicesRequest {
+            library_id: None,
             schema_version: 1,
             request_id: Uuid::new_v4(),
             filters: FilterIndicesRequest {
@@ -175,6 +178,8 @@ mod tests {
                     ));
                     serde_json::to_vec(&ApiResponse::success(
                         CatalogIndicesCapabilities {
+                            library_scoped_indices_v1: false,
+                            card_summaries_v1: false,
                             schema_version: 1,
                             all_libraries_v1: true,
                             supported_sorts: vec![SortBy::Title],

@@ -1,4 +1,5 @@
 //! Shared library/collection presentation. No membership or playback decisions.
+pub mod card_summaries;
 pub mod catalogue;
 pub mod index;
 pub mod model;
@@ -7,9 +8,14 @@ pub(crate) mod preferences;
 mod tests;
 pub mod view;
 pub mod wide_images;
+mod wide_text;
 pub use model::*;
 
 use crate::{domains::ui::shell_ui::Scope, state::State};
+
+pub fn wide_text_profile(state: &State) -> wide_text::Profile {
+    retained(state).wide_text.profile()
+}
 
 pub fn retained(state: &State) -> &LibrarySurfaces {
     &state.domains.ui.state.library_surfaces

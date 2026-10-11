@@ -2,6 +2,7 @@ package com.ferrex.android.core.browse
 
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
+import com.ferrex.android.core.image.BackdropImageSize
 import com.ferrex.android.core.library.CachedMovieLibrary
 import com.ferrex.android.core.library.CachedSeriesLibrary
 import com.ferrex.android.core.library.LibraryFreshness
@@ -13,6 +14,8 @@ import com.ferrex.android.core.library.RetryClassification
 import com.ferrex.android.core.library.SeriesLibraryAccessor
 import com.ferrex.android.core.library.toJavaUuidOrNull
 import com.ferrex.android.core.library.toUuidString
+import ferrex.media.MovieReference
+import ferrex.media.SeriesReference
 
 enum class BrowseMediaType(val routeValue: String, val displayName: String) {
     Movie("movie", "Movie"),
@@ -150,81 +153,83 @@ data class IndexedMovieCards(
 object LibraryBrowseModels {
     const val DEFAULT_HOME_SHELF_PREVIEW_LIMIT = 12
 
-    fun movieGridCards(movieLibrary: CachedMovieLibrary): List<LibraryMediaCard> =
-        movieGridCards(movieLibrary.library, movieLibrary.accessor)
+    fun movieGridCards(movieLibrary: CachedMovieLibrary, backdropSize: BackdropImageSize? = null): List<LibraryMediaCard> =
+        movieGridCards(movieLibrary.library, movieLibrary.accessor, backdropSize)
 
-    fun movieGridCards(library: LibraryInfo, accessor: MovieLibraryAccessor): List<LibraryMediaCard> = buildList {
+    fun movieGridCards(library: LibraryInfo, accessor: MovieLibraryAccessor, backdropSize: BackdropImageSize? = null): List<LibraryMediaCard> = buildList {
         for (index in 0 until accessor.movieCount) {
-            val movie = accessor.movieAt(index) ?: continue
-            val details = movie.details
-            val mediaId = movie.id.toUuidString()
-            val libraryId = runCatching { movie.libraryId.toUuidString() }.getOrDefault(library.id)
-            val releaseDate = details?.releaseDate?.takeIf { it.isNotBlank() }
-            val imageKey = details?.primaryPosterIid?.toUuidString()?.validUuidOrNull()?.let {
-                ImageRequestKey(it, BrowseImageCategory.Poster)
-            }
-            val backdropKey = details?.primaryBackdropIid?.toUuidString()?.validUuidOrNull()?.let {
-                ImageRequestKey(it, BrowseImageCategory.Backdrop)
-            }
-            add(
-                LibraryMediaCard(
-                    stableKey = "movie:$libraryId:$mediaId",
-                    title = movie.title,
-                    subtitle = movieSubtitle(releaseDate, details?.runtime?.toInt()),
-                    libraryName = library.name,
-                    route = MediaRouteArgs(
-                        mediaType = BrowseMediaType.Movie,
-                        mediaId = mediaId,
-                        libraryId = libraryId,
-                        sourceSurface = BrowseSourceSurface.LibraryGrid,
-                    ),
-                    imageKey = imageKey,
-                    publicFallbackPath = details?.posterPath,
-                    releaseDate = releaseDate,
-                    backdropKey = backdropKey,
-                    backdropFallbackPath = details?.backdropPath,
-                ),
-            )
+            accessor.movieAt(index)?.let { add(movieCard(library, it, backdropSize)) }
         }
     }
 
-    fun seriesGridCards(seriesLibrary: CachedSeriesLibrary): List<LibraryMediaCard> =
-        seriesGridCards(seriesLibrary.library, seriesLibrary.accessor)
-
-    fun seriesGridCards(library: LibraryInfo, accessor: SeriesLibraryAccessor): List<LibraryMediaCard> = buildList {
-        for (index in 0 until accessor.seriesReferenceCount) {
-            val series = accessor.seriesAt(index) ?: continue
-            val details = series.details
-            val mediaId = series.id.toUuidString()
-            val libraryId = runCatching { series.libraryId.toUuidString() }.getOrDefault(library.id)
-            val firstAirDate = details?.firstAirDate?.takeIf { it.isNotBlank() }
-            val imageKey = details?.primaryPosterIid?.toUuidString()?.validUuidOrNull()?.let {
-                ImageRequestKey(it, BrowseImageCategory.Poster)
-            }
-            val backdropKey = details?.primaryBackdropIid?.toUuidString()?.validUuidOrNull()?.let {
-                ImageRequestKey(it, BrowseImageCategory.Backdrop)
-            }
-            add(
-                LibraryMediaCard(
-                    stableKey = "series:$libraryId:$mediaId",
-                    title = series.title,
-                    subtitle = seriesSubtitle(firstAirDate, details?.availableEpisodes?.toInt()),
-                    libraryName = library.name,
-                    route = MediaRouteArgs(
-                        mediaType = BrowseMediaType.Series,
-                        mediaId = mediaId,
-                        libraryId = libraryId,
-                        sourceSurface = BrowseSourceSurface.LibraryGrid,
-                    ),
-                    imageKey = imageKey,
-                    publicFallbackPath = details?.posterPath,
-                    releaseDate = firstAirDate,
-                    secondarySortMillis = series.discoveredAt?.millis ?: series.createdAt?.millis,
-                    backdropKey = backdropKey,
-                    backdropFallbackPath = details?.backdropPath,
-                ),
-            )
+    fun movieCard(library: LibraryInfo, movie: MovieReference, backdropSize: BackdropImageSize? = null): LibraryMediaCard {
+        val details = movie.details
+        val mediaId = movie.id.toUuidString()
+        val libraryId = runCatching { movie.libraryId.toUuidString() }.getOrDefault(library.id)
+        val releaseDate = details?.releaseDate?.takeIf { it.isNotBlank() }
+        val imageKey = details?.primaryPosterIid?.toUuidString()?.validUuidOrNull()?.let {
+            ImageRequestKey(it, BrowseImageCategory.Poster)
         }
+        val backdropKey = details?.primaryBackdropIid?.toUuidString()?.validUuidOrNull()?.let {
+            ImageRequestKey(it, BrowseImageCategory.Backdrop, backdropSize)
+        }
+        return LibraryMediaCard(
+            stableKey = "movie:$libraryId:$mediaId",
+            title = movie.title,
+            subtitle = movieSubtitle(releaseDate, details?.runtime?.toInt()),
+            libraryName = library.name,
+            route = MediaRouteArgs(
+                mediaType = BrowseMediaType.Movie,
+                mediaId = mediaId,
+                libraryId = libraryId,
+                sourceSurface = BrowseSourceSurface.LibraryGrid,
+            ),
+            imageKey = imageKey,
+            publicFallbackPath = details?.posterPath,
+            releaseDate = releaseDate,
+            backdropKey = backdropKey,
+            backdropFallbackPath = details?.backdropPath,
+        )
+    }
+
+    fun seriesGridCards(seriesLibrary: CachedSeriesLibrary, backdropSize: BackdropImageSize? = null): List<LibraryMediaCard> =
+        seriesGridCards(seriesLibrary.library, seriesLibrary.accessor, backdropSize)
+
+    fun seriesGridCards(library: LibraryInfo, accessor: SeriesLibraryAccessor, backdropSize: BackdropImageSize? = null): List<LibraryMediaCard> = buildList {
+        for (index in 0 until accessor.seriesReferenceCount) {
+            accessor.seriesAt(index)?.let { add(seriesCard(library, it, backdropSize)) }
+        }
+    }
+
+    fun seriesCard(library: LibraryInfo, series: SeriesReference, backdropSize: BackdropImageSize? = null): LibraryMediaCard {
+        val details = series.details
+        val mediaId = series.id.toUuidString()
+        val libraryId = runCatching { series.libraryId.toUuidString() }.getOrDefault(library.id)
+        val firstAirDate = details?.firstAirDate?.takeIf { it.isNotBlank() }
+        val imageKey = details?.primaryPosterIid?.toUuidString()?.validUuidOrNull()?.let {
+            ImageRequestKey(it, BrowseImageCategory.Poster)
+        }
+        val backdropKey = details?.primaryBackdropIid?.toUuidString()?.validUuidOrNull()?.let {
+            ImageRequestKey(it, BrowseImageCategory.Backdrop, backdropSize)
+        }
+        return LibraryMediaCard(
+            stableKey = "series:$libraryId:$mediaId",
+            title = series.title,
+            subtitle = seriesSubtitle(firstAirDate, details?.availableEpisodes?.toInt()),
+            libraryName = library.name,
+            route = MediaRouteArgs(
+                mediaType = BrowseMediaType.Series,
+                mediaId = mediaId,
+                libraryId = libraryId,
+                sourceSurface = BrowseSourceSurface.LibraryGrid,
+            ),
+            imageKey = imageKey,
+            publicFallbackPath = details?.posterPath,
+            releaseDate = firstAirDate,
+            secondarySortMillis = series.discoveredAt?.millis ?: series.createdAt?.millis,
+            backdropKey = backdropKey,
+            backdropFallbackPath = details?.backdropPath,
+        )
     }
 
     fun homeShelves(

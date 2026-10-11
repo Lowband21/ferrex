@@ -21,6 +21,7 @@ pub fn capabilities() -> CatalogIndicesCapabilities {
         schema_version: 1,
         all_libraries_v1: true,
         card_summaries_v1: true,
+        library_scoped_indices_v1: true,
         supported_sorts: vec![
             SortBy::Title,
             SortBy::DateAdded,
@@ -114,7 +115,15 @@ pub fn validate(query: &CollectionBrowseQuery) -> Result<()> {
 pub fn normalize(
     spec: &FilterIndicesRequest,
     corpus: &AuthorizedCorpus,
+    library_id: Option<LibraryId>,
 ) -> Result<CollectionBrowseQuery> {
+    let library_ids = match library_id {
+        Some(id) if id.0.is_nil() || !corpus.permits_library(id) => {
+            return Err(MediaError::NotFound("index_scope_unavailable".into()));
+        }
+        Some(id) => vec![id.0],
+        None => corpus.library_ids().iter().map(|v| v.0).collect(),
+    };
     let mut genres = spec
         .genres
         .iter()
@@ -131,7 +140,7 @@ pub fn normalize(
             year_range: spec.year_range,
             rating_range: spec.rating_range,
             resolution_range: spec.resolution_range,
-            library_ids: corpus.library_ids().iter().map(|v| v.0).collect(),
+            library_ids,
         },
         sort: SortCriteria {
             primary: spec.sort.unwrap_or(SortBy::Title),
@@ -327,7 +336,7 @@ pub async fn all_on(
     if request.request_id.is_nil() {
         return Err(invalid("nil index request id"));
     }
-    let query = normalize(&request.filters, corpus)?;
+    let query = normalize(&request.filters, corpus, request.library_id)?;
     let stamp =
         prepare_on(connection, corpus, &query.filters.library_ids).await?;
     if request.expected.as_ref().is_some_and(|v| *v != stamp) {

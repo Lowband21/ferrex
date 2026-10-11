@@ -59,6 +59,7 @@ class MainActivity : ComponentActivity() {
                     watchStateInvalidationBus = dependencies.watchStateInvalidationBus,
                     searchRepository = dependencies.searchRepository,
                     collectionSaveController = dependencies.collectionSaveController,
+                    collectionOccurrenceResolver = dependencies.collectionOccurrenceResolver,
                     playbackTicketTransport = dependencies.playbackTicketTransport,
                     playbackStreamUrlFactory = dependencies.playbackStreamUrlFactory,
                     playbackProgressReporter = dependencies.playbackProgressReporter,

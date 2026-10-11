@@ -18,6 +18,7 @@ object ImageFlatBuffers {
 
     fun buildManifestRequest(keys: Collection<ImageRequestKey>): ByteArray {
         val validKeys = validKeys(keys)
+        require(validKeys.all { it.backdropSize == null }) { "Sized images require the JSON manifest" }
         val builder = FlatBufferBuilder(64 + validKeys.size * 32)
         val queryOffsets = validKeys.map { key ->
             val uuid = key.iid.toJavaUuidOrNull() ?: error("Invalid image iid: ${key.iid}")

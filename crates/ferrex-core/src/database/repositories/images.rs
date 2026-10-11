@@ -18,6 +18,7 @@ use crate::{
         traits::{ImageRecord, OriginalImage},
     },
     error::{MediaError, Result},
+    infra::cache::image_cache_key_for,
 };
 
 #[derive(Clone, Debug)]
@@ -204,7 +205,7 @@ impl ImageRepository for PostgresImageRepository {
             self.lookup_resized_cached_image(iid, imz.width_unchecked() as i16)
                 .await
         } else {
-            let width = imz.width_unchecked() as i16;
+            let cache_key = image_cache_key_for(iid, imz).to_string();
 
             let row = sqlx::query_as!(
                 CachedImageRow,
@@ -223,18 +224,22 @@ impl ImageRepository for PostgresImageRepository {
 	                ci.modified_at as "modified_at!: DateTime<Utc>"
 	            FROM cached_images ci
             WHERE ci.image_id = $1
-              AND ci.width = $2
+              AND ci.cache_key = $2
             ORDER BY ci.modified_at DESC
             LIMIT 1
             "#,
                 iid,
-                width
+                cache_key
             )
             .fetch_optional(&self.pool)
             .await
             .map_err(MediaError::Database)?;
 
-            Ok(row.map(|r| self.map_cached_row(r)))
+            Ok(row.map(|r| {
+                let mut record = self.map_cached_row(r);
+                record.imz = imz;
+                record
+            }))
         }
     }
 
@@ -399,8 +404,9 @@ impl ImageRepository for PostgresImageRepository {
                 byte_len
             )
             VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
-            ON CONFLICT (image_id, width) DO UPDATE SET
+            ON CONFLICT (cache_key) DO UPDATE SET
                 image_variant = EXCLUDED.image_variant,
+                width = EXCLUDED.width,
                 height = EXCLUDED.height,
                 size_variant = EXCLUDED.size_variant,
                 theme_color = EXCLUDED.theme_color,
@@ -445,7 +451,8 @@ impl ImageRepository for PostgresImageRepository {
                 MediaError::Database(e)
             })?;
 
-        let record = self.map_cached_row(row);
+        let mut record = self.map_cached_row(row);
+        record.imz = ctx.imz;
         info!(
             "[upsert_image] Successfully upserted: iid={}, imz={:?}, cache_key={}, integrity={}",
             record.iid, record.imz, record.cache_key, record.integrity

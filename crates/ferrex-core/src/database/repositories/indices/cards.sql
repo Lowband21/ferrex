@@ -8,6 +8,13 @@ SELECT r.position::bigint AS "position!",e.library_id AS "library_id?",
     left(e.overview,$4::integer) AS "synopsis?",
     e.poster_iid AS "poster_iid?",e.backdrop_iid AS "backdrop_iid?"
 FROM requested r
-LEFT JOIN catalog_index_entries e ON e.kind=r.kind AND e.media_id=r.media_id
-    AND e.library_id=ANY($3::uuid[])
+-- Keep each demand item a typed point lookup even before refresh statistics
+-- catch up. The (kind,media_id) primary key already guarantees at most one row;
+-- LIMIT prevents flattening this into a scan of the authorized library scope.
+LEFT JOIN LATERAL (
+    SELECT e.* FROM catalog_index_entries e
+    WHERE e.kind=r.kind AND e.media_id=r.media_id
+        AND e.library_id=ANY($3::uuid[])
+    LIMIT 1
+) e ON true
 ORDER BY r.position

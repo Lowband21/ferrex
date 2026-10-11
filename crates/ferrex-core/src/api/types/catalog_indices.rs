@@ -20,6 +20,9 @@ pub struct CatalogIndicesCapabilities {
     /// Absent/false on servers without the separate presentation summary API.
     #[serde(default)]
     pub card_summaries_v1: bool,
+    /// Absent/false unless this server accepts an explicit single-library scope.
+    #[serde(default)]
+    pub library_scoped_indices_v1: bool,
     pub supported_sorts: Vec<SortBy>,
     pub supported_filter_modes: Vec<String>,
     pub max_members: usize,
@@ -39,6 +42,10 @@ pub struct AllLibraryIndexStamp {
 pub struct AllLibraryIndicesRequest {
     pub schema_version: u16,
     pub request_id: Uuid,
+    /// None selects all permitted libraries; Some selects one permitted library.
+    /// Omit on the wire unless library_scoped_indices_v1 is advertised.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub library_id: Option<LibraryId>,
     #[serde(deserialize_with = "super::collection_authoring::strict_fields")]
     pub filters: FilterIndicesRequest,
     pub expected: Option<AllLibraryIndexStamp>,
@@ -71,3 +78,9 @@ pub struct AllLibraryIndicesResponse {
     pub normalized_query: Option<CollectionBrowseQuery>,
     pub observation: Option<BrowseCollectionObservation>,
 }
+/// Retry only the still-active authorized request when its scalar projection
+/// is preparing. HTTP 409 uses this exact error.code and error.message, with
+/// error.retry_after_seconds and Retry-After both set to the value below.
+/// This does not change capability negotiation or authorize rich fallback.
+pub const CATALOG_INDEX_PREPARING: &str = "catalog_index_preparing";
+pub const CATALOG_INDEX_RETRY_AFTER_SECONDS: u64 = 1;

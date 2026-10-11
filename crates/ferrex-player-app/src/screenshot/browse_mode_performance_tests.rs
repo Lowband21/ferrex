@@ -144,7 +144,9 @@ fn sample(
     cache: user_interface::Cache,
     renderer: &mut iced::Renderer,
     scroll: Option<(iced::advanced::widget::Id, f32)>,
-) -> (user_interface::Cache, f64) {
+) -> (user_interface::Cache, f64, serde_json::Value) {
+    let before =
+        crate::domains::ui::views::library_surface::wide_text_profile(state);
     let start = Instant::now();
     let mut ui = UserInterface::build(
         library::view_library(state),
@@ -169,7 +171,15 @@ fn sample(
             }
         }
     }
-    (ui.into_cache(), start.elapsed().as_secs_f64() * 1000.)
+    let cache = ui.into_cache();
+    let elapsed = start.elapsed().as_secs_f64() * 1000.;
+    let after =
+        crate::domains::ui::views::library_surface::wide_text_profile(state);
+    (
+        cache,
+        elapsed,
+        json!({"native_text_layout_ms":(after.layout_ns-before.layout_ns) as f64 / 1_000_000.0,"native_text_layouts":after.layouts-before.layouts,"cache_lookups":after.lookups-before.lookups,"cache_hits":after.hits-before.hits,"cache_entries":after.entries}),
+    )
 }
 fn transition(state: &mut State, id: SurfaceId, mode: ViewMode) -> f64 {
     let start = Instant::now();
@@ -200,7 +210,7 @@ fn browse_modes_and_scopes_scale_profile() {
                 state.domains.ui.state.library_surfaces.preferences.browse =
                     mode;
                 set_viewport(&mut state, id, Size::new(1440., 900.), 0.);
-                let (mut cache, cold_ms) = sample(
+                let (mut cache, cold_ms, cold_text) = sample(
                     &state,
                     Size::new(1440., 900.),
                     user_interface::Cache::default(),
@@ -208,6 +218,7 @@ fn browse_modes_and_scopes_scale_profile() {
                     None,
                 );
                 let mut redraw = vec![];
+                let mut redraw_text = vec![];
                 for i in 0..8 {
                     let size =
                         Size::new(if i % 2 == 0 { 1440. } else { 1400. }, 900.);
@@ -222,12 +233,14 @@ fn browse_modes_and_scopes_scale_profile() {
                             ),
                         ),
                     ));
-                    let (next, ms) =
+                    let (next, ms, text) =
                         sample(&state, size, cache, &mut renderer, None);
                     cache = next;
                     redraw.push(ms);
+                    redraw_text.push(text);
                 }
                 let mut scroll = vec![];
+                let mut scroll_text = vec![];
                 for offset in [2500., 5000., 0.] {
                     set_viewport(
                         &mut state,
@@ -235,7 +248,7 @@ fn browse_modes_and_scopes_scale_profile() {
                         Size::new(1440., 900.),
                         offset,
                     );
-                    let (next, ms) = sample(
+                    let (next, ms, text) = sample(
                         &state,
                         Size::new(1440., 900.),
                         cache,
@@ -244,6 +257,7 @@ fn browse_modes_and_scopes_scale_profile() {
                     );
                     cache = next;
                     scroll.push(ms);
+                    scroll_text.push(text);
                 }
                 let other = if mode == ViewMode::Wide {
                     ViewMode::Posters
@@ -259,12 +273,12 @@ fn browse_modes_and_scopes_scale_profile() {
                     accepted,
                     "redraw, scroll and reflow preserve server membership/order"
                 );
-                results.push(json!({"scope":scope,"mode":format!("{mode:?}"),"titles":titles,"catalogue_titles":catalogue_titles,"first_view_layout_ms":cold_ms,"hover_frame_resize_redraw_ms":redraw,"retained_scroll_view_layout_ms":scroll,"mode_change_reducer_ms":mode_change_ms,"preserved_ordered_ids":true}));
+                results.push(json!({"scope":scope,"mode":format!("{mode:?}"),"titles":titles,"catalogue_titles":catalogue_titles,"first_view_layout_ms":cold_ms,"hover_frame_resize_redraw_ms":redraw,"retained_scroll_view_layout_ms":scroll,"mode_change_reducer_ms":mode_change_ms,"first_native_text":cold_text,"redraw_native_text":redraw_text,"scroll_native_text":scroll_text,"preserved_ordered_ids":true}));
                 println!("BROWSE_MODE_CASE {}", results.last().unwrap());
             }
         }
     }
-    let report = json!({"source_revision":std::env::var("FERREX_NATIVE_SOURCE_REVISION").unwrap_or_default(),"build_profile":"cargo test debug","rich_metadata":std::env::var_os("FERREX_BROWSE_RICH_METADATA").is_some(),"rich_fixture_per_title":{"overview_bytes":5312,"cast":48,"crew":24,"keywords":32,"recommendations":48,"similar":48},"measures":"CPU production Browse view construction + native responsive layout; retained-scroll cases also apply the actual native scroll operation to the retained widget cache. Frame reducers execute outside the redraw timer; mode-change reducers are timed separately.","fixtures":"All has 80/20 movies/series. Individual-library scope has exactly the requested number of titles plus 25% in the other library. Server-position fixture reverses canonical title positions before timing. Authorized archived batches/bundles and accepted isolated All index responses.","limits":["No real server/network or account writes","No draw, GPU presentation, frame pacing, FPS or physical input latency claim","Controlled retained offsets are applied to production State and native widget cache; not a timed physical scrolling journey"],"results":results});
+    let report = json!({"source_revision":std::env::var("FERREX_NATIVE_SOURCE_REVISION").unwrap_or_default(),"build_profile":"cargo test debug","rich_metadata":std::env::var_os("FERREX_BROWSE_RICH_METADATA").is_some(),"unique_synopses":std::env::var_os("FERREX_BROWSE_UNIQUE_SYNOPSIS").is_some(),"rich_fixture_per_title":{"overview_bytes":5312,"cast":48,"crew":24,"keywords":32,"recommendations":48,"similar":48},"measures":"CPU production Browse view construction + native responsive layout; retained-scroll cases also apply the actual native scroll operation to the retained widget cache. Frame reducers execute outside the redraw timer; mode-change reducers are timed separately.","fixtures":"All has 80/20 movies/series. Individual-library scope has exactly the requested number of titles plus 25% in the other library. Server-position fixture reverses canonical title positions before timing. Authorized archived batches/bundles and accepted isolated All index responses.","limits":["No real server/network or account writes","No draw, GPU presentation, frame pacing, FPS or physical input latency claim","Controlled retained offsets are applied to production State and native widget cache; not a timed physical scrolling journey"],"results":results});
     if let Some(path) = std::env::var_os("FERREX_BROWSE_PROFILE_JSON") {
         fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
     }

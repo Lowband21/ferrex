@@ -35,6 +35,8 @@ internal data class PhoneShellRestoreEnvelope(
     val movieLibraryId: String? = null,
     val seriesLibraryId: String? = null,
     val detail: String? = null,
+    val browseLayout: String = "Posters",
+    val collectionLayout: String = "Wide",
     val libraries: List<PhoneLibraryView> = emptyList(),
     val viewports: List<PhoneViewport> = emptyList(),
     val collections: List<PhoneCollectionFrame> = emptyList(),
@@ -76,6 +78,7 @@ internal data class PhoneShellRestoreEnvelope(
             if (value.version != 1 || !value.identity.valid() ||
                 PhoneShellDestination.entries.none { it.name == value.destination } ||
                 HomeLibraryTab.entries.none { it.name == value.tab } ||
+                value.browseLayout !in setOf("Wide", "Posters") || value.collectionLayout !in setOf("Wide", "Posters") ||
                 listOfNotNull(value.movieLibraryId, value.seriesLibraryId).any { it.isBlank() || it.length > 2048 }) return null
             value.copy(
                 detail = value.detail?.takeIf { it.length <= 8192 && MediaRoutePersistence.decode(it) != null },

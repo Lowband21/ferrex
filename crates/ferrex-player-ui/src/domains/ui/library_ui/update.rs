@@ -24,6 +24,11 @@ pub fn update_library_ui(
     message: LibraryUiMessage,
 ) -> DomainUpdateResult {
     let result = match message {
+        LibraryUiMessage::CardSummaries(value) => DomainUpdateResult::task(
+            crate::domains::ui::views::library_surface::card_summaries::update(
+                state, value,
+            ),
+        ),
         LibraryUiMessage::BrowseControls(message) => {
             return crate::domains::ui::views::browse_controls::update(
                 state, message,

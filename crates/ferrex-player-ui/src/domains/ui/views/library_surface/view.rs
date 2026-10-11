@@ -197,6 +197,11 @@ pub(crate) fn wide_card_with_poster_priority<'a>(
     let plane = iced::Color::from_rgb8(10, 17, 23);
     let primary = iced::Color::from_rgb8(242, 242, 235);
     let muted = iced::Color::from_rgb8(179, 192, 194);
+    let text_cache = &super::retained(state).wide_text;
+    text_cache.authorize(state);
+    let card_text = |content, size, color| {
+        super::wide_text::retained_text(text_cache, content, size, color)
+    };
     let art_height =
         (geometry.card_width * 0.41).clamp(130.0 * scale, 220.0 * scale);
     let poster_width = 76.0 * scale;
@@ -252,8 +257,8 @@ pub(crate) fn wide_card_with_poster_priority<'a>(
         );
     let heading = container(
         column![
-            text(card.title.clone()).size(22.0 * scale).color(primary),
-            text(card.metadata.clone()).size(14.0 * scale).color(muted)
+            card_text(card.title.clone(), 22.0 * scale, primary),
+            card_text(card.metadata.clone(), 14.0 * scale, muted)
         ]
         .spacing(6.0 * scale),
     )
@@ -261,11 +266,11 @@ pub(crate) fn wide_card_with_poster_priority<'a>(
     .height(90.0 * scale);
     let mut reading = column![heading].spacing(10.0 * scale);
     if let Some(synopsis) = card.synopsis {
-        reading = reading.push(
-            text(synopsis.chars().take(200).collect::<String>())
-                .size(14.0 * scale)
-                .color(primary),
-        );
+        reading = reading.push(card_text(
+            synopsis.chars().take(200).collect::<String>(),
+            14.0 * scale,
+            primary,
+        ));
     }
     reading = reading
         .push(Space::new().height(Length::Fill))

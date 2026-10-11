@@ -13,6 +13,8 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -25,10 +27,22 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.material3.Surface
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import coil.ImageLoader
 import com.ferrex.android.core.browse.HomeLibraryTab
 import com.ferrex.android.core.browse.IndexedMovieCards
@@ -97,8 +111,12 @@ internal fun TvLibraryGridScreen(
     onResetConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onBack: () -> Unit,
+    contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
+    onFocusHeader: (() -> Boolean)? = null,
 ) {
     var openPanel by remember { mutableStateOf<TvGridControlPanel?>(null) }
+    val toolbarEntry = remember { FocusRequester() }
+    val cardEntry = remember { FocusRequester() }
     BackHandler {
         if (openPanel != null) {
             openPanel = null
@@ -126,7 +144,8 @@ internal fun TvLibraryGridScreen(
         openPanelSurface = openPanel?.surfaceKey,
     )
 
-    TvFullScreenSurface(paintBackground = !com.ferrex.android.core.appearance.LocalSelectedBackground.current) {
+    TvFullScreenSurface(paintBackground = !com.ferrex.android.core.appearance.LocalSelectedBackground.current,
+        contentPadding = contentPadding) {
         val libraries = when (tab) {
             HomeLibraryTab.Movies -> movieLibraryInfos
             HomeLibraryTab.Series -> seriesLibraryInfos
@@ -147,7 +166,7 @@ internal fun TvLibraryGridScreen(
         Box(modifier = Modifier.fillMaxSize()) {
             Column(
                 modifier = Modifier.fillMaxSize(),
-                verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.DenseLibraryGrid.tvTopControlGridGap),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 TvButtonRow(
                     actions = tvGridTopActions(
@@ -164,6 +183,10 @@ internal fun TvLibraryGridScreen(
                     focusRestorer = focusRestorer,
                     surfaceKey = TvGridFocusPolicy.SURFACE_TOP_CONTROLS,
                     autoFocus = preferredSurface == TvGridFocusPolicy.SURFACE_TOP_CONTROLS,
+                    compact = true,
+                    entryFocusRequester = toolbarEntry,
+                    onMoveDown = { runCatching { cardEntry.requestFocus(); true }.getOrDefault(false) },
+                    onMoveUp = onFocusHeader,
                 )
                 if (cards.isEmpty()) {
                     TvGridEmptyState(
@@ -193,6 +216,8 @@ internal fun TvLibraryGridScreen(
                         gridState = gridState,
                         autoFocus = preferredSurface == TvGridFocusPolicy.SURFACE_CARDS,
                         onSelect = onSelect,
+                        entryFocusRequester = cardEntry,
+                        onMoveUp = { runCatching { toolbarEntry.requestFocus(); true }.getOrDefault(false) },
                         modifier = Modifier
                             .fillMaxWidth()
                             .weight(1f),
@@ -257,7 +282,7 @@ private fun tvGridTopActions(
     add(
         TvButtonAction(
             key = "media-type",
-            label = "Media: ${tab.label}",
+            label = tab.label,
             role = TvActionRole.Primary,
             onSelect = { onOpenPanel(TvGridControlPanel.MediaType) },
         ),
@@ -275,7 +300,7 @@ private fun tvGridTopActions(
         add(
             TvButtonAction(
                 key = "sort-filter",
-                label = "Sort/filter: ${movieSort.label} • ${movieFilter.label}",
+                label = "Sort & filter",
                 role = TvActionRole.Cache,
                 onSelect = { onOpenPanel(TvGridControlPanel.MovieControls) },
             ),
@@ -284,7 +309,7 @@ private fun tvGridTopActions(
     add(
         TvButtonAction(
             key = "status-more",
-            label = "${cards.size}/$fullCachedCount visible • ${LibraryBrowseModels.libraryStatusCopy(libraryFreshness).title}",
+            label = "Status · ${cards.size}/$fullCachedCount",
             role = if (cards.isEmpty()) TvActionRole.Retry else TvActionRole.Cache,
             onSelect = { onOpenPanel(TvGridControlPanel.StatusMore) },
         ),
@@ -307,7 +332,7 @@ private fun TvGridEmptyState(
     onOpenDiagnostics: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    TvActionPanel(
+    TvCompactActionPanel(
         modifier = modifier,
         title = "No cached ${tab.label.lowercase()} for this library",
         supportingText = "Retry cached payloads; recovery never requires clearing app data.",
@@ -432,30 +457,28 @@ private fun TvGridControlPanelOverlay(
         }
     }
 
-    Box(
-        modifier = Modifier
-            .fillMaxSize()
-            .background(FerrexDesignTokens.Palette.SlateBlack.copy(alpha = 0.72f))
-            .padding(FerrexDesignTokens.Space.Xxl),
-        contentAlignment = Alignment.CenterEnd,
-    ) {
+    Dialog(onDismissRequest = onClose, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        CompositionLocalProvider(LocalTvFocusAllowed provides true) {
+        Surface(color=androidx.compose.ui.graphics.Color(0xFF102129)) {
         Box(
             modifier = Modifier
-                .fillMaxHeight()
-                .widthIn(max = FerrexDesignTokens.DenseLibraryGrid.tvControlPanelMaxWidth)
-                .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+                .width(420.dp)
+                .heightIn(max=480.dp)
+                .verticalScroll(rememberScrollState())
+                .padding(18.dp),
             contentAlignment = Alignment.Center,
         ) {
-            TvActionPanel(
+            TvCompactActionPanel(
                 title = title,
                 supportingText = supportingText,
                 actions = actions,
                 focusRestorer = focusRestorer,
                 surfaceKey = panel.surfaceKey,
                 autoFocus = autoFocus,
-                buttonMaxWidth = FerrexDesignTokens.DenseLibraryGrid.tvControlPanelMaxWidth,
+                buttonMaxWidth = 420.dp,
             )
+        }
+        }
         }
     }
 }
@@ -583,6 +606,9 @@ internal fun TvPosterGrid(
     autoFocus: Boolean,
     onSelect: (LibraryMediaCard) -> Unit,
     modifier: Modifier = Modifier,
+    entryFocusRequester: FocusRequester? = null,
+    onMoveUp: (() -> Boolean)? = null,
+    columns: Int = TvCompactGeometry.posterColumns,
 ) {
     val gridItems = remember(cards) {
         cards.zip(
@@ -592,42 +618,48 @@ internal fun TvPosterGrid(
             ),
         )
     }
-    val keys = gridItems.map { it.second.renderKey }
-    val requesters = remember(keys) { keys.associateWith { FocusRequester() } }
-    val restoredKey = keys.firstOrNull()?.let { fallback ->
-        focusRestorer.restoreItem(TvGridFocusPolicy.SURFACE_CARDS, keys, fallback)
-    }
+    val indexByKey = remember(gridItems) { gridItems.mapIndexed { i, pair -> pair.second.renderKey to i }.toMap() }
+    val remembered = focusRestorer.state.rememberedTarget(focusRestorer.screen, TvGridFocusPolicy.SURFACE_CARDS)?.item
+    val restoredKey = remembered?.takeIf { it in indexByKey } ?: gridItems.firstOrNull()?.second?.renderKey
     val focusAllowed = LocalTvFocusAllowed.current
-    LaunchedEffect(focusAllowed, autoFocus, restoredKey, keys) {
-        if (focusAllowed && autoFocus && restoredKey != null) {
-            runCatching { requesters[restoredKey]?.requestFocus() }
-        }
-    }
-    val gridSpec = FerrexDesignTokens.DenseLibraryGrid.tv
+    val lifetime = remember(gridItems, scope, focusRestorer) { TvGridCompositionLifetime() }
+    val currentLifetime by rememberUpdatedState(lifetime)
+    val currentAllowed by rememberUpdatedState(focusAllowed)
+    val registry = remember(lifetime) { TvComposedGridFocus() }
+    DisposableEffect(lifetime) { onDispose { lifetime.attached = false } }
+    fun current() = lifetime.attached && currentLifetime === lifetime && currentAllowed
+    RestoreComposedGridFocus(registry, gridState, focusAllowed, autoFocus, restoredKey, indexByKey[restoredKey])
+    ObserveComposedGridFocus(registry, gridItems.size, indexByKey)
     LazyVerticalGrid(
-        columns = GridCells.Adaptive(minSize = gridSpec.minCellWidth),
+        columns = GridCells.Fixed(columns),
         state = gridState,
         modifier = modifier
             .fillMaxWidth()
+            .onPreviewKeyEvent { event ->
+                val focused = focusRestorer.state.lastTarget(focusRestorer.screen)?.item
+                event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp &&
+                    (indexByKey[focused] ?: -1) in 0 until columns && (onMoveUp?.invoke() ?: false)
+            }
             .testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_CARDS)),
         contentPadding = PaddingValues(
-            horizontal = gridSpec.contentPaddingHorizontal,
-            vertical = gridSpec.contentPaddingVertical,
+            horizontal = TvCompactGeometry.focusGutter,
+            vertical = TvCompactGeometry.focusGutter,
         ),
-        horizontalArrangement = Arrangement.spacedBy(gridSpec.horizontalSpacing),
-        verticalArrangement = Arrangement.spacedBy(gridSpec.verticalSpacing),
+        horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
+        verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
     ) {
         items(gridItems, key = { it.second.focusKey }) { (card, identity) ->
             val itemKey = identity.renderKey
+            val requester = rememberComposedGridRequester(registry, itemKey, true, entryFocusRequester.takeIf { itemKey == restoredKey })
             TvPosterCard(
                 entry = card.toPosterEntry(),
                 imageResolutions = imageResolutions,
                 imageLoader = imageLoader,
                 scope = scope,
-                focusRequester = requesters[itemKey],
+                focusRequester = requester,
                 semanticLabel = identity.semanticLabel(card.title),
-                onFocused = { focusRestorer.record(TvGridFocusPolicy.SURFACE_CARDS, itemKey) },
-                onSelect = { onSelect(card) },
+                onFocused = { if (current()) focusRestorer.record(TvGridFocusPolicy.SURFACE_CARDS, itemKey) },
+                onSelect = { if (current()) onSelect(card) },
                 modifier = Modifier.fillMaxWidth(),
                 density = TvPosterCardDensity.DenseGrid,
                 testTag = FerrexQaTags.Tv.poster(TvGridFocusPolicy.SURFACE_CARDS, itemKey),

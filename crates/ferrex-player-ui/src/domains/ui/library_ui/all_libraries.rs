@@ -190,6 +190,7 @@ fn start(
         state
             .api_service
             .all_library_indices(AllLibraryIndicesRequest {
+                library_id: None,
                 schema_version: ALL_LIBRARY_INDEX_VERSION,
                 request_id: request,
                 filters,

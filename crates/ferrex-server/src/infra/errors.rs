@@ -72,6 +72,27 @@ impl std::error::Error for AppError {}
 
 impl IntoResponse for AppError {
     fn into_response(self) -> Response {
+        use ferrex_core::api::types::catalog_indices::{
+            CATALOG_INDEX_PREPARING, CATALOG_INDEX_RETRY_AFTER_SECONDS,
+        };
+        if self.status == StatusCode::CONFLICT
+            && self.message == CATALOG_INDEX_PREPARING
+        {
+            return (
+                self.status,
+                [(
+                    axum::http::header::RETRY_AFTER,
+                    CATALOG_INDEX_RETRY_AFTER_SECONDS.to_string(),
+                )],
+                Json(json!({"error": {
+                    "message": CATALOG_INDEX_PREPARING,
+                    "code": CATALOG_INDEX_PREPARING,
+                    "status": 409,
+                    "retry_after_seconds": CATALOG_INDEX_RETRY_AFTER_SECONDS,
+                }})),
+            )
+                .into_response();
+        }
         let body = Json(json!({
             "error": {
                 "message": self.message,

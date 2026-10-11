@@ -1,0 +1,73 @@
+package com.ferrex.android.core.browse
+
+import com.ferrex.android.core.collections.CollectionMember
+import com.ferrex.android.core.image.ImageRequestKey
+import com.ferrex.android.core.library.LibraryRepositoryState
+
+/** Bounded card/metadata projection over authorized cached typed references, with no detail requests. */
+class CachedBrowseProjection(private val state: LibraryRepositoryState?, private val backdropSize: com.ferrex.android.core.image.BackdropImageSize? = null) {
+    private data class Entry(val card: LibraryMediaCard, val presentation: BrowseMediaPresentation)
+    private val retained = object : LinkedHashMap<String, Entry?>(128, .75f, true) {
+        override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry?>?) = size > 256
+    }
+
+    fun cardForMember(member: CollectionMember): LibraryMediaCard? =
+        resolve(BrowseMediaType.fromApi(member.mediaId.kind), member.mediaId.id, null)?.card
+
+    fun presentation(card: LibraryMediaCard): BrowseMediaPresentation? =
+        resolve(card.route.mediaType, card.route.mediaId, card.route.libraryId)?.presentation
+
+    private fun resolve(type: BrowseMediaType, id: String, libraryId: String?): Entry? {
+        val key = "${type.routeValue}:$libraryId:$id"
+        if (retained.containsKey(key)) return retained[key]
+        val entry = when (type) {
+            BrowseMediaType.Movie -> state?.movieLibraries.orEmpty().asSequence()
+                .filter { libraryId == null || it.library.id == libraryId }
+                .mapNotNull { library -> library.accessor.movieById(id)?.let { movie ->
+                    val details = movie.details
+                    Entry(LibraryBrowseModels.movieCard(library.library, movie, backdropSize), BrowseMediaPresentation(
+                        year = details?.releaseDate?.take(4)?.takeIf { it.length == 4 && it.all(Char::isDigit) },
+                        runtimeMinutes = details?.runtime?.toInt()?.takeIf { it > 0 },
+                        genres = buildList { if (details != null) for (i in 0 until details.genresLength) details.genres(i)?.name?.trim()?.takeIf(String::isNotEmpty)?.let(::add) },
+                        synopsis = details?.overview?.boundedSynopsis(),
+                    ))
+                } }.firstOrNull()
+            BrowseMediaType.Series -> state?.seriesLibraries.orEmpty().asSequence()
+                .filter { libraryId == null || it.library.id == libraryId }
+                .mapNotNull { library -> library.accessor.seriesById(id)?.let { series ->
+                    val details = series.details
+                    Entry(LibraryBrowseModels.seriesCard(library.library, series, backdropSize), BrowseMediaPresentation(
+                        year = details?.firstAirDate?.take(4)?.takeIf { it.length == 4 && it.all(Char::isDigit) },
+                        genres = buildList { if (details != null) for (i in 0 until details.genresLength) details.genres(i)?.name?.trim()?.takeIf(String::isNotEmpty)?.let(::add) },
+                        synopsis = details?.overview?.boundedSynopsis(),
+                    ))
+                } }.firstOrNull()
+            else -> null
+        }
+        retained[key] = entry
+        return entry
+    }
+}
+
+/** One immutable membership index; scrolling only visits visible keys and their small overscan. */
+class BrowseViewportIndex<T>(private val items: List<T>, key: (T) -> String) {
+    private val index = items.mapIndexed { i, item -> key(item) to i }.toMap()
+    fun window(visibleKeys: List<String>, overscan: Int = 12): List<T> {
+        if (items.isEmpty()) return emptyList()
+        val visible = visibleKeys.mapNotNull(index::get)
+        if (visible.isEmpty()) return items.take(overscan * 2)
+        val wanted = sortedSetOf<Int>()
+        visible.forEach { i -> for (j in (i - overscan).coerceAtLeast(0)..(i + overscan).coerceAtMost(items.lastIndex)) wanted += j }
+        return wanted.map(items::get)
+    }
+}
+
+object BrowseViewportDemand {
+    fun imageKeys(cards: List<LibraryMediaCard>): Set<ImageRequestKey> =
+        cards.flatMap { listOfNotNull(it.imageKey, it.backdropKey) }.toSet()
+}
+
+private fun String.boundedSynopsis(): String? {
+    val source = trim().takeIf(String::isNotEmpty) ?: return null
+    return source.substring(0, source.offsetByCodePoints(0, minOf(200, source.codePointCount(0, source.length))))
+}

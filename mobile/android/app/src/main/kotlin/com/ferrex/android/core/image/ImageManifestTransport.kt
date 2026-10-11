@@ -11,6 +11,7 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import kotlinx.serialization.json.*
 
 interface ImageManifestTransport {
     suspend fun fetchManifest(keys: Collection<ImageRequestKey>): LibrarySyncResult<List<ImageManifestRecord>>
@@ -21,7 +22,23 @@ class OkHttpImageManifestTransport(
     private val serverConfig: ServerConfig,
     private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
 ) : ImageManifestTransport {
-    override suspend fun fetchManifest(keys: Collection<ImageRequestKey>): LibrarySyncResult<List<ImageManifestRecord>> =
+    override suspend fun fetchManifest(keys: Collection<ImageRequestKey>): LibrarySyncResult<List<ImageManifestRecord>> {
+        val valid = ImageFlatBuffers.validKeys(keys)
+        val legacy = valid.filter { it.backdropSize == null }
+        val sized = valid.filter { it.backdropSize != null }
+        val records = mutableListOf<ImageManifestRecord>()
+        if (legacy.isNotEmpty()) when(val result = fetchLegacyManifest(legacy)) {
+            is LibrarySyncResult.Success -> records += result.value
+            is LibrarySyncResult.Failure -> return result
+        }
+        if (sized.isNotEmpty()) when(val result = fetchSizedManifest(sized)) {
+            is LibrarySyncResult.Success -> records += result.value
+            is LibrarySyncResult.Failure -> return result
+        }
+        return LibrarySyncResult.Success(records)
+    }
+
+    private suspend fun fetchLegacyManifest(keys: Collection<ImageRequestKey>): LibrarySyncResult<List<ImageManifestRecord>> =
         withContext(ioDispatcher) {
             val validKeys = ImageFlatBuffers.validKeys(keys)
             if (validKeys.isEmpty()) return@withContext LibrarySyncResult.Success(emptyList())
@@ -58,6 +75,49 @@ class OkHttpImageManifestTransport(
                 LibrarySyncResult.Failure(LibrarySyncFailure.Network(e.localizedMessage ?: "Server URL is not configured"))
             }
         }
+
+    private suspend fun fetchSizedManifest(keys: List<ImageRequestKey>): LibrarySyncResult<List<ImageManifestRecord>> = withContext(ioDispatcher) {
+        try {
+            val body = buildJsonObject { putJsonArray("requests") { keys.forEach { key -> add(buildJsonObject {
+                put("iid", key.iid); putJsonObject("imz") { put("Backdrop", requireNotNull(key.backdropSize).name) }
+            }) } } }
+            val request = Request.Builder().url("${serverConfig.requireUrl()}${Routes.MANIFEST}")
+                .header("Accept", "application/json").post(body.toString().toRequestBody("application/json".toMediaType())).build()
+            httpClient.newCall(request).execute().use { response ->
+                if (!response.isSuccessful) return@withContext LibrarySyncResult.Failure(LibrarySyncFailure.Http(response.code, "HTTP ${response.code}"))
+                val source = response.body?.source() ?: return@withContext LibrarySyncResult.Failure(LibrarySyncFailure.EmptyBody)
+                source.request(1024L * 1024 + 1)
+                if (source.buffer.size > 1024L * 1024) return@withContext LibrarySyncResult.Failure(LibrarySyncFailure.Parse("Image manifest exceeded its bound"))
+                val results = Json.parseToJsonElement(source.readUtf8()).jsonObject.getValue("results").jsonArray
+                val expected = keys.associateBy { it.iid.lowercase() to requireNotNull(it.backdropSize).name }
+                val seen = mutableSetOf<ImageRequestKey>()
+                val records = results.map { element ->
+                    val entry = element.jsonObject
+                    val iid = entry.getValue("iid").jsonPrimitive.content.lowercase()
+                    val size = entry.getValue("imz").jsonObject.getValue("Backdrop").jsonPrimitive.content
+                    val key = requireNotNull(expected[iid to size]) { "Image manifest returned an unexpected tier" }
+                    require(seen.add(key)) { "Image manifest returned duplicate keys" }
+                    val status = entry.getValue("status").jsonObject
+                    require(status.size == 1)
+                    val parsed = when {
+                        status["Ready"] != null -> ManifestImageStatus.Ready(status.getValue("Ready").jsonObject.getValue("token").jsonPrimitive.content.also { require(it.isNotBlank()) })
+                        status["Pending"] != null -> ManifestImageStatus.Pending(status.getValue("Pending").jsonObject.getValue("retry_after_ms").jsonPrimitive.long.also { require(it >= 0) })
+                        status["Missing"] != null -> ManifestImageStatus.Failed(status.getValue("Missing").jsonObject.getValue("reason").jsonPrimitive.content)
+                        else -> error("Unknown image manifest status")
+                    }
+                    ImageManifestRecord(key, parsed)
+                }
+                require(seen == keys.toSet()) { "Image manifest omitted keys" }
+                LibrarySyncResult.Success(records)
+            }
+        } catch (e: IOException) {
+            LibrarySyncResult.Failure(LibrarySyncFailure.Network("Image manifest unavailable"))
+        } catch (e: IllegalArgumentException) {
+            LibrarySyncResult.Failure(LibrarySyncFailure.Parse("Image manifest returned invalid sized keys"))
+        } catch (e: IllegalStateException) {
+            LibrarySyncResult.Failure(LibrarySyncFailure.Parse("Image manifest returned invalid sized keys"))
+        }
+    }
 
     object Routes {
         const val MANIFEST = "/api/v1/images/manifest"

@@ -648,6 +648,7 @@ private fun runtimeFallback(
     val tmdbUrl = TmdbImageFallbackPolicy.publicCdnUrl(
         publicPath = publicFallbackPath,
         category = key.category,
+        backdropSize = key.backdropSize,
         productCopyAllowsPublicCdn = PRODUCT_COPY_ALLOWS_PUBLIC_CDN_IMAGES,
     )
     return when {

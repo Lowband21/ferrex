@@ -1,0 +1,61 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "-- Warm presentation demand reads only the maintained scalar projection.\nWITH requested AS (\n    SELECT kind,media_id,position\n    FROM unnest($1::text[],$2::uuid[]) WITH ORDINALITY AS r(kind,media_id,position)\n)\nSELECT r.position::bigint AS \"position!\",e.library_id AS \"library_id?\",\n    e.title AS \"title?\",e.release_year AS \"year?\",\n    left(e.overview,$4::integer) AS \"synopsis?\",\n    e.poster_iid AS \"poster_iid?\",e.backdrop_iid AS \"backdrop_iid?\"\nFROM requested r\n-- Keep each demand item a typed point lookup even before refresh statistics\n-- catch up. The (kind,media_id) primary key already guarantees at most one row;\n-- LIMIT prevents flattening this into a scan of the authorized library scope.\nLEFT JOIN LATERAL (\n    SELECT e.* FROM catalog_index_entries e\n    WHERE e.kind=r.kind AND e.media_id=r.media_id\n        AND e.library_id=ANY($3::uuid[])\n    LIMIT 1\n) e ON true\nORDER BY r.position\n",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "position!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "library_id?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "title?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "year?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 4,
+        "name": "synopsis?",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 5,
+        "name": "poster_iid?",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "backdrop_iid?",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "TextArray",
+        "UuidArray",
+        "UuidArray",
+        "Int4"
+      ]
+    },
+    "nullable": [
+      null,
+      true,
+      true,
+      true,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "6dc82e91e714c1556d53fa100ce581b8694db5d9d08ef2050b95db1c3accb671"
+}

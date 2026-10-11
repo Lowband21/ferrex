@@ -29,6 +29,7 @@ internal fun TvReturnTarget.toDetailBackDestination(): AuthenticatedDetailBackDe
 
 internal sealed interface TvHomeChild {
     data object Collections : TvHomeChild
+    data object Account : TvHomeChild
     data object Search : TvHomeChild
     data class Grid(val tab: HomeLibraryTab) : TvHomeChild
     data class Detail(val route: MediaRouteArgs, val returnTo: TvReturnTarget, val focusScope: String = java.util.UUID.randomUUID().toString()) : TvHomeChild

@@ -35,6 +35,7 @@ class ImageDiskCache(
         val properties = Properties().apply {
             setProperty("iid", record.key.iid)
             setProperty("category", record.key.category.wireName)
+            record.key.backdropSize?.let { setProperty("backdrop_size", it.name) }
             setProperty("updated_at_millis", System.currentTimeMillis().toString())
             when (val status = record.status) {
                 is ManifestImageStatus.Ready -> {
@@ -74,7 +75,13 @@ class ImageDiskCache(
     fun clearManifestEntries(scope: ServerCacheScope, keys: Collection<ImageRequestKey>) {
         val distinctKeys = keys.distinct()
         if (distinctKeys.isEmpty()) return
-        distinctKeys.forEach { key -> manifestFile(scope, key).delete() }
+        distinctKeys.forEach { key ->
+            manifestFile(scope, key).delete()
+            if (key.category == BrowseImageCategory.Backdrop) {
+                manifestFile(scope, key.copy(backdropSize = null)).delete()
+                BackdropImageSize.entries.forEach { manifestFile(scope, key.copy(backdropSize = it)).delete() }
+            }
+        }
         // Coil disk keys are internal to the image loader. A selected-library clear
         // conservatively drops server-scoped immutable blob files while retaining
         // unrelated library/search metadata, guaranteeing stale image bytes cannot
@@ -315,7 +322,9 @@ class ImageDiskCache(
             ?: throw IllegalArgumentException("Cached image manifest is missing iid")
         val category = BrowseImageCategory.fromWireName(properties.getProperty("category"))
             ?: throw IllegalArgumentException("Cached image manifest has an unknown category")
-        val key = ImageRequestKey(iid, category)
+        val size = properties.getProperty("backdrop_size")?.let { name -> BackdropImageSize.entries.firstOrNull { it.name == name }
+            ?: throw IllegalArgumentException("Cached image tier is unknown") }
+        val key = ImageRequestKey(iid, category, size)
         if (key != expectedKey) {
             throw IllegalArgumentException("Cached image manifest key does not match requested image")
         }

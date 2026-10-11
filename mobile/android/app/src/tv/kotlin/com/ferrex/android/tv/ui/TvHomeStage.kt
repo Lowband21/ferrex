@@ -3,6 +3,7 @@ package com.ferrex.android.tv.ui
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,6 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.unit.dp
 import coil.ImageLoader
 import com.ferrex.android.core.auth.AuthenticatedConnectionUi
 import com.ferrex.android.core.auth.SessionState
@@ -102,6 +104,7 @@ internal fun TvHomeContent(
     onChangeServer: () -> Unit,
     onResetConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
 ) {
     val renderedHome = homeFeature ?: previewHomeRows(continueState, shelves)
     val continueEntries = renderedHome.rows.firstOrNull { it.kind == HomeRowKind.ContinueWatching }?.items.orEmpty().map { it.toHomePosterEntry() }
@@ -183,6 +186,7 @@ internal fun TvHomeContent(
         density = FerrexStageDensityFamily.TenFoot,
         contentDescription = "Ferrex Android TV Theater Plate home stage",
         contentMaxWidth = FerrexDesignTokens.Tv.HomeMaxWidth,
+        contentPadding = contentPadding,
         backdrop = if (resolvedBackdropState.canRenderBackdrop) {
             { TheaterPlateResolvedBackdrop(resolvedBackdropState) }
         } else {
@@ -195,7 +199,7 @@ internal fun TvHomeContent(
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .verticalScroll(rememberScrollState()),
             horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xl, Alignment.Top),
+            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
         ) {
             TvHomeAccountLine(
                 userCopy = "Signed in as ${state.user.displayName ?: state.user.username}",
@@ -263,9 +267,10 @@ internal fun TvHomeContent(
                 focusRestorer = focusRestorer,
                 surfaceKey = TvHomeFocusPolicy.SURFACE_HOME_ACTIONS,
                 autoFocus = preferredSurface == TvHomeFocusPolicy.SURFACE_HOME_ACTIONS,
+                compact = true,
             )
             if (renderedHome.status != HomeStatus.Ready || renderedHome.rows.isEmpty()) {
-                TvActionPanel(
+                TvCompactActionPanel(
                     title = renderedHome.title,
                     supportingText = renderedHome.message,
                     actions = listOf(TvActionPanelAction("retry-home", "Retry Home", TvActionRole.Retry, onSelect = onRetryContinueWatching)),
@@ -279,7 +284,7 @@ internal fun TvHomeContent(
                         imageLoader, scope, focusRestorer, preferredSurface == row.surfaceKey, onRetryContinueWatching,
                         { if (onSelectHome != null) onSelectHome(row.key, it.stableKey) else it.route?.let(onOpenDetail) })
                 } else if (row.items.isEmpty()) {
-                    TvStateCopy(title = row.title, body = row.subtitle)
+                    TvStateCopy(title = row.title, body = row.subtitle, compact = true)
                 } else {
                     TvShelfSection(row, imageResolutions, imageLoader, scope, focusRestorer,
                         preferredSurface == row.surfaceKey, { if (onSelectHome != null) onSelectHome(row.key, it.stableKey) else it.route?.let(onOpenDetail) })
@@ -336,19 +341,8 @@ private fun TvHomeAccountLine(
         horizontalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xl),
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        TheaterPlateText(
-            text = userCopy,
-            role = TheaterPlateTypographyRole.FactValue,
-            densityRole = TheaterPlateDensityRole.Tv1080p,
-            modifier = Modifier.weight(1f),
-        )
-        TheaterPlateText(
-            text = "$connectionCopy • $serverCopy",
-            role = TheaterPlateTypographyRole.Metadata,
-            densityRole = TheaterPlateDensityRole.Tv1080p,
-            textAlign = TextAlign.End,
-            modifier = Modifier.weight(2f),
-        )
+        TvCompactText(userCopy, TvCompactTextRole.Metadata, Modifier.weight(1f), maxLines = 1)
+        TvCompactText("$connectionCopy • $serverCopy", TvCompactTextRole.Metadata, Modifier.weight(2f), maxLines = 1)
     }
 }
 
@@ -361,35 +355,22 @@ private fun TvHomeStatusSlab(
 ) {
     FerrexStageSurface(
         variant = FerrexStageSurfaceVariant.StatusSlab,
-        density = FerrexStageDensityFamily.TenFoot,
+        density = FerrexStageDensityFamily.Compact,
         tone = tone,
         modifier = Modifier.fillMaxWidth(),
         contentDescription = title,
         testTag = FerrexQaTags.Tv.surface(tagKey),
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xs)) {
-            TheaterPlateText(
-                text = title,
-                role = TheaterPlateTypographyRole.StatusTitle,
-                densityRole = TheaterPlateDensityRole.Tv1080p,
-            )
-            TheaterPlateText(
-                text = body,
-                role = TheaterPlateTypographyRole.StatusCopy,
-                densityRole = TheaterPlateDensityRole.Tv1080p,
-                textAlign = TextAlign.Center,
-            )
+            TvCompactText(title, TvCompactTextRole.Section)
+            TvCompactText(body)
         }
     }
 }
 
 @Composable
 private fun TvShelfStatusLine(text: String) {
-    TheaterPlateText(
-        text = text,
-        role = TheaterPlateTypographyRole.Metadata,
-        densityRole = TheaterPlateDensityRole.Tv1080p,
-    )
+    TvCompactText(text, TvCompactTextRole.Metadata)
 }
 
 @Composable
@@ -411,8 +392,9 @@ internal fun ContinueWatchingSection(
             title = "Loading Continue Watching",
             body = "Loading this server Home row.",
             loading = status == ContinueWatchingStatus.Loading,
+            compact = true,
         )
-        ContinueWatchingStatus.Empty -> TvActionPanel(
+        ContinueWatchingStatus.Empty -> TvCompactActionPanel(
             title = "Nothing in progress",
             supportingText = "Start playback on a movie or episode and it will appear here.",
             actions = listOf(
@@ -422,7 +404,7 @@ internal fun ContinueWatchingSection(
             surfaceKey = TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
             autoFocus = autoFocus,
         )
-        is ContinueWatchingStatus.ErrorRetryable -> TvActionPanel(
+        is ContinueWatchingStatus.ErrorRetryable -> TvCompactActionPanel(
             title = "Continue Watching unavailable",
             supportingText = status.message,
             actions = listOf(
@@ -449,9 +431,10 @@ internal fun ContinueWatchingSection(
             surfaceKey = TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING,
             autoFocus = autoFocus,
             onSelect = onSelect,
+            wide = true,
         )
     }
-    Spacer(Modifier.height(FerrexDesignTokens.Space.Xxl))
+    Spacer(Modifier.height(12.dp))
 }
 
 @Composable
@@ -477,7 +460,7 @@ internal fun TvShelfSection(
         autoFocus = autoFocus,
         onSelect = onSelect,
     )
-    Spacer(Modifier.height(FerrexDesignTokens.Space.Xxl))
+    Spacer(Modifier.height(12.dp))
 }
 
 @Composable
@@ -516,6 +499,7 @@ internal fun TvLibraryEntrySection(
         focusRestorer = focusRestorer,
         surfaceKey = "library-tabs",
         autoFocus = tabAutoFocus,
+        compact = true,
     )
     val libraries = when (selectedTab) {
         HomeLibraryTab.Movies -> movieLibraryInfos
@@ -549,6 +533,7 @@ internal fun TvLibraryEntrySection(
             focusRestorer = focusRestorer,
             surfaceKey = "library-chooser",
             autoFocus = chooserAutoFocus,
+            compact = true,
         )
     }
     val countCopy = when (selectedTab) {
@@ -561,17 +546,12 @@ internal fun TvLibraryEntrySection(
     }
     FerrexStageSurface(
         variant = FerrexStageSurfaceVariant.FactRibbon,
-        density = FerrexStageDensityFamily.TenFoot,
+        density = FerrexStageDensityFamily.Compact,
         tone = FerrexStageSurfaceTone.Cache,
         modifier = Modifier.fillMaxWidth(),
         contentDescription = "Selected library count",
     ) {
-        TheaterPlateText(
-            text = countCopy,
-            role = TheaterPlateTypographyRole.FactValue,
-            densityRole = TheaterPlateDensityRole.Tv1080p,
-            textAlign = TextAlign.Center,
-        )
+        TvCompactText(countCopy, TvCompactTextRole.Metadata)
     }
     TvButtonRow(
         actions = buildList {
@@ -588,6 +568,7 @@ internal fun TvLibraryEntrySection(
         focusRestorer = focusRestorer,
         surfaceKey = TvHomeFocusPolicy.SURFACE_LIBRARY_ACTIONS,
         autoFocus = actionsAutoFocus,
+        compact = true,
     )
     Spacer(Modifier.height(FerrexDesignTokens.Space.Xxl))
 }
@@ -608,7 +589,7 @@ internal fun TvLibraryRecoveryPanel(
 ) {
     val status = LibraryBrowseModels.libraryStatusCopy(freshness)
     val actions = LibraryBrowseModels.recoveryActionVisibility(selectedLibraryId)
-    TvActionPanel(
+    TvCompactActionPanel(
         title = status.title,
         supportingText = status.detail,
         actions = buildList {
@@ -642,6 +623,8 @@ private fun HomeFeatureCard.toHomePosterEntry() = TvPosterEntry(
     tertiary = continueCard.progressLabel.takeIf { it.isNotBlank() }, imageKey = card.imageKey,
     publicFallbackPath = null, route = openRoute,
     badges = if (openRoute == null) listOf("Unavailable") else emptyList(),
+    backdropKey = card.backdropKey,
+    backdropFallbackPath = card.backdropFallbackPath,
 )
 
 /** Preserves the existing explicit fixture caller; never invoked by the native screen binding. */

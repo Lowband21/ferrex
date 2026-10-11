@@ -16,6 +16,7 @@ import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.collections.CollectionAuthority
 import com.ferrex.android.core.collections.CollectionCredentials
 import com.ferrex.android.core.collections.CollectionSaveController
+import com.ferrex.android.core.collections.OkHttpCollectionOccurrenceResolver
 import com.ferrex.android.core.collections.OkHttpCollectionTransport
 import com.ferrex.android.core.auth.EncryptedAuthStorage
 import com.ferrex.android.core.diagnostics.AndroidDiagnosticsCore
@@ -198,6 +199,9 @@ internal class AndroidAuthDependencies(
         collectionAuthority()?.let { authority ->
             authInterceptor.accessToken?.let { CollectionCredentials(authority, it) }
         }
+    })
+    val collectionOccurrenceResolver = OkHttpCollectionOccurrenceResolver(collectionHttpClient, credentials = {
+        collectionAuthority()?.let { authority -> authInterceptor.accessToken?.let { CollectionCredentials(authority, it) } }
     })
     val collectionSaveController = CollectionSaveController(
         collectionTransport, collectionScope,

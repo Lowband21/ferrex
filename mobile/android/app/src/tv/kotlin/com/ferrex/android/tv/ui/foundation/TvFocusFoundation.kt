@@ -40,6 +40,11 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.drawscope.Stroke
+import com.ferrex.android.ui.theme.ModernBrowseTheme
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
@@ -60,6 +65,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.compose.ui.unit.TextUnit
 import com.ferrex.android.core.tvfocus.TvFocusKey
 import com.ferrex.android.core.tvfocus.TvFocusRestoreState
 import com.ferrex.android.ui.components.FerrexActionRole
@@ -177,6 +185,18 @@ enum class TvFocusableStyle(val defaultActionRole: FerrexActionRole) {
     Destructive(FerrexActionRole.DestructiveReset),
 }
 
+/** Opt-in metrics for approved compact browse surfaces; existing detail/player defaults remain. */
+data class TvControlPresentation(
+    val minHeight: Dp,
+    val contentPadding: PaddingValues,
+    val textSize: TextUnit,
+    val gap: Dp,
+) {
+    companion object {
+        val Compact = TvControlPresentation(32.dp, PaddingValues(horizontal = 8.dp, vertical = 4.dp), 12.sp, 8.dp)
+    }
+}
+
 @Composable
 fun TvFocusableSurface(
     onClick: () -> Unit,
@@ -194,12 +214,18 @@ fun TvFocusableSurface(
     ),
     testTag: String? = null,
     onFocused: () -> Unit = {},
+    compact: Boolean = false,
+    selected: Boolean = false,
+    containerColor: Color? = null,
+    contentColor: Color? = null,
+    presentation: TvControlPresentation? = null,
     content: @Composable RowScope.() -> Unit,
 ) {
     var focused by remember { mutableStateOf(false) }
+    val useCompact = compact || presentation != null
     val focusTreatment = FerrexDesignTokens.Focus.tvTreatment(focusTreatmentRole)
     val scale by animateFloatAsState(
-        targetValue = if (focused) focusTreatment.focusedScale else focusTreatment.restingScale,
+        targetValue = if (useCompact) 1f else if (focused) focusTreatment.focusedScale else focusTreatment.restingScale,
         animationSpec = tween(FerrexDesignTokens.Motion.FocusMillis),
         label = "tvFocusableScale",
     )
@@ -207,6 +233,7 @@ fun TvFocusableSurface(
     val toneColors = tone.colors()
     val colors = tvFocusableColors(style = style, tone = tone, focused = focused, enabled = enabled)
     val border = when {
+        useCompact -> null
         focused -> BorderStroke(focusTreatment.focusedBorder, toneColors.accent)
         focusTreatment.restingBorder.value > 0f && enabled -> BorderStroke(
             focusTreatment.restingBorder,
@@ -221,7 +248,7 @@ fun TvFocusableSurface(
 
     Surface(
         modifier = modifier
-            .heightIn(min = minHeight)
+            .heightIn(min = presentation?.minHeight ?: minHeight)
             .then(if (testTag != null) Modifier.testTag(testTag) else Modifier)
             .then(if (focusRequester != null) Modifier.focusRequester(focusRequester) else Modifier)
             .onFocusChanged {
@@ -229,6 +256,15 @@ fun TvFocusableSurface(
                 if (it.isFocused) onFocused()
             }
             .scale(scale)
+            .drawWithContent {
+                drawContent()
+                if (useCompact && focused) {
+                    val width = 1.5.dp.toPx()
+                    val gap = 3.dp.toPx() + width / 2
+                    drawRect(ModernBrowseTheme.Teal, Offset(-gap, -gap), Size(size.width + gap * 2, size.height + gap * 2), style = Stroke(width))
+                }
+                if (useCompact && selected) drawLine(ModernBrowseTheme.Teal, Offset(0f, size.height - 1.dp.toPx()), Offset(size.width, size.height - 1.dp.toPx()), 2.dp.toPx())
+            }
             .tvRemoteActivation(enabled = enabled, onActivate = onClick)
             .semantics(mergeDescendants = true) {
                 role = Role.Button
@@ -244,13 +280,13 @@ fun TvFocusableSurface(
             }
             .focusable(enabled = enabled),
         shape = shape,
-        color = colors.container,
-        contentColor = colors.content,
+        color = containerColor ?: colors.container,
+        contentColor = contentColor ?: colors.content,
         border = border,
-        tonalElevation = if (focused) focusTreatment.focusedElevation else FerrexDesignTokens.Space.None,
+        tonalElevation = if (focused && !useCompact) focusTreatment.focusedElevation else FerrexDesignTokens.Space.None,
     ) {
         Row(
-            modifier = Modifier.padding(contentPadding),
+            modifier = Modifier.padding(presentation?.contentPadding ?: contentPadding),
             horizontalArrangement = Arrangement.Center,
             verticalAlignment = Alignment.CenterVertically,
             content = content,
@@ -271,8 +307,15 @@ fun TvFocusableButton(
     contentDescription: String = label,
     testTag: String? = null,
     onFocused: () -> Unit = {},
+    minHeight: Dp = FerrexDesignTokens.Focus.TvButtonMinHeight,
+    contentPadding: PaddingValues = PaddingValues(horizontal = FerrexDesignTokens.Space.Xxl, vertical = FerrexDesignTokens.Space.Md),
+    compact: Boolean = false,
+    selected: Boolean = false,
+    containerColor: Color? = null,
+    contentColor: Color? = null,
+    presentation: TvControlPresentation? = null,
     content: @Composable RowScope.() -> Unit = {
-        Text(label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+        Text(label, style = MaterialTheme.typography.titleMedium.let { if (presentation != null) it.copy(fontSize = presentation.textSize) else it }, fontWeight = FontWeight.SemiBold)
     },
 ) {
     TvFocusableSurface(
@@ -286,6 +329,8 @@ fun TvFocusableButton(
         focusTreatmentRole = focusTreatmentRole,
         testTag = testTag,
         onFocused = onFocused,
+        minHeight = minHeight, contentPadding = contentPadding,
+        compact = compact, selected = selected, containerColor = containerColor, contentColor = contentColor, presentation = presentation,
         content = content,
     )
 }
@@ -326,6 +371,7 @@ fun TvActionPanel(
     surfaceKey: String = "actions",
     autoFocus: Boolean = true,
     buttonMaxWidth: Dp = FerrexDesignTokens.Tv.ActionPanelMaxWidth,
+    presentation: TvControlPresentation? = null,
 ) {
     if (actions.isEmpty()) return
 
@@ -355,7 +401,7 @@ fun TvActionPanel(
             .testTag(FerrexQaTags.Tv.surface(surfaceKey))
             .focusGroup(),
         horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Md),
+        verticalArrangement = Arrangement.spacedBy(presentation?.gap ?: FerrexDesignTokens.Space.Md),
     ) {
         title?.let {
             TheaterPlateText(
@@ -383,6 +429,7 @@ fun TvActionPanel(
                 focusTreatmentRole = action.role.focusTreatmentRole(),
                 contentDescription = action.contentDescription,
                 onClick = action.onSelect,
+                presentation = presentation,
                 focusRequester = requesters[action.key],
                 testTag = FerrexQaTags.Tv.action(surfaceKey, action.key),
                 onFocused = { focusRestorer?.record(surface = surfaceKey, item = action.key) },
@@ -399,7 +446,7 @@ fun TvActionPanel(
                         strokeWidth = FerrexDesignTokens.Focus.TvRestingBorder,
                     )
                 }
-                Text(action.label, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold)
+                Text(action.label, style = MaterialTheme.typography.titleMedium.let { if (presentation != null) it.copy(fontSize = presentation.textSize) else it }, fontWeight = FontWeight.SemiBold)
             }
         }
     }

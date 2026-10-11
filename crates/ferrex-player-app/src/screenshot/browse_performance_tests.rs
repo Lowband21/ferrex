@@ -104,6 +104,8 @@ pub(super) fn fixture_counts(movie_count: usize, series_count: usize) -> State {
     )
     .unwrap();
     let batch = MovieBatchId::new(1).unwrap();
+    let unique_synopsis =
+        std::env::var_os("FERREX_BROWSE_UNIQUE_SYNOPSIS").is_some();
     let movies = (0..movie_count)
         .map(|i| {
             let mut m = movie.clone();
@@ -113,6 +115,17 @@ pub(super) fn fixture_counts(movie_count: usize, series_count: usize) -> State {
                 format!("Movie {:06} catalogue fixture", (i * 7919) % count)
                     .into();
             m.details.title = m.title.to_string();
+            if unique_synopsis && let Some(overview) = &mut m.details.overview {
+                overview.replace_range(
+                    ..64,
+                    &format!(
+                        "{:<64}",
+                        format!(
+                            "Movie item {i:06}: uniquely identified synopsis."
+                        )
+                    ),
+                );
+            }
             m.batch_id = Some(batch);
             m
         })
@@ -137,6 +150,17 @@ pub(super) fn fixture_counts(movie_count: usize, series_count: usize) -> State {
         ))
         .unwrap();
         s.details.name = s.title.to_string();
+        if unique_synopsis && let Some(overview) = &mut s.details.overview {
+            overview.replace_range(
+                ..64,
+                &format!(
+                    "{:<64}",
+                    format!(
+                        "Series item {i:06}: uniquely identified synopsis."
+                    )
+                ),
+            );
+        }
         repo.install_series_bundle_internal(
             s.library_id,
             s.id,

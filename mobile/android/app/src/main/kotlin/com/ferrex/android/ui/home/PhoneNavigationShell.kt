@@ -1,0 +1,154 @@
+package com.ferrex.android.ui.home
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.RectangleShape
+import androidx.compose.foundation.layout.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ferrex.android.core.appearance.LocalSelectedBackground
+import com.ferrex.android.core.browse.PhoneShellDestination
+import com.ferrex.android.ui.components.BrowseIcon
+import com.ferrex.android.ui.theme.ModernBrowseTheme
+import com.ferrex.android.ui.theme.ModernBrowseTypography
+import kotlinx.coroutines.launch
+import com.ferrex.android.ui.qa.browseViewportDiagnostics
+
+@Composable
+internal fun AuthenticatedPhoneShell(
+    selectedDestination: PhoneShellDestination,
+    onDestinationSelected: (PhoneShellDestination) -> Unit,
+    inspectionTitle: String? = null,
+    onInspectionBack: () -> Unit = {},
+    libraryScopeLabel: String = "Choose libraries",
+    onOpenLibraryChooser: () -> Unit = {},
+    connectionLabel: String = "",
+    modalVisible: Boolean = false,
+    onRefreshCollections: () -> Unit = {},
+    onOpenDiagnostics: () -> Unit = {},
+    content: @Composable (PaddingValues) -> Unit,
+) {
+    val drawer = rememberDrawerState(DrawerValue.Closed)
+    val scope = rememberCoroutineScope()
+    var more by remember { mutableStateOf(false) }
+    fun select(destination: PhoneShellDestination) {
+        scope.launch { drawer.close() }
+        more = false
+        onDestinationSelected(destination)
+    }
+    LaunchedEffect(modalVisible) { if (modalVisible) { drawer.close(); more = false } }
+    BackHandler(drawer.isOpen && !modalVisible) { scope.launch { drawer.close() } }
+    ModernBrowseTypography(enabled = inspectionTitle != null || selectedDestination in setOf(PhoneShellDestination.Home, PhoneShellDestination.Libraries, PhoneShellDestination.Collections)) {
+        ModalNavigationDrawer(
+            drawerState = drawer,
+            gesturesEnabled = !modalVisible,
+            scrimColor = Color.Black.copy(alpha = .47f),
+            drawerContent = {
+                ModalDrawerSheet(
+                    modifier = Modifier.width(280.dp).testTag("phone-navigation-drawer"),
+                    drawerContainerColor = ModernBrowseTheme.Drawer,
+                    drawerShape = RectangleShape,
+                    drawerContentColor = ModernBrowseTheme.Text,
+                    windowInsets = WindowInsets.safeDrawing,
+                ) {
+                    Row(Modifier.fillMaxWidth().height(56.dp).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        ShellIconButton("close", "Close navigation") { scope.launch { drawer.close() } }
+                        Text("FERREX", fontSize = 15.sp, letterSpacing = 2.sp, color = ModernBrowseTheme.Teal, fontWeight = FontWeight.Medium)
+                    }
+                    Column(Modifier.padding(horizontal = 12.dp, vertical = 16.dp)) {
+                        listOf(PhoneShellDestination.Home, PhoneShellDestination.Libraries, PhoneShellDestination.Collections).forEach { destination ->
+                            DrawerRow(destination.shellLabel(), destination.shellIcon(), if (inspectionTitle != null) destination == PhoneShellDestination.Collections else selectedDestination == destination) { select(destination) }
+                        }
+                        DrawerRow("Channels", "channels", false, enabled = false) {}
+                    }
+                    Spacer(Modifier.weight(1f))
+                    Column(Modifier.padding(12.dp)) {
+                        DrawerRow("Search", "search", selectedDestination == PhoneShellDestination.Search) { select(PhoneShellDestination.Search) }
+                        DrawerRow("Account & Server", "account", selectedDestination == PhoneShellDestination.AccountServer) { select(PhoneShellDestination.AccountServer) }
+                        if (connectionLabel.isNotBlank()) Row(Modifier.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
+                            Box(Modifier.size(6.dp).clip(RoundedCornerShape(3.dp)).background(ModernBrowseTheme.Teal))
+                            Text(connectionLabel, color = ModernBrowseTheme.Muted, fontSize = 12.sp)
+                        }
+                    }
+                }
+            },
+        ) {
+            Scaffold(
+                modifier = Modifier.fillMaxSize().browseViewportDiagnostics("phone-root"),
+                containerColor = if (LocalSelectedBackground.current) Color.Transparent else ModernBrowseTheme.Canvas,
+                contentColor = ModernBrowseTheme.Text,
+                contentWindowInsets = WindowInsets.safeDrawing,
+                topBar = {
+                    Row(
+                        Modifier.fillMaxWidth().background(ModernBrowseTheme.Canvas.copy(alpha = .93f))
+                            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Top + WindowInsetsSides.Horizontal))
+                            .height(48.dp).padding(horizontal = 8.dp).testTag("phone-sticky-header"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        ShellIconButton("menu", "Open navigation", enabled = !modalVisible) { scope.launch { drawer.open() } }
+                        if (inspectionTitle != null) ShellIconButton("back", "Back to Collections", onClick = onInspectionBack)
+                        if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null) {
+                            Row(Modifier.weight(1f).height(48.dp).clickable(onClick = onOpenLibraryChooser).semantics { contentDescription = "Choose libraries: $libraryScopeLabel" }, verticalAlignment = Alignment.CenterVertically) {
+                                Text("Browse", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
+                                Spacer(Modifier.width(8.dp))
+                                Text(libraryScopeLabel, fontSize = 11.sp, color = ModernBrowseTheme.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                BrowseIcon("down", size = 14.dp)
+
+                            }
+                        } else Text(inspectionTitle ?: selectedDestination.shellLabel(), fontSize = 20.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                        ShellIconButton("search", "Search media") { select(PhoneShellDestination.Search) }
+                        Box {
+                            val refresh = selectedDestination == PhoneShellDestination.Collections && inspectionTitle == null
+                            ShellIconButton(if (refresh) "refresh" else "more", if (refresh) "Refresh collections" else "More actions") {
+                                if (refresh) onRefreshCollections() else more = true
+                            }
+                            DropdownMenu(expanded = more && !modalVisible, onDismissRequest = { more = false }) {
+                                DropdownMenuItem(text = { Text("Account & Server") }, onClick = { select(PhoneShellDestination.AccountServer) })
+                                DropdownMenuItem(text = { Text("Diagnostics") }, onClick = { more = false; onOpenDiagnostics() })
+                            }
+                        }
+                    }
+                },
+                content = content,
+            )
+        }
+    }
+}
+
+@Composable
+private fun ShellIconButton(icon: String, label: String, enabled: Boolean = true, onClick: () -> Unit) {
+    IconButton(onClick, modifier = Modifier.size(48.dp).semantics { contentDescription = label }.testTag("phone-header-$icon"), enabled = enabled) { BrowseIcon(icon) }
+}
+
+@Composable
+private fun DrawerRow(label: String, icon: String, selected: Boolean, enabled: Boolean = true, onClick: () -> Unit) {
+    Row(Modifier.fillMaxWidth().height(48.dp).clip(RoundedCornerShape(4.dp))
+        .drawWithContent {
+            drawContent()
+            if (selected) drawRect(ModernBrowseTheme.Teal, Offset(0f, 14.dp.toPx()), Size(2.dp.toPx(), size.height - 28.dp.toPx()))
+        }
+        .clickable(enabled = enabled, onClick = onClick).semantics { contentDescription = if (enabled) label else "$label unavailable" }
+        .padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+        BrowseIcon(icon, tint = if (!enabled) ModernBrowseTheme.Muted.copy(alpha = .4f) else if (selected) ModernBrowseTheme.Teal else ModernBrowseTheme.Text)
+        Text(label, fontSize = 14.sp, color = if (!enabled) ModernBrowseTheme.Muted.copy(alpha = .4f) else if (selected) ModernBrowseTheme.Teal else ModernBrowseTheme.Text)
+    }
+}
+
+private fun PhoneShellDestination.shellLabel() = when (this) { PhoneShellDestination.Libraries -> "Browse"; PhoneShellDestination.AccountServer -> "Account & Server"; else -> label }
+private fun PhoneShellDestination.shellIcon() = when (this) { PhoneShellDestination.Home -> "home"; PhoneShellDestination.Libraries -> "browse"; PhoneShellDestination.Collections -> "collections"; PhoneShellDestination.Search -> "search"; PhoneShellDestination.AccountServer -> "account" }

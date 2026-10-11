@@ -13,6 +13,30 @@ class CollectionTransportTest {
     private val movie = CollectionMediaId("movie", "636f6c6c-7361-7000-8000-000000000001")
     private fun page(items: String, total: Int, revision: Long, next: String? = null) = """{"status":"success","data":{"collection_id":"collection","items":[$items],"page":{"limit":250,"total":$total,"next_cursor":${next?.let { "\"$it\"" } ?: "null"}},"version":{"revision":$revision}}}"""
     private fun member(id: CollectionMediaId, availability: String = "available") = """{"item_key":"${id.itemKey}","media_id":{"${id.kind.replaceFirstChar { it.uppercase() }}":"${id.id}"},"title":"Work","position":0,"availability":{"status":"$availability"}}"""
+    @Test fun browseDirectoryIncludesDiscoveryAndSharedCollectionsButSaveEligibilityStaysManualOwned() = runTest {
+        MockWebServer().use { server ->
+            val summaries = listOf(
+                CollectionSummary(CollectionIdentity("manual"), "Keep", "manual", CollectionOwner("user", "user"), CollectionVersion(1)),
+                CollectionSummary(CollectionIdentity("discovery"), "Saved discovery", "discovery", CollectionOwner("user", "user"), CollectionVersion(1)),
+                CollectionSummary(CollectionIdentity("shared"), "Shared", "manual", CollectionOwner("user", "other"), CollectionVersion(1)),
+            )
+            val json = kotlinx.serialization.json.Json
+            val envelope = com.ferrex.android.core.api.ApiEnvelope(data = CollectionsPage(summaries, CollectionPage(total = 3, limit = 250)))
+            val body = json.encodeToString(com.ferrex.android.core.api.ApiEnvelope.serializer(CollectionsPage.serializer()), envelope)
+            server.enqueue(MockResponse().setBody(body)); server.enqueue(MockResponse().setBody(body))
+            server.enqueue(MockResponse().setBody(page(member(movie), 1, 1)))
+            server.start()
+            val authority = CollectionAuthority(server.url("/").toString(), "user", "session")
+            val transport = OkHttpCollectionTransport(OkHttpClient(), { CollectionCredentials(authority, "fixture") })
+            assertEquals(listOf("manual", "discovery", "shared"), (transport.directory(authority) as ApiResult.Success).data.map { it.identity.id })
+            assertFalse(server.takeRequest().path!!.contains("kind="))
+            assertEquals(listOf("manual"), (transport.destinations(authority) as ApiResult.Success).data.map { it.identity.id })
+            assertTrue(server.takeRequest().path!!.contains("kind=manual"))
+            assertTrue(transport.browseSnapshot(authority, "collection") is ApiResult.Success)
+            assertTrue(server.takeRequest().path!!.contains("mode=normal"))
+        }
+    }
+
     @Test fun canonicalTypedAddAndRevisionFencedRemoveUseActualDeployedRoutes() = runTest {
         MockWebServer().use { server ->
             server.enqueue(MockResponse().setBody("""{"data":{"collection_id":"collection","results":[{"item_key":"${movie.itemKey}","status":"added"}],"version":{"revision":2}}}"""))

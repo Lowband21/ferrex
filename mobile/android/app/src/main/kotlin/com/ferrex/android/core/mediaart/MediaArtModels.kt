@@ -186,6 +186,7 @@ fun MediaArtObject.runtimeFallback(
         publicPath = request.publicFallbackPath,
         category = key.category,
         productCopyAllowsPublicCdn = policy.allowPublicTmdbCdn,
+        backdropSize = key.backdropSize,
     )
     return tmdbUrl?.let { MediaArtFallback(it, "TMDB fallback") }
 }

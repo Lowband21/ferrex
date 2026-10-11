@@ -78,6 +78,8 @@ internal fun TvSearchScreen(
     onBack: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     searchFilters: com.ferrex.android.core.search.SearchMediaFilters = com.ferrex.android.core.search.SearchMediaFilters(),
+    contentPadding: androidx.compose.foundation.layout.PaddingValues = TvCompactGeometry.contentPadding,
+    showHeader: Boolean = true,
 ) {
     BackHandler(onBack = onBack)
     var pageCursor by remember(scope.directoryName, query, searchFilters) { mutableStateOf<String?>(null) }
@@ -144,14 +146,14 @@ internal fun TvSearchScreen(
         visibleKeys = visibleKeys,
     ).resolutions
 
-    TvFullScreenSurface {
+    TvFullScreenSurface(contentPadding = contentPadding) {
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .testTag(FerrexQaTags.Tv.Search),
             verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Xl),
         ) {
-            Text("Search", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
+            if (showHeader) Text("Search", style = MaterialTheme.typography.displaySmall, color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.Bold)
             Text(
                 text = "Type at least two characters. Cache misses stay visible with retry actions.",
                 style = MaterialTheme.typography.titleMedium,
