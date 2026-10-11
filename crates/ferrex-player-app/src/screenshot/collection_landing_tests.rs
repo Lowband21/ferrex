@@ -2900,8 +2900,8 @@ mod edit035_service {
     }
 
     #[test]
-    #[ignore = "requires root-released composed035 source and frozen fresh035 service; two explicit Saves"]
-    fn native_collection_edit035_real_service() {
+    #[ignore = "requires root-reviewed continuation; committed Live is read-only and Manual gets one explicit Save"]
+    fn native_collection_edit035_continue_after_live() {
         use crate::domains::auth::{
             manager::DeviceIdentity, messages::AuthMessage,
         };
@@ -2936,6 +2936,91 @@ mod edit035_service {
             "c170427cc79a5456d1fd89dc362f98d5143e68dbe4307f26cd3929ab70e2d953"
         );
         let root = manifest_path.parent().unwrap();
+        const PRIOR_OPERATION: &str = "9b0a072f-3a79-474e-be59-0910e22eaf20";
+        const PRIOR_EVENTS_HASH: &str =
+            "00f3a1cc59456cca654f2ba0aea0b0b9037674a7fbf155934357bd9c55a96ef6";
+        assert_eq!(binding["continuation_operation"], PRIOR_OPERATION);
+        assert_eq!(binding["prior_events_sha256"], PRIOR_EVENTS_HASH);
+        let prior = root.join("native-2589f91dd51a/evidence");
+        let bound_json = |path: PathBuf, expected: &str| -> Value {
+            let bytes = fs::read(path).unwrap();
+            assert_eq!(
+                format!("{:x}", sha2::Sha256::digest(&bytes)),
+                expected,
+                "preserved evidence changed"
+            );
+            serde_json::from_slice(&bytes).unwrap()
+        };
+        let prior_events =
+            bound_json(prior.join("035-events.json"), PRIOR_EVENTS_HASH);
+        let prior_trace = bound_json(
+            prior.join("035-service-trace.json"),
+            "86c0fbf817bc720a03fe3897fa6afabcd5cb2c1cb6e08d3a01e69b93535e4f9f",
+        );
+        let prior_request = bound_json(
+            prior.join(format!("035-operation-{PRIOR_OPERATION}.json")),
+            "a2dad477cdae71e0c2e27a651f905b776e907e880571c72931ecdc7ae43556bb",
+        );
+        let post_failure = bound_json(
+            root.join("native-2589f91dd51a/post-failure-readback.json"),
+            "5ac7c5c070eb7eaeb20bcdff30bc915ae0c29b2d618e82992c5ef96572dcd585",
+        );
+        assert_eq!(
+            post_failure["database_counts"],
+            json!({"operations":1,"live_receipts":0,"discovery_runs":0})
+        );
+        let manual_baseline = bound_json(
+            root.join("initial-manual-snapshot.json"),
+            "0fdb08ef6237d882743371557780116962ec756d3b82a24a71f096ac4c69f256",
+        );
+        let receipts: Vec<_> = prior_events
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|e| e["kind"] == "receipt")
+            .collect();
+        assert_eq!(receipts.len(), 1);
+        let prior_receipt = receipts[0]["receipt"].clone();
+        assert_eq!(prior_receipt["operation_id"], PRIOR_OPERATION);
+        assert_eq!(prior_request["operation_id"], PRIOR_OPERATION);
+        assert_eq!(prior_receipt["result_revision"], 2);
+        let mut initial_receipt = prior_receipt.clone();
+        let mut checked_receipt = post_failure["receipt"].clone();
+        initial_receipt.as_object_mut().unwrap().remove("replayed");
+        checked_receipt.as_object_mut().unwrap().remove("replayed");
+        assert_eq!(
+            initial_receipt, checked_receipt,
+            "GET replay flag is transport context; every immutable receipt field must match"
+        );
+        let prior_live = prior_events
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| {
+                e["kind"] == "readback"
+                    && e["id"] == prior_receipt["collection_id"]
+            })
+            .unwrap()["snapshot"]
+            .clone();
+        assert_eq!(post_failure["snapshots"]["live"], prior_live);
+        assert_eq!(post_failure["snapshots"]["manual"], manual_baseline);
+        assert_eq!(
+            prior_live["observation"]["definition_revision"],
+            prior_receipt["result_revision"]
+        );
+        assert_eq!(
+            prior_live["observation"]["live_version"],
+            prior_receipt["live_version"]
+        );
+        assert_eq!(
+            prior_live["observation"]["ordered_membership_hash"],
+            prior_receipt["membership_hash"]
+        );
+        assert_eq!(
+            prior_live["observation"]["member_count"],
+            prior_receipt["member_count"]
+        );
+
         let output = PathBuf::from(
             std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap(),
         );
@@ -3039,8 +3124,9 @@ mod edit035_service {
         let path = output.join("035-service-trace.json");
         assert!(!path.exists(), "preserve prior run evidence");
         let mut trace = vec![
-            json!({"source":source,"fixture":manifest["fixture_id"],"stubs":false}),
+            json!({"source":source,"fixture":manifest["fixture_id"],"stubs":false,"continuation":true,"prior_source":"2589f91dd51a30994b6e77fc01643d0cf9f61404","prior_operation":PRIOR_OPERATION,"prior_events_sha256":PRIOR_EVENTS_HASH,"provenance":"Linked runs: Live mutation/matched readback occurred previously. This run only revalidates Live and return; Manual is the sole new Save."}),
         ];
+        fs::write(output.join("035-prior-link.json"),serde_json::to_vec_pretty(&json!({"receipt":prior_receipt,"request":prior_request,"matched_snapshot":prior_live,"prior_trace":prior_trace,"post_failure":post_failure})).unwrap()).unwrap();
         until(
             &mut emulator,
             &program,
@@ -3120,6 +3206,18 @@ mod edit035_service {
         );
         for (id, is_live) in [(live, true), (manual, false)] {
             let origin_context = latest.borrow()["origin_context"].clone();
+            if is_live {
+                assert_eq!(
+                    origin_context,
+                    prior_trace["trace"]
+                        .as_array()
+                        .unwrap()
+                        .iter()
+                        .find(|t| t["stage"] == "recorded directory origin")
+                        .unwrap()["state"]["origin_context"],
+                    "continuation starts from the same recorded origin, with linked-run provenance"
+                );
+            }
             let title = latest.borrow()["directory"]
                 .as_array()
                 .unwrap()
@@ -3184,6 +3282,102 @@ mod edit035_service {
             );
             let qualified = last_event(&events, "qualified", &json!(id))
                 .expect("production qualified read");
+            if is_live {
+                assert_eq!(
+                    qualified["snapshot"], prior_live,
+                    "Live must still be the exact committed revision2 snapshot; refuse continuation on drift"
+                );
+                let names: Vec<_> = qualified["snapshot"]["items"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|m| m["media_id"].clone())
+                    .collect();
+                assert_eq!(
+                    names,
+                    vec![
+                        identities["visible_media"]["A"].clone(),
+                        identities["visible_media"]["B"].clone(),
+                        identities["visible_media"]["D"].clone()
+                    ]
+                );
+                input(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    "click \"Cancel\"",
+                );
+                checkpoint(
+                    &path,
+                    "continuation: committed Live revision2 revalidated read-only",
+                    &latest,
+                    &events,
+                    &mut trace,
+                );
+                capture(
+                    &emulator,
+                    &program,
+                    &output.join("035-live-continuation-read-only.png"),
+                    size,
+                );
+                let backs = events
+                    .borrow()
+                    .iter()
+                    .filter(|e| e["kind"] == "native_back")
+                    .count();
+                // At1280px/scale1 the native header inset is1280/30-16=26.67;
+                // its50px button is centered vertically in64px: bounds26.67..76.67,
+                // y7..57. The earlier(25,25) missed. Click its center, not the gutter.
+                input(&mut emulator, &program, &mut receiver, "click (52,32)");
+                assert_eq!(
+                    events
+                        .borrow()
+                        .iter()
+                        .filter(|e| e["kind"] == "native_back")
+                        .count(),
+                    backs + 1,
+                    "native Back must dispatch before waiting for route restoration"
+                );
+                until(
+                    &mut emulator,
+                    &program,
+                    &mut receiver,
+                    &latest,
+                    "exact originating view return",
+                    |s| s["origin_context"] == origin_context,
+                );
+                assert_eq!(
+                    events
+                        .borrow()
+                        .iter()
+                        .filter(|e| e["kind"] == "native_back")
+                        .count(),
+                    backs + 1
+                );
+                assert_eq!(latest.borrow()["origin_context"], origin_context);
+                checkpoint(
+                    &path,
+                    "native Back restored exact recorded origin",
+                    &latest,
+                    &events,
+                    &mut trace,
+                );
+                capture(
+                    &emulator,
+                    &program,
+                    &output.join(format!("035-{id}-final-return.png")),
+                    size,
+                );
+                assert!(
+                    !events.borrow().iter().any(|e| e["kind"] == "receipt"),
+                    "continuation must never Save Live"
+                );
+                continue;
+            }
+            assert_eq!(
+                qualified["snapshot"], manual_baseline,
+                "Manual must still exactly match pristine frozen baseline before its sole Save"
+            );
             assert_eq!(
                 qualified["snapshot"]["state"]["definition_revision"], 1,
                 "baseline already consumed; do not replay/reset"
@@ -3201,165 +3395,35 @@ mod edit035_service {
                     ),
                 )
             };
-            if is_live {
-                // New candidate Pin and three whole-action Undos precede the
-                // independent final Clear+order alternative from the baseline.
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Actions\"",
-                );
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Add titles\"",
-                );
-                let candidate:ferrex_core::api::types::collections::CollectionMemberKey=serde_json::from_value(latest.borrow()["rows"].as_array().unwrap().iter().find(|r|r["media"]==identities["visible_media"]["X"]).expect("authorized X candidate")["key"].clone()).unwrap();
-                send(
-                    &mut emulator,
-                    C::Select {
-                        key: candidate,
-                        selected: true,
-                    },
-                );
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Actions\"",
-                );
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Pin selected title\"",
-                );
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Back to collection\"",
-                );
-                send(
-                    &mut emulator,
-                    C::Select {
-                        key: key_for("C"),
-                        selected: true,
-                    },
-                );
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Actions\"",
-                );
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Move earlier\"",
-                );
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Pins and exclusions\"",
-                );
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Clear pin\"",
-                );
-                emulator.update(&program,DomainMessage::Ui(CollectionsMessage::Toolbar {collection_id:id,action:collections::state::CollectionToolbarAction::Close}.into()));
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Actions\"",
-                );
-                for _ in 0..3 {
-                    input(
-                        &mut emulator,
-                        &program,
-                        &mut receiver,
-                        "click \"Undo last change\"",
-                    );
-                }
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Pins and exclusions\"",
-                );
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Clear pin\"",
-                );
-                emulator.update(&program,DomainMessage::Ui(CollectionsMessage::Toolbar {collection_id:id,action:collections::state::CollectionToolbarAction::Close}.into()));
-                send(&mut emulator, C::ClearSelection);
-                send(
-                    &mut emulator,
-                    C::Select {
-                        key: key_for("A"),
-                        selected: true,
-                    },
-                );
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Actions\"",
-                );
-                for _ in 0..2 {
-                    input(
-                        &mut emulator,
-                        &program,
-                        &mut receiver,
-                        "click \"Move earlier\"",
-                    );
-                }
-            } else {
-                send(
-                    &mut emulator,
-                    C::Select {
-                        key: key_for("Left"),
-                        selected: true,
-                    },
-                );
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Actions\"",
-                );
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    "click \"Move later\"",
-                );
-                let right = qualified["snapshot"]["items"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .find(|m| {
-                        m["media_id"] == identities["visible_media"]["Right"]
-                    })
-                    .unwrap()["title"]
-                    .as_str()
-                    .unwrap();
-                input(
-                    &mut emulator,
-                    &program,
-                    &mut receiver,
-                    &format!("click {:?}", format!("Move after {right}")),
-                );
-            }
+
+            send(
+                &mut emulator,
+                C::Select {
+                    key: key_for("Left"),
+                    selected: true,
+                },
+            );
+            input(&mut emulator, &program, &mut receiver, "click \"Actions\"");
+            input(
+                &mut emulator,
+                &program,
+                &mut receiver,
+                "click \"Move later\"",
+            );
+            let right = qualified["snapshot"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|m| m["media_id"] == identities["visible_media"]["Right"])
+                .unwrap()["title"]
+                .as_str()
+                .unwrap();
+            input(
+                &mut emulator,
+                &program,
+                &mut receiver,
+                &format!("click {:?}", format!("Move after {right}")),
+            );
             emulator.update(
                 &program,
                 DomainMessage::Ui(
@@ -3506,10 +3570,19 @@ mod edit035_service {
                 .iter()
                 .filter(|e| e["kind"] == "native_back")
                 .count();
-            // The production header's leading Back icon is 64px wide. No
-            // NavigateBack message is injected; route/event assertions fail if
-            // layout changes and this native pointer target no longer hits Back.
-            input(&mut emulator, &program, &mut receiver, "click (25,25)");
+            // At1280px/scale1 the native header inset is1280/30-16=26.67;
+            // its50px button is centered vertically in64px: bounds26.67..76.67,
+            // y7..57. The earlier(25,25) missed. Click its center, not the gutter.
+            input(&mut emulator, &program, &mut receiver, "click (52,32)");
+            assert_eq!(
+                events
+                    .borrow()
+                    .iter()
+                    .filter(|e| e["kind"] == "native_back")
+                    .count(),
+                backs + 1,
+                "native Back must dispatch before waiting for route restoration"
+            );
             until(
                 &mut emulator,
                 &program,
@@ -3553,7 +3626,7 @@ mod edit035_service {
                 .iter()
                 .filter(|e| e["kind"] == "receipt")
                 .count(),
-            2
+            1
         );
         let operations: std::collections::HashSet<_> = events
             .borrow()
@@ -3563,8 +3636,16 @@ mod edit035_service {
             .collect();
         assert_eq!(
             operations.len(),
-            2,
-            "exactly two independent explicit Save identities"
+            1,
+            "exactly one new explicit Manual Save in continuation"
+        );
+        assert!(!operations.contains(PRIOR_OPERATION));
+        assert!(
+            events
+                .borrow()
+                .iter()
+                .filter(|e| e["kind"] == "receipt")
+                .all(|e| e["id"] == json!(manual))
         );
     }
 }
