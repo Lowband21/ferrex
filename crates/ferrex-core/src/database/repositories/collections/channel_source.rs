@@ -62,7 +62,15 @@ impl PostgresCollectionRepository {
         let revision = u64::try_from(definition.revision).map_err(|_| {
             MediaError::Conflict("invalid source revision".into())
         })?;
-        let (rule_hash, members) = if kind == CollectionKind::DynamicRule {
+        let browse = super::browse_query::stored_on(connection,id).await?;
+        let (rule_hash, members) = if let Some(query) = browse {
+            let resolved=super::browse_query::members_on(connection,corpus,&query).await?;
+            if resolved.len()>MAX_SOURCE_MEMBERS {return Err(MediaError::Conflict("channel_source_too_large".into()));}
+            let members=resolved.into_iter().map(|item| CollectionProgrammingMember {
+                item_key:item.item_key.as_str().into(),media_id:item.media_id,position:item.position,title:item.title,available:true,
+            }).collect();
+            (Some(crate::application::lab_selection::canonical_hash(&query)?),members)
+        } else if kind == CollectionKind::DynamicRule {
             let rule: DynamicCollectionRule = serde_json::from_value(
                 definition.rule_json.ok_or_else(|| {
                     MediaError::NotFound("channel_source_unavailable".into())

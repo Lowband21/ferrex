@@ -36,3 +36,5 @@ pub mod history;
 pub mod native_capabilities;
 pub mod companion;
 pub mod home;
+
+pub mod collection_authoring;

@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO collection_browse_queries(collection_id,evaluator_version,query_json,query_hash) VALUES($1,1,$2,$3) ON CONFLICT(collection_id) DO UPDATE SET query_json=EXCLUDED.query_json,query_hash=EXCLUDED.query_hash",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Jsonb",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "749918f858e4a02e7bcbf4912bbea06b5c065dda4db9ff3b0f682a7265a9ccb6"
+}

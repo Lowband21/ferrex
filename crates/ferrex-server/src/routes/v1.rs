@@ -217,6 +217,13 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .route("/api/v1/collections/{collection_id}/live/refresh",post(live_collections::refresh))
         .route("/api/v1/collections/{collection_id}/live/refresh/{request}",get(live_collections::job))
         // Collection endpoints
+        .route(v1::collections::AUTHORING_MEMBERS, get(crate::handlers::collection_authoring::members))
+        .route(v1::collections::AUTHORING_CAPABILITIES, get(crate::handlers::collection_authoring::capabilities))
+        .route(v1::collections::BROWSE_PREVIEW, post(crate::handlers::collection_authoring::preview))
+        .route(v1::collections::BROWSE_CREATE, post(crate::handlers::collection_authoring::create))
+        .route(v1::collections::BROWSE_UPDATE, put(crate::handlers::collection_authoring::update))
+        .route(v1::collections::AUTHORING, get(crate::handlers::collection_authoring::read))
+        .route(v1::collections::AUTHORING_OPERATION, get(crate::handlers::collection_authoring::operation))
         .route(
             v1::collections::COLLECTION,
             get(collections::list_collections_handler)

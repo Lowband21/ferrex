@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT EXISTS(SELECT 1 FROM collection_definitions WHERE id=$1 AND owner_user_id=$2 AND owner_type='user' AND visibility='private' AND deleted_at IS NULL) AS \"available!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "available!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "dd25cd306bfd0f2569daddd7cef37cff0d47e2ca13de5c0fa7960a4e2aa445d0"
+}

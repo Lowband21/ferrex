@@ -1,0 +1,170 @@
+//! Real protected-router contract; no stub authentication or provider calls.
+use anyhow::Result;
+use axum::{Router, http::StatusCode};
+use axum_test::TestServer;
+use ferrex_core::api::{
+    routes::v1,
+    types::{collection_authoring::*, collections::*},
+};
+use ferrex_server::infra::startup::NoopStartupHooks;
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use std::net::SocketAddr;
+use uuid::Uuid;
+mod common;
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
+    pool: PgPool,
+) -> Result<()> {
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let router: Router<()> = router.with_state(state.clone());
+    let server = TestServer::builder()
+        .http_transport()
+        .build(router.into_make_service_with_connect_info::<SocketAddr>())
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (_owner, token) =
+        common::create_test_account(&server, &state, "browse_http").await?;
+    let (_, foreign) =
+        common::create_test_account(&server, &state, "browse_foreign").await?;
+    let auth = format!("Bearer {token}");
+    let foreign = format!("Bearer {foreign}");
+    let library = Uuid::now_v7();
+    let media = Uuid::now_v7();
+    let file = Uuid::now_v7();
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Browse','movies',ARRAY['/fixture'])").bind(library).execute(&pool).await?;
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size,technical_metadata) VALUES($1,$2,$3,'movie','/fixture/browse.mkv','browse.mkv',100,'{\"height\":1080}')").bind(file).bind(library).bind(media).execute(&pool).await?;
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id) VALUES($1,$2,$3,765,'Moon voyage',1)").bind(media).bind(library).bind(file).execute(&pool).await?;
+    server
+        .get(v1::collections::AUTHORING_CAPABILITIES)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    let cap = server
+        .get(v1::collections::AUTHORING_CAPABILITIES)
+        .add_header("authorization", &auth)
+        .await;
+    cap.assert_status_ok();
+    let cap: Value = cap.json();
+    let cap: CollectionAuthoringCapabilities =
+        serde_json::from_value(cap["data"].clone())?;
+    assert!(cap.browse_query_v1);
+    assert!(!cap.atomic_edit_v1);
+    assert!(!cap.live_order_v1);
+    let input = json!({ "kind":"library_controls", "library_id":library, "filters":{ "media_type":"movie", "genres":[], "year_range":null, "rating_range":null, "resolution_range":{ "min":961, "max":1344} , "watch_status":null, "search":null, "sort":"file_size", "order":"ascending"} } );
+    let request = json!({ "schema_version":1, "input":input} );
+    let p = server
+        .post(v1::collections::BROWSE_PREVIEW)
+        .add_header("authorization", &auth)
+        .json(&request)
+        .await;
+    p.assert_status_ok();
+    let p: Value = p.json();
+    let p: BrowseCollectionPreview = serde_json::from_value(p["data"].clone())?;
+    assert_eq!(p.observation.member_count, 1);
+    let mut unknown = request.clone();
+    unknown["schema_version"] = json!(2);
+    server
+        .post(v1::collections::BROWSE_PREVIEW)
+        .add_header("authorization", &auth)
+        .json(&unknown)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let mut lossy = request.clone();
+    lossy["input"]["filters"]["extra_constraint"] = json!(true);
+    server
+        .post(v1::collections::BROWSE_PREVIEW)
+        .add_header("authorization", &auth)
+        .json(&lossy)
+        .await
+        .assert_status(StatusCode::UNPROCESSABLE_ENTITY);
+    let operation = Uuid::now_v7();
+    let save = json!({ "schema_version":1, "operation_id":operation, "title":"Saved library", "input":input, "expected_observation":p.observation} );
+    let response = server
+        .post(v1::collections::BROWSE_CREATE)
+        .add_header("authorization", &auth)
+        .json(&save)
+        .await;
+    response.assert_status_ok();
+    let response: Value = response.json();
+    let ack: CollectionAuthoringReceipt =
+        serde_json::from_value(response["data"].clone())?;
+    let mut reused_operation = save.clone();
+    reused_operation["title"] = json!("Different payload");
+    server
+        .post(v1::collections::BROWSE_CREATE)
+        .add_header("authorization", &auth)
+        .json(&reused_operation)
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let path = format!("/api/v1/collections/{}/authoring", ack.collection_id);
+    let state_response =
+        server.get(&path).add_header("authorization", &auth).await;
+    state_response.assert_status_ok();
+    let value: Value = state_response.json();
+    let state: CollectionAuthoringState =
+        serde_json::from_value(value["data"].clone())?;
+    assert_eq!(state.title, "Saved library");
+    assert_eq!(state.definition_revision, ack.result_revision);
+    assert!(matches!(
+        state.definition,
+        CollectionAuthoringDefinition::BrowseQuery { .. }
+    ));
+    server
+        .get(&path)
+        .add_header("authorization", &foreign)
+        .await
+        .assert_status(StatusCode::NOT_FOUND);
+    let read = server
+        .get(&format!(
+            "/api/v1/collections/{}/authoring-members",
+            ack.collection_id
+        ))
+        .add_header("authorization", &auth)
+        .await;
+    read.assert_status_ok();
+    let value: Value = read.json();
+    let snapshot: CollectionEditableSnapshot =
+        serde_json::from_value(value["data"].clone())?;
+    assert!(snapshot.complete);
+    assert_eq!(snapshot.items.len(), 1);
+    assert_eq!(
+        snapshot.observation.definition_revision,
+        ack.result_revision
+    );
+    assert!(
+        !snapshot.items[0]
+            .item_key
+            .as_str()
+            .contains(&media.to_string())
+    );
+    let update = json!({ "schema_version":1, "operation_id":Uuid::now_v7(), "expected_revision":ack.result_revision, "title":"Edited library", "input":input, "expected_observation":p.observation} );
+    server
+        .put(&format!("/api/v1/collections/{}/browse", ack.collection_id))
+        .add_header("authorization", &auth)
+        .json(&update)
+        .await
+        .assert_status_ok();
+    let receipt = server
+        .get(&format!(
+            "/api/v1/collections/authoring-operations/{operation}"
+        ))
+        .add_header("authorization", &auth)
+        .await;
+    receipt.assert_status_ok();
+    let value: Value = receipt.json();
+    let receipt: CollectionAuthoringReceipt =
+        serde_json::from_value(value["data"].clone())?;
+    assert_eq!(receipt.result_revision, ack.result_revision);
+    assert!(receipt.replayed);
+    // Legacy update cannot silently discard the stored Browse query.
+    server
+        .put(&format!("/api/v1/collections/{}", ack.collection_id))
+        .add_header("authorization", &auth)
+        .json(&json!({ "title":"Bypass", "expected_revision":ack.result_revision+1} ))
+        .await
+        .assert_status(StatusCode::CONFLICT);
+    let _: CollectionId = ack.collection_id;
+    Ok(())
+}

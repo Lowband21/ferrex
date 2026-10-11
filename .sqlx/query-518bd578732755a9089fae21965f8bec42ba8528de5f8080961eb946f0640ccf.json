@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE collection_definitions SET definition_engine='browse_query_v1',revision=1,etag=concat('collection:',id::text,':v1') WHERE id=$1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "518bd578732755a9089fae21965f8bec42ba8528de5f8080961eb946f0640ccf"
+}

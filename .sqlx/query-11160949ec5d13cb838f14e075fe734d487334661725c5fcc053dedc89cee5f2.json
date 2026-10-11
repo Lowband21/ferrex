@@ -1,0 +1,28 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT evaluator_version,query_json FROM collection_browse_queries WHERE collection_id=$1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "evaluator_version",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "query_json",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "11160949ec5d13cb838f14e075fe734d487334661725c5fcc053dedc89cee5f2"
+}

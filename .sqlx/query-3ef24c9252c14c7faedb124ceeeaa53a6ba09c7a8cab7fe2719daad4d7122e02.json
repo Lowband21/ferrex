@@ -1,0 +1,68 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n        WITH visible AS MATERIALIZED (\n          (SELECT mr.id,'movie'::text kind,mr.title,EXTRACT(EPOCH FROM mr.discovered_at)::bigint discovered,EXTRACT(EPOCH FROM mr.created_at)::bigint created,(mf.technical_metadata->>'height')::int resolution,ARRAY[mr.id] watch_ids\n          FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id\n          WHERE mr.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL AND ($3::uuid[] IS NULL OR mr.id=ANY($3))\n          AND ($4::text IS NULL OR ('movie'::text,mr.id)>($4,$5::uuid)) ORDER BY mr.id LIMIT 256)\n          UNION ALL\n          (SELECT s.id,'series',s.title,EXTRACT(EPOCH FROM s.discovered_at)::bigint,EXTRACT(EPOCH FROM s.created_at)::bigint,\n            (SELECT MAX((mf.technical_metadata->>'height')::int) FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL),\n            ARRAY(SELECT er.id FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL)\n          FROM series s WHERE s.library_id=ANY($1) AND ($3::uuid[] IS NULL OR s.id=ANY($3))\n          AND EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL)\n          AND ($4::text IS NULL OR ('series'::text,s.id)>($4,$5::uuid)) ORDER BY s.id LIMIT 256)\n          UNION ALL\n          (SELECT er.id,'episode',COALESCE(em.name,'Episode ' || er.episode_number),EXTRACT(EPOCH FROM er.discovered_at)::bigint,EXTRACT(EPOCH FROM er.created_at)::bigint,(mf.technical_metadata->>'height')::int,ARRAY[er.id]\n          FROM episode_references er JOIN series s ON s.id=er.series_id JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id LEFT JOIN episode_metadata em ON em.episode_id=er.id\n          WHERE s.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL AND ($3::uuid[] IS NULL OR er.id=ANY($3))\n          AND ($4::text IS NULL OR ('episode'::text,er.id)>($4,$5::uuid)) ORDER BY er.id LIMIT 256)\n        )\n        SELECT v.id AS \"id!\",v.kind AS \"kind!\",v.title AS \"title!\",COALESCE(v.discovered,0) AS \"discovered!\",COALESCE(v.created,0) AS \"created!\",v.resolution AS \"resolution?\",\n          snap.payload AS \"payload?\",\n          CASE WHEN EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=v.id)\n            OR (cardinality(v.watch_ids)>0 AND NOT EXISTS(SELECT 1 FROM unnest(v.watch_ids) wid WHERE NOT EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=wid))) THEN 'completed'\n          WHEN EXISTS(SELECT 1 FROM user_watch_progress p WHERE p.user_id=$2 AND p.media_uuid=ANY(v.watch_ids) AND p.position>0)\n            OR EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=ANY(v.watch_ids)) THEN 'in_progress'\n          ELSE 'unwatched' END AS \"watch_status!\"\n        FROM visible v LEFT JOIN media_metadata_snapshots snap ON snap.media_kind=v.kind AND snap.media_id=v.id\n        WHERE ($4::text IS NULL OR (v.kind,v.id)>($4,$5::uuid)) ORDER BY v.kind,v.id LIMIT 256\n    ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "title!",
+        "type_info": "Varchar"
+      },
+      {
+        "ordinal": 3,
+        "name": "discovered!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "created!",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "resolution?",
+        "type_info": "Int4"
+      },
+      {
+        "ordinal": 6,
+        "name": "payload?",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 7,
+        "name": "watch_status!",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "Uuid",
+        "UuidArray",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null,
+      null,
+      false,
+      null
+    ]
+  },
+  "hash": "3ef24c9252c14c7faedb124ceeeaa53a6ba09c7a8cab7fe2719daad4d7122e02"
+}

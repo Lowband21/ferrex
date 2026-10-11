@@ -1,0 +1,117 @@
+//! Protected, versioned collection authoring; no provider work on this surface.
+use crate::infra::{app_state::AppState, errors::AppResult};
+use axum::{
+    Extension, Json,
+    extract::{Path, State},
+};
+use ferrex_core::{
+    api::{
+        ApiResponse,
+        types::{collection_authoring::*, collections::CollectionId},
+    },
+    database::repositories::collections::PostgresCollectionRepository,
+    domain::users::user::User,
+    query::types::{MediaTypeFilter, SortBy},
+};
+use uuid::Uuid;
+
+pub async fn capabilities() -> Json<ApiResponse<CollectionAuthoringCapabilities>>
+{
+    Json(ApiResponse::success(CollectionAuthoringCapabilities {
+        schema_version: COLLECTION_AUTHORING_VERSION,
+        browse_query_v1: true,
+        atomic_edit_v1: false,
+        live_order_v1: false,
+        supported_media_types: vec![
+            MediaTypeFilter::Movie,
+            MediaTypeFilter::Series,
+            MediaTypeFilter::Episode,
+        ],
+        supported_sorts: vec![
+            SortBy::Title,
+            SortBy::DateAdded,
+            SortBy::CreatedAt,
+            SortBy::ReleaseDate,
+            SortBy::Rating,
+            SortBy::Runtime,
+            SortBy::Resolution,
+            SortBy::FileSize,
+            SortBy::LastWatched,
+            SortBy::Popularity,
+        ],
+        supported_search_modes: vec!["exact_fields_v1".into()],
+        max_query_members: BROWSE_MEMBER_LIMIT,
+        max_batch_edits: 0,
+    }))
+}
+fn repository(state: &AppState) -> PostgresCollectionRepository {
+    PostgresCollectionRepository::new(state.postgres().pool().clone())
+}
+pub async fn preview(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(request): Json<PreviewBrowseCollectionRequest>,
+) -> AppResult<Json<ApiResponse<BrowseCollectionPreview>>> {
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .preview_browse_collection(user.id, request)
+            .await?,
+    )))
+}
+pub async fn create(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Json(request): Json<CreateBrowseCollectionRequest>,
+) -> AppResult<Json<ApiResponse<CollectionAuthoringReceipt>>> {
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .create_browse_collection(user.id, request)
+            .await?,
+    )))
+}
+pub async fn update(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<UpdateBrowseCollectionRequest>,
+) -> AppResult<Json<ApiResponse<CollectionAuthoringReceipt>>> {
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .update_browse_collection(user.id, CollectionId(id), request)
+            .await?,
+    )))
+}
+pub async fn read(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<ApiResponse<CollectionAuthoringState>>> {
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .collection_authoring_state(user.id, CollectionId(id))
+            .await?,
+    )))
+}
+pub async fn operation(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<ApiResponse<CollectionAuthoringReceipt>>> {
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .collection_authoring_operation(user.id, id)
+            .await?,
+    )))
+}
+
+pub async fn members(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<ApiResponse<CollectionEditableSnapshot>>> {
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .collection_editable_snapshot(user.id, CollectionId(id))
+            .await?,
+    )))
+}

@@ -1,0 +1,830 @@
+//! Persistent authoring contract, canonical-query parity and source consumers.
+use anyhow::Result;
+use ferrex_core::{
+    api::types::{
+        channels::*, collection_authoring::*, collections::*, filters::*,
+    },
+    database::{
+        repositories::{
+            channels::PostgresChannelRepository,
+            collections::PostgresCollectionRepository,
+            content_access::PostgresContentAccessRepository,
+            query::PostgresQueryRepository,
+        },
+        repository_ports::{
+            collections::{CollectionReadMode, CollectionRepository},
+            content_access::ContentAccessRepository,
+        },
+    },
+    query::{expression::*, types::*},
+};
+use ferrex_model::{LibraryId, MediaID, MovieID};
+use serde_json::{Value, json};
+use sqlx::PgPool;
+use uuid::Uuid;
+fn library() -> LibraryId {
+    LibraryId(Uuid::parse_str("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa").unwrap())
+}
+async fn owner(pool: &PgPool) -> Result<Uuid> {
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Browse fixture')").bind(id).bind(format!("browse-{id}")).execute(pool).await?;
+    Ok(id)
+}
+async fn movie(pool: &PgPool, n: i32) -> Result<MediaID> {
+    let id = Uuid::now_v7();
+    let file = Uuid::now_v7();
+    let title = if n % 2 == 0 {
+        format!("Alpha {n}")
+    } else {
+        format!("Beta {n}")
+    };
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size,technical_metadata) VALUES($1,$2,$3,'movie',$4,'fixture.mkv',$5,$6)")
+        .bind(file)
+        .bind(library().0)
+        .bind(id)
+        .bind(format!("/browse/{id}"))
+        .bind(i64::from(100 + n))
+        .bind(json!({ "height":if n%2==0 { 1080} else{ 720} } ))
+        .execute(pool)
+        .await?;
+    sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id,discovered_at) VALUES($1,$2,$3,$4,$5,1,to_timestamp($6))").bind(id).bind(library().0).bind(file).bind(9000 + i64::from(n)).bind(&title).bind(1000.0 + f64::from(n)).execute(pool).await?;
+    let payload = json!({ "title":title, "overview":if n%2==0 { "moon voyage"} else{ "earth garden"} , "release_date":if n%2==0 { "1984-01-01"} else{ "1995-01-01"} , "vote_average":if n%2==0 { 8.0} else{ 5.0} , "runtime":90+n, "popularity":n as f64, "genres":[{ "id":if n%2==0 { 1} else{ 2} , "name":if n%2==0 { "Drama"} else{ "Comedy"} } ], "metadata_coverage":[{ "field":"title", "scope":"movie", "fetched_at":100} , { "field":"release_date", "scope":"movie", "fetched_at":100} , { "field":"genres", "scope":"movie", "fetched_at":100} ]} );
+    sqlx::query("INSERT INTO media_metadata_snapshots(media_kind,media_id,tmdb_id,payload,fetched_at) VALUES('movie',$1,$2,$3,now())").bind(id).bind(9000 + i64::from(n)).bind(payload).execute(pool).await?;
+    Ok(MediaID::Movie(MovieID(id)))
+}
+fn filters(sort: SortBy) -> FilterIndicesRequest {
+    FilterIndicesRequest {
+        media_type: Some(MediaTypeFilter::Movie),
+        genres: vec![],
+        year_range: None,
+        rating_range: None,
+        resolution_range: None,
+        watch_status: None,
+        search: None,
+        sort: Some(sort),
+        order: Some(SortOrder::Ascending),
+    }
+}
+fn input(filters: FilterIndicesRequest) -> BrowseCollectionInput {
+    BrowseCollectionInput::LibraryControls {
+        library_id: library(),
+        filters,
+    }
+}
+async fn preview(
+    repo: &PostgresCollectionRepository,
+    user: Uuid,
+    input: BrowseCollectionInput,
+) -> Result<BrowseCollectionPreview> {
+    Ok(repo
+        .preview_browse_collection(
+            user,
+            PreviewBrowseCollectionRequest {
+                schema_version: 1,
+                input,
+            },
+        )
+        .await?)
+}
+fn create(
+    input: BrowseCollectionInput,
+    p: &BrowseCollectionPreview,
+) -> CreateBrowseCollectionRequest {
+    CreateBrowseCollectionRequest {
+        schema_version: 1,
+        operation_id: Uuid::now_v7(),
+        title: "Saved browse".into(),
+        input,
+        expected_observation: p.observation.clone(),
+    }
+}
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn ordinary_filters_and_sorts_preserve_canonical_membership(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    let mut ids = vec![];
+    for n in 0..8 {
+        ids.push(movie(&pool, n).await?);
+    }
+    sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,0,10,100,123,123)").bind(user).bind(ids[0].as_uuid()).execute(&pool).await?;
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(user)
+        .await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let browse = PostgresQueryRepository::new(pool.clone());
+    let mut specs = vec![];
+    for sort in [
+        SortBy::Title,
+        SortBy::DateAdded,
+        SortBy::CreatedAt,
+        SortBy::ReleaseDate,
+        SortBy::Rating,
+        SortBy::Runtime,
+        SortBy::Resolution,
+        SortBy::FileSize,
+        SortBy::LastWatched,
+        SortBy::Popularity,
+    ] {
+        for order in [SortOrder::Ascending, SortOrder::Descending] {
+            let mut f = filters(sort);
+            f.order = Some(order);
+            specs.push(f);
+        }
+    }
+    let mut f = filters(SortBy::Title);
+    f.genres = vec!["Drama".into()];
+    specs.push(f.clone());
+    f.year_range = Some(ScalarRange::new(1980, 1989));
+    f.resolution_range = Some(ScalarRange::new(961, 1344));
+    f.search = Some("moon".into());
+    specs.push(f);
+    let mut f = filters(SortBy::Title);
+    f.rating_range = Some(ScalarRange::new(70, 100));
+    specs.push(f);
+    for watch in [
+        ferrex_core::domain::watch::WatchStatusFilter::Unwatched,
+        ferrex_core::domain::watch::WatchStatusFilter::InProgress,
+        ferrex_core::domain::watch::WatchStatusFilter::Completed,
+    ] {
+        let mut f = filters(SortBy::Title);
+        f.watch_status = Some(watch);
+        specs.push(f);
+    }
+    for spec in specs {
+        let canonical =
+            filter_indices_query(&spec, library(), MediaTypeFilter::Movie)?;
+        let expected = browse
+            .query_expression_authorized(&canonical, &corpus)
+            .await?
+            .into_iter()
+            .map(|v| v.id)
+            .collect::<Vec<_>>();
+        let source = input(spec);
+        let p = preview(&repo, user, source.clone()).await?;
+        assert_eq!(p.sample, expected);
+        assert_eq!(p.observation.member_count, expected.len());
+        assert!(p.complete);
+        let ack = repo
+            .create_browse_collection(user, create(source, &p))
+            .await?;
+        let state = repo
+            .collection_authoring_state(user, ack.collection_id)
+            .await?;
+        let CollectionAuthoringDefinition::BrowseQuery { query, .. } =
+            state.definition
+        else {
+            panic!("wrong owner")
+        };
+        assert_eq!(
+            serde_json::to_value(query)?,
+            serde_json::to_value(p.normalized_query)?
+        );
+        let members = repo
+            .authorized(&corpus)?
+            .list_collection_items(
+                ack.collection_id,
+                ListCollectionItemsRequest::default(),
+                CollectionReadMode::Normal,
+            )
+            .await?;
+        assert_eq!(
+            members
+                .items
+                .into_iter()
+                .map(|v| v.media_id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+    }
+    let mut f = filters(SortBy::Title);
+    f.genres = vec!["Drama".into()];
+    assert_eq!(preview(&repo, user, input(f)).await?.sample.len(), 4);
+    Ok(())
+}
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn complete_query_roundtrip_single_connection_receipts_and_source_consumers(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    for n in 0..35 {
+        movie(&pool, n).await?;
+    }
+    let single = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect_with((*pool.connect_options()).clone())
+        .await?;
+    let repo = PostgresCollectionRepository::new(single.clone());
+    let mut query = preview(&repo, user, input(filters(SortBy::Title)))
+        .await?
+        .normalized_query;
+    query.expression = Some(QueryExpression::All {
+        expressions: vec![
+            query.expression.clone().unwrap(),
+            QueryExpression::Any {
+                expressions: vec![
+                    QueryExpression::Predicate {
+                        predicate: QueryPredicate::Contains {
+                            field: QueryField::Title,
+                            text: "Alpha".into(),
+                        },
+                    },
+                    QueryExpression::Predicate {
+                        predicate: QueryPredicate::Contains {
+                            field: QueryField::Description,
+                            text: "garden".into(),
+                        },
+                    },
+                ],
+            },
+        ],
+    });
+    query.sort.secondary = Some(SortBy::FileSize);
+    let source = BrowseCollectionInput::Expression {
+        query: query.clone(),
+    };
+    let p = preview(&repo, user, source.clone()).await?;
+    assert_eq!(p.sample.len(), 24);
+    assert_eq!(p.observation.member_count, 35);
+    let request = create(source, &p);
+    let ack = repo.create_browse_collection(user, request.clone()).await?;
+    assert!(
+        repo.create_browse_collection(user, request.clone())
+            .await?
+            .replayed
+    );
+    let state = repo
+        .collection_authoring_state(user, ack.collection_id)
+        .await?;
+    let CollectionAuthoringDefinition::BrowseQuery { query: saved, .. } =
+        state.definition
+    else {
+        panic!("wrong owner")
+    };
+    assert_eq!(serde_json::to_value(saved)?, serde_json::to_value(query)?);
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(user)
+        .await?;
+    let members = repo
+        .authorized(&corpus)?
+        .list_collection_items(
+            ack.collection_id,
+            ListCollectionItemsRequest {
+                page: CollectionPagination {
+                    cursor: None,
+                    limit: 100,
+                },
+                availability: None,
+            },
+            CollectionReadMode::Normal,
+        )
+        .await?;
+    assert_eq!(members.page.total, 35);
+    assert_eq!(members.items.len(), 35);
+    let home = repo
+        .home_source_snapshot(&corpus, ack.collection_id, Some(2))
+        .await?
+        .unwrap();
+    assert_eq!(home.items.len(), 2);
+    let channels = PostgresChannelRepository::new(single.clone());
+    let cp = channels
+        .collection_preview(
+            user,
+            CollectionChannelPreviewRequest {
+                title: "Browse channel".into(),
+                collection_id: ack.collection_id,
+                policy: ChannelPolicy {
+                    max_entries: 2,
+                    ..Default::default()
+                },
+            },
+            Some(1),
+        )
+        .await?;
+    assert_eq!(cp.collection_source.as_ref().unwrap().logical_count, 35);
+    assert_eq!(cp.entries[0].media_id, members.items[0].media_id);
+    let saved_channel = channels
+        .save_qualified(
+            user,
+            SaveChannelRequest {
+                preview_id: cp.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+            Some(1),
+        )
+        .await?;
+    let original = channels.session(user, saved_channel.id).await?;
+    let mut changed = request.clone();
+    changed.title = "Different".into();
+    assert!(repo.create_browse_collection(user, changed).await.is_err());
+    let newer = movie(&pool, 40).await?;
+    let current = preview(&repo, user, request.input.clone()).await?;
+    let update = UpdateBrowseCollectionRequest {
+        schema_version: 1,
+        operation_id: Uuid::now_v7(),
+        expected_revision: ack.result_revision,
+        title: "Edited".into(),
+        input: request.input.clone(),
+        expected_observation: current.observation,
+    };
+    let changed = repo
+        .update_browse_collection(user, ack.collection_id, update.clone())
+        .await?;
+    assert_eq!(changed.member_count, 36);
+    assert!(
+        repo.update_browse_collection(user, ack.collection_id, update)
+            .await?
+            .replayed
+    );
+    assert_eq!(channels.session(user, saved_channel.id).await?, original);
+    let members = repo
+        .authorized(&corpus)?
+        .list_collection_items(
+            ack.collection_id,
+            ListCollectionItemsRequest {
+                page: CollectionPagination {
+                    cursor: None,
+                    limit: 100,
+                },
+                availability: None,
+            },
+            CollectionReadMode::Normal,
+        )
+        .await?;
+    assert!(members.items.iter().any(|v| v.media_id == newer));
+    sqlx::query("DELETE FROM collection_definitions WHERE id=$1")
+        .bind(ack.collection_id.0)
+        .execute(&pool)
+        .await?;
+    assert!(
+        !repo
+            .collection_authoring_operation(user, request.operation_id)
+            .await?
+            .available
+    );
+    assert!(
+        !repo
+            .create_browse_collection(user, request)
+            .await?
+            .available
+    );
+    single.close().await;
+    Ok(())
+}
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn drift_concurrent_receipts_and_owner_fences(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    let outsider = owner(&pool).await?;
+    movie(&pool, 0).await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let source = input(filters(SortBy::Title));
+    let old = preview(&repo, user, source.clone()).await?;
+    movie(&pool, 1).await?;
+    assert!(
+        repo.create_browse_collection(user, create(source.clone(), &old))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("source_changed")
+    );
+    let p = preview(&repo, user, source.clone()).await?;
+    let request = create(source, &p);
+    let (a, b) = tokio::join!(
+        repo.create_browse_collection(user, request.clone()),
+        repo.create_browse_collection(user, request.clone())
+    );
+    let a = a?;
+    let b = b?;
+    assert_eq!(a.collection_id, b.collection_id);
+    assert!(a.replayed != b.replayed);
+    assert!(
+        repo.collection_authoring_state(outsider, a.collection_id)
+            .await
+            .is_err()
+    );
+    assert!(
+        repo.collection_authoring_operation(outsider, request.operation_id)
+            .await
+            .is_err()
+    );
+    let legacy: UpdateCollectionRequest = serde_json::from_value(
+        json!({ "title":"Bypass", "expected_revision":a.result_revision} ),
+    )?;
+    assert!(
+        repo.update_collection(a.collection_id, legacy)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("upgrade_required")
+    );
+    let rule = serde_json::to_value(DynamicCollectionRule::default())?;
+    assert!(sqlx::query("INSERT INTO collection_dynamic_rules(collection_id,rule_json,rule_schema_version,rule_hash) VALUES($1,$2,1,'bypass')").bind(a.collection_id.0).bind(rule).execute(&pool).await.is_err());
+    let update = UpdateBrowseCollectionRequest {
+        schema_version: 1,
+        operation_id: Uuid::now_v7(),
+        expected_revision: a.result_revision,
+        title: "CAS".into(),
+        input: request.input.clone(),
+        expected_observation: request.expected_observation.clone(),
+    };
+    let mut competing = update.clone();
+    competing.operation_id = Uuid::now_v7();
+    competing.title = "Other".into();
+    let (x, y) = tokio::join!(
+        repo.update_browse_collection(user, a.collection_id, update),
+        repo.update_browse_collection(user, a.collection_id, competing)
+    );
+    assert_eq!(usize::from(x.is_ok()) + usize::from(y.is_ok()), 1);
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let corpus = access.resolve_corpus(user).await?;
+    access.update_policy(user, user, ferrex_core::api::types::content_access::UpdateContentAccessRequest { expected_revision: corpus.policy_revision(), all_libraries: false, library_ids: vec![] }).await?;
+    assert!(
+        repo.collection_authoring_state(user, a.collection_id)
+            .await
+            .is_err()
+    );
+    assert!(
+        repo.collection_authoring_operation(user, request.operation_id)
+            .await
+            .is_err()
+    );
+    Ok(())
+}
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn editable_snapshot_is_complete_and_live_disclosure_is_current(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    let first = movie(&pool, 0).await?;
+    let second = movie(&pool, 1).await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let manual: CreateCollectionRequest = serde_json::from_value(
+        json!({ "title":"Manual", "kind":"manual", "owner":{ "owner_type":"user", "user_id":user} , "visibility":"private"} ),
+    )?;
+    let id = repo.create_collection(manual).await?.summary.identity.id;
+    let add: ManualAddCollectionItemsRequest = serde_json::from_value(
+        json!({ "items":[{ "media_id":first} , { "media_id":second} ]} ),
+    )?;
+    repo.manual_add_collection_items(id, add, Some(user))
+        .await?;
+    sqlx::query("UPDATE media_files SET is_available=false WHERE media_id=$1")
+        .bind(second.as_uuid())
+        .execute(&pool)
+        .await?;
+    let snapshot = repo.collection_editable_snapshot(user, id).await?;
+    assert!(snapshot.complete);
+    assert_eq!(snapshot.observation.member_count, 2);
+    assert_eq!(snapshot.items.len(), 2);
+    assert_eq!(
+        snapshot.items[1].availability,
+        CollectionEditableAvailability::Unavailable
+    );
+    let again = repo.collection_editable_snapshot(user, id).await?;
+    assert_eq!(again.observation, snapshot.observation);
+    // An obsolete live policy still cannot disclose inaccessible references.
+    sqlx::query("INSERT INTO live_collection_heads(collection_id,owner_id,policy_revision,membership_revision,overlay_revision,policy,pinned,excluded,members,generated_members,next_refresh_at) VALUES($1,$2,1,1,1,$3,$4,'[]',$5,$5,now())")
+        .bind(id.0)
+        .bind(user)
+        .bind(json!({ "discovery":{ "library_ids":[library()], "reference_media_ids":[first]} } ))
+        .bind(json!([first]))
+        .bind(json!([first, second]))
+        .execute(&pool)
+        .await?;
+    let state = repo.collection_authoring_state(user, id).await?;
+    assert!(matches!(state.definition, CollectionAuthoringDefinition::Live { policy: ferrex_core::api::types::live_collections::LiveCollectionPolicyState::ReconfigurationRequired, .. }));
+    let live = repo.collection_editable_snapshot(user, id).await?;
+    assert!(live.observation.live_version.is_some());
+    assert_eq!(live.items.len(), 2);
+    let rejected = sqlx::query("UPDATE collection_manual_memberships SET position_key=position_key+10 WHERE collection_id=$1 AND media_id=$2").bind(id.0).bind(first.as_uuid()).execute(&pool).await.unwrap_err();
+    assert!(
+        matches!(rejected, sqlx::Error::Database(ref db) if db.code().as_deref()==Some("40001"))
+    );
+    // Controlled inconsistent head fixture proves the read refuses an edit base
+    // which disagrees with its published ordering.
+    sqlx::query(
+        "UPDATE live_collection_heads SET members=$2 WHERE collection_id=$1",
+    )
+    .bind(id.0)
+    .bind(json!([second, first]))
+    .execute(&pool)
+    .await?;
+    assert!(
+        repo.collection_editable_snapshot(user, id)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("publication_changed")
+    );
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let corpus = access.resolve_corpus(user).await?;
+    access.update_policy(user, user, ferrex_core::api::types::content_access::UpdateContentAccessRequest { expected_revision: corpus.policy_revision(), all_libraries: false, library_ids: vec![] }).await?;
+    let state = repo.collection_authoring_state(user, id).await?;
+    assert!(matches!(
+        state.definition,
+        CollectionAuthoringDefinition::LiveRestricted { .. }
+    ));
+    sqlx::query(
+        "UPDATE live_collection_heads SET members=$2 WHERE collection_id=$1",
+    )
+    .bind(id.0)
+    .bind(json!([first, second]))
+    .execute(&pool)
+    .await?;
+    let restricted = repo.collection_editable_snapshot(user, id).await?;
+    assert_eq!(restricted.items.len(), 2);
+    assert_eq!(
+        restricted
+            .items
+            .iter()
+            .map(|v| &v.item_key)
+            .collect::<Vec<_>>(),
+        snapshot
+            .items
+            .iter()
+            .map(|v| &v.item_key)
+            .collect::<Vec<_>>()
+    );
+    assert!(restricted.items.iter().all(|v| v.media_id.is_none()
+        && v.title.is_none()
+        && v.availability == CollectionEditableAvailability::Restricted));
+    Ok(())
+}
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn full_size_bound_or_timeout_and_lock_timeout_persist_nothing(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let empty = preview(&repo, user, input(filters(SortBy::Title))).await?;
+    sqlx::query(
+        r#"WITH ids AS MATERIALIZED (SELECT uuidv7() mid,uuidv7() fid,n FROM generate_series(1,100001)n),
+        files AS(INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size)
+          SELECT fid,$1,mid,'movie','/browse/'||fid::text,fid::text,10 FROM ids RETURNING id)
+        INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title,batch_id)
+          SELECT mid,$1,fid,n,'Overflow',1 FROM ids JOIN files ON files.id=ids.fid"#,
+    )
+    .bind(library().0)
+    .execute(&pool)
+    .await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let started = std::time::Instant::now();
+    let error = preview(&repo, user, input(filters(SortBy::Title)))
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(
+        error.contains("100000") || error.contains("timeout"),
+        "{error}"
+    );
+    eprintln!(
+        "S1_MEASUREMENT candidates=100001 bounded_error={error} elapsed_ms={}",
+        started.elapsed().as_millis()
+    );
+    let mut tx = pool.begin().await?;
+    sqlx::query("SELECT id FROM users WHERE id=$1 FOR UPDATE")
+        .bind(user)
+        .execute(&mut *tx)
+        .await?;
+    let error = repo
+        .create_browse_collection(
+            user,
+            create(input(filters(SortBy::Title)), &empty),
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("timeout"), "{error}");
+    tx.rollback().await?;
+    let definitions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM collection_browse_queries")
+            .fetch_one(&pool)
+            .await?;
+    let receipts: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM collection_authoring_operations",
+    )
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!((definitions, receipts), (0, 0));
+    Ok(())
+}
+#[test]
+fn unknown_nested_query_fields_are_rejected_instead_of_discarded() {
+    let mut controls =
+        serde_json::to_value(input(filters(SortBy::Title))).unwrap();
+    controls["filters"]["future_watch_mode"] = json!("all_accounts");
+    assert!(serde_json::from_value::<BrowseCollectionInput>(controls).is_err());
+    let query = CollectionBrowseQuery {
+        filters: MediaFilters {
+            library_ids: vec![library().0],
+            ..Default::default()
+        },
+        search: None,
+        expression: Some(QueryExpression::All {
+            expressions: vec![],
+        }),
+        sort: SortCriteria::default(),
+    };
+    let mut value = serde_json::to_value(&query).unwrap();
+    value["expression"]["future_constraint"] = json!(true);
+    assert!(serde_json::from_value::<CollectionBrowseQuery>(value).is_err());
+}
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn series_sort_watch_resolution_and_unknown_negation_are_preserved(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    let other = owner(&pool).await?;
+    let lib = LibraryId(Uuid::now_v7());
+    sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Series','tvshows',ARRAY['/series'])").bind(lib.0).execute(&pool).await?;
+    let mut series_ids = vec![];
+    for n in 0..2 {
+        let series = Uuid::now_v7();
+        let season = Uuid::now_v7();
+        let ep = Uuid::now_v7();
+        let file = Uuid::now_v7();
+        sqlx::query("INSERT INTO series(id,library_id,tmdb_id,title) VALUES($1,$2,$3,$4)").bind(series).bind(lib.0).bind(9900_i64 + n).bind(if n == 0 { "Alpha" } else { "Beta" }).execute(&pool).await?;
+        sqlx::query("INSERT INTO season_references(id,series_id,season_number,tmdb_series_id,library_id) VALUES($1,$2,1,$3,$4)").bind(season).bind(series).bind(9900_i64 + n).bind(lib.0).execute(&pool).await?;
+        sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size,technical_metadata) VALUES($1,$2,$3,'episode',$4,'episode.mkv',$5,$6)")
+            .bind(file)
+            .bind(lib.0)
+            .bind(ep)
+            .bind(format!("/series/{ep}"))
+            .bind(if n == 0 { 400_i64 } else { 50 })
+            .bind(json!({ "height":if n==0 { 1080} else{ 720} } ))
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id) VALUES($1,$2,$3,$4,1,1,$5)").bind(ep).bind(series).bind(season).bind(file).bind(9900_i64 + n).execute(&pool).await?;
+        sqlx::query("INSERT INTO media_metadata_snapshots(media_kind,media_id,tmdb_id,payload,fetched_at) VALUES('series',$1,$2,$3,now())")
+            .bind(series)
+            .bind(9900_i64 + n)
+            .bind(json!({ "name":if n==0 { "Alpha"} else{ "Beta"} , "first_air_date":if n==0 { "1984-01-01"} else{ "2000-01-01"} , "popularity":if n==0 { Value::Null} else{ json!(4)} , "metadata_coverage":[{ "field":"first_air_date", "scope":"series", "fetched_at":100} ]} ))
+            .execute(&pool)
+            .await?;
+        sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,3,10,100,$3,$3)").bind(if n == 0 { user } else { other }).bind(ep).bind(if n == 0 { 100_i64 } else { 900 }).execute(&pool).await?;
+        series_ids.push(MediaID::Series(ferrex_model::SeriesID(series)));
+    }
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(user)
+        .await?;
+    for sort in [
+        SortBy::FileSize,
+        SortBy::LastWatched,
+        SortBy::Popularity,
+        SortBy::Resolution,
+        SortBy::ReleaseDate,
+        SortBy::Title,
+    ] {
+        for order in [SortOrder::Ascending, SortOrder::Descending] {
+            let mut f = filters(sort);
+            f.media_type = Some(MediaTypeFilter::Series);
+            f.order = Some(order);
+            let canonical =
+                filter_indices_query(&f, lib, MediaTypeFilter::Series)?;
+            let expected = PostgresQueryRepository::new(pool.clone())
+                .query_expression_authorized(&canonical, &corpus)
+                .await?
+                .into_iter()
+                .map(|v| v.id)
+                .collect::<Vec<_>>();
+            let p = preview(
+                &repo,
+                user,
+                BrowseCollectionInput::LibraryControls {
+                    library_id: lib,
+                    filters: f,
+                },
+            )
+            .await?;
+            assert_eq!(p.sample, expected);
+            if sort == SortBy::LastWatched {
+                assert_eq!(p.sample[0], series_ids[0]);
+            }
+            if sort == SortBy::Popularity {
+                assert_eq!(p.sample[0], series_ids[1]);
+            }
+        }
+    }
+    let mut f = filters(SortBy::Title);
+    f.media_type = Some(MediaTypeFilter::Series);
+    f.resolution_range = Some(ScalarRange::new(961, 1344));
+    f.watch_status =
+        Some(ferrex_core::domain::watch::WatchStatusFilter::InProgress);
+    f.year_range = Some(ScalarRange::new(1980, 1989));
+    assert_eq!(
+        preview(
+            &repo,
+            user,
+            BrowseCollectionInput::LibraryControls {
+                library_id: lib,
+                filters: f
+            }
+        )
+        .await?
+        .sample,
+        vec![series_ids[0]]
+    );
+    let query = CollectionBrowseQuery {
+        filters: MediaFilters {
+            library_ids: vec![lib.0],
+            media_type: Some(MediaTypeFilter::Series),
+            ..Default::default()
+        },
+        search: None,
+        sort: SortCriteria::default(),
+        expression: Some(QueryExpression::Not {
+            expression: Box::new(QueryExpression::Predicate {
+                predicate: QueryPredicate::Contains {
+                    field: QueryField::Description,
+                    text: "absent".into(),
+                },
+            }),
+        }),
+    };
+    let p = preview(
+        &repo,
+        user,
+        BrowseCollectionInput::Expression {
+            query: query.clone(),
+        },
+    )
+    .await?;
+    assert_eq!(p.observation.member_count, 0);
+    let mut fuzzy = query;
+    fuzzy.search = Some(SearchQuery {
+        text: "Alpa".into(),
+        fields: vec![SearchField::Title],
+        fuzzy: true,
+    });
+    assert!(
+        preview(
+            &repo,
+            user,
+            BrowseCollectionInput::Expression { query: fuzzy }
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("fuzzy")
+    );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn injected_candidate_bound_rejects_without_returning_a_partial_page(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    for n in 0..3 {
+        movie(&pool, n).await?;
+    }
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(user)
+        .await?;
+    let query = filter_indices_query(
+        &filters(SortBy::Title),
+        library(),
+        MediaTypeFilter::Movie,
+    )?;
+    let mut tx = pool.begin().await?;
+    let error = ferrex_core::database::repositories::query_expression::connection::evaluate_with_test_bound_on(&mut tx, &query, &corpus, 2).await.unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("exceeds 2 authorized candidates"),
+        "{error}"
+    );
+    tx.rollback().await?;
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM collection_authoring_operations"
+        )
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    Ok(())
+}

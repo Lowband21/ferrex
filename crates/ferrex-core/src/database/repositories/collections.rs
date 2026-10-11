@@ -1,4 +1,7 @@
 pub(crate) mod channel_source;
+mod authoring;
+mod authoring_reads;
+mod browse_query;
 use std::collections::{HashMap, HashSet};
 
 use async_trait::async_trait;
@@ -1222,6 +1225,7 @@ impl PostgresCollectionRepository {
         collection_id: CollectionId,
         rule: &DynamicCollectionRule,
     ) -> Result<()> {
+        self.require_legacy_owner(collection_id).await?;
         let mut connection = self.pool().acquire().await?;
         Self::upsert_rule_in_connection(&mut connection, collection_id, rule)
             .await
@@ -2594,6 +2598,7 @@ impl CollectionRepository for PostgresCollectionRepository {
         id: CollectionId,
         request: UpdateCollectionRequest,
     ) -> Result<CollectionDetail> {
+        self.require_legacy_owner(id).await?;
         let title = request
             .title
             .as_deref()
@@ -2844,6 +2849,7 @@ impl CollectionRepository for PostgresCollectionRepository {
         id: CollectionId,
         limit: Option<u16>,
     ) -> Result<Option<CollectionSourceSnapshot>> {
+        if self.is_browse(id).await? { return self.browse_home(corpus,id,limit).await; }
         use crate::api::types::collections::CollectionVisibility;
         use crate::application::lab_selection::canonical_hash;
         use crate::database::repository_ports::content_access::ContentAccessRepository;
@@ -3210,6 +3216,7 @@ impl CollectionRepository for PostgresCollectionRepository {
         request: ListCollectionItemsRequest,
         mode: CollectionReadMode,
     ) -> Result<ListCollectionItemsResponse> {
+        if self.is_browse(id).await? { return self.browse_items(id,request).await; }
         let scope_library_ids = self.authorized_libraries();
         let summary = self
             .load_definition_row(id)
@@ -3908,6 +3915,7 @@ impl CollectionRepository for PostgresCollectionRepository {
         id: CollectionId,
         request: RefreshCollectionRuleRequest,
     ) -> Result<RefreshCollectionRuleResponse> {
+        self.require_legacy_owner(id).await?;
         let Some(row) = self.load_definition_row(id).await? else {
             return Err(MediaError::NotFound(format!(
                 "collection {id} not found"

@@ -1,4 +1,6 @@
 //! Authorized metadata projection and the shared library/Discover evaluator.
+pub mod connection;
+mod sort;
 use super::query::PostgresQueryRepository;
 use crate::{
     domain::content_access::AuthorizedCorpus,
@@ -76,19 +78,22 @@ async fn authorized_window(
     let after_id = after.map(|v| v.1);
     let rows=sqlx::query_as!(AuthorizedQueryRow,r#"
         WITH visible AS MATERIALIZED (
-          SELECT mr.id,'movie'::text kind,mr.title,EXTRACT(EPOCH FROM mr.discovered_at)::bigint discovered,EXTRACT(EPOCH FROM mr.created_at)::bigint created,(mf.technical_metadata->>'height')::int resolution,ARRAY[mr.id] watch_ids
+          (SELECT mr.id,'movie'::text kind,mr.title,EXTRACT(EPOCH FROM mr.discovered_at)::bigint discovered,EXTRACT(EPOCH FROM mr.created_at)::bigint created,(mf.technical_metadata->>'height')::int resolution,ARRAY[mr.id] watch_ids
           FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id
           WHERE mr.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL AND ($3::uuid[] IS NULL OR mr.id=ANY($3))
+          AND ($4::text IS NULL OR ('movie'::text,mr.id)>($4,$5::uuid)) ORDER BY mr.id LIMIT 256)
           UNION ALL
-          SELECT s.id,'series',s.title,EXTRACT(EPOCH FROM s.discovered_at)::bigint,EXTRACT(EPOCH FROM s.created_at)::bigint,
+          (SELECT s.id,'series',s.title,EXTRACT(EPOCH FROM s.discovered_at)::bigint,EXTRACT(EPOCH FROM s.created_at)::bigint,
             (SELECT MAX((mf.technical_metadata->>'height')::int) FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL),
             ARRAY(SELECT er.id FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL)
           FROM series s WHERE s.library_id=ANY($1) AND ($3::uuid[] IS NULL OR s.id=ANY($3))
           AND EXISTS(SELECT 1 FROM episode_references er JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id WHERE er.series_id=s.id AND mf.is_available AND mf.tombstoned_at IS NULL)
+          AND ($4::text IS NULL OR ('series'::text,s.id)>($4,$5::uuid)) ORDER BY s.id LIMIT 256)
           UNION ALL
-          SELECT er.id,'episode',COALESCE(em.name,'Episode ' || er.episode_number),EXTRACT(EPOCH FROM er.discovered_at)::bigint,EXTRACT(EPOCH FROM er.created_at)::bigint,(mf.technical_metadata->>'height')::int,ARRAY[er.id]
+          (SELECT er.id,'episode',COALESCE(em.name,'Episode ' || er.episode_number),EXTRACT(EPOCH FROM er.discovered_at)::bigint,EXTRACT(EPOCH FROM er.created_at)::bigint,(mf.technical_metadata->>'height')::int,ARRAY[er.id]
           FROM episode_references er JOIN series s ON s.id=er.series_id JOIN media_files mf ON mf.id=er.file_id AND mf.library_id=s.library_id LEFT JOIN episode_metadata em ON em.episode_id=er.id
           WHERE s.library_id=ANY($1) AND mf.is_available AND mf.tombstoned_at IS NULL AND ($3::uuid[] IS NULL OR er.id=ANY($3))
+          AND ($4::text IS NULL OR ('episode'::text,er.id)>($4,$5::uuid)) ORDER BY er.id LIMIT 256)
         )
         SELECT v.id AS "id!",v.kind AS "kind!",v.title AS "title!",COALESCE(v.discovered,0) AS "discovered!",COALESCE(v.created,0) AS "created!",v.resolution AS "resolution?",
           snap.payload AS "payload?",
@@ -180,162 +185,14 @@ impl PostgresQueryRepository {
         query: &MediaQuery,
         corpus: &AuthorizedCorpus,
     ) -> Result<Vec<MediaWithStatus>> {
-        let expression =
-            library_expression(query).map_err(|e| invalid(e.to_string()))?;
-        if query.pagination.limit > 100_000 || query.pagination.offset > 100_000
-        {
-            return Err(invalid("Expression pagination exceeds its bounds"));
-        }
-        for sort in
-            std::iter::once(query.sort.primary).chain(query.sort.secondary)
-        {
-            if !matches!(
-                sort,
-                SortBy::Title
-                    | SortBy::ReleaseDate
-                    | SortBy::Rating
-                    | SortBy::Runtime
-                    | SortBy::Resolution
-                    | SortBy::DateAdded
-                    | SortBy::CreatedAt
-            ) {
-                return Err(invalid(
-                    "Unsupported sort for expressive filtering",
-                ));
-            }
-        }
         let mut tx = self.pool.begin().await?;
-        sqlx::query!(
-            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
-        )
-        .execute(&mut *tx)
-        .await?;
-        let libraries: Vec<_> = query
-            .filters
-            .library_ids
-            .iter()
-            .copied()
-            .map(LibraryId)
-            .collect();
-        let mut after: Option<(String, Uuid)> = None;
-        let mut matches = vec![];
-        let mut examined = 0;
-        loop {
-            let rows = authorized_window(
-                &mut tx,
-                corpus,
-                &libraries,
-                None,
-                after.as_ref().map(|v| (v.0.as_str(), v.1)),
-            )
-            .await?;
-            if rows.is_empty() {
-                break;
-            }
-            examined += rows.len();
-            if examined > 100_000 {
-                return Err(invalid(
-                    "Expression query exceeds 100000 authorized candidates; narrow the library scope",
-                ));
-            }
-            let ids: Vec<_> =
-                rows.iter().map(AuthorizedQueryRow::media_id).collect();
-            let metadata =
-                query_metadata_for_ids_in_connection(&mut tx, corpus, &ids)
-                    .await?;
-            let last = rows.last().unwrap();
-            after = Some((last.kind.clone(), last.id));
-            for mut row in rows {
-                if let Some((_, m)) =
-                    metadata.iter().find(|(id, _)| *id == row.media_id())
-                {
-                    if expression.evaluate(m).truth == TruthValue::True {
-                        // Keep only the bounded sort projection across pages.
-                        // Full credits and JSON snapshots are needed only while
-                        // evaluating this window, even for a 100000-work query.
-                        row.payload = None;
-                        let mut sort_metadata = QueryMetadata::default();
-                        for field in [
-                            QueryField::Title,
-                            QueryField::ReleaseDate,
-                            QueryField::FirstAirDate,
-                            QueryField::Rating,
-                            QueryField::RuntimeMinutes,
-                            QueryField::Resolution,
-                        ] {
-                            if let Some(values) = m.fields.get(&field) {
-                                sort_metadata
-                                    .fields
-                                    .insert(field, values.clone());
-                            }
-                        }
-                        matches.push((row, sort_metadata));
-                    }
-                }
-            }
-        }
-        let sort_value = |row: &AuthorizedQueryRow,
-                          m: &QueryMetadata,
-                          sort: SortBy|
-         -> Option<QueryValue> {
-            if sort == SortBy::DateAdded {
-                return Some(QueryValue::Integer(row.discovered));
-            }
-            if sort == SortBy::CreatedAt {
-                return Some(QueryValue::Integer(row.created));
-            }
-            let field = match sort {
-                SortBy::Title => QueryField::Title,
-                SortBy::ReleaseDate => {
-                    if row.kind == "movie" {
-                        QueryField::ReleaseDate
-                    } else {
-                        QueryField::FirstAirDate
-                    }
-                }
-                SortBy::Rating => QueryField::Rating,
-                SortBy::Runtime => QueryField::RuntimeMinutes,
-                SortBy::Resolution => QueryField::Resolution,
-                _ => return None,
-            };
-            m.fields.get(&field).and_then(|v| v.values.first()).cloned()
-        };
-        matches.sort_by(|(a, am), (b, bm)| {
-            for sort in
-                std::iter::once(query.sort.primary).chain(query.sort.secondary)
-            {
-                let av = sort_value(a, am, sort);
-                let bv = sort_value(b, bm, sort);
-                let comparison = match (av, bv) {
-                    (Some(a), Some(b)) => compare_query_values(&a, &b)
-                        .unwrap_or(std::cmp::Ordering::Equal),
-                    (Some(_), None) => return std::cmp::Ordering::Less,
-                    (None, Some(_)) => return std::cmp::Ordering::Greater,
-                    _ => std::cmp::Ordering::Equal,
-                };
-                let comparison = if query.sort.order == SortOrder::Descending {
-                    comparison.reverse()
-                } else {
-                    comparison
-                };
-                if !comparison.is_eq() {
-                    return comparison;
-                }
-            }
-            (&a.kind, a.id).cmp(&(&b.kind, b.id))
-        });
-        let results = matches
-            .into_iter()
-            .skip(query.pagination.offset)
-            .take(query.pagination.limit)
-            .map(|(row, _)| MediaWithStatus {
-                id: row.media_id(),
-                watch_status: None,
-            })
-            .collect();
+        sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+            .execute(&mut *tx).await?;
+        let results = connection::evaluate_on(&mut tx, query, corpus).await?;
         tx.commit().await?;
         Ok(results)
     }
+
 }
 
 impl PostgresQueryRepository {

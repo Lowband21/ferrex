@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO collection_authoring_operations(owner_id,server_id,operation_id,payload_hash,receipt,authority) VALUES($1,$2,$3,$4,$5,$6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b83510c2fdd4b1b566705d4a61602c90728064ebb0fcdcaf76accbc1c9cdaa68"
+}
