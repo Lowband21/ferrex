@@ -1672,3 +1672,6 @@ mod discovery_history_tests;
 
 #[cfg(test)]
 mod library_surface_tests;
+
+#[cfg(test)]
+mod material_fidelity_tests;

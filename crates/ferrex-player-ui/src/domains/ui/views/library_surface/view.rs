@@ -113,7 +113,9 @@ pub fn wide_card_with_poster<'a>(
     };
     use std::hash::{Hash, Hasher};
     let scale = state.domains.ui.state.size_provider.scale;
-    let plane = iced::Color::from_rgb8(38, 40, 51);
+    let plane = iced::Color::from_rgb8(10, 17, 23);
+    let primary = iced::Color::from_rgb8(242, 242, 235);
+    let muted = iced::Color::from_rgb8(179, 192, 194);
     let art_height =
         (geometry.card_width * 0.41).clamp(130.0 * scale, 220.0 * scale);
     let poster_width = 76.0 * scale;
@@ -155,7 +157,7 @@ pub fn wide_card_with_poster<'a>(
                     id: hash.finish(),
                     axis: ReflectionAxis::Below,
                     extent: art_height,
-                    blur_radius: 24.0 * scale,
+                    blur_radius: art_height * (52.0 / 313.76),
                     fallback: plane,
                 })
                 .width(Length::Fill)
@@ -165,8 +167,8 @@ pub fn wide_card_with_poster<'a>(
         );
     let heading = container(
         column![
-            text(card.title.clone()).size(22.0 * scale),
-            text(card.metadata.clone()).size(14.0 * scale)
+            text(card.title.clone()).size(22.0 * scale).color(primary),
+            text(card.metadata.clone()).size(14.0 * scale).color(muted)
         ]
         .spacing(6.0 * scale),
     )
@@ -176,7 +178,8 @@ pub fn wide_card_with_poster<'a>(
     if let Some(synopsis) = card.synopsis {
         reading = reading.push(
             text(synopsis.chars().take(200).collect::<String>())
-                .size(14.0 * scale),
+                .size(14.0 * scale)
+                .color(primary),
         );
     }
     reading = reading
@@ -191,33 +194,35 @@ pub fn wide_card_with_poster<'a>(
     ]
     .width(geometry.card_width)
     .height(geometry.card_height);
-    let poster: Element<'a, UiMessage> = if let Some(media) = card.media {
-        crate::domains::ui::widgets::image_for(media.media_id.to_uuid())
-            .iid(poster_iid)
-            .skip_request(poster_iid.is_none())
-            .request_size(ImageSize::poster())
-            .display_size(poster_width, poster_height)
-            .radius(4.0)
-            .placeholder(lucide_icons::Icon::Film)
-            .theme_color(plane)
-            .priority(Priority::Visible)
-            .tight_bounds()
-            .no_animation()
-            .hover_scale_enabled(false)
-            .context_menu(false)
-            .item_identity(format!("library-wide:{}", card.key.0))
+    let poster: Element<'a, UiMessage> =
+        if let Some(media) = card.media.filter(|_| poster_iid.is_some()) {
+            crate::domains::ui::widgets::image_for(media.media_id.to_uuid())
+                .iid(poster_iid)
+                .skip_request(poster_iid.is_none())
+                .request_size(ImageSize::poster())
+                .display_size(poster_width, poster_height)
+                .radius(4.0)
+                .placeholder(lucide_icons::Icon::Film)
+                .theme_color(plane)
+                .priority(Priority::Visible)
+                .tight_bounds()
+                .no_animation()
+                .hover_scale_enabled(false)
+                .context_menu(false)
+                .item_identity(format!("library-wide:{}", card.key.0))
+                .into()
+        } else {
+            // Missing local metadata/artwork gets the native film placeholder;
+            // an empty shader face is not an availability verdict.
+            // The caller's metadata and actions carry that presentation policy.
+            container(crate::common::ui_utils::icon_text_with_size(
+                lucide_icons::Icon::Film,
+                24.0 * scale,
+            ))
+            .center_x(poster_width)
+            .center_y(poster_height)
             .into()
-    } else {
-        // Missing local metadata/artwork is not an availability verdict.
-        // The caller's metadata and actions carry that presentation policy.
-        container(crate::common::ui_utils::icon_text_with_size(
-            lucide_icons::Icon::Film,
-            24.0 * scale,
-        ))
-        .center_x(poster_width)
-        .center_y(poster_height)
-        .into()
-    };
+        };
     let stack = Stack::new()
         .push(content)
         .push_under(artwork)
@@ -232,7 +237,13 @@ pub fn wide_card_with_poster<'a>(
     container(stack)
         .width(geometry.card_width)
         .height(geometry.card_height)
-        .style(theme::Container::Card.style())
+        .style(move |theme| {
+            let mut style = theme::Container::Card.style()(theme);
+            style.text_color = Some(primary);
+            style.background = Some(plane.into());
+            style.border.color = iced::Color::from_rgb8(56, 80, 90);
+            style
+        })
         .into()
 }
 
