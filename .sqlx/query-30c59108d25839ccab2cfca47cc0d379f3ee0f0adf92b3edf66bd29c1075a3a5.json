@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DO $$BEGIN PERFORM pg_stat_clear_snapshot(); END$$",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "30c59108d25839ccab2cfca47cc0d379f3ee0f0adf92b3edf66bd29c1075a3a5"
+}

@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM catalog_index_entries e WHERE NOT EXISTS(SELECT 1 FROM catalog_index_ready r WHERE r.library_id=e.library_id AND r.generation=e.generation) AND NOT EXISTS(SELECT 1 FROM catalog_index_staging s WHERE s.library_id=e.library_id AND s.generation=e.generation)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "365d39099ff14f4f179d34355b4444b6e0d755e535375dc440f09d627ff904b9"
+}

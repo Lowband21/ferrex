@@ -48,30 +48,34 @@ pub async fn all_handler(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
     Json(request): Json<AllLibraryIndicesRequest>,
-) -> Result<Json<ApiResponse<AllLibraryIndicesResponse>>, AppError> {
-    let response = tokio::time::timeout(
-        std::time::Duration::from_secs(6),
-        state
+) -> Result<Response, AppError> {
+    tokio::time::timeout(std::time::Duration::from_secs(6), async {
+        let bytes = state
             .unit_of_work()
             .indices
-            .fetch_all_indices_authorized(&corpus, request),
-    )
+            .prepare_all_indices_authorized(&corpus, request)
+            .await
+            .map_err(|error| match &error {
+                MediaError::Database(sqlx::Error::Database(db))
+                    if matches!(
+                        db.code().as_deref(),
+                        Some("40001" | "40P01" | "57014")
+                    ) =>
+                {
+                    AppError::conflict("catalog_index_changed_or_timeout")
+                }
+                _ => AppError::from(error),
+            })?;
+        Ok((
+            [(axum::http::header::CONTENT_TYPE, "application/json")],
+            bytes,
+        )
+            .into_response())
+    })
     .await
     .map_err(|_| AppError::conflict("catalog_index_timeout"))?
-    .map_err(|error| match &error {
-        MediaError::Database(sqlx::Error::Database(db))
-            if matches!(
-                db.code().as_deref(),
-                Some("40001" | "40P01" | "57014")
-            ) =>
-        {
-            AppError::conflict("catalog_index_changed_or_timeout")
-        }
-        _ => AppError::from(error),
-    })?;
-    current(&state, &corpus).await?;
-    Ok(Json(ApiResponse::success(response)))
 }
+
 pub async fn resolve_handler(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,

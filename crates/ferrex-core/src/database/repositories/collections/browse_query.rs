@@ -103,6 +103,11 @@ pub(super) async fn observe_on(
 ) -> Result<(BrowseCollectionObservation, Vec<MediaID>)> {
     check_scope(query, corpus)?;
     let ids = if query.expression.is_none() {
+        // Keep indexed Save/preview ordered against source invalidation through
+        // the caller's atomic transaction, without doing rich extraction.
+        sqlx::query!("SELECT sequence FROM catalog_index_state FOR SHARE")
+            .fetch_one(&mut *connection)
+            .await?;
         let _ = crate::database::repositories::indices::catalog::prepare_on(
             connection,
             corpus,

@@ -4,6 +4,9 @@
 //! concrete repositories, Postgres extensions, and traits used by higher-level
 //! application services.
 
+/// Background scalar catalog maintenance, separate from request execution.
+pub mod catalog_projection;
+
 /// Database context and connection management.
 pub mod context;
 /// PostgreSQL database adapter and connection-pool statistics.

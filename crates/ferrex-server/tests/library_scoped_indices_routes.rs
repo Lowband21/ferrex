@@ -25,10 +25,12 @@ fn request(library: Option<Uuid>) -> Value {
     body
 }
 async fn browse(
+    pool: &PgPool,
     server: &TestServer,
     auth: &str,
     body: &Value,
 ) -> AllLibraryIndicesResponse {
+    catalog_fixture::refresh(pool).await.unwrap();
     let response = server
         .post(v1::libraries::ALL_INDICES)
         .add_header("authorization", auth)
@@ -95,12 +97,12 @@ async fn scoped_indices_counts_observation_save_and_authority(
         serde_json::from_value(request(None))?;
     assert!(legacy.library_id.is_none());
     assert!(serde_json::to_value(legacy)?.get("library_id").is_none());
-    let all = browse(&server, &auth, &request(None)).await;
+    let all = browse(&pool, &server, &auth, &request(None)).await;
     assert_eq!(all.items.len(), 3210);
     let mut explicit_none = request(None);
     explicit_none["library_id"] = Value::Null;
     assert_eq!(
-        browse(&server, &auth, &explicit_none).await.items,
+        browse(&pool, &server, &auth, &explicit_none).await.items,
         all.items
     );
     let mut accepted = vec![];
@@ -108,7 +110,7 @@ async fn scoped_indices_counts_observation_save_and_authority(
     {
         let mut body = request(Some(library));
         body["expected"] = serde_json::to_value(&all.stamp)?;
-        let unfiltered = browse(&server, &auth, &body).await;
+        let unfiltered = browse(&pool, &server, &auth, &body).await;
         assert_eq!(unfiltered.stamp, all.stamp);
         assert!(unfiltered.complete);
         assert_eq!(unfiltered.items.len(), total);
@@ -138,7 +140,7 @@ async fn scoped_indices_counts_observation_save_and_authority(
         );
         body["filters"]["genres"] = json!(["Action"]);
         body["filters"]["order"] = json!("descending");
-        let scoped = browse(&server, &auth, &body).await;
+        let scoped = browse(&pool, &server, &auth, &body).await;
         assert_eq!(scoped.items.len(), matched);
         assert_eq!(
             scoped.counts.movies.total + scoped.counts.series.total,
@@ -213,7 +215,8 @@ async fn scoped_indices_counts_observation_save_and_authority(
         accepted.push(json!({"library_id":library,"total":total,"matched":matched,
             "query_scope":query.filters.library_ids,"browse_preview_save_membership_hash":receipt.membership_hash}));
     }
-    let empty_result = browse(&server, &auth, &request(Some(empty))).await;
+    let empty_result =
+        browse(&pool, &server, &auth, &request(Some(empty))).await;
     assert!(empty_result.complete && empty_result.items.is_empty());
     assert_eq!(
         empty_result.counts.movies.total + empty_result.counts.series.total,
@@ -259,7 +262,7 @@ async fn scoped_indices_counts_observation_save_and_authority(
     }
     // Scope narrowing does not bypass the existing late-authority disclosure fence.
     let mut blocker = pool.begin().await?;
-    sqlx::query("SELECT sequence FROM catalog_index_state FOR UPDATE")
+    sqlx::query("LOCK TABLE catalog_index_state IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *blocker)
         .await?;
     let late_body = request(Some(movies));
@@ -297,7 +300,7 @@ async fn scoped_indices_counts_observation_save_and_authority(
         .await
         .assert_status(StatusCode::NOT_FOUND);
     assert!(
-        browse(&server, &auth, &request(None))
+        browse(&pool, &server, &auth, &request(None))
             .await
             .items
             .is_empty()

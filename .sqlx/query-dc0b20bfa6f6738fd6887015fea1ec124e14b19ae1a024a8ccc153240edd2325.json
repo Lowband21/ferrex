@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT pg_try_advisory_lock(764835091235::bigint) AS \"clear!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "clear!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "dc0b20bfa6f6738fd6887015fea1ec124e14b19ae1a024a8ccc153240edd2325"
+}

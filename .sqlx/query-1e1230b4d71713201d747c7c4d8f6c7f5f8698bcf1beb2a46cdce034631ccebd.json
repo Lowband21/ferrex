@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM catalog_index_journal j USING unnest($2::text[],$3::uuid[],$4::bigint[]) q(kind,media_id,revision) WHERE j.library_id=$1 AND j.kind=q.kind AND j.media_id=q.media_id AND j.revision=q.revision",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "TextArray",
+        "UuidArray",
+        "Int8Array"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "1e1230b4d71713201d747c7c4d8f6c7f5f8698bcf1beb2a46cdce034631ccebd"
+}

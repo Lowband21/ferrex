@@ -39,3 +39,14 @@ pub async fn seed(
     sqlx::query("INSERT INTO movie_references(id,library_id,file_id,tmdb_id,title) VALUES($1,$2,$3,99998,'PRIVATE')").bind(id(99998)).bind(hidden).bind(id(99999)).execute(pool).await?;
     Ok(())
 }
+
+/// Explicit maintenance outside the HTTP request under test. Background worker
+/// concurrency and restart are exercised separately in catalog_background_routes.
+pub async fn refresh(pool: &PgPool) -> Result<()> {
+    use ferrex_core::database::catalog_projection::{publish, stage_next};
+    let mut connection = pool.acquire().await?;
+    while let Some(staged) = stage_next(&mut connection).await? {
+        publish(pool, staged).await?;
+    }
+    Ok(())
+}

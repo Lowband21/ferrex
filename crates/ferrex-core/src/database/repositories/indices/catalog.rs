@@ -177,7 +177,16 @@ pub async fn prepare_on(
         scope
     )
     .fetch_one(&mut *connection)
-    .await?;
+    .await
+    .map_err(|error| match &error {
+        sqlx::Error::Database(db)
+            if db.code().as_deref() == Some("P0001")
+                && db.message() == CATALOG_INDEX_PREPARING =>
+        {
+            MediaError::Conflict(CATALOG_INDEX_PREPARING.into())
+        }
+        _ => MediaError::Database(error),
+    })?;
     let watch_sequence=sqlx::query_scalar!("SELECT sequence FROM catalog_index_watch_sequence WHERE account_id=$1 FOR SHARE",corpus.account_id()).fetch_optional(&mut *connection).await?.ok_or_else(||MediaError::Conflict("index_account_changed".into()))?;
     Ok(AllLibraryIndexStamp {
         account_id: corpus.account_id(),
@@ -342,7 +351,7 @@ pub async fn all_on(
     if request.expected.as_ref().is_some_and(|v| *v != stamp) {
         return Err(MediaError::Conflict("index_changed".into()));
     }
-    let totals=sqlx::query_as!(Count,r#"SELECT kind,count(*) AS "total!" FROM catalog_index_entries WHERE library_id=ANY($1) GROUP BY kind"#,&query.filters.library_ids).fetch_all(&mut *connection).await?;
+    let totals=sqlx::query_as!(Count,r#"SELECT kind,count(*) AS "total!" FROM catalog_index_entries e JOIN catalog_index_ready r USING(library_id,generation) WHERE e.library_id=ANY($1) GROUP BY kind"#,&query.filters.library_ids).fetch_all(&mut *connection).await?;
     let items = entries_on(connection, corpus, &query).await?;
     let mut movies = vec![];
     let mut series = vec![];
@@ -498,4 +507,100 @@ pub async fn cards_on(
         stamp,
         items,
     })
+}
+
+/// Same account/grant -> catalog -> watch lock order as atomic indexed Save.
+/// Compare the complete permitted scope before serving the middleware corpus.
+pub async fn lock_authority_on(
+    connection: &mut PgConnection,
+    corpus: &AuthorizedCorpus,
+) -> Result<()> {
+    let fresh =
+        crate::database::repositories::collections::channel_source::corpus_on(
+            connection,
+            corpus.account_id(),
+        )
+        .await?;
+    if fresh.server_id() != corpus.server_id()
+        || fresh.policy_revision() != corpus.policy_revision()
+        || fresh.corpus_revision() != corpus.corpus_revision()
+        || fresh.library_ids() != corpus.library_ids()
+    {
+        return Err(MediaError::Conflict("catalog_authority_changed".into()));
+    }
+    Ok(())
+}
+
+/// Final verification on the same connection that holds the response fence,
+/// after its JSON envelope is prepared and immediately before committing it.
+pub async fn verify_stamp_on(
+    connection: &mut PgConnection,
+    corpus: &AuthorizedCorpus,
+    stamp: &AllLibraryIndexStamp,
+) -> Result<()> {
+    let current = sqlx::query_scalar!(
+        r#"SELECT true AS "current!"
+        FROM account_content_policies p JOIN users u ON u.id=p.account_id
+        CROSS JOIN content_access_server s CROSS JOIN catalog_index_state c
+        JOIN catalog_index_watch_sequence w ON w.account_id=p.account_id
+        WHERE p.account_id=$1 AND u.is_active AND p.revision=$2
+            AND s.server_id=$3 AND s.corpus_revision=$4
+            AND c.sequence=$5 AND w.sequence=$6
+        FOR SHARE OF p,u,s,c,w"#,
+        stamp.account_id,
+        stamp.policy_revision,
+        stamp.server_id,
+        stamp.corpus_revision,
+        stamp.catalog_sequence,
+        stamp.watch_sequence
+    )
+    .fetch_optional(connection)
+    .await?
+    .unwrap_or(false);
+    if !current
+        || stamp.account_id != corpus.account_id()
+        || stamp.server_id != corpus.server_id()
+        || stamp.policy_revision != corpus.policy_revision()
+        || stamp.corpus_revision != corpus.corpus_revision()
+    {
+        return Err(MediaError::Conflict("catalog_index_changed".into()));
+    }
+    Ok(())
+}
+
+pub fn encode_cards(response: ResolveMediaCardsResponse) -> Result<Vec<u8>> {
+    let mut writer = CardEnvelopeWriter {
+        bytes: Vec::new(),
+        too_large: false,
+    };
+    let result = serde_json::to_writer(
+        &mut writer,
+        &crate::api::ApiResponse::success(response),
+    );
+    if writer.too_large {
+        return Err(invalid(
+            "media_card_response_too_large; request fewer identities",
+        ));
+    }
+    result?;
+    Ok(writer.bytes)
+}
+struct CardEnvelopeWriter {
+    bytes: Vec<u8>,
+    too_large: bool,
+}
+impl std::io::Write for CardEnvelopeWriter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        if bytes.len()
+            > MEDIA_CARDS_MAX_RESPONSE_BYTES.saturating_sub(self.bytes.len())
+        {
+            self.too_large = true;
+            return Err(std::io::Error::other("media card envelope limit"));
+        }
+        self.bytes.extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }

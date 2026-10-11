@@ -10,6 +10,8 @@ pub mod app_context;
 pub mod app_state;
 /// Server-side cache adapters for media batch payloads.
 pub mod cache;
+/// Background scalar catalog lifecycle.
+pub mod catalog_projection;
 /// Configuration re-exports sourced from `ferrexctl`.
 pub mod config;
 /// Server constants used by handlers and infrastructure.

@@ -29,10 +29,12 @@ fn request(ids: &[MediaID]) -> Value {
     json!({"schema_version":1,"request_id":Uuid::now_v7(),"media_ids":ids,"expected":null})
 }
 async fn cards(
+    pool: &PgPool,
     server: &TestServer,
     auth: &str,
     ids: &[MediaID],
 ) -> ResolveMediaCardsResponse {
+    catalog_fixture::refresh(pool).await.unwrap();
     let response = server
         .post(v1::media::RESOLVE_CARDS)
         .add_header("authorization", auth)
@@ -42,7 +44,12 @@ async fn cards(
     let value: Value = response.json();
     serde_json::from_value(value["data"].clone()).unwrap()
 }
-async fn all(server: &TestServer, auth: &str) -> AllLibraryIndicesResponse {
+async fn all(
+    pool: &PgPool,
+    server: &TestServer,
+    auth: &str,
+) -> AllLibraryIndicesResponse {
+    catalog_fixture::refresh(pool).await.unwrap();
     let response=server.post(v1::libraries::ALL_INDICES).add_header("authorization",auth).json(&json!({"schema_version":1,"request_id":Uuid::now_v7(),"filters":{"genres":[],"sort":"title","order":"ascending"},"expected":null})).await;
     response.assert_status_ok();
     let value: Value = response.json();
@@ -87,6 +94,22 @@ fn plan_relations(
     }
 }
 
+fn has_typed_index_condition(value: &Value) -> bool {
+    match value {
+        Value::Object(object) => {
+            object
+                .get("Index Cond")
+                .and_then(Value::as_str)
+                .is_some_and(|condition| {
+                    condition.contains("kind") && condition.contains("media_id")
+                })
+                || object.values().any(has_typed_index_condition)
+        }
+        Value::Array(array) => array.iter().any(has_typed_index_condition),
+        _ => false,
+    }
+}
+
 fn assert_bounded_card_lookup(value: &Value, demand: u64) {
     if let Some(object) = value.as_object() {
         if object.get("Relation Name").and_then(Value::as_str)
@@ -98,13 +121,7 @@ fn assert_bounded_card_lookup(value: &Value, demand: u64) {
             ));
             assert_eq!(object["Actual Loops"].as_u64(), Some(demand));
             assert!(object["Actual Rows"].as_u64().unwrap() <= 1);
-        }
-        if let Some(condition) =
-            object.get("Index Cond").and_then(Value::as_str)
-        {
-            assert!(
-                condition.contains("kind") && condition.contains("media_id")
-            );
+            assert!(has_typed_index_condition(value));
         }
         for value in object.values() {
             assert_bounded_card_lookup(value, demand);
@@ -151,9 +168,9 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
     assert_eq!(capability["data"]["card_summaries_v1"], true);
     let fifty = (1..=50).map(movie).collect::<Vec<_>>();
     let start = Instant::now();
-    let initial = cards(&server, &auth, &fifty).await;
+    let initial = cards(&pool, &server, &auth, &fifty).await;
     let cold_ms = start.elapsed().as_secs_f64() * 1000.0;
-    let initial_index = all(&server, &auth).await;
+    let initial_index = all(&pool, &server, &auth).await;
     assert_eq!(initial.stamp, initial_index.stamp);
     assert_eq!(initial_index.items.len(), 3210);
     let logical_bytes:i64=sqlx::query_scalar("SELECT sum(octet_length(payload::text))::bigint FROM media_metadata_snapshots").fetch_one(&pool).await?;
@@ -201,7 +218,7 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
         movie(99998),
         movie(88888),
     ];
-    let resolved = cards(&server, &auth, &ids).await;
+    let resolved = cards(&pool, &server, &auth, &ids).await;
     assert_eq!(
         resolved
             .items
@@ -228,7 +245,7 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
     sqlx::query("LOCK TABLE media_metadata_snapshots,movie_metadata,series_metadata,movie_cast,movie_recommendations,series_cast,series_recommendations IN ACCESS EXCLUSIVE MODE").execute(&mut *rich_lock).await?;
     let without_rich = tokio::time::timeout(
         Duration::from_secs(2),
-        cards(&server, &auth, &fifty),
+        cards(&pool, &server, &auth, &fifty),
     )
     .await?;
     assert_eq!(without_rich.items, initial.items);
@@ -251,7 +268,12 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
     plan_relations(&plan, &mut relations);
     assert_eq!(
         relations,
-        ["catalog_index_entries".to_owned()].into_iter().collect()
+        [
+            "catalog_index_entries".to_owned(),
+            "catalog_index_ready".to_owned()
+        ]
+        .into_iter()
+        .collect()
     );
     assert_bounded_card_lookup(&plan, 50);
     // Old capability responses remain a safe false default for new clients.
@@ -329,7 +351,7 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
         .json(&stale)
         .await
         .assert_status(StatusCode::CONFLICT);
-    let artwork = cards(&server, &auth, &ids[..2]).await;
+    let artwork = cards(&pool, &server, &auth, &ids[..2]).await;
     let series_art = artwork.items[0].summary.as_ref().unwrap();
     assert_eq!(series_art.poster_iid, Some(id(80004)));
     assert_eq!(series_art.backdrop_iid, Some(id(80005)));
@@ -339,7 +361,7 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
     assert_eq!(art.synopsis.as_ref().unwrap().chars().count(), 200);
     assert_eq!(art.year, Some(2001));
     sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||'{\"primary_poster_iid\":null,\"primary_backdrop_iid\":null,\"overview\":null}'::jsonb WHERE media_kind='movie' AND media_id=$1").bind(id(1)).execute(&pool).await?;
-    let nulls = cards(&server, &auth, &[movie(1)]).await;
+    let nulls = cards(&pool, &server, &auth, &[movie(1)]).await;
     let nulls = nulls.items[0].summary.as_ref().unwrap();
     assert!(
         nulls.poster_iid.is_none()
@@ -348,7 +370,7 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
     );
     sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||'{\"primary_poster_iid\":\"bad-uuid\"}'::jsonb WHERE media_kind='movie' AND media_id=$1").bind(id(1)).execute(&pool).await?;
     assert!(
-        cards(&server, &auth, &[movie(1)]).await.items[0]
+        cards(&pool, &server, &auth, &[movie(1)]).await.items[0]
             .summary
             .as_ref()
             .unwrap()
@@ -356,14 +378,14 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
             .is_none()
     );
     sqlx::query("DELETE FROM media_metadata_snapshots WHERE media_kind='movie' AND media_id=$1").bind(id(1)).execute(&pool).await?;
-    let fallback = cards(&server, &auth, &[movie(1)]).await;
+    let fallback = cards(&pool, &server, &auth, &[movie(1)]).await;
     let fallback = fallback.items[0].summary.as_ref().unwrap();
     assert_eq!(fallback.poster_iid, Some(id(80003)));
     assert_eq!(fallback.year, Some(1999));
     assert_eq!(fallback.synopsis.as_deref(), Some("relational summary"));
     sqlx::query("UPDATE movie_metadata SET primary_poster_image_id=$1 WHERE movie_id=$2").bind(id(80001)).bind(id(1)).execute(&pool).await?;
     assert_eq!(
-        cards(&server, &auth, &[movie(1)]).await.items[0]
+        cards(&pool, &server, &auth, &[movie(1)]).await.items[0]
             .summary
             .as_ref()
             .unwrap()
@@ -372,7 +394,7 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
     );
     // Metadata absence is honest optional data, not a fabricated canonical Media.
     sqlx::query("DELETE FROM media_metadata_snapshots WHERE media_kind='movie' AND media_id=$1").bind(id(3)).execute(&pool).await?;
-    let unknown = cards(&server, &auth, &[movie(3)]).await;
+    let unknown = cards(&pool, &server, &auth, &[movie(3)]).await;
     let unknown = unknown.items[0].summary.as_ref().unwrap();
     assert_eq!(unknown.title, "Catalogue 0003");
     assert!(
@@ -385,7 +407,7 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
         .bind(id(10001))
         .execute(&pool)
         .await?;
-    let availability = cards(&server, &auth, &ids[..2]).await;
+    let availability = cards(&pool, &server, &auth, &ids[..2]).await;
     assert!(availability.items[0].summary.is_some());
     assert!(
         availability.items[1].summary.is_none()
@@ -396,7 +418,7 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
         .execute(&pool)
         .await?;
     assert!(
-        cards(&server, &auth, &ids[..1]).await.items[0]
+        cards(&pool, &server, &auth, &ids[..1]).await.items[0]
             .summary
             .is_none()
     );
@@ -408,6 +430,7 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
     .bind((10..=59).map(id).collect::<Vec<_>>())
     .execute(&pool)
     .await?;
+    catalog_fixture::refresh(&pool).await?;
     let large = (10..=59).map(movie).collect::<Vec<_>>();
     server
         .post(v1::media::RESOLVE_CARDS)
@@ -415,8 +438,11 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
         .json(&request(&large))
         .await
         .assert_status(StatusCode::BAD_REQUEST);
-    assert_eq!(cards(&server, &auth, &large[..10]).await.items.len(), 10);
-    // Pending sequence writers finish before the final disclosure check.
+    assert_eq!(
+        cards(&pool, &server, &auth, &large[..10]).await.items.len(),
+        10
+    );
+    // Sequence writers wait behind the complete response preparation fence.
     for relation in ["catalog_index_state", "catalog_index_watch_sequence"] {
         let mut blocker = pool.begin().await?;
         sqlx::query(
@@ -454,7 +480,7 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
         let (late, writer, release) = tokio::join!(late, writer, release);
         writer?;
         release?;
-        late.assert_status(StatusCode::CONFLICT);
+        late.assert_status_ok();
     }
     // A blocked set query respects the whole-request deadline.
     let mut blocker = pool.begin().await?;
@@ -484,19 +510,28 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
     let revoke = async {
         wait_for_relation(&pool, "catalog_index_entries").await?;
         state.unit_of_work().content_access.update_policy(owner,owner,ferrex_core::api::types::content_access::UpdateContentAccessRequest{expected_revision:2,all_libraries:false,library_ids:vec![]}).await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let release = async {
+        wait_for_statement(
+            &pool,
+            "SELECT revision FROM account_content_policies",
+        )
+        .await?;
         blocker.commit().await?;
         Ok::<_, anyhow::Error>(())
     };
-    let (late, revoke) = tokio::join!(late, revoke);
+    let (late, revoke, release) = tokio::join!(late, revoke, release);
     revoke?;
-    late.assert_status(StatusCode::CONFLICT);
-    let denied = cards(&server, &auth, &[movie(2)]).await;
+    release?;
+    late.assert_status_ok();
+    let denied = cards(&pool, &server, &auth, &[movie(2)]).await;
     assert!(
         denied.items[0].summary.is_none()
             && denied.items[0].library_id.is_none()
     );
     warm_ms.sort_by(f64::total_cmp);
-    let evidence = json!({"fixture_records":3210,"logical_metadata_bytes":logical_bytes,"card_50_response_bytes":response_bytes,"cold_card_http_ms":cold_ms,"warm_card_http_20_median_ms":warm_ms[10],"warm_card_http_20_p95_ms":warm_ms[18],"warm_card_sql_plan":plan,"warm_card_sql_relations":relations,"blocked_request_timeout_ms":timeout_ms,"rich_table_lock_proof":true,"late_catalog_sequence_rejected":true,"late_watch_sequence_rejected":true,"late_grant_revocation_rejected":true});
+    let evidence = json!({"fixture_records":3210,"logical_metadata_bytes":logical_bytes,"card_50_response_bytes":response_bytes,"initial_with_explicit_background_refresh_ms":cold_ms,"warm_card_http_20_median_ms":warm_ms[10],"warm_card_http_20_p95_ms":warm_ms[18],"warm_card_sql_plan":plan,"warm_card_sql_relations":relations,"blocked_request_timeout_ms":timeout_ms,"rich_table_lock_proof":true,"catalog_writer_ordered_after_response":true,"watch_writer_ordered_after_response":true,"grant_revocation_ordered_after_response":true});
     println!("MEDIA_CARD_EVIDENCE {evidence}");
     if let Ok(path) = std::env::var("FERREX_CARD_EVIDENCE") {
         std::fs::write(path, serde_json::to_vec_pretty(&evidence)?)?;

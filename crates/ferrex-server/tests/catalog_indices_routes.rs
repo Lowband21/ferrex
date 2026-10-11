@@ -23,10 +23,12 @@ fn request() -> Value {
     json!({"schema_version":1,"request_id":Uuid::now_v7(),"filters":{"genres":[],"sort":"title","order":"ascending"},"expected":null})
 }
 async fn browse(
+    pool: &PgPool,
     server: &TestServer,
     auth: &str,
     request: &Value,
 ) -> AllLibraryIndicesResponse {
+    catalog_fixture::refresh(pool).await.unwrap();
     let response = server
         .post(v1::libraries::ALL_INDICES)
         .add_header("authorization", auth)
@@ -89,7 +91,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         serde_json::from_value(cap["data"].clone())?;
     assert!(cap.all_libraries_v1);
     let started = Instant::now();
-    let initial = browse(&server, &auth, &request()).await;
+    let initial = browse(&pool, &server, &auth, &request()).await;
     let cold_ms = started.elapsed().as_secs_f64() * 1000.0;
     assert!(initial.complete);
     assert_eq!(initial.items.len(), 3210);
@@ -108,7 +110,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
     let mut warm_ms = vec![];
     for _ in 0..20 {
         let started = Instant::now();
-        let warm = browse(&server, &auth, &request()).await;
+        let warm = browse(&pool, &server, &auth, &request()).await;
         warm_ms.push(started.elapsed().as_secs_f64() * 1000.0);
         assert_eq!(warm.items, initial.items);
         assert_eq!(warm.stamp, initial.stamp);
@@ -130,7 +132,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
             let mut q = request();
             q["filters"]["sort"] = serde_json::to_value(sort)?;
             q["filters"]["order"] = json!(order);
-            let result = browse(&server, &auth, &q).await;
+            let result = browse(&pool, &server, &auth, &q).await;
             assert_eq!(result.items.len(), 3210);
             let input =
                 json!({"kind":"expression","query":result.normalized_query});
@@ -206,7 +208,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         for (key, value) in filter.as_object().unwrap() {
             q["filters"][key] = value.clone();
         }
-        let r = browse(&server, &auth, &q).await;
+        let r = browse(&pool, &server, &auth, &q).await;
         assert_eq!(r.items.len(), expected, "{filter}");
         assert_eq!(r.counts.movies.total + r.counts.series.total, 3210);
     }
@@ -219,19 +221,19 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
     watched["filters"]["watch_status"] = serde_json::to_value(
         ferrex_core::domain::watch::WatchStatusFilter::Completed,
     )?;
-    let done = browse(&server, &auth, &watched).await;
+    let done = browse(&pool, &server, &auth, &watched).await;
     assert_eq!(done.items.len(), 1);
     assert_eq!(done.items[0].media_id, MediaID::Movie(MovieID(id(1))));
     assert!(done.stamp.watch_sequence > initial.stamp.watch_sequence);
     assert_eq!(done.stamp.catalog_sequence, initial.stamp.catalog_sequence);
-    let foreign = browse(&server, &other_auth, &watched).await;
+    let foreign = browse(&pool, &server, &other_auth, &watched).await;
     assert!(foreign.items.is_empty());
     assert_eq!(foreign.stamp.watch_sequence, 0);
     sqlx::query("INSERT INTO user_watch_progress(user_id,media_uuid,media_type,position,duration,last_watched,updated_at) VALUES($1,$2,3,10,100,extract(epoch FROM now())::bigint,1)").bind(owner).bind(id(32797)).execute(&pool).await?;
     watched["filters"]["watch_status"] = serde_json::to_value(
         ferrex_core::domain::watch::WatchStatusFilter::InProgress,
     )?;
-    let progress = browse(&server, &auth, &watched).await;
+    let progress = browse(&pool, &server, &auth, &watched).await;
     assert_eq!(progress.items.len(), 1);
     assert_eq!(progress.items[0].media_id, MediaID::Series(SeriesID(id(1))));
     watched["filters"]["watch_status"] = serde_json::to_value(
@@ -239,9 +241,9 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
             days: 7,
         },
     )?;
-    assert_eq!(browse(&server, &auth, &watched).await.items.len(), 2);
+    assert_eq!(browse(&pool, &server, &auth, &watched).await.items.len(), 2);
     // Actual Save uses the returned installed query and original observation.
-    let saved = browse(&server, &auth, &request()).await;
+    let saved = browse(&pool, &server, &auth, &request()).await;
     assert!(
         saved
             .items
@@ -359,13 +361,13 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         )?;
     }
     // File tombstones and episode facts invalidate only their owning libraries.
-    let before = browse(&server, &auth, &request()).await;
+    let before = browse(&pool, &server, &auth, &request()).await;
     sqlx::query("UPDATE media_files SET tombstoned_at=now() WHERE id=ANY($1)")
         .bind(vec![id(10002), id(12797)])
         .execute(&pool)
         .await?;
     let started = Instant::now();
-    let refreshed = browse(&server, &auth, &request()).await;
+    let refreshed = browse(&pool, &server, &auth, &request()).await;
     let refresh_ms = started.elapsed().as_secs_f64() * 1000.0;
     assert_eq!(refreshed.items.len(), 3208);
     assert!(refreshed.stamp.catalog_sequence > before.stamp.catalog_sequence);
@@ -400,7 +402,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         .execute(&pool)
         .await?;
     assert_eq!(
-        browse(&server, &auth, &request())
+        browse(&pool, &server, &auth, &request())
             .await
             .stamp
             .catalog_sequence,
@@ -412,18 +414,23 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         .execute(&pool)
         .await?;
     assert_eq!(
-        browse(&server, &auth, &request()).await.items[0].media_id,
+        browse(&pool, &server, &auth, &request()).await.items[0].media_id,
         MediaID::Movie(MovieID(id(3)))
     );
     sqlx::query("UPDATE media_metadata_snapshots SET payload=jsonb_set(payload,'{genres}','[{\"name\":\"Unique\"}]') WHERE media_kind='movie' AND media_id=$1").bind(id(4)).execute(&pool).await?;
     let mut unique = request();
     unique["filters"]["genres"] = json!(["Unique"]);
-    assert_eq!(browse(&server, &auth, &unique).await.items.len(), 1);
+    assert_eq!(browse(&pool, &server, &auth, &unique).await.items.len(), 1);
     sqlx::query("DELETE FROM movie_references WHERE id=$1")
         .bind(id(4))
         .execute(&pool)
         .await?;
-    assert!(browse(&server, &auth, &unique).await.items.is_empty());
+    assert!(
+        browse(&pool, &server, &auth, &unique)
+            .await
+            .items
+            .is_empty()
+    );
     // Inclusive tenths must retain the normalized REAL boundary exactly;
     // an explicit missing snapshot value must not resurrect older SQL metadata.
     sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'poster','/fixture/movie.jpg',$2,'movie',100,150,0,0)").bind(id(75000)).bind(id(5)).execute(&pool).await?;
@@ -431,11 +438,16 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
     sqlx::query("DELETE FROM media_metadata_snapshots WHERE media_kind='movie' AND media_id=$1").bind(id(5)).execute(&pool).await?;
     let mut boundary = request();
     boundary["filters"]["rating_range"] = json!({"min":89,"max":89});
-    let exact = browse(&server, &auth, &boundary).await;
+    let exact = browse(&pool, &server, &auth, &boundary).await;
     assert_eq!(exact.items.len(), 1);
     assert_eq!(exact.items[0].media_id, MediaID::Movie(MovieID(id(5))));
     sqlx::query(r#"INSERT INTO media_metadata_snapshots(media_kind,media_id,tmdb_id,payload,fetched_at) VALUES('movie',$1,5,'{"vote_average":null}',now())"#).bind(id(5)).execute(&pool).await?;
-    assert!(browse(&server, &auth, &boundary).await.items.is_empty());
+    assert!(
+        browse(&pool, &server, &auth, &boundary)
+            .await
+            .items
+            .is_empty()
+    );
     // Unsupported/bad shapes fail explicitly and never appear complete.
     for bad in [
         json!({"sort":"watch_progress"}),
@@ -473,7 +485,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
     // Deterministic late authority race: block the index read after middleware
     // captured its grant, revoke while blocked, then release the catalog lock.
     let mut blocker = pool.begin().await?;
-    sqlx::query("SELECT sequence FROM catalog_index_state FOR UPDATE")
+    sqlx::query("LOCK TABLE catalog_index_state IN ACCESS EXCLUSIVE MODE")
         .execute(&mut *blocker)
         .await?;
     let late_request = request();
@@ -495,12 +507,23 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
             "index query did not reach the authority race barrier"
         );
         state.unit_of_work().content_access.update_policy(owner,owner,ferrex_core::api::types::content_access::UpdateContentAccessRequest {expected_revision:2,all_libraries:false,library_ids:vec![]}).await?;
+        Ok::<_, anyhow::Error>(())
+    };
+    let release = async {
+        tokio::time::timeout(std::time::Duration::from_secs(2),async {
+            loop {
+                let waiting:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM pg_stat_activity WHERE datname=current_database() AND wait_event_type='Lock' AND query LIKE 'SELECT revision FROM account_content_policies%')").fetch_one(&pool).await?;
+                if waiting {break Ok::<_,anyhow::Error>(())}
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }).await??;
         blocker.commit().await?;
         Ok::<_, anyhow::Error>(())
     };
-    let (late, revoke) = tokio::join!(late, revoke);
+    let (late, revoke, release) = tokio::join!(late, revoke, release);
     revoke?;
-    late.assert_status(StatusCode::CONFLICT);
+    release?;
+    late.assert_status_ok();
     let mut stale = hydrate.clone();
     stale["expected"] = serde_json::to_value(h.authority)?;
     server
@@ -509,7 +532,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         .json(&stale)
         .await
         .assert_status(StatusCode::CONFLICT);
-    let empty = browse(&server, &auth, &request()).await;
+    let empty = browse(&pool, &server, &auth, &request()).await;
     assert!(empty.complete);
     assert!(empty.items.is_empty());
     assert!(empty.normalized_query.is_none());
@@ -576,7 +599,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
         .await?
         .get::<Value, _>(0);
     warm_ms.sort_by(f64::total_cmp);
-    let evidence = json!({"fixture_records":3210,"logical_metadata_bytes":logical_bytes,"seed_ms":seed_ms,"cold_http_projection_ms":cold_ms,"warm_http_20_median_ms":warm_ms[10],"warm_http_20_p95_ms":warm_ms[18],"refresh_two_libraries_ms":refresh_ms,"warm_plan":plan,"hydration_50_response_bytes":hydration_50_bytes,"hydration_revocation_barrier_query":hydration_barrier_query});
+    let evidence = json!({"fixture_records":3210,"logical_metadata_bytes":logical_bytes,"seed_ms":seed_ms,"initial_with_explicit_background_refresh_ms":cold_ms,"warm_http_20_median_ms":warm_ms[10],"warm_http_20_p95_ms":warm_ms[18],"background_refresh_plus_http_two_libraries_ms":refresh_ms,"warm_plan":plan,"hydration_50_response_bytes":hydration_50_bytes,"hydration_revocation_barrier_query":hydration_barrier_query});
     println!("CATALOG_INDEX_EVIDENCE {}", evidence);
     if let Ok(path) = std::env::var("FERREX_CATALOG_EVIDENCE") {
         std::fs::write(path, serde_json::to_vec_pretty(&evidence)?)?;
@@ -584,7 +607,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
     // Inject derived rows solely to exercise the production 100001-match
     // refusal without a second full-metadata fixture. No truncated success.
     state.unit_of_work().content_access.update_policy(owner,owner,ferrex_core::api::types::content_access::UpdateContentAccessRequest {expected_revision:3,all_libraries:false,library_ids:vec![ferrex_model::LibraryId(movies)]}).await?;
-    sqlx::query("INSERT INTO catalog_index_entries(kind,media_id,library_id,title,title_key,genres,watch_ids) SELECT 'movie',lpad(to_hex(n),32,'0')::uuid,$1,'Bound '||n,'bound '||n,'{}'::text[],ARRAY[lpad(to_hex(n),32,'0')::uuid] FROM generate_series(1000000,1100000) n").bind(movies).execute(&pool).await?;
+    sqlx::query("INSERT INTO catalog_index_entries(kind,media_id,library_id,title,title_key,genres,watch_ids,generation) SELECT 'movie',lpad(to_hex(n),32,'0')::uuid,$1,'Bound '||n,'bound '||n,'{}'::text[],ARRAY[lpad(to_hex(n),32,'0')::uuid],r.generation FROM generate_series(1000000,1100000) n CROSS JOIN catalog_index_ready r WHERE r.library_id=$1").bind(movies).execute(&pool).await?;
     server
         .post(v1::libraries::ALL_INDICES)
         .add_header("authorization", &auth)

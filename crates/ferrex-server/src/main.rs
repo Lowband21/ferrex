@@ -1019,8 +1019,17 @@ where
         );
     }
 
+    let shutdown = tokio_util::sync::CancellationToken::new();
+    let mut catalog_worker = ferrex_server::infra::catalog_projection::CatalogProjectionWorker::spawn_with_cancellation(
+        context.postgres().pool().clone(), shutdown.child_token());
+    let signal_token = shutdown.clone();
+    let signal_task = tokio::spawn(async move {
+        shutdown_signal().await;
+        signal_token.cancel();
+    });
     let ServerSetup { router, mode } =
         build_server_setup(state, Arc::clone(&config), &args);
+    let result: anyhow::Result<()> = async {
 
     match mode {
         ServerMode::Https { addr, tls } => {
@@ -1032,11 +1041,21 @@ where
                 config.server.host, config.server.port
             );
             let rustls_config = create_tls_acceptor(tls).await?;
-            axum_server::bind_rustls(addr, rustls_config)
+            let handle = axum_server::Handle::new();
+            let stop_handle = handle.clone();
+            let stop_token = shutdown.clone();
+            let stop_task = tokio::spawn(async move {
+                stop_token.cancelled().await;
+                stop_handle.graceful_shutdown(Some(Duration::from_secs(5)));
+            });
+            let serve_result = axum_server::bind_rustls(addr, rustls_config)
+                .handle(handle)
                 .serve(
                     router.into_make_service_with_connect_info::<SocketAddr>(),
                 )
-                .await?;
+                .await;
+            stop_task.abort();
+            serve_result?;
         }
         ServerMode::Http { addr } => {
             info!(
@@ -1050,11 +1069,33 @@ where
             let listener = tokio::net::TcpListener::bind(addr).await?;
             let make_service =
                 router.into_make_service_with_connect_info::<SocketAddr>();
-            axum::serve(listener, make_service).await?;
+            axum::serve(listener, make_service)
+                .with_graceful_shutdown(shutdown.clone().cancelled_owned()).await?;
         }
     }
-
     Ok(())
+    }.await;
+    catalog_worker.shutdown().await;
+    signal_task.abort();
+    result
+}
+
+async fn shutdown_signal() {
+    #[cfg(unix)]
+    {
+        let mut terminate = tokio::signal::unix::signal(
+            tokio::signal::unix::SignalKind::terminate(),
+        )
+        .expect("install SIGTERM handler");
+        tokio::select! {
+            _ = tokio::signal::ctrl_c() => {},
+            _ = terminate.recv() => {},
+        }
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = tokio::signal::ctrl_c().await;
+    }
 }
 
 async fn resolve_postgres_tuning_statements(

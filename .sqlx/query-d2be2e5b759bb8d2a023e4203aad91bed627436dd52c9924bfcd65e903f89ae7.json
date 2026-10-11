@@ -1,0 +1,12 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DO $$BEGIN PERFORM pg_advisory_xact_lock(764835091235::bigint); END$$",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": []
+  },
+  "hash": "d2be2e5b759bb8d2a023e4203aad91bed627436dd52c9924bfcd65e903f89ae7"
+}

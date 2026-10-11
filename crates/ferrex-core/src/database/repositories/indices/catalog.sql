@@ -1,5 +1,6 @@
 SELECT e.kind AS "kind!", e.media_id AS "media_id!", e.library_id AS "library_id!"
 FROM catalog_index_entries e
+JOIN catalog_index_ready ready USING(library_id,generation)
 LEFT JOIN LATERAL (
     SELECT CASE WHEN direct.completed_at IS NOT NULL OR facts.completed_count=cardinality(e.watch_ids)
                 THEN 'completed' WHEN facts.started OR facts.completed_count>0 THEN 'in_progress' ELSE 'unwatched' END status,
