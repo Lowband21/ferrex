@@ -1,6 +1,7 @@
 pub(crate) mod channel_source;
 pub(crate) mod atomic_edits;
 mod authoring;
+mod authoring_resolution;
 mod authoring_reads;
 mod browse_query;
 use std::collections::{HashMap, HashSet};

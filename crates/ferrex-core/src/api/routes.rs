@@ -137,6 +137,10 @@ pub mod v1 {
             v1_path!("/collections/{collection_id}/authoring");
         pub const AUTHORING_OPERATION: &str =
             v1_path!("/collections/authoring-operations/{operation_id}");
+        pub const AUTHORING_OUTCOME: &str =
+            v1_path!("/collections/authoring-operations/{operation_id}/outcome");
+        pub const AUTHORING_RESOLVE: &str =
+            v1_path!("/collections/authoring-operations/{operation_id}/resolve");
         pub const LIVE_CREATE_FROM_PROPOSAL: &str =
             v1_path!("/collections/live:create-from-proposal");
         pub const LIVE_CREATION_REQUEST: &str =

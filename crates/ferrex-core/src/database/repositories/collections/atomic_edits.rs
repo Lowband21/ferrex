@@ -50,6 +50,19 @@ impl PostgresCollectionRepository {
         id: CollectionId,
         request: SaveCollectionEditsRequest,
     ) -> Result<CollectionAuthoringReceipt> {
+        Self::validate_edits(&request)?;
+        let payload = canonical_hash(&("collection_edits_v1", id, &request))?;
+        bounded(async {
+            for attempt in 0..3 {
+                let result = self.save_edits_once(owner, id, &request, &payload).await;
+                let retry = matches!(&result, Err(MediaError::Database(sqlx::Error::Database(e))) if matches!(e.code().as_deref(), Some("40001"|"40P01"|"23505")));
+                if !retry || attempt == 2 { return result; }
+            }
+            unreachable!()
+        }).await
+    }
+
+    pub(super) fn validate_edits(request: &SaveCollectionEditsRequest) -> Result<()> {
         version(request.schema_version)?;
         if request.operation_id.is_nil()
             || request.edits.len() > COLLECTION_EDIT_LIMIT
@@ -83,15 +96,7 @@ impl PostgresCollectionRepository {
                 }
             }
         }
-        let payload = canonical_hash(&("collection_edits_v1", id, &request))?;
-        bounded(async {
-            for attempt in 0..3 {
-                let result = self.save_edits_once(owner, id, &request, &payload).await;
-                let retry = matches!(&result, Err(MediaError::Database(sqlx::Error::Database(e))) if matches!(e.code().as_deref(), Some("40001"|"40P01"|"23505")));
-                if !retry || attempt == 2 { return result; }
-            }
-            unreachable!()
-        }).await
+        Ok(())
     }
 
     async fn save_edits_once(
@@ -102,74 +107,65 @@ impl PostgresCollectionRepository {
         payload: &str,
     ) -> Result<CollectionAuthoringReceipt> {
         let mut tx = self.authoring_tx().await?;
-        let lock_key =
-            i64::from_be_bytes(owner.as_bytes()[..8].try_into().unwrap());
-        sqlx::query!("SELECT pg_advisory_xact_lock($1)", lock_key)
-            .execute(&mut *tx)
-            .await?;
+        Self::authoring_fence_on(&mut tx, owner).await?;
         let corpus = super::channel_source::corpus_on(&mut tx, owner).await?;
-        if let Some(receipt) = Self::receipt_on(
-            &mut tx,
-            &corpus,
-            request.operation_id,
-            Some(payload),
-        )
-        .await?
+        if let Some(receipt) =
+            Self::write_receipt_on(&mut tx, &corpus, request.operation_id, payload).await?
         {
             tx.commit().await?;
             return Ok(receipt);
         }
+        let receipt = self
+            .edits_write_on(&mut tx, &corpus, id, request, payload)
+            .await?;
+        tx.commit().await?;
+        Ok(receipt)
+    }
+
+    pub(super) async fn edits_write_on(
+        &self,
+        tx: &mut Transaction<'_, Postgres>,
+        corpus: &AuthorizedCorpus,
+        id: CollectionId,
+        request: &SaveCollectionEditsRequest,
+        payload: &str,
+    ) -> Result<CollectionAuthoringReceipt> {
+        let owner = corpus.account_id();
         sqlx::query!("SELECT id FROM collection_definitions WHERE id=$1 AND owner_type='user' AND owner_user_id=$2 AND visibility='private' AND kind='manual' AND deleted_at IS NULL AND archived_at IS NULL FOR UPDATE", id.0, owner)
-            .fetch_optional(&mut *tx).await?.ok_or_else(|| MediaError::NotFound("Editable collection".into()))?;
-        let snapshot = Self::editable_snapshot_on(&mut tx, &corpus, id).await?;
+            .fetch_optional(&mut **tx).await?.ok_or_else(|| MediaError::NotFound("Editable collection".into()))?;
+        let snapshot = Self::editable_snapshot_on(tx, corpus, id).await?;
         if snapshot.observation != request.expected_observation {
             return Err(edit_error("collection_edit_observation_changed"));
         }
-        let expected_matches =
-            match (&request.expected, snapshot.observation.live_version) {
-                (
-                    CollectionEditVersion::Manual {
-                        definition_revision,
-                    },
-                    None,
-                ) => *definition_revision == snapshot.state.definition_revision,
-                (
-                    CollectionEditVersion::Live {
-                        definition_revision,
-                        version,
-                    },
-                    Some(current),
-                ) => {
-                    *definition_revision == snapshot.state.definition_revision
-                        && *version == current
-                }
-                _ => false,
-            };
+        let expected_matches = match (&request.expected, snapshot.observation.live_version) {
+            (
+                CollectionEditVersion::Manual {
+                    definition_revision,
+                },
+                None,
+            ) => *definition_revision == snapshot.state.definition_revision,
+            (
+                CollectionEditVersion::Live {
+                    definition_revision,
+                    version,
+                },
+                Some(current),
+            ) => *definition_revision == snapshot.state.definition_revision && *version == current,
+            _ => false,
+        };
         if !expected_matches {
             return Err(edit_error("collection_edit_version_changed"));
         }
-        let (outcomes, live_version) = if snapshot
-            .observation
-            .live_version
-            .is_some()
-        {
+        let (outcomes, live_version) = if snapshot.observation.live_version.is_some() {
             let result =
-                super::super::live_collections::LiveCollectionRepository::new(
-                    self.pool.clone(),
-                )
-                .atomic_edits_on(&mut tx, &corpus, id, request)
-                .await?;
+                super::super::live_collections::LiveCollectionRepository::new(self.pool.clone())
+                    .atomic_edits_on(tx, corpus, id, request)
+                    .await?;
             (result.0, Some(result.1))
         } else {
             (
-                Self::manual_edits_on(
-                    &mut tx,
-                    &corpus,
-                    id,
-                    request,
-                    snapshot.state.duplicate_policy,
-                )
-                .await?,
+                Self::manual_edits_on(tx, corpus, id, request, snapshot.state.duplicate_policy)
+                    .await?,
                 None,
             )
         };
@@ -179,11 +175,10 @@ impl PostgresCollectionRepository {
                 id.0,
                 title.trim()
             )
-            .execute(&mut *tx)
+            .execute(&mut **tx)
             .await?;
         }
-        let final_state =
-            Self::editable_snapshot_on(&mut tx, &corpus, id).await?;
+        let final_state = Self::editable_snapshot_on(tx, corpus, id).await?;
         let receipt = CollectionAuthoringReceipt {
             schema_version: 1,
             operation_id: request.operation_id,
@@ -203,8 +198,7 @@ impl PostgresCollectionRepository {
             available: true,
             replayed: false,
         };
-        sqlx::query!("INSERT INTO collection_authoring_operations(owner_id,server_id,operation_id,payload_hash,receipt,authority) VALUES($1,$2,$3,$4,$5,$6)",owner,corpus.server_id(),request.operation_id,payload,serde_json::to_value(&receipt)?,serde_json::to_value(authority(&corpus))?).execute(&mut *tx).await?;
-        tx.commit().await?;
+        sqlx::query!("INSERT INTO collection_authoring_operations(owner_id,server_id,operation_id,payload_hash,receipt,authority) VALUES($1,$2,$3,$4,$5,$6)",owner,corpus.server_id(),request.operation_id,payload,serde_json::to_value(&receipt)?,serde_json::to_value(authority(corpus))?).execute(&mut **tx).await?;
         Ok(receipt)
     }
 

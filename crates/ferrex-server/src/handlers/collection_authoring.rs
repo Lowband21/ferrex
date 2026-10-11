@@ -22,6 +22,7 @@ pub async fn capabilities() -> Json<ApiResponse<CollectionAuthoringCapabilities>
         browse_query_v1: true,
         atomic_edit_v1: true,
         live_order_v1: true,
+        terminal_operation_resolution_v1: resolution_enabled(),
         supported_media_types: vec![
             MediaTypeFilter::Movie,
             MediaTypeFilter::Series,
@@ -125,6 +126,47 @@ pub async fn edits(
     Ok(Json(ApiResponse::success(
         repository(&state)
             .save_collection_edits(user.id, CollectionId(id), request)
+            .await?,
+    )))
+}
+
+
+/// Deployment attestation, not a migration/schema inference. Set only after
+/// every older S1/S2 writer has been drained. Default remains disabled.
+fn resolution_enabled() -> bool {
+    std::env::var("FERREX_COLLECTION_AUTHORING_RESOLUTION_WRITERS_DRAINED")
+        .is_ok_and(|value| value == "true")
+}
+fn require_resolution() -> AppResult<()> {
+    if !resolution_enabled() {
+        return Err(crate::infra::errors::AppError::conflict(
+            "collection_operation_resolution_unsupported",
+        ));
+    }
+    Ok(())
+}
+pub async fn outcome(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+) -> AppResult<Json<ApiResponse<CollectionAuthoringOperationResult>>> {
+    require_resolution()?;
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .collection_authoring_outcome(user.id, id)
+            .await?,
+    )))
+}
+pub async fn resolve(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Path(id): Path<Uuid>,
+    Json(request): Json<ResolveCollectionAuthoringOperationRequest>,
+) -> AppResult<Json<ApiResponse<CollectionAuthoringOperationResult>>> {
+    require_resolution()?;
+    Ok(Json(ApiResponse::success(
+        repository(&state)
+            .resolve_collection_authoring_operation(user.id, id, request)
             .await?,
     )))
 }

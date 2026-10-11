@@ -416,3 +416,119 @@ async fn legacy_manual_reorder_preserves_partial_semantics_and_rolls_back_atomic
     single.close().await;
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn resolution_edit_save_and_both_pre_mutation_rejections(pool: PgPool) -> Result<()> {
+    let user = Uuid::now_v7();
+    let id = CollectionId::new();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Resolve edits')")
+        .bind(user)
+        .bind(format!("resolve-{user}"))
+        .execute(&pool)
+        .await?;
+    sqlx::query("INSERT INTO collection_definitions(id,stable_key,title,owner_type,owner_user_id,kind,source,visibility) VALUES($1,$2,'Original','user',$3,'manual','manual','private')").bind(id.0).bind(id.stable_key()).bind(user).execute(&pool).await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let empty = repo.collection_editable_snapshot(user, id).await?;
+    let mut save = batch(&empty);
+    save.title = Some("Resolved".into());
+    let wrap = |r: &SaveCollectionEditsRequest| ResolveCollectionAuthoringOperationRequest {
+        schema_version: 1,
+        expected_server_id: r.expected_observation.authority.server_id,
+        operation: OriginalCollectionAuthoringOperation::SaveEdits {
+            collection_id: id,
+            request_json: serde_json::to_string(r).unwrap(),
+        },
+    };
+    let result = repo
+        .resolve_collection_authoring_operation(user, save.operation_id, wrap(&save))
+        .await?;
+    let CollectionAuthoringOperationOutcome::Committed { receipt } = result.outcome else {
+        panic!("expected commit")
+    };
+    assert_eq!(receipt.result_revision, 1);
+    assert!(
+        repo.save_collection_edits(user, id, save.clone())
+            .await?
+            .replayed
+    );
+    let mut stale = save.clone();
+    stale.operation_id = Uuid::now_v7();
+    let result = repo
+        .resolve_collection_authoring_operation(user, stale.operation_id, wrap(&stale))
+        .await?;
+    let CollectionAuthoringOperationOutcome::Rejected { rejection } = result.outcome else {
+        panic!("expected observation rejection")
+    };
+    assert_eq!(
+        rejection.reason,
+        CollectionAuthoringRejectionReason::EditObservationChanged
+    );
+    assert!(
+        repo.save_collection_edits(user, id, stale.clone())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("collection_operation_rejected")
+    );
+    let current = repo.collection_editable_snapshot(user, id).await?;
+    let mut wrong_version = batch(&current);
+    wrong_version.expected = CollectionEditVersion::Manual {
+        definition_revision: 99,
+    };
+    let result = repo
+        .resolve_collection_authoring_operation(
+            user,
+            wrong_version.operation_id,
+            wrap(&wrong_version),
+        )
+        .await?;
+    let CollectionAuthoringOperationOutcome::Rejected { rejection } = result.outcome else {
+        panic!("expected version rejection")
+    };
+    assert_eq!(
+        rejection.reason,
+        CollectionAuthoringRejectionReason::EditVersionChanged
+    );
+    let mut unavailable = stale.clone();
+    unavailable.operation_id = Uuid::now_v7();
+    unavailable.edits = vec![add("unavailable", MediaID::Movie(MovieID(Uuid::now_v7())))];
+    assert!(
+        repo.resolve_collection_authoring_operation(
+            user,
+            unavailable.operation_id,
+            wrap(&unavailable)
+        )
+        .await
+        .is_err()
+    );
+    assert!(matches!(
+        repo.collection_authoring_outcome(user, unavailable.operation_id)
+            .await?
+            .outcome,
+        CollectionAuthoringOperationOutcome::Unresolved { .. }
+    ));
+    let mut invalid_order = batch(&current);
+    invalid_order.order = Some(vec![existing(&CollectionMemberKey::new("not a member"))]);
+    assert!(
+        repo.resolve_collection_authoring_operation(
+            user,
+            invalid_order.operation_id,
+            wrap(&invalid_order)
+        )
+        .await
+        .is_err()
+    );
+    assert!(matches!(
+        repo.collection_authoring_outcome(user, invalid_order.operation_id)
+            .await?
+            .outcome,
+        CollectionAuthoringOperationOutcome::Unresolved { .. }
+    ));
+    assert_eq!(
+        repo.collection_editable_snapshot(user, id)
+            .await?
+            .observation,
+        current.observation
+    );
+    Ok(())
+}

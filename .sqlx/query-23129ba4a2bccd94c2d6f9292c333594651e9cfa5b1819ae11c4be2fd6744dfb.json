@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO collection_authoring_owner_fences(owner_id,fence) VALUES($1,$2) ON CONFLICT(owner_id) DO UPDATE SET fence=EXCLUDED.fence",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "23129ba4a2bccd94c2d6f9292c333594651e9cfa5b1819ae11c4be2fd6744dfb"
+}

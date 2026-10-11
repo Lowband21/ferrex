@@ -19,6 +19,9 @@ pub struct CollectionAuthoringCapabilities {
     pub browse_query_v1: bool,
     pub atomic_edit_v1: bool,
     pub live_order_v1: bool,
+    /// Requires all older writers to be drained before deployment opt-in.
+    #[serde(default)]
+    pub terminal_operation_resolution_v1: bool,
     pub supported_media_types: Vec<MediaTypeFilter>,
     pub supported_sorts: Vec<SortBy>,
     pub supported_search_modes: Vec<String>,
@@ -316,4 +319,73 @@ pub enum CollectionEdit {
 pub enum CollectionEditKey {
     Existing { item_key: CollectionMemberKey },
     Added { client_key: String },
+}
+
+
+/// Explicit resolution carries the retained request, not a reconstructed draft.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResolveCollectionAuthoringOperationRequest {
+    pub schema_version: u16,
+    pub expected_server_id: Uuid,
+    pub operation: OriginalCollectionAuthoringOperation,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum OriginalCollectionAuthoringOperation {
+    CreateBrowse {
+        request_json: String,
+    },
+    UpdateBrowse {
+        collection_id: CollectionId,
+        request_json: String,
+    },
+    SaveEdits {
+        collection_id: CollectionId,
+        request_json: String,
+    },
+}
+
+/// Unresolved is snapshot absence, never a terminal failure or a dispatch fence.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectionAuthoringOperationResult {
+    pub schema_version: u16,
+    pub account_id: Uuid,
+    pub server_id: Uuid,
+    pub outcome: CollectionAuthoringOperationOutcome,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum CollectionAuthoringOperationOutcome {
+    Committed {
+        receipt: CollectionAuthoringReceipt,
+    },
+    Rejected {
+        rejection: CollectionAuthoringRejection,
+    },
+    Unresolved {
+        operation_id: Uuid,
+    },
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CollectionAuthoringRejection {
+    pub operation_id: Uuid,
+    pub payload_hash: String,
+    pub reason: CollectionAuthoringRejectionReason,
+}
+
+/// Only the four pre-mutation validation failures can close an explicit resolve.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum CollectionAuthoringRejectionReason {
+    #[serde(rename = "collection_query_source_changed")]
+    QuerySourceChanged,
+    #[serde(rename = "collection_revision_changed")]
+    RevisionChanged,
+    #[serde(rename = "collection_edit_observation_changed")]
+    EditObservationChanged,
+    #[serde(rename = "collection_edit_version_changed")]
+    EditVersionChanged,
 }

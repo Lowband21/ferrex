@@ -267,6 +267,103 @@ async fn protected_authoring_roundtrip_receipt_and_snapshot_routes(
         saved.outcomes[0].member_key.as_ref(),
         Some(&final_snapshot.items[0].item_key)
     );
+    let enabled = std::env::var("FERREX_COLLECTION_AUTHORING_RESOLUTION_WRITERS_DRAINED")
+        .is_ok_and(|v| v == "true");
+    assert_eq!(cap.terminal_operation_resolution_v1, enabled);
+    let resolve_path =
+        |op: Uuid| v1::collections::AUTHORING_RESOLVE.replace("{operation_id}", &op.to_string());
+    let outcome_path =
+        |op: Uuid| v1::collections::AUTHORING_OUTCOME.replace("{operation_id}", &op.to_string());
+    let retained = ResolveCollectionAuthoringOperationRequest {
+        schema_version: 1,
+        expected_server_id: p.observation.authority.server_id,
+        operation: OriginalCollectionAuthoringOperation::CreateBrowse {
+            request_json: serde_json::to_string(&save)?,
+        },
+    };
+    server
+        .get(&outcome_path(operation))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    server
+        .post(&resolve_path(operation))
+        .json(&retained)
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
+    if !enabled {
+        server
+            .get(&outcome_path(operation))
+            .add_header("authorization", &auth)
+            .await
+            .assert_status(StatusCode::CONFLICT);
+        server
+            .post(&resolve_path(operation))
+            .add_header("authorization", &auth)
+            .json(&retained)
+            .await
+            .assert_status(StatusCode::CONFLICT);
+    } else {
+        let r = server
+            .post(&resolve_path(operation))
+            .add_header("authorization", &auth)
+            .json(&retained)
+            .await;
+        r.assert_status_ok();
+        let v: Value = r.json();
+        assert_eq!(v["data"]["outcome"]["kind"], "committed");
+        assert_eq!(v["data"]["account_id"], json!(owner));
+        let absent = server
+            .get(&outcome_path(operation))
+            .add_header("authorization", &foreign)
+            .await;
+        absent.assert_status_ok();
+        let v: Value = absent.json();
+        assert_eq!(v["data"]["outcome"]["kind"], "unresolved");
+        let stale_id = Uuid::now_v7();
+        let mut stale_save = save.clone();
+        stale_save["operation_id"] = json!(stale_id);
+        stale_save["expected_observation"]["member_count"] = json!(999);
+        let explicit = ResolveCollectionAuthoringOperationRequest {
+            schema_version: 1,
+            expected_server_id: p.observation.authority.server_id,
+            operation: OriginalCollectionAuthoringOperation::CreateBrowse {
+                request_json: serde_json::to_string(&stale_save)?,
+            },
+        };
+        let r = server
+            .post(&resolve_path(stale_id))
+            .add_header("authorization", &auth)
+            .json(&explicit)
+            .await;
+        r.assert_status_ok();
+        let v: Value = r.json();
+        assert_eq!(v["data"]["outcome"]["kind"], "rejected");
+        assert_eq!(
+            v["data"]["outcome"]["rejection"]["reason"],
+            "collection_query_source_changed"
+        );
+        let r = server
+            .get(&outcome_path(stale_id))
+            .add_header("authorization", &auth)
+            .await;
+        r.assert_status_ok();
+        let recovered: Value = r.json();
+        assert_eq!(recovered["data"]["outcome"], v["data"]["outcome"]);
+        server
+            .post(v1::collections::BROWSE_CREATE)
+            .add_header("authorization", &auth)
+            .json(&stale_save)
+            .await
+            .assert_status(StatusCode::CONFLICT);
+        server
+            .get(
+                &v1::collections::AUTHORING_OPERATION
+                    .replace("{operation_id}", &stale_id.to_string()),
+            )
+            .add_header("authorization", &auth)
+            .await
+            .assert_status(StatusCode::NOT_FOUND);
+    }
     let _: CollectionId = ack.collection_id;
     Ok(())
 }

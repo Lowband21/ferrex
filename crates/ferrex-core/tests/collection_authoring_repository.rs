@@ -899,3 +899,665 @@ async fn receipt_recovery_survives_unrelated_corpus_drift_without_replaying_writ
     );
     Ok(())
 }
+
+fn resolve_create(
+    request: &CreateBrowseCollectionRequest,
+) -> ResolveCollectionAuthoringOperationRequest {
+    ResolveCollectionAuthoringOperationRequest {
+        schema_version: 1,
+        expected_server_id: request.expected_observation.authority.server_id,
+        operation: OriginalCollectionAuthoringOperation::CreateBrowse {
+            request_json: serde_json::to_string(request).unwrap(),
+        },
+    }
+}
+fn committed(outcome: CollectionAuthoringOperationResult) -> CollectionAuthoringReceipt {
+    match outcome.outcome {
+        CollectionAuthoringOperationOutcome::Committed { receipt } => receipt,
+        other => panic!("expected committed, got {other:?}"),
+    }
+}
+fn rejected(outcome: CollectionAuthoringOperationResult) -> CollectionAuthoringRejection {
+    match outcome.outcome {
+        CollectionAuthoringOperationOutcome::Rejected { rejection } => rejection,
+        other => panic!("expected rejected, got {other:?}"),
+    }
+}
+async fn wait_authoring_waiters(pool: &PgPool, count: i64) -> Result<()> {
+    for _ in 0..150 {
+        let waiting: i64 = sqlx::query_scalar("SELECT count(*) FROM pg_stat_activity WHERE datname=current_database() AND wait_event='advisory'").fetch_one(pool).await?;
+        if waiting >= count {
+            return Ok(());
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    anyhow::bail!("authoring requests did not reach the advisory-lock barrier")
+}
+async fn resolution_race(pool: PgPool, existing: bool) -> Result<()> {
+    let user = owner(&pool).await?;
+    movie(&pool, 0).await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let spec = input(filters(SortBy::Title));
+    let p = preview(&repo, user, spec.clone()).await?;
+    let save = create(spec, &p);
+    if existing {
+        sqlx::query("INSERT INTO collection_authoring_owner_fences VALUES($1,$2)")
+            .bind(user)
+            .bind(Uuid::now_v7())
+            .execute(&pool)
+            .await?;
+    }
+    // Sequence changes survive aborted transactions, proving real restart rather
+    // than merely two eventual responses or accidental scheduler serialization.
+    sqlx::raw_sql("CREATE SEQUENCE fence_attempts; CREATE FUNCTION count_fence_attempt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('fence_attempts'); RETURN NEW; END $$; CREATE TRIGGER count_fence_attempt BEFORE INSERT ON collection_authoring_owner_fences FOR EACH ROW EXECUTE FUNCTION count_fence_attempt();").execute(&pool).await?;
+    let mut barrier = pool.begin().await?;
+    let key = i64::from_be_bytes(user.as_bytes()[..8].try_into().unwrap());
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(key)
+        .execute(&mut *barrier)
+        .await?;
+    if existing {
+        sqlx::query("UPDATE collection_authoring_owner_fences SET fence=$2 WHERE owner_id=$1")
+            .bind(user)
+            .bind(Uuid::now_v7())
+            .execute(&mut *barrier)
+            .await?;
+    }
+    let a_pool = pool.clone();
+    let a_save = save.clone();
+    let original = tokio::spawn(async move {
+        PostgresCollectionRepository::new(a_pool)
+            .create_browse_collection(user, a_save)
+            .await
+    });
+    wait_authoring_waiters(&pool, 1).await?;
+    let b_pool = pool.clone();
+    let b_save = save.clone();
+    let resolve = tokio::spawn(async move {
+        PostgresCollectionRepository::new(b_pool)
+            .resolve_collection_authoring_operation(
+                user,
+                b_save.operation_id,
+                resolve_create(&b_save),
+            )
+            .await
+    });
+    wait_authoring_waiters(&pool, 2).await?;
+    assert!(matches!(
+        repo.collection_authoring_outcome(user, save.operation_id)
+            .await?
+            .outcome,
+        CollectionAuthoringOperationOutcome::Unresolved { .. }
+    ));
+    assert!(
+        repo.collection_authoring_operation(user, save.operation_id)
+            .await
+            .is_err()
+    );
+    barrier.commit().await?;
+    let a = original.await??;
+    let b = committed(resolve.await??);
+    assert_eq!(a.collection_id, b.collection_id);
+    assert_eq!(a.payload_hash, b.payload_hash);
+    let attempts: i64 = sqlx::query_scalar("SELECT last_value FROM fence_attempts")
+        .fetch_one(&pool)
+        .await?;
+    assert!(
+        attempts >= if existing { 4 } else { 3 },
+        "no empirical RR retry: {attempts}"
+    );
+    let definitions: i64 =
+        sqlx::query_scalar("SELECT count(*) FROM collection_definitions WHERE owner_user_id=$1")
+            .bind(user)
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(definitions, 1);
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM collection_authoring_rejections")
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+    Ok(())
+}
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn resolution_first_fence_insert_restarts_original_and_resolve(pool: PgPool) -> Result<()> {
+    resolution_race(pool, false).await
+}
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn resolution_existing_fence_refreshes_waiter_snapshots(pool: PgPool) -> Result<()> {
+    resolution_race(pool, true).await
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn resolution_rejection_fences_delayed_original_after_source_returns(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    let id = movie(&pool, 0).await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let mut f = filters(SortBy::Title);
+    f.search = Some("Alpha".into());
+    let spec = input(f);
+    let p = preview(&repo, user, spec.clone()).await?;
+    let save = create(spec, &p);
+    resolution_title(&pool, id, "Beta").await?;
+    // Ordinary stale retries do not create terminal records.
+    assert!(
+        repo.create_browse_collection(user, save.clone())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM collection_authoring_rejections")
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+    let mut barrier = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(i64::from_be_bytes(user.as_bytes()[..8].try_into().unwrap()))
+        .execute(&mut *barrier)
+        .await?;
+    let b_pool = pool.clone();
+    let b_save = save.clone();
+    let resolving = tokio::spawn(async move {
+        PostgresCollectionRepository::new(b_pool)
+            .resolve_collection_authoring_operation(
+                user,
+                b_save.operation_id,
+                resolve_create(&b_save),
+            )
+            .await
+    });
+    wait_authoring_waiters(&pool, 1).await?;
+    let a_pool = pool.clone();
+    let a_save = save.clone();
+    let delayed = tokio::spawn(async move {
+        PostgresCollectionRepository::new(a_pool)
+            .create_browse_collection(user, a_save)
+            .await
+    });
+    wait_authoring_waiters(&pool, 2).await?;
+    barrier.commit().await?;
+    // Simulate losing the terminal acknowledgement; recover through a fresh repository.
+    let _ = resolving.await??;
+    let closed = rejected(
+        PostgresCollectionRepository::new(pool.clone())
+            .collection_authoring_outcome(user, save.operation_id)
+            .await?,
+    );
+    assert_eq!(
+        closed.reason,
+        CollectionAuthoringRejectionReason::QuerySourceChanged
+    );
+    assert!(
+        delayed
+            .await?
+            .unwrap_err()
+            .to_string()
+            .contains("collection_operation_rejected")
+    );
+    resolution_title(&pool, id, "Alpha 0").await?;
+    assert_eq!(
+        preview(&repo, user, save.input.clone()).await?.observation,
+        save.expected_observation
+    );
+    assert!(
+        repo.create_browse_collection(user, save.clone())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("collection_operation_rejected")
+    );
+    assert_eq!(
+        rejected(
+            repo.collection_authoring_outcome(user, save.operation_id)
+                .await?
+        )
+        .payload_hash,
+        closed.payload_hash
+    );
+    assert_eq!(
+        rejected(
+            repo.resolve_collection_authoring_operation(
+                user,
+                save.operation_id,
+                resolve_create(&save)
+            )
+            .await?
+        )
+        .reason,
+        closed.reason
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM collection_definitions WHERE owner_user_id=$1"
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    let mut altered = save.clone();
+    altered.title = "different".into();
+    assert!(
+        repo.create_browse_collection(user, altered.clone())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("collection_operation_payload_changed")
+    );
+    assert!(
+        repo.resolve_collection_authoring_operation(
+            user,
+            altered.operation_id,
+            resolve_create(&altered)
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("collection_operation_payload_changed")
+    );
+    let foreign = owner(&pool).await?;
+    assert!(matches!(
+        repo.collection_authoring_outcome(foreign, save.operation_id)
+            .await?
+            .outcome,
+        CollectionAuthoringOperationOutcome::Unresolved { .. }
+    ));
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let current = access.resolve_corpus(user).await?;
+    access
+        .update_policy(
+            user,
+            user,
+            ferrex_core::api::types::content_access::UpdateContentAccessRequest {
+                expected_revision: current.policy_revision(),
+                all_libraries: true,
+                library_ids: vec![],
+            },
+        )
+        .await?;
+    assert!(
+        repo.collection_authoring_outcome(user, save.operation_id)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("collection_authority_changed")
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM collection_authoring_rejections")
+            .fetch_one(&pool)
+            .await?,
+        1
+    );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn resolution_lost_ack_deleted_receipt_and_nonterminal_boundaries(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    movie(&pool, 0).await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let spec = input(filters(SortBy::Title));
+    let p = preview(&repo, user, spec.clone()).await?;
+    let save = create(spec, &p);
+    // Discard the returned acknowledgement, then recover solely by operation ID.
+    let _ = repo
+        .resolve_collection_authoring_operation(user, save.operation_id, resolve_create(&save))
+        .await?;
+    let receipt = committed(
+        repo.collection_authoring_outcome(user, save.operation_id)
+            .await?,
+    );
+    assert_eq!(
+        repo.create_browse_collection(user, save.clone())
+            .await?
+            .collection_id,
+        receipt.collection_id
+    );
+    sqlx::query("DELETE FROM collection_definitions WHERE id=$1")
+        .bind(receipt.collection_id.0)
+        .execute(&pool)
+        .await?;
+    assert!(
+        !committed(
+            repo.resolve_collection_authoring_operation(
+                user,
+                save.operation_id,
+                resolve_create(&save)
+            )
+            .await?
+        )
+        .available
+    );
+    assert!(
+        !repo
+            .collection_authoring_operation(user, save.operation_id)
+            .await?
+            .available
+    );
+    let foreign = owner(&pool).await?;
+    assert!(matches!(
+        repo.collection_authoring_outcome(foreign, save.operation_id)
+            .await?
+            .outcome,
+        CollectionAuthoringOperationOutcome::Unresolved { .. }
+    ));
+    let mut fresh = save.clone();
+    fresh.operation_id = Uuid::now_v7();
+    let mut wrong_server = resolve_create(&fresh);
+    wrong_server.expected_server_id = Uuid::now_v7();
+    assert!(
+        repo.resolve_collection_authoring_operation(user, fresh.operation_id, wrong_server)
+            .await
+            .is_err()
+    );
+    assert!(
+        repo.resolve_collection_authoring_operation(user, Uuid::now_v7(), resolve_create(&fresh))
+            .await
+            .is_err()
+    );
+    let mut unsupported = resolve_create(&fresh);
+    unsupported.schema_version = 99;
+    assert!(
+        repo.resolve_collection_authoring_operation(user, fresh.operation_id, unsupported)
+            .await
+            .is_err()
+    );
+    let mut malformed = resolve_create(&fresh);
+    malformed.operation = OriginalCollectionAuthoringOperation::CreateBrowse {
+        request_json: "{\"extra\":true}".into(),
+    };
+    assert!(
+        repo.resolve_collection_authoring_operation(user, fresh.operation_id, malformed)
+            .await
+            .is_err()
+    );
+    // Inaccessible retained library with otherwise matching current authority
+    // must fail scope preflight, not become a source/revision rejection.
+    let mut outside = fresh.clone();
+    outside.input = BrowseCollectionInput::LibraryControls {
+        library_id: LibraryId(Uuid::now_v7()),
+        filters: filters(SortBy::Title),
+    };
+    assert!(
+        repo.resolve_collection_authoring_operation(
+            user,
+            outside.operation_id,
+            resolve_create(&outside)
+        )
+        .await
+        .is_err()
+    );
+    let access = PostgresContentAccessRepository::new(pool.clone());
+    let current = access.resolve_corpus(user).await?;
+    access
+        .update_policy(
+            user,
+            user,
+            ferrex_core::api::types::content_access::UpdateContentAccessRequest {
+                expected_revision: current.policy_revision(),
+                all_libraries: false,
+                library_ids: vec![],
+            },
+        )
+        .await?;
+    assert!(
+        repo.resolve_collection_authoring_operation(
+            user,
+            fresh.operation_id,
+            resolve_create(&fresh)
+        )
+        .await
+        .unwrap_err()
+        .to_string()
+        .contains("collection_authority_changed")
+    );
+    assert!(
+        repo.collection_authoring_outcome(user, save.operation_id)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("collection_authority_changed")
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM collection_authoring_rejections")
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM collection_definitions WHERE owner_user_id=$1"
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn resolution_late_failure_rolls_back_success_and_rejection(pool: PgPool) -> Result<()> {
+    let user = owner(&pool).await?;
+    let id = movie(&pool, 0).await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let mut f = filters(SortBy::Title);
+    f.search = Some("Alpha".into());
+    let spec = input(f);
+    let p = preview(&repo, user, spec.clone()).await?;
+    let save = create(spec, &p);
+    sqlx::raw_sql("CREATE FUNCTION fail_resolution_outcome() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture final outcome failure'; END $$; CREATE TRIGGER fail_success BEFORE INSERT ON collection_authoring_operations FOR EACH ROW EXECUTE FUNCTION fail_resolution_outcome(); CREATE TRIGGER fail_rejection BEFORE INSERT ON collection_authoring_rejections FOR EACH ROW EXECUTE FUNCTION fail_resolution_outcome();").execute(&pool).await?;
+    assert!(
+        repo.resolve_collection_authoring_operation(user, save.operation_id, resolve_create(&save))
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM collection_definitions WHERE owner_user_id=$1"
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    resolution_title(&pool, id, "Beta").await?;
+    assert!(
+        repo.resolve_collection_authoring_operation(user, save.operation_id, resolve_create(&save))
+            .await
+            .is_err()
+    );
+    assert!(matches!(
+        repo.collection_authoring_outcome(user, save.operation_id)
+            .await?
+            .outcome,
+        CollectionAuthoringOperationOutcome::Unresolved { .. }
+    ));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM collection_authoring_owner_fences WHERE owner_id=$1"
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?,
+        0
+    );
+    sqlx::raw_sql("DROP TRIGGER fail_success ON collection_authoring_operations; DROP TRIGGER fail_rejection ON collection_authoring_rejections;").execute(&pool).await?;
+    resolution_title(&pool, id, "Alpha 0").await?;
+    repo.create_browse_collection(user, save).await?;
+    Ok(())
+}
+
+async fn resolution_title(pool: &PgPool, id: MediaID, title: &str) -> Result<()> {
+    sqlx::query("UPDATE movie_references SET title=$2 WHERE id=$1")
+        .bind(id.as_uuid())
+        .bind(title)
+        .execute(pool)
+        .await?;
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=jsonb_set(payload,'{title}',to_jsonb($2::text)) WHERE media_id=$1").bind(id.as_uuid()).bind(title).execute(pool).await?;
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn resolution_browse_update_revision_rejection_preserves_definition(
+    pool: PgPool,
+) -> Result<()> {
+    let user = owner(&pool).await?;
+    movie(&pool, 0).await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let spec = input(filters(SortBy::Title));
+    let p = preview(&repo, user, spec.clone()).await?;
+    let receipt = repo
+        .create_browse_collection(user, create(spec.clone(), &p))
+        .await?;
+    let update = UpdateBrowseCollectionRequest {
+        schema_version: 1,
+        operation_id: Uuid::now_v7(),
+        expected_revision: receipt.result_revision,
+        title: "Updated".into(),
+        input: spec,
+        expected_observation: p.observation.clone(),
+    };
+    let wrap = |r: &UpdateBrowseCollectionRequest| ResolveCollectionAuthoringOperationRequest {
+        schema_version: 1,
+        expected_server_id: r.expected_observation.authority.server_id,
+        operation: OriginalCollectionAuthoringOperation::UpdateBrowse {
+            collection_id: receipt.collection_id,
+            request_json: serde_json::to_string(r).unwrap(),
+        },
+    };
+    assert_eq!(
+        committed(
+            repo.resolve_collection_authoring_operation(user, update.operation_id, wrap(&update))
+                .await?
+        )
+        .result_revision,
+        2
+    );
+    assert!(
+        repo.update_browse_collection(user, receipt.collection_id, update.clone())
+            .await?
+            .replayed
+    );
+    let mut stale = update.clone();
+    stale.operation_id = Uuid::now_v7();
+    stale.title = "Must not save".into();
+    assert_eq!(
+        rejected(
+            repo.resolve_collection_authoring_operation(user, stale.operation_id, wrap(&stale))
+                .await?
+        )
+        .reason,
+        CollectionAuthoringRejectionReason::RevisionChanged
+    );
+    assert!(
+        repo.update_browse_collection(user, receipt.collection_id, stale.clone())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("collection_operation_rejected")
+    );
+    // Cross-action reuse of an operation cannot bypass its payload binding.
+    let mut create_again = create(update.input.clone(), &p);
+    create_again.operation_id = stale.operation_id;
+    assert!(
+        repo.create_browse_collection(user, create_again)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("collection_operation_payload_changed")
+    );
+    let state = repo
+        .collection_authoring_state(user, receipt.collection_id)
+        .await?;
+    assert_eq!(state.definition_revision, 2);
+    assert_eq!(state.title, "Updated");
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn resolution_retry_exhaustion_and_timeout_are_nonterminal(pool: PgPool) -> Result<()> {
+    let user = owner(&pool).await?;
+    movie(&pool, 0).await?;
+    let repo = PostgresCollectionRepository::new(pool.clone());
+    let spec = input(filters(SortBy::Title));
+    let p = preview(&repo, user, spec.clone()).await?;
+    let save = create(spec, &p);
+    sqlx::raw_sql("CREATE SEQUENCE forced_resolution_retries; CREATE FUNCTION force_resolution_retry() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN PERFORM nextval('forced_resolution_retries'); RAISE EXCEPTION 'fixture serialization conflict' USING ERRCODE='40001'; END $$; CREATE TRIGGER force_resolution_retry BEFORE INSERT ON collection_authoring_owner_fences FOR EACH ROW EXECUTE FUNCTION force_resolution_retry();").execute(&pool).await?;
+    assert!(
+        repo.resolve_collection_authoring_operation(user, save.operation_id, resolve_create(&save))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("collection_authoring_changed")
+    );
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT last_value FROM forced_resolution_retries")
+            .fetch_one(&pool)
+            .await?,
+        3
+    );
+    assert!(matches!(
+        repo.collection_authoring_outcome(user, save.operation_id)
+            .await?
+            .outcome,
+        CollectionAuthoringOperationOutcome::Unresolved { .. }
+    ));
+    sqlx::raw_sql("DROP TRIGGER force_resolution_retry ON collection_authoring_owner_fences")
+        .execute(&pool)
+        .await?;
+    let mut barrier = pool.begin().await?;
+    sqlx::query("SELECT pg_advisory_xact_lock($1)")
+        .bind(i64::from_be_bytes(user.as_bytes()[..8].try_into().unwrap()))
+        .execute(&mut *barrier)
+        .await?;
+    assert!(
+        repo.resolve_collection_authoring_operation(user, save.operation_id, resolve_create(&save))
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("collection_authoring_timeout")
+    );
+    barrier.commit().await?;
+    assert!(matches!(
+        repo.collection_authoring_outcome(user, save.operation_id)
+            .await?
+            .outcome,
+        CollectionAuthoringOperationOutcome::Unresolved { .. }
+    ));
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT count(*) FROM collection_authoring_rejections")
+            .fetch_one(&pool)
+            .await?,
+        0
+    );
+    repo.create_browse_collection(user, save).await?;
+    Ok(())
+}

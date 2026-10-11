@@ -225,6 +225,8 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .route(v1::collections::BROWSE_UPDATE, put(crate::handlers::collection_authoring::update))
         .route(v1::collections::AUTHORING, get(crate::handlers::collection_authoring::read))
         .route(v1::collections::AUTHORING_OPERATION, get(crate::handlers::collection_authoring::operation))
+        .route(v1::collections::AUTHORING_OUTCOME, get(crate::handlers::collection_authoring::outcome))
+        .route(v1::collections::AUTHORING_RESOLVE, post(crate::handlers::collection_authoring::resolve))
         .route(
             v1::collections::COLLECTION,
             get(collections::list_collections_handler)
