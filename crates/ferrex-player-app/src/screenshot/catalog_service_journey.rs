@@ -7,6 +7,7 @@ fn native_catalog_index_cold_details_save_and_return() {
         manager::DeviceIdentity, messages::AuthMessage,
     };
     use crate::domains::ui::library_ui::all_libraries;
+    use crate::domains::ui::views::library_surface::card_summaries;
     use crate::infra::repository::QualifiedMediaQuery;
     use collections::CollectionsMessage as C;
     use ferrex_core::api::types::collections::CollectionId;
@@ -86,6 +87,25 @@ fn native_catalog_index_cold_details_save_and_return() {
         .save(),
     )
     .unwrap();
+    // Exercise the persisted Wide preference on a clean device profile, before
+    // normal authentication/bootstrap. This is not a repository or API fixture.
+    let preference_dir =
+        PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap())
+            .join("ferrex-player");
+    fs::create_dir_all(&preference_dir).unwrap();
+    let preference_path = preference_dir.join("library-views-v1.json");
+    assert!(
+        !preference_path.exists(),
+        "preserve previous preference evidence"
+    );
+    fs::write(
+        preference_path,
+        serde_json::to_vec(&json!({"version":1,"preferences":{
+            "browse":"Wide","collections":"Wide","channels":"Wide"
+        }}))
+        .unwrap(),
+    )
+    .unwrap();
     let library: LibraryId =
         serde_json::from_value(manifest["library_id"].clone()).unwrap();
     let collection: CollectionId =
@@ -119,6 +139,8 @@ fn native_catalog_index_cold_details_save_and_return() {
                         lookup.records.first().is_some_and(Option::is_some)
                     })
             });
+            let cold_summary =
+                card_summaries::lookup(state, cold_media, Some(library));
             let key = collections::collections_tab(state)
                 .and_then(|t| t.workspaces.get(&collection))
                 .and_then(|w| w.published())
@@ -138,6 +160,7 @@ fn native_catalog_index_cold_details_save_and_return() {
                     .get(&SurfaceId::BrowseAll)
                     .map_or(0.0, |s| s.scroll_y);
             json!({"cold_loaded":cold_loaded, "cold_item_key":key, "detail_id":detail_id,
+                "cold_summary":cold_summary.and_then(|card|card.summary).map(|summary|json!({"title":summary.title,"year":summary.year,"poster_iid":summary.poster_iid,"backdrop_iid":summary.backdrop_iid})),
                 "all_count":all.map(|a|a.index.movies.len()+a.index.series.len()),
                 "all_counts":all.map(|a|json!(a.counts)),
                 "all_query":all.map(|a|json!(a.normalized_query)),
@@ -161,7 +184,7 @@ fn native_catalog_index_cold_details_save_and_return() {
     let mut trace = vec![
         json!({"source_revision":source,"run_id":manifest["run_id"],"stubs":false,
         "input_boundary":"Production reducer messages for query/Save/member actions; native pointers for the edge scrollbar and Back. Separate owner captures verify toolbar input/layout.",
-        "data_boundary":"Isolated HTTP/PostgreSQL fixture; no production account mutation, provider inference or playback assets."}),
+        "data_boundary":"Isolated HTTP/PostgreSQL fixture with a persisted Wide preference; no production account mutation, provider inference or playback start."}),
     ];
     until(
         &mut emulator,
@@ -213,23 +236,24 @@ fn native_catalog_index_cold_details_save_and_return() {
         &mut receiver,
         &latest,
         deadline,
-        "collection hydration",
+        "cold collection presentation summary",
         |s| {
             s["collection_id"] == manifest["collection_id"]
-                && s["extra"]["cold_loaded"] == true
+                && s["extra"]["cold_loaded"] == false
+                && s["extra"]["cold_summary"]["title"].is_string()
                 && !s["extra"]["cold_item_key"].is_null()
         },
     );
     checkpoint(
         &path,
-        "server-available-member-hydrated",
+        "server-member-summary-without-rich-hydration",
         &latest,
         &mut trace,
     );
     capture(
         &emulator,
         &program,
-        &output.join("01-hydrated-collection.png"),
+        &output.join("01-cold-summary-collection.png"),
         size,
     );
     let collection_origin = latest.borrow().clone();
@@ -256,7 +280,10 @@ fn native_catalog_index_cold_details_save_and_return() {
         &latest,
         deadline,
         "exact movie details",
-        |s| s["extra"]["detail_id"] == manifest["cold_media"],
+        |s| {
+            s["extra"]["detail_id"] == manifest["cold_media"]
+                && s["extra"]["cold_loaded"] == true
+        },
     );
     checkpoint(&path, "correct-details", &latest, &mut trace);
     capture(
