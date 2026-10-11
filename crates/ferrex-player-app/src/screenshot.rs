@@ -1686,3 +1686,9 @@ mod browse_performance_tests;
 
 #[cfg(test)]
 mod browse_control_row_tests;
+
+#[cfg(test)]
+mod browse_mode_performance_tests;
+
+#[cfg(test)]
+mod browse_wide_pipeline_tests;

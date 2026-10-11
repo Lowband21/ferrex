@@ -23,7 +23,13 @@ use iced_test::{
 };
 
 fn indexed_fixture(count: usize) -> State {
-    let mut state = super::browse_performance_tests::fixture(count);
+    indexed_fixture_counts(count * 4 / 5, count - count * 4 / 5)
+}
+
+pub(super) fn indexed_fixture_counts(movies: usize, series: usize) -> State {
+    let count = movies + series;
+    let mut state =
+        super::browse_performance_tests::fixture_counts(movies, series);
     let grant = state.content_access.clone().unwrap();
     let api = std::sync::Arc::new(
         crate::infra::testing::stubs::TestApiService::new("http://127.0.0.1:9"),
@@ -49,7 +55,6 @@ fn indexed_fixture(count: usize) -> State {
         .find(|lib| lib.library_type == ferrex_model::LibraryType::Series)
         .unwrap()
         .id;
-    let movies = count * 4 / 5;
     let items = (0..movies)
         .map(|i| CatalogIndexEntry {
             media_id: MediaID::Movie(MovieID(uuid::Uuid::from_u128(

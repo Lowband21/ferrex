@@ -28,22 +28,39 @@ pub fn surface_inset<'a, Message: Clone + 'a>(
     render_card: impl Fn(LibraryCard, SurfaceGeometry) -> Element<'a, Message>,
     on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
 ) -> Element<'a, Message> {
-    let visible = geometry.visible(items.len(), retained);
+    surface_indexed_inset(
+        items.len(),
+        retained,
+        geometry,
+        inset,
+        |index, geometry| render_card(items[index].clone(), geometry),
+        on_scroll,
+    )
+}
+
+/// Render retained ordered positions without hydrating or allocating offscreen cards.
+pub(crate) fn surface_indexed_inset<'a, Message: Clone + 'a>(
+    count: usize,
+    retained: &SurfaceState,
+    geometry: SurfaceGeometry,
+    inset: f32,
+    render_card: impl Fn(usize, SurfaceGeometry) -> Element<'a, Message>,
+    on_scroll: impl Fn(scrollable::Viewport) -> Message + 'a,
+) -> Element<'a, Message> {
+    let visible = geometry.visible(count, retained);
     let first_row = visible.start / geometry.columns;
     let end_row = visible.end.div_ceil(geometry.columns);
-    let total_rows = items.len().div_ceil(geometry.columns);
+    let total_rows = count.div_ceil(geometry.columns);
     let mut content =
         column![Space::new().height(first_row as f32 * geometry.row_height)]
             .spacing(0);
     for row_index in first_row..end_row {
         let mut cards = row![].spacing(geometry.gap);
-        for item in items
-            .iter()
-            .skip(row_index * geometry.columns)
-            .take(geometry.columns)
+        for index in row_index * geometry.columns
+            ..((row_index + 1) * geometry.columns).min(count)
         {
             cards = cards.push(
-                container(render_card(item.clone(), geometry))
+                container(render_card(index, geometry))
                     .width(geometry.card_width)
                     .height(geometry.card_height),
             );
@@ -154,12 +171,27 @@ pub fn wide_card_with_poster<'a>(
     poster_iid: Option<uuid::Uuid>,
     actions: Element<'a, UiMessage>,
 ) -> Element<'a, UiMessage> {
+    wide_card_with_poster_priority(
+        state,
+        card,
+        geometry,
+        poster_iid,
+        ferrex_core::player_prelude::Priority::Visible,
+        actions,
+    )
+}
+pub(crate) fn wide_card_with_poster_priority<'a>(
+    state: &'a State,
+    card: LibraryCard,
+    geometry: SurfaceGeometry,
+    poster_iid: Option<uuid::Uuid>,
+    priority: ferrex_core::player_prelude::Priority,
+    actions: Element<'a, UiMessage>,
+) -> Element<'a, UiMessage> {
     use crate::infra::shader_widgets::poster::artwork::{
         ReflectedArtwork, ReflectionAxis,
     };
-    use ferrex_core::player_prelude::{
-        BackdropSize, ImageRequest, ImageSize, MediaIDLike, Priority,
-    };
+    use ferrex_core::player_prelude::{ImageRequest, ImageSize, MediaIDLike};
     use std::hash::{Hash, Hasher};
     let scale = state.domains.ui.state.size_provider.scale;
     let plane = iced::Color::from_rgb8(10, 17, 23);
@@ -175,9 +207,13 @@ pub fn wide_card_with_poster<'a>(
         .and_then(|iid| {
             let request = ImageRequest::new(
                 iid,
-                ImageSize::Backdrop(BackdropSize::W1280),
+                ImageSize::Backdrop(super::wide_images::backdrop_size(
+                    state,
+                    iid,
+                    geometry.card_width,
+                )),
             )
-            .with_priority(Priority::Visible);
+            .with_priority(priority);
             if let Some((handle, _, _)) =
                 state.image_service.take_loaded_entry(&request)
             {
@@ -248,12 +284,14 @@ pub fn wide_card_with_poster<'a>(
             crate::domains::ui::widgets::image_for(media.media_id.to_uuid())
                 .iid(poster_iid)
                 .skip_request(poster_iid.is_none())
-                .request_size(ImageSize::poster())
+                .request_size(ImageSize::Poster(
+                    super::wide_images::poster_size(state, poster_iid, scale),
+                ))
                 .display_size(poster_width, poster_height)
                 .radius(4.0)
                 .placeholder(lucide_icons::Icon::Film)
                 .theme_color(plane)
-                .priority(Priority::Visible)
+                .priority(priority)
                 .tight_bounds()
                 .no_animation()
                 .hover_scale_enabled(false)

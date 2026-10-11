@@ -12,6 +12,11 @@ use iced_test::runtime::{UserInterface, user_interface};
 use serde_json::json;
 
 pub(super) fn fixture(count: usize) -> State {
+    fixture_counts(count * 4 / 5, count - count * 4 / 5)
+}
+
+pub(super) fn fixture_counts(movie_count: usize, series_count: usize) -> State {
+    let count = movie_count + series_count;
     let config = AppConfig::new("http://127.0.0.1:9").with_test_stubs(true);
     let mut state =
         PlayerScenario::DesktopCollectionsManualEditor.build(&config);
@@ -48,7 +53,7 @@ pub(super) fn fixture(count: usize) -> State {
         .repo_accessor
         .local_catalogue_snapshot(&grant, None)
         .unwrap();
-    let movie = snapshot
+    let mut movie = snapshot
         .records
         .iter()
         .find_map(|r| match &r.media {
@@ -56,7 +61,7 @@ pub(super) fn fixture(count: usize) -> State {
             _ => None,
         })
         .unwrap();
-    let series = snapshot
+    let mut series = snapshot
         .records
         .iter()
         .find_map(|r| match &r.media {
@@ -64,6 +69,32 @@ pub(super) fn fixture(count: usize) -> State {
             _ => None,
         })
         .unwrap();
+    if std::env::var_os("FERREX_BROWSE_RICH_METADATA").is_some() {
+        let overview = "A long catalogue synopsis with relationships, conflicts and descriptive locations. ".repeat(64);
+        let cast: Vec<ferrex_model::details::CastMember> = (0..48).map(|i| serde_json::from_value(serde_json::json!({"id":i,"name":format!("Performer {i} with a deliberately long display name"),"character":format!("Character {i} with an equally long role description"),"order":i})).unwrap()).collect();
+        let crew: Vec<ferrex_model::details::CrewMember> = (0..24).map(|i| serde_json::from_value(serde_json::json!({"id":i,"name":format!("Crew member {i} with a long display name"),"job":"Detailed production job","department":"Production department"})).unwrap()).collect();
+        let keywords: Vec<_> = (0..32).map(|i| ferrex_model::details::Keyword{id:i,name:format!("Catalogue keyword {i} with additional contextual description")}).collect();
+        let related: Vec<_> = (0..48)
+            .map(|i| ferrex_model::details::RelatedMediaRef {
+                tmdb_id: i,
+                title: Some(format!(
+                    "Related title {i} with its long catalogue subtitle"
+                )),
+            })
+            .collect();
+        movie.details.overview = Some(overview.clone());
+        movie.details.cast = cast.clone();
+        movie.details.crew = crew.clone();
+        movie.details.keywords = keywords.clone();
+        movie.details.recommendations = related.clone();
+        movie.details.similar = related.clone();
+        series.details.overview = Some(overview);
+        series.details.cast = cast;
+        series.details.crew = crew;
+        series.details.keywords = keywords;
+        series.details.recommendations = related.clone();
+        series.details.similar = related;
+    }
     let mut libraries = state.domains.library.state.libraries.clone();
     for lib in &mut libraries {
         lib.media = None;
@@ -73,7 +104,7 @@ pub(super) fn fixture(count: usize) -> State {
     )
     .unwrap();
     let batch = MovieBatchId::new(1).unwrap();
-    let movies = (0..count * 4 / 5)
+    let movies = (0..movie_count)
         .map(|i| {
             let mut m = movie.clone();
             m.id = MovieID(uuid::Uuid::from_u128(100_000 + i as u128));
@@ -97,7 +128,7 @@ pub(super) fn fixture(count: usize) -> State {
         .unwrap(),
     )
     .unwrap();
-    for i in 0..count - count * 4 / 5 {
+    for i in 0..series_count {
         let mut s = series.clone();
         s.id = SeriesID(uuid::Uuid::from_u128(200_000 + i as u128));
         s.title = ferrex_model::titles::SeriesTitle::new(format!(

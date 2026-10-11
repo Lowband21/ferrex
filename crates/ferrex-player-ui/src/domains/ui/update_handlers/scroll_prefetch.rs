@@ -26,6 +26,13 @@ const MAX_YOKES_PER_PASS_WHEN_KINETIC: usize = 16;
     profiling::function
 )]
 pub fn maybe_run_grid_scroll_prefetch(state: &mut State, now: Instant) {
+    if crate::domains::ui::views::browse_controls::active(state)
+        && crate::domains::ui::views::library_surface::current_surface(state)
+            .is_some_and(|id|crate::domains::ui::views::library_surface::retained(state).preferences.mode(id)==crate::domains::ui::views::library_surface::ViewMode::Wide)
+    {
+        crate::domains::ui::views::library_surface::wide_images::prefetch(state, now);
+        return;
+    }
     let debounce_ms = state.runtime_config.scroll_debounce_ms();
     let throttle_ms = (debounce_ms / 2).max(PREFETCH_THROTTLE_FLOOR_MS);
 

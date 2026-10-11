@@ -245,16 +245,35 @@ fn right_view(state: &State) -> Element<'_, UiMessage> {
         state.domains.ui.state.sort_order,
     );
     let ui = &state.domains.ui.state;
-    let n = ui.selected_genres.len()
-        + ui.selected_decade.iter().count()
-        + usize::from(
-            ui.selected_resolution
-                != ferrex_core::player_prelude::UiResolution::Any,
-        )
-        + usize::from(
-            ui.selected_watch_status
-                != ferrex_core::player_prelude::UiWatchStatus::Any,
-        );
+    let applied_filters = match ui.scope {
+        Scope::BrowseAll => {
+            crate::domains::ui::library_ui::all_libraries::applied(state)
+                .map(|applied| &applied.filters)
+        }
+        Scope::Library(id) => {
+            use crate::domains::ui::tabs::{TabId, TabState};
+            state
+                .tab_manager
+                .get_tab(TabId::Library(id))
+                .and_then(|tab| {
+                    let TabState::Library(tab) = tab else {
+                        return None;
+                    };
+                    tab.query
+                        .applied
+                        .as_ref()
+                        .filter(|accepted| accepted.authority.is_current(state))
+                        .map(|accepted| &accepted.filters)
+                })
+        }
+        _ => None,
+    };
+    let n = applied_filters.map_or(0, |filters| {
+        filters.genres.len()
+            + usize::from(filters.year_range.is_some())
+            + usize::from(filters.resolution_range.is_some())
+            + usize::from(filters.watch_status.is_some())
+    });
     let sort = action(
         row![
             text("Sort").size(14.0 * scale),

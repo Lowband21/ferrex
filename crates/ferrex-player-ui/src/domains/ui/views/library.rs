@@ -264,6 +264,21 @@ pub fn card<'a>(
     geometry: SurfaceGeometry,
     mode: ViewMode,
 ) -> iced::Element<'a, crate::domains::ui::messages::UiMessage> {
+    card_with_priority(
+        state,
+        card,
+        geometry,
+        mode,
+        ferrex_core::player_prelude::Priority::Visible,
+    )
+}
+pub(crate) fn card_with_priority<'a>(
+    state: &'a State,
+    card: LibraryCard,
+    geometry: SurfaceGeometry,
+    mode: ViewMode,
+    priority: ferrex_core::player_prelude::Priority,
+) -> iced::Element<'a, crate::domains::ui::messages::UiMessage> {
     use crate::domains::ui::{
         collection_save::CollectionSaveMessage, playback_ui::PlaybackMessage,
         shell_ui::UiShellMessage, views::grid,
@@ -344,23 +359,35 @@ pub fn card<'a>(
             .style(theme::Button::Secondary.style())
     ]
     .spacing(8);
-    let poster = state
-        .domains
-        .ui
-        .state
-        .repo_accessor
-        .get(&media.media_id)
-        .ok()
-        .and_then(|record| match record {
-            Media::Movie(m) if m.library_id == media.library_id => {
-                m.details.primary_poster_iid
-            }
-            Media::Series(m) if m.library_id == media.library_id => {
-                m.details.primary_poster_iid
-            }
-            _ => None,
-        });
-    view::wide_card_with_poster(state, card, geometry, poster, actions.into())
+    // visible_card has already installed the current qualified yoke. Read only
+    // the image IID; decoding a full model here would copy cast/details again.
+    let poster = match media.media_id {
+        MediaID::Movie(id) => state
+            .domains
+            .ui
+            .state
+            .movie_yoke_cache
+            .peek_ref(&id.0)
+            .filter(|y| y.get().library_id.as_uuid() == media.library_id.0)
+            .and_then(|y| y.get().details.primary_poster_iid.as_ref().copied()),
+        MediaID::Series(id) => state
+            .domains
+            .ui
+            .state
+            .series_yoke_cache
+            .peek_ref(&id.0)
+            .filter(|y| y.get().library_id.as_uuid() == media.library_id.0)
+            .and_then(|y| y.get().details.primary_poster_iid.as_ref().copied()),
+        _ => None,
+    };
+    view::wide_card_with_poster_priority(
+        state,
+        card,
+        geometry,
+        poster,
+        priority,
+        actions.into(),
+    )
 }
 
 pub(super) fn browse_selector(state: &State) -> Element<'_, UiMessage> {
@@ -449,34 +476,52 @@ fn library_results(state: &State) -> Element<'_, UiMessage> {
         }
     } else {
         iced::widget::responsive(move |size| {
-            let mut cards = catalogue_cards(state).unwrap_or_default();
-            cards.retain(|c| {
-                c.media.is_some_and(|m| m.library_id == tab.library_id)
-            });
-            let order: std::collections::HashMap<_, _> = tab
-                .cached_index_ids
-                .iter()
-                .enumerate()
-                .map(|(i, id)| (*id, i))
-                .collect();
-            use ferrex_core::player_prelude::MediaIDLike;
-            cards.retain(|c| {
-                c.media
-                    .is_some_and(|m| order.contains_key(&m.media_id.to_uuid()))
-            });
-            cards.sort_by_key(|c| order[&c.media.unwrap().media_id.to_uuid()]);
+            let Some(authority) = ContentTaskAuthority::capture(state)
+                .filter(|a| a.is_current(state))
+            else {
+                return container(text("Library access unavailable")).into();
+            };
+            let Some(grant) = authority.snapshot.as_ref() else {
+                return container(text("Library access unavailable")).into();
+            };
             let default = SurfaceState::default();
             let retained = library_surface::retained(state)
                 .surfaces
                 .get(&id)
                 .unwrap_or(&default);
             let geometry = geometry(state, mode, size.width);
-            library_surface::view::surface_inset(
-                &cards,
+            library_surface::view::surface_indexed_inset(
+                tab.cached_index_ids.len(),
                 retained,
                 geometry,
                 desktop_content_inset(state),
-                |item, g| card(state, item, g, mode),
+                |index, g| {
+                    let uuid = tab.cached_index_ids[index];
+                    let media_id = match tab.library_type {
+                        ferrex_model::LibraryType::Movies => MediaID::Movie(
+                            ferrex_core::player_prelude::MovieID(uuid),
+                        ),
+                        ferrex_model::LibraryType::Series => MediaID::Series(
+                            ferrex_core::player_prelude::SeriesID(uuid),
+                        ),
+                    };
+                    library_surface::catalogue::visible_card(
+                        state,
+                        grant,
+                        MediaKey {
+                            library_id: tab.library_id,
+                            media_id,
+                        },
+                        g,
+                        mode,
+                        library_surface::wide_images::row_priority(
+                            retained,
+                            g,
+                            index / g.columns,
+                            0.0,
+                        ),
+                    )
+                },
                 move |vp| LibraryUiMessage::SurfaceScrolled(id, vp).into(),
             )
         })
@@ -567,6 +612,21 @@ fn browse_all(state: &State) -> Element<'_, UiMessage> {
                     groups[group][index],
                     g,
                     mode,
+                    library_surface::wide_images::row_priority(
+                        retained,
+                        g,
+                        index / g.columns,
+                        if group == 0 {
+                            48.0
+                        } else {
+                            96.0 + if groups[0].is_empty() {
+                                48.0
+                            } else {
+                                groups[0].len().div_ceil(g.columns) as f32
+                                    * g.row_height
+                            }
+                        },
+                    ),
                 )
             },
             move |vp| LibraryUiMessage::SurfaceScrolled(id, vp).into(),

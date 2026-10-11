@@ -5,7 +5,7 @@ use super::{
 use crate::{domains::ui::messages::UiMessage, state::State};
 use ferrex_core::{
     domain::content_access::ContentAccessSnapshot,
-    player_prelude::{ArchivedModel, Media, MediaID, MediaIDLike},
+    player_prelude::{MediaID, MediaIDLike},
 };
 use ferrex_player_repository::{QualifiedMedia, QualifiedMediaQuery};
 use iced::Element;
@@ -17,6 +17,7 @@ pub fn visible_card<'a>(
     media: MediaKey,
     geometry: SurfaceGeometry,
     mode: ViewMode,
+    priority: ferrex_core::player_prelude::Priority,
 ) -> Element<'a, UiMessage> {
     let access = &state.domains.ui.state.repo_accessor;
     let record = access
@@ -51,45 +52,6 @@ pub fn visible_card<'a>(
     if legacy_owner != Some(media.library_id.0) {
         return iced::widget::text("Title unavailable").into();
     }
-    let model = match record.media {
-        QualifiedMedia::Movie(yoke) => {
-            let model = if mode == ViewMode::Wide {
-                yoke.get()
-                    .try_to_model()
-                    .ok()
-                    .map(|m| Media::Movie(Box::new(m)))
-            } else {
-                None
-            };
-            let cache = &state.domains.ui.state.movie_yoke_cache;
-            if cache.peek_ref(&media.media_id.to_uuid()).is_none_or(|old| {
-                !Arc::ptr_eq(old.backing_cart(), yoke.backing_cart())
-                    || !std::ptr::eq(old.get(), yoke.get())
-            }) {
-                cache.insert(media.media_id.to_uuid(), Arc::new(yoke));
-            }
-            model
-        }
-        QualifiedMedia::Series(yoke) => {
-            let model = if mode == ViewMode::Wide {
-                yoke.get()
-                    .try_to_model()
-                    .ok()
-                    .map(|m| Media::Series(Box::new(m)))
-            } else {
-                None
-            };
-            let cache = &state.domains.ui.state.series_yoke_cache;
-            if cache.peek_ref(&media.media_id.to_uuid()).is_none_or(|old| {
-                !Arc::ptr_eq(old.backing_cart(), yoke.backing_cart())
-                    || !std::ptr::eq(old.get(), yoke.get())
-            }) {
-                cache.insert(media.media_id.to_uuid(), Arc::new(yoke));
-            }
-            model
-        }
-        _ => return iced::widget::text("Title unavailable").into(),
-    };
     let mut card = LibraryCard {
         key: BrowseIndex::key(media),
         media: Some(media),
@@ -98,30 +60,55 @@ pub fn visible_card<'a>(
         synopsis: None,
         backdrop: None,
     };
-    if mode == ViewMode::Wide {
-        match model {
-            Some(Media::Movie(m)) => {
-                card.title = m.title.to_string();
-                card.metadata = m
+    match record.media {
+        QualifiedMedia::Movie(yoke) => {
+            if mode == ViewMode::Wide {
+                let movie = yoke.get();
+                card.title = movie.title.to_string();
+                card.metadata = movie
                     .details
                     .release_date
-                    .as_deref()
-                    .and_then(|d| d.get(..4))
-                    .map_or("Movie".into(), |y| format!("{y} · Movie"));
-                card.synopsis = m.details.overview;
-                card.backdrop = m.details.primary_backdrop_iid;
+                    .as_ref()
+                    .and_then(|date| date.as_str().get(..4))
+                    .map_or("Movie".into(), |year| format!("{year} · Movie"));
+                card.synopsis =
+                    movie.details.overview.as_ref().map(|overview| {
+                        overview.as_str().chars().take(200).collect()
+                    });
+                card.backdrop =
+                    movie.details.primary_backdrop_iid.as_ref().copied();
             }
-            Some(Media::Series(m)) => {
-                card.title = m.title.to_string();
-                card.metadata = "Series".into();
-                card.synopsis = m.details.overview;
-                card.backdrop = m.details.primary_backdrop_iid;
-            }
-            _ => {
-                return iced::widget::text("Title is loading or unavailable")
-                    .into();
+            let cache = &state.domains.ui.state.movie_yoke_cache;
+            if cache.peek_ref(&media.media_id.to_uuid()).is_none_or(|old| {
+                !Arc::ptr_eq(old.backing_cart(), yoke.backing_cart())
+                    || !std::ptr::eq(old.get(), yoke.get())
+            }) {
+                cache.insert(media.media_id.to_uuid(), Arc::new(yoke));
             }
         }
+        QualifiedMedia::Series(yoke) => {
+            if mode == ViewMode::Wide {
+                let series = yoke.get();
+                card.title = series.title.to_string();
+                card.metadata = "Series".into();
+                card.synopsis =
+                    series.details.overview.as_ref().map(|overview| {
+                        overview.as_str().chars().take(200).collect()
+                    });
+                card.backdrop =
+                    series.details.primary_backdrop_iid.as_ref().copied();
+            }
+            let cache = &state.domains.ui.state.series_yoke_cache;
+            if cache.peek_ref(&media.media_id.to_uuid()).is_none_or(|old| {
+                !Arc::ptr_eq(old.backing_cart(), yoke.backing_cart())
+                    || !std::ptr::eq(old.get(), yoke.get())
+            }) {
+                cache.insert(media.media_id.to_uuid(), Arc::new(yoke));
+            }
+        }
+        _ => return iced::widget::text("Title unavailable").into(),
     }
-    super::super::library::card(state, card, geometry, mode)
+    super::super::library::card_with_priority(
+        state, card, geometry, mode, priority,
+    )
 }

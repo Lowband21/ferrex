@@ -22,6 +22,12 @@ pub enum WindowUiMessage {
         observed_at_size: Size,
         size: Size,
     },
+    MainWindowPixelRatioObserved {
+        id: window::Id,
+        observed_at_size: Size,
+        request: u64,
+        pixel_ratio: f32,
+    },
     MainWindowModeObserved {
         id: window::Id,
         size: Size,
@@ -44,6 +50,9 @@ impl WindowUiMessage {
             Self::MainWindowOpened { .. } => "UI::MainWindowOpened",
             Self::MainWindowResized { .. } => "UI::MainWindowResized",
             Self::MainWindowSizeObserved { .. } => "UI::MainWindowSizeObserved",
+            Self::MainWindowPixelRatioObserved { .. } => {
+                "UI::MainWindowPixelRatioObserved"
+            }
             Self::MainWindowModeObserved { .. } => "UI::MainWindowModeObserved",
             Self::WindowResized(_) => "UI::WindowResized",
             Self::WindowMoved(_) => "UI::WindowMoved",
@@ -73,6 +82,15 @@ impl std::fmt::Debug for WindowUiMessage {
                     "UI::MainWindowSizeObserved({id:?}, {observed_at_size:?}, {size:?})"
                 )
             }
+            Self::MainWindowPixelRatioObserved {
+                id,
+                observed_at_size,
+                request,
+                pixel_ratio,
+            } => write!(
+                f,
+                "UI::MainWindowPixelRatioObserved({id:?}, {observed_at_size:?}, {request}, {pixel_ratio})"
+            ),
             Self::MainWindowModeObserved { id, size, mode } => {
                 write!(
                     f,

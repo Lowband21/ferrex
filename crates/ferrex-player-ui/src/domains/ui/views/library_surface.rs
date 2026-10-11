@@ -6,6 +6,7 @@ pub(crate) mod preferences;
 #[cfg(test)]
 mod tests;
 pub mod view;
+pub mod wide_images;
 pub use model::*;
 
 use crate::{domains::ui::shell_ui::Scope, state::State};
@@ -85,7 +86,7 @@ pub(crate) fn change_browse_mode(
     mode: ViewMode,
 ) -> iced::Task<crate::common::messages::DomainMessage> {
     use crate::domains::ui::tabs::{TabId, TabState};
-    use ferrex_core::player_prelude::{MediaID, MediaIDLike};
+    use ferrex_core::player_prelude::{MediaID, MovieID, SeriesID};
     use iced::widget::{operation::scroll_to, scrollable::AbsoluteOffset};
     if !matches!(id, SurfaceId::BrowseAll | SurfaceId::Library(_)) {
         retained_mut(state).preferences.set(id, mode);
@@ -98,104 +99,62 @@ pub(crate) fn change_browse_mode(
     if id == SurfaceId::BrowseAll {
         return change_all_libraries_mode(state, mode);
     }
-    let mut cards = super::library::catalogue_cards(state).unwrap_or_default();
-    if let SurfaceId::Library(library) = id {
-        cards.retain(|c| c.media.is_some_and(|m| m.library_id == library));
-        if let Some(TabState::Library(tab)) =
-            state.tab_manager.get_tab(TabId::Library(library))
-        {
-            let order: std::collections::HashMap<_, _> = tab
-                .cached_index_ids
-                .iter()
-                .enumerate()
-                .map(|(i, id)| (*id, i))
-                .collect();
-            cards.retain(|c| {
-                c.media
-                    .is_some_and(|m| order.contains_key(&m.media_id.to_uuid()))
-            });
-            cards.sort_by_key(|c| order[&c.media.unwrap().media_id.to_uuid()]);
-        }
-    }
-    // Reflow uses the same content width as Browse rendering, including its
-    // internal desktop inset, so mode changes restore the actual card anchor.
+    let SurfaceId::Library(library) = id else {
+        unreachable!()
+    };
+    let Some(TabState::Library(tab)) =
+        state.tab_manager.get_tab(TabId::Library(library))
+    else {
+        return iced::Task::none();
+    };
     let old =
         super::library::geometry(state, old_mode, state.window_size.width);
     let new = super::library::geometry(state, mode, state.window_size.width);
-    let previous = retained(state)
+    let previous_y = retained(state)
         .surfaces
         .get(&id)
-        .cloned()
-        .unwrap_or_default();
-    let movies: Vec<_> = cards
-        .iter()
-        .filter(|c| {
-            c.media
-                .is_some_and(|m| matches!(m.media_id, MediaID::Movie(_)))
-        })
-        .cloned()
-        .collect();
-    let series: Vec<_> = cards
-        .iter()
-        .filter(|c| {
-            c.media
-                .is_some_and(|m| matches!(m.media_id, MediaID::Series(_)))
-        })
-        .cloned()
-        .collect();
-    let anchor = if id == SurfaceId::BrowseAll {
-        old.section_anchor(&[&movies, &series], previous.scroll_y)
-    } else if let SurfaceId::Library(library) = id {
-        if old_mode == ViewMode::Posters {
-            state
-                .tab_manager
-                .get_tab(TabId::Library(library))
-                .and_then(|t| t.grid_state())
-                .and_then(|g| {
-                    cards.get(
-                        (g.scroll_position / g.row_height).floor() as usize
-                            * g.columns,
-                    )
-                })
-                .map(|c| c.key.clone())
-        } else {
-            cards
-                .get(
-                    (previous.scroll_y / old.row_height).floor() as usize
-                        * old.columns,
-                )
-                .map(|c| c.key.clone())
-        }
+        .map_or(0.0, |surface| surface.scroll_y);
+    let first = if old_mode == ViewMode::Posters {
+        (tab.grid_state.scroll_position / tab.grid_state.row_height).floor()
+            as usize
+            * tab.grid_state.columns
     } else {
-        previous.anchor.clone()
+        (previous_y / old.row_height).floor() as usize * old.columns
     };
-    let offset = if id == SurfaceId::BrowseAll {
-        new.section_offset(&[&movies, &series], anchor.as_ref())
+    let anchor = tab.cached_index_ids.get(first).map(|uuid| {
+        index::BrowseIndex::key(MediaKey {
+            library_id: library,
+            media_id: match tab.library_type {
+                ferrex_core::player_prelude::LibraryType::Movies => {
+                    MediaID::Movie(MovieID(*uuid))
+                }
+                ferrex_core::player_prelude::LibraryType::Series => {
+                    MediaID::Series(SeriesID(*uuid))
+                }
+            },
+        })
+    });
+    let offset = if anchor.is_none() {
+        0.0
+    } else if mode == ViewMode::Posters {
+        (first / tab.grid_state.columns.max(1)) as f32
+            * tab.grid_state.row_height
     } else {
-        new.offset_for(anchor.as_ref(), &cards)
+        (first / new.columns) as f32 * new.row_height
     };
     let surfaces = retained_mut(state);
     surfaces.preferences.set(id, mode);
     let surface = surfaces.surface_mut(id);
-    surface.anchor = anchor.clone();
+    surface.anchor = anchor;
     surface.scroll_y = offset;
     let mut scroll_id = surface.scroll_id.clone();
-    let mut offset = offset;
-    if let SurfaceId::Library(library) = id
-        && mode == ViewMode::Posters
-    {
-        if let Some(TabState::Library(tab)) =
+    if mode == ViewMode::Posters
+        && let Some(TabState::Library(tab)) =
             state.tab_manager.get_tab_mut(TabId::Library(library))
-        {
-            let index = anchor
-                .and_then(|key| cards.iter().position(|i| i.key == key))
-                .unwrap_or(0);
-            offset = (index / tab.grid_state.columns.max(1)) as f32
-                * tab.grid_state.row_height;
-            tab.grid_state.scroll_position = offset;
-            tab.grid_state.calculate_visible_range();
-            scroll_id = tab.grid_state.scrollable_id.clone();
-        }
+    {
+        tab.grid_state.scroll_position = offset;
+        tab.grid_state.calculate_visible_range();
+        scroll_id = tab.grid_state.scrollable_id.clone();
     }
     scroll_to(scroll_id, AbsoluteOffset { x: 0.0, y: offset })
 }
@@ -221,7 +180,11 @@ fn change_all_libraries_mode(
                 applied.index.anchor(geometry(old_mode), previous.scroll_y);
             (
                 anchor.map(index::BrowseIndex::key),
-                applied.index.offset(geometry(mode), anchor),
+                if previous.scroll_y <= 0.0 {
+                    0.0
+                } else {
+                    applied.index.offset(geometry(mode), anchor)
+                },
             )
         });
     let surfaces = retained_mut(state);

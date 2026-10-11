@@ -382,6 +382,10 @@ pub fn update(
     }
 
     crate::domains::ui::views::browse_controls::synchronize(state);
+    crate::domains::ui::views::library_surface::wide_images::prefetch(
+        state,
+        std::time::Instant::now(),
+    );
 
     tasks.push(crate::domains::ui::library_ui::all_libraries::reconcile(
         state,

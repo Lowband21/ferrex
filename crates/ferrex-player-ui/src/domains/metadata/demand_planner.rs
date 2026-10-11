@@ -5,7 +5,8 @@
 //! image service with appropriate priorities.
 
 use ferrex_core::player_prelude::{
-    EpisodeSize, ImageRequest, ImageSize, PosterSize, Priority, ProfileSize,
+    BackdropSize, EpisodeSize, ImageRequest, ImageSize, PosterSize, Priority,
+    ProfileSize,
 };
 use uuid::Uuid;
 
@@ -38,6 +39,7 @@ impl DemandContext {
 #[derive(Debug, Clone)]
 pub enum DemandRequestKind {
     Poster { size: PosterSize },
+    Backdrop { size: BackdropSize },
     EpisodeStill { size: EpisodeSize },
     Profile { size: ProfileSize },
 }
@@ -265,6 +267,9 @@ fn resolve_image_request(
         return match kind {
             DemandRequestKind::Poster { size } => {
                 ImageRequest::new(id, ImageSize::Poster(*size))
+            }
+            DemandRequestKind::Backdrop { size } => {
+                ImageRequest::new(id, ImageSize::Backdrop(*size))
             }
             DemandRequestKind::EpisodeStill { size } => {
                 ImageRequest::new(id, ImageSize::Thumbnail(*size))

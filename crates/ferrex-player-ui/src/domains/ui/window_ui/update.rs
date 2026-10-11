@@ -16,6 +16,28 @@ fn observe_main_window_mode(id: window::Id, size: Size) -> Task<DomainMessage> {
     })
 }
 
+fn observe_main_window_pixel_ratio(
+    state: &mut State,
+    id: window::Id,
+    size: Size,
+) -> Task<DomainMessage> {
+    let surfaces = &mut state.domains.ui.state.library_surfaces;
+    surfaces.display_pixel_ratio_request =
+        surfaces.display_pixel_ratio_request.wrapping_add(1);
+    let request = surfaces.display_pixel_ratio_request;
+    window::scale_factor(id).map(move |pixel_ratio| {
+        DomainMessage::Ui(
+            WindowUiMessage::MainWindowPixelRatioObserved {
+                id,
+                observed_at_size: size,
+                request,
+                pixel_ratio,
+            }
+            .into(),
+        )
+    })
+}
+
 pub fn update_window_ui(
     state: &mut State,
     message: WindowUiMessage,
@@ -34,6 +56,10 @@ pub fn update_window_ui(
             {
                 return DomainUpdateResult::task(Task::none());
             }
+            if state.windows.get(WindowKind::Main).is_none() {
+                state.domains.ui.state.library_surfaces.display_pixel_ratio =
+                    None;
+            }
             state.windows.set(WindowKind::Main, id);
             let resized = window_update::handle_window_resized(state, size)
                 .map(DomainMessage::Ui);
@@ -43,6 +69,7 @@ pub fn update_window_ui(
                 resized,
                 moved,
                 observe_main_window_mode(id, size),
+                observe_main_window_pixel_ratio(state, id, size),
             ]))
         }
         WindowUiMessage::MainWindowResized { id, size } => {
@@ -54,6 +81,7 @@ pub fn update_window_ui(
                 DomainUpdateResult::task(Task::batch([
                     resized,
                     observe_main_window_mode(id, size),
+                    observe_main_window_pixel_ratio(state, id, size),
                 ]))
             } else {
                 DomainUpdateResult::task(Task::none())
@@ -72,6 +100,31 @@ pub fn update_window_ui(
                 WindowUiMessage::MainWindowResized { id, size },
             )
         }
+        WindowUiMessage::MainWindowPixelRatioObserved {
+            id,
+            observed_at_size,
+            request,
+            pixel_ratio,
+        } => {
+            if state.windows.get(WindowKind::Main) == Some(id)
+                && state.window_size == observed_at_size
+                && state
+                    .domains
+                    .ui
+                    .state
+                    .library_surfaces
+                    .display_pixel_ratio_request
+                    == request
+                && pixel_ratio.is_finite()
+                && (0.5..=8.0).contains(&pixel_ratio)
+            {
+                state.domains.ui.state.library_surfaces.display_pixel_ratio =
+                    Some(pixel_ratio);
+                state.domains.ui.state.library_surfaces.wide_image_demand_at =
+                    None;
+            }
+            DomainUpdateResult::task(Task::none())
+        }
         WindowUiMessage::MainWindowModeObserved { id, size, mode } => {
             DomainUpdateResult::task(
                 window_update::handle_main_window_mode_observed(
@@ -84,10 +137,21 @@ pub fn update_window_ui(
             window_update::handle_window_resized(state, size)
                 .map(DomainMessage::Ui),
         ),
-        WindowUiMessage::WindowMoved(position) => DomainUpdateResult::task(
-            window_update::handle_window_moved(state, position)
-                .map(DomainMessage::Ui),
-        ),
+        WindowUiMessage::WindowMoved(position) => {
+            let moved = window_update::handle_window_moved(state, position)
+                .map(DomainMessage::Ui);
+            let ratio = state.windows.get(WindowKind::Main).map_or_else(
+                Task::none,
+                |id| {
+                    observe_main_window_pixel_ratio(
+                        state,
+                        id,
+                        state.window_size,
+                    )
+                },
+            );
+            DomainUpdateResult::task(Task::batch([moved, ratio]))
+        }
     }
 }
 
