@@ -35,6 +35,22 @@ pub(super) async fn state() -> State {
         mode: AuthenticationMode::Online,
     };
     state.domains.ui.state.scope = Scope::BrowseAll;
+    drop(library_surface::card_summaries::reconcile(&mut state));
+    let request =
+        library_surface::card_summaries::pending_capabilities(&state).unwrap();
+    let authority = ContentTaskAuthority::capture(&state).unwrap();
+    drop(library_surface::card_summaries::update(
+        &mut state,
+        library_surface::card_summaries::Message::CapabilitiesLoaded(
+            request,
+            authority,
+            Ok(ferrex_player_api::media_cards::CardCapabilities {
+                supported: false,
+                library_scoped_indices: false,
+                session_fence: None,
+            }),
+        ),
+    ));
     state
 }
 pub(super) fn response(state: &State) -> AllLibraryIndicesResponse {

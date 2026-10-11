@@ -31,6 +31,19 @@ pub(crate) fn retry(state: &mut State, media: MediaKey) -> Task<DomainMessage> {
     ensure(state)
 }
 pub(crate) fn ensure(state: &mut State) -> Task<DomainMessage> {
+    if library_surface::card_summaries::support(state).is_none()
+        || !library_surface::catalogue_bootstrap::poster_ready(state)
+    {
+        return Task::none();
+    }
+    if library_surface::retained(state).preferences.browse
+        == library_surface::ViewMode::Wide
+    {
+        match library_surface::card_summaries::support(state) {
+            Some(false) => {}
+            _ => return library_surface::card_summaries::ensure_browse(state),
+        }
+    }
     if state.domains.ui.state.scope != Scope::BrowseAll
         || !matches!(
             state.domains.ui.state.view,

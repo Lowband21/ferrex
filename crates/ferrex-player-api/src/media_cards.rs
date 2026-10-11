@@ -19,6 +19,9 @@ impl std::fmt::Debug for CardSessionFence {
     }
 }
 impl CardSessionFence {
+    pub(crate) fn new(client: ApiClient, lineage: NativeLineage) -> Self {
+        Self { client, lineage }
+    }
     pub fn is_current(&self) -> bool {
         self.client
             .check_native_lineage(&self.lineage, Delivery::ReadOnly)

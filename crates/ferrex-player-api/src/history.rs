@@ -22,6 +22,7 @@ pub enum Delivery {
 }
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryFailure {
+    CatalogIndexPreparing,
     Unsupported,
     Unavailable,
     Reauthentication,
@@ -69,15 +70,20 @@ impl HistoryError {
         Self::new(f, Delivery::ReadOnly)
     }
     pub(crate) fn http(status: u16, mutation: bool, body: &[u8]) -> Self {
-        let failure = match status {
-            401 => HistoryFailure::Reauthentication,
-            403 => HistoryFailure::AccessDenied,
-            404 => HistoryFailure::Missing,
-            409 => HistoryFailure::Conflict,
-            410 => HistoryFailure::Gone,
-            400 | 422 => HistoryFailure::InvalidRequest,
-            300..=399 => HistoryFailure::Protocol,
-            _ => HistoryFailure::Unavailable,
+        let preparing = status == 409 && serde_json::from_slice::<serde_json::Value>(body).ok().is_some_and(|v| v.pointer("/error/code").and_then(|v| v.as_str()) == Some(ferrex_core::api::types::catalog_indices::CATALOG_INDEX_PREPARING) && v.pointer("/error/status").and_then(|v| v.as_u64()) == Some(409) && v.pointer("/error/retry_after_seconds").and_then(|v| v.as_u64()) == Some(ferrex_core::api::types::catalog_indices::CATALOG_INDEX_RETRY_AFTER_SECONDS));
+        let failure = if preparing {
+            HistoryFailure::CatalogIndexPreparing
+        } else {
+            match status {
+                401 => HistoryFailure::Reauthentication,
+                403 => HistoryFailure::AccessDenied,
+                404 => HistoryFailure::Missing,
+                409 => HistoryFailure::Conflict,
+                410 => HistoryFailure::Gone,
+                400 | 422 => HistoryFailure::InvalidRequest,
+                300..=399 => HistoryFailure::Protocol,
+                _ => HistoryFailure::Unavailable,
+            }
         };
         let delivery = if !mutation {
             Delivery::ReadOnly

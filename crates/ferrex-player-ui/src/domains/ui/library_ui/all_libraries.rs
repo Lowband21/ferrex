@@ -52,6 +52,7 @@ pub struct BrowseAllState {
     dirty: bool,
     generation: u64,
     pending_generation: u64,
+    preparing_retries: u8,
 }
 impl Default for BrowseAllState {
     fn default() -> Self {
@@ -68,6 +69,7 @@ impl Default for BrowseAllState {
             dirty: false,
             generation: 0,
             pending_generation: 0,
+            preparing_retries: 0,
         }
     }
 }
@@ -115,6 +117,7 @@ pub fn draft_spec(state: &State) -> FilterIndicesRequest {
     all.draft.all_spec(all.sort, all.order)
 }
 pub(crate) fn invalidate(state: &mut State) {
+    super::scoped_indices::invalidate(state);
     let all = retained_mut(state);
     all.dirty = true;
     all.generation = all.generation.wrapping_add(1);
@@ -177,6 +180,7 @@ fn start(
     let request = Uuid::new_v4();
     let all = retained_mut(state);
     all.pending_generation = all.generation;
+    all.preparing_retries = 0;
     all.authority = Some(authority.clone());
     all.error = None;
     all.dirty = false;
@@ -186,18 +190,22 @@ fn start(
         filters: filters.clone(),
         authority: authority.clone(),
     });
-    let read =
-        state
-            .api_service
-            .all_library_indices(AllLibraryIndicesRequest {
-                library_id: None,
-                schema_version: ALL_LIBRARY_INDEX_VERSION,
-                request_id: request,
-                filters,
-                expected: None,
-            });
+    let read = state.api_service.catalog_index(AllLibraryIndicesRequest {
+        library_id: None,
+        schema_version: ALL_LIBRARY_INDEX_VERSION,
+        request_id: request,
+        filters,
+        expected: None,
+    });
     Task::perform(read, move |result| {
-        DomainMessage::Ui(LibraryUiMessage::AllLibrariesLoaded(request,authority.clone(),result.map_err(|e|match e {crate::infra::repository::RepositoryError::HttpStatus{status:404|405|501,..}=>"This server does not support All libraries. Choose an individual library.".into(),_=>format!("Unable to load All libraries: {e}")})).into())
+        DomainMessage::Ui(
+            LibraryUiMessage::AllLibrariesLoaded(
+                request,
+                authority.clone(),
+                result,
+            )
+            .into(),
+        )
     })
 }
 pub(crate) fn submit(
@@ -232,12 +240,29 @@ pub(crate) fn retry(state: &mut State) -> Task<DomainMessage> {
     all.dirty = true;
     reconcile(state)
 }
+pub(crate) fn preparing_current(state: &State, request: Uuid) -> bool {
+    retained(state)
+        .pending
+        .as_ref()
+        .is_some_and(|p| p.request == request && p.authority.is_current(state))
+        && retained(state).pending_generation == retained(state).generation
+}
+pub(crate) fn cancel_pending(state: &mut State, request: Uuid) {
+    if pending_request(state) == Some(request) {
+        let all = retained_mut(state);
+        all.pending = None;
+        all.dirty = true;
+    }
+}
 /// Request and authority checks precede the single O(N) index installation.
 pub fn loaded(
     state: &mut State,
     request: Uuid,
     authority: ContentTaskAuthority,
-    result: Result<AllLibraryIndicesResponse, String>,
+    result: Result<
+        AllLibraryIndicesResponse,
+        ferrex_player_api::catalog_indices::IndexReadError,
+    >,
 ) -> Task<DomainMessage> {
     if !authority.is_current(state) {
         return Task::none();
@@ -254,13 +279,32 @@ pub fn loaded(
         return reconcile(state);
     }
     let filters = pending.filters.clone();
-    let result = result.and_then(|response| {
+    if let Err(
+        ferrex_player_api::catalog_indices::IndexReadError::Preparing {
+            retry_after_seconds,
+            fence,
+        },
+    ) = &result
+    {
+        let retries = retained(state).preparing_retries + 1;
+        retained_mut(state).preparing_retries = retries;
+        if retries <= super::index_retry::MAX_RETRIES {
+            return super::index_retry::schedule(
+                None,
+                retained(state).pending.clone().unwrap(),
+                retries,
+                *retry_after_seconds,
+                fence.clone(),
+            );
+        }
+    }
+    let result = result.map_err(|e| e.message()).and_then(|response| {
         if response.request_id != request {
             return Err(
                 "All libraries response did not match this request".into()
             );
         }
-        validate(response, &authority, &filters)
+        validate(response, &authority, &filters, None)
     });
     let all = retained_mut(state);
     all.pending = None;
@@ -280,14 +324,23 @@ pub fn loaded(
     }
     Task::none()
 }
-fn validate(
+pub(crate) fn validate(
     response: AllLibraryIndicesResponse,
     authority: &ContentTaskAuthority,
     filters: &FilterIndicesRequest,
+    library: Option<ferrex_core::player_prelude::LibraryId>,
 ) -> Result<AppliedIndex, String> {
     let invalid =
         || "The server returned an invalid All libraries index".to_string();
     let grant = authority.snapshot.as_ref().ok_or_else(invalid)?;
+    let expected_libraries = library
+        .map_or_else(|| grant.permitted_library_ids.clone(), |id| vec![id]);
+    if expected_libraries
+        .iter()
+        .any(|id| !grant.permitted_library_ids.contains(id))
+    {
+        return Err(invalid());
+    }
     if response.schema_version != ALL_LIBRARY_INDEX_VERSION
         || !response.complete
         || response.request_id.is_nil()
@@ -309,7 +362,7 @@ fn validate(
     let mut identities = HashSet::with_capacity(response.items.len());
     for item in &response.items {
         if !matches!(item.media_id, MediaID::Movie(_) | MediaID::Series(_))
-            || !grant.permitted_library_ids.contains(&item.library_id)
+            || !expected_libraries.contains(&item.library_id)
             || !identities.insert((item.library_id, item.media_id))
         {
             return Err(invalid());
@@ -346,7 +399,7 @@ fn validate(
             if serde_json::to_value(canonical_query(query.clone())).ok()
                 != serde_json::to_value(expected_query(
                     filters,
-                    &grant.permitted_library_ids,
+                    &expected_libraries,
                 ))
                 .ok()
             {
@@ -371,7 +424,7 @@ fn validate(
             let libraries: HashSet<_> =
                 query.filters.library_ids.iter().copied().collect();
             let permitted: HashSet<_> =
-                grant.permitted_library_ids.iter().map(|id| id.0).collect();
+                expected_libraries.iter().map(|id| id.0).collect();
             if libraries != permitted
                 || observation.member_count != response.items.len()
                 || observation.authority.server_id != grant.server_id
@@ -452,3 +505,7 @@ fn expected_query(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+#[path = "all_libraries/cold_browse_tests.rs"]
+mod cold_browse_tests;

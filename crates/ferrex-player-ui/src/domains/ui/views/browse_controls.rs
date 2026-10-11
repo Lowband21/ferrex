@@ -161,6 +161,30 @@ fn count(state: &State) -> String {
                 "— Movies · — Series".into()
             }
         }
+        Scope::Library(id)
+            if crate::domains::ui::library_ui::scoped_indices::applied(
+                state, id,
+            )
+            .is_some() =>
+        {
+            let index =
+                crate::domains::ui::library_ui::scoped_indices::applied(
+                    state, id,
+                )
+                .unwrap();
+            let count = if index.counts.movies.total > 0
+                || index.counts.movies.matched > 0
+            {
+                &index.counts.movies
+            } else {
+                &index.counts.series
+            };
+            if count.total == count.matched {
+                format!("{} titles", count.matched)
+            } else {
+                format!("{} of {} titles", count.matched, count.total)
+            }
+        }
         Scope::Library(id) => state
             .domains
             .library

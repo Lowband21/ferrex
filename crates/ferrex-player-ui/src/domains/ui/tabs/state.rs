@@ -1864,7 +1864,18 @@ impl LibraryTabState {
         self.query.needs_reapply = self.query.submitted.is_some();
     }
 
+    /// Install a validated typed server ordering without deriving canonical positions.
+    pub(crate) fn install_server_ids(&mut self, ids: Vec<Uuid>) {
+        self.cached_index_set = ids.iter().copied().collect();
+        self.cached_index_ids = ids;
+        self.grid_state.total_items = self.cached_index_ids.len();
+        self.constrain_scroll_after_update();
+        self.grid_state.calculate_visible_range();
+        self.needs_refresh = false;
+    }
+
     pub fn begin_filter_request(&mut self) -> Uuid {
+        self.query.preparing_retries = 0;
         let request = Uuid::new_v4();
         self.pending_filter_request = Some(request);
         request

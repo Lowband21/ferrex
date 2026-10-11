@@ -1427,6 +1427,9 @@ fn complete_upcoming_apply(s: &mut ChannelsState, command_id: Uuid) {
 }
 
 pub fn view(state: &State) -> Element<'_, UiMessage> {
+    if !crate::domains::ui::views::library_surface::catalogue_bootstrap::poster_ready(state) {
+        return crate::domains::ui::views::library_surface::catalogue_bootstrap::loading(state);
+    }
     if let Some(view) = presentation::view(state) {
         return view;
     }

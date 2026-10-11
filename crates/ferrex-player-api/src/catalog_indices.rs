@@ -7,14 +7,58 @@ use ferrex_core::api::{routes::v1, types::catalog_indices::*};
 use ferrex_player_foundation::repository::{RepositoryError, RepositoryResult};
 use reqwest::Method;
 
-fn mapped(error: HistoryError) -> RepositoryError {
-    if let Some(status) = error.status {
-        RepositoryError::HttpStatus {
-            status,
-            detail: error.to_string(),
+#[derive(Debug, Clone)]
+pub enum IndexReadError {
+    Preparing {
+        retry_after_seconds: u64,
+        fence: crate::media_cards::CardSessionFence,
+    },
+    Failed {
+        status: Option<u16>,
+        message: String,
+    },
+}
+impl IndexReadError {
+    pub fn message(&self) -> String {
+        match self {
+            Self::Preparing { .. } => "Preparing library titles…".into(),
+            Self::Failed { message, .. } => message.clone(),
+        }
+    }
+}
+impl From<String> for IndexReadError {
+    fn from(message: String) -> Self {
+        Self::Failed {
+            status: None,
+            message,
+        }
+    }
+}
+impl From<&str> for IndexReadError {
+    fn from(message: &str) -> Self {
+        message.to_owned().into()
+    }
+}
+impl std::fmt::Display for IndexReadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.message())
+    }
+}
+impl std::error::Error for IndexReadError {}
+fn index_error(
+    error: HistoryError,
+    fence: &crate::media_cards::CardSessionFence,
+) -> IndexReadError {
+    if error.failure == HistoryFailure::CatalogIndexPreparing {
+        IndexReadError::Preparing {
+            retry_after_seconds: CATALOG_INDEX_RETRY_AFTER_SECONDS,
+            fence: fence.clone(),
         }
     } else {
-        RepositoryError::QueryFailed(error.to_string())
+        IndexReadError::Failed {
+            status: error.status,
+            message: error.to_string(),
+        }
     }
 }
 impl ApiClient {
@@ -26,10 +70,38 @@ impl ApiClient {
         Output = RepositoryResult<AllLibraryIndicesResponse>,
     > + Send
     + 'static {
+        let read = self.catalog_index(request);
+        async move {
+            read.await.map_err(|e| match e {
+                IndexReadError::Failed {
+                    status: Some(status),
+                    message,
+                } => RepositoryError::HttpStatus {
+                    status,
+                    detail: message,
+                },
+                _ => RepositoryError::QueryFailed(e.to_string()),
+            })
+        }
+    }
+    pub fn catalog_index(
+        &self,
+        request: AllLibraryIndicesRequest,
+    ) -> impl std::future::Future<
+        Output = Result<AllLibraryIndicesResponse, IndexReadError>,
+    > + Send
+    + 'static {
         let lineage = self.capture_native_lineage();
         let client = self.clone();
         async move {
-            let lineage = lineage.map_err(mapped)?;
+            let lineage = lineage.map_err(|e| IndexReadError::Failed {
+                status: e.status,
+                message: e.to_string(),
+            })?;
+            let fence = crate::media_cards::CardSessionFence::new(
+                client.clone(),
+                lineage.clone(),
+            );
             let caps: CatalogIndicesCapabilities = client
                 .native_request(
                     &lineage,
@@ -40,7 +112,7 @@ impl ApiClient {
                     false,
                 )
                 .await
-                .map_err(mapped)?;
+                .map_err(|e| index_error(e, &fence))?;
             if caps.schema_version != ALL_LIBRARY_INDEX_VERSION
                 || !caps.all_libraries_v1
                 || (request.library_id.is_some()
@@ -51,12 +123,13 @@ impl ApiClient {
                     .sort
                     .is_some_and(|s| !caps.supported_sorts.contains(&s))
             {
-                return Err(mapped(HistoryError::read(
-                    HistoryFailure::Unsupported,
-                )));
+                return Err(index_error(
+                    HistoryError::read(HistoryFailure::Unsupported),
+                    &fence,
+                ));
             }
             let body = serde_json::to_vec(&request)
-                .map_err(|e| RepositoryError::QueryFailed(e.to_string()))?;
+                .map_err(|e| IndexReadError::from(e.to_string()))?;
             // 100k lightweight qualified keys exceed the 1 MiB default used by
             // small native service responses. Keep this endpoint bounded too.
             let response: AllLibraryIndicesResponse = client
@@ -70,13 +143,14 @@ impl ApiClient {
                     32 * 1024 * 1024,
                 )
                 .await
-                .map_err(mapped)?;
+                .map_err(|e| index_error(e, &fence))?;
             if response.items.len()
                 > caps.max_members.min(ALL_LIBRARY_INDEX_LIMIT)
             {
-                return Err(mapped(HistoryError::read(
-                    HistoryFailure::Protocol,
-                )));
+                return Err(index_error(
+                    HistoryError::read(HistoryFailure::Protocol),
+                    &fence,
+                ));
             }
             Ok(response)
         }
@@ -245,5 +319,31 @@ mod tests {
         assert_eq!(response.items.len(), 20_000);
         assert_eq!(response.request_id, request_id);
         join.join().unwrap();
+    }
+    #[tokio::test]
+    async fn preparing_requires_structured_marker_and_keeps_original_native_session_fence()
+     {
+        let client = ApiClient::new("http://127.0.0.1:9".into());
+        client.set_token(Some(token("old"))).await;
+        let fence = crate::media_cards::CardSessionFence::new(
+            client.clone(),
+            client.capture_native_lineage().unwrap(),
+        );
+        let body=br#"{"error":{"message":"catalog_index_preparing","code":"catalog_index_preparing","status":409,"retry_after_seconds":1}}"#;
+        let error = index_error(HistoryError::http(409, false, body), &fence);
+        let IndexReadError::Preparing {
+            retry_after_seconds,
+            fence: captured,
+        } = error
+        else {
+            panic!("lost structured readiness")
+        };
+        assert_eq!(retry_after_seconds, 1);
+        assert!(captured.is_current());
+        for (status,body) in [(409,br#"{"error":{"message":"catalog_index_preparing","code":"authority_changed","status":409,"retry_after_seconds":1}}"#.as_slice()),(409,br#"{"error":{"message":"catalog_index_preparing"}}"#.as_slice()),(403,body.as_slice())] {
+            assert!(matches!(index_error(HistoryError::http(status,false,body),&fence),IndexReadError::Failed{..}),"generic conflict/authority errors cannot become readiness");
+        }
+        client.set_token(Some(token("replacement"))).await;
+        assert!(!captured.is_current());
     }
 }

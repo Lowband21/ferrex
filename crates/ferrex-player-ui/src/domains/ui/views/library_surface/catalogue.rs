@@ -19,6 +19,48 @@ pub fn visible_card<'a>(
     mode: ViewMode,
     priority: ferrex_core::player_prelude::Priority,
 ) -> Element<'a, UiMessage> {
+    if mode == ViewMode::Wide {
+        if let Some(card) = super::card_summaries::lookup(
+            state,
+            media.media_id,
+            Some(media.library_id),
+        ) {
+            let Some(summary) = card
+                .summary
+                .filter(|_| card.library_id == Some(media.library_id))
+            else {
+                return iced::widget::text("Title unavailable").into();
+            };
+            return super::super::library::card_with_priority(
+                state,
+                LibraryCard {
+                    key: BrowseIndex::key(media),
+                    media: Some(media),
+                    title: summary.title,
+                    metadata: match (summary.year, media.media_id) {
+                        (Some(year), MediaID::Movie(_)) => {
+                            format!("{year} · Movie")
+                        }
+                        (Some(year), _) => format!("{year} · Series"),
+                        (None, MediaID::Movie(_)) => "Movie".into(),
+                        _ => "Series".into(),
+                    },
+                    synopsis: summary.synopsis,
+                    backdrop: summary.backdrop_iid,
+                },
+                geometry,
+                mode,
+                priority,
+            );
+        }
+        let error = super::card_summaries::capability_error(state)
+            .or_else(|| super::card_summaries::error(state));
+        return if let Some(error) = error {
+            iced::widget::column![iced::widget::text(error), iced::widget::button("Retry loading titles").on_press(crate::domains::ui::library_ui::LibraryUiMessage::CardSummaries(super::card_summaries::Message::Retry).into())].spacing(8).into()
+        } else {
+            iced::widget::text("Loading title…").into()
+        };
+    }
     let access = &state.domains.ui.state.repo_accessor;
     let record = access
         .qualified_media(

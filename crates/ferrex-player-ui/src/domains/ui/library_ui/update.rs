@@ -24,11 +24,15 @@ pub fn update_library_ui(
     message: LibraryUiMessage,
 ) -> DomainUpdateResult {
     let result = match message {
-        LibraryUiMessage::CardSummaries(value) => DomainUpdateResult::task(
-            crate::domains::ui::views::library_surface::card_summaries::update(
-                state, value,
-            ),
-        ),
+        LibraryUiMessage::IndexRetry(retry) => DomainUpdateResult::task(super::index_retry::ready(state, retry)),
+        LibraryUiMessage::BrowseAction(value) => return super::browse_actions::update(state, value),
+        LibraryUiMessage::CatalogueBootstrap(value) => DomainUpdateResult::task(crate::domains::ui::views::library_surface::catalogue_bootstrap::update(state, value)),
+        LibraryUiMessage::ScopedIndexLoaded(id, request, authority, result) => DomainUpdateResult::task(super::scoped_indices::loaded(state, id, request, authority, result)),
+        LibraryUiMessage::CardSummaries(value) => {
+            let summaries = crate::domains::ui::views::library_surface::card_summaries::update(state, value);
+            let presentation = crate::domains::ui::collections::presentation_changed(state);
+            DomainUpdateResult::task(Task::batch([summaries, presentation]))
+        },
         LibraryUiMessage::BrowseControls(message) => {
             return crate::domains::ui::views::browse_controls::update(
                 state, message,
@@ -64,6 +68,7 @@ pub fn update_library_ui(
         LibraryUiMessage::ViewPreferencesLoaded(generation, result) => {
             let surfaces =
                 crate::domains::ui::views::library_surface::retained_mut(state);
+            surfaces.preferences_ready = true;
             if generation == surfaces.preference_generation {
                 match result {
                     Ok(preferences) => surfaces.preferences = preferences,

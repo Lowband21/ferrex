@@ -17,7 +17,6 @@ use ferrex_core::player_prelude::{
     BackdropSize, ImageRequest, ImageSize, LibraryType, MediaID, MovieID,
     PosterSize, Priority, SeriesID,
 };
-use ferrex_player_repository::{QualifiedMedia, QualifiedMediaQuery};
 use std::time::{Duration, Instant};
 
 /// Select standard variants for the actual rendered physical width. Logical
@@ -31,13 +30,13 @@ pub fn poster_size(
     iid: Option<uuid::Uuid>,
     scale: f32,
 ) -> PosterSize {
-    let width = 76.0 * scale * pixel_ratio(state);
+    let width = (76.0 * scale * pixel_ratio(state)).min(780.0);
     let sizes = PosterSize::ALL;
     let preferred = sizes
         .iter()
         .copied()
         .find(|s| s.width().is_some_and(|w| w as f32 >= width))
-        .unwrap_or(PosterSize::Original(None));
+        .unwrap_or(PosterSize::W780);
     iid.and_then(|iid| {
         sizes
             .into_iter()
@@ -55,13 +54,13 @@ pub fn backdrop_size(
     iid: uuid::Uuid,
     width: f32,
 ) -> BackdropSize {
-    let width = width * pixel_ratio(state);
+    let width = (width * pixel_ratio(state)).min(1280.0);
     let sizes = BackdropSize::ALL;
     let preferred = sizes
         .iter()
         .copied()
         .find(|s| s.width().is_some_and(|w| w as f32 >= width))
-        .unwrap_or(BackdropSize::Original(None));
+        .unwrap_or(BackdropSize::W1280);
     sizes
         .into_iter()
         .filter(|s| s.width().is_some_and(|w| w as f32 >= width))
@@ -99,7 +98,7 @@ pub fn demand(state: &State, now: Instant) -> Option<DemandSnapshot> {
     }
     let authority =
         ContentTaskAuthority::capture(state).filter(|a| a.is_current(state))?;
-    let grant = authority.snapshot.as_ref()?;
+    authority.snapshot.as_ref()?;
     let fallback = SurfaceState::default();
     let surface = super::retained(state)
         .surfaces
@@ -146,10 +145,27 @@ pub fn demand(state: &State, now: Instant) -> Option<DemandSnapshot> {
                 return None;
             };
             for index in geometry
-                .visible(tab.cached_index_ids.len(), surface)
+                .visible(
+                    crate::domains::ui::library_ui::scoped_indices::keys(
+                        state, library,
+                    )
+                    .map_or(tab.cached_index_ids.len(), <[_]>::len),
+                    surface,
+                )
                 .take(48)
             {
-                let uuid = tab.cached_index_ids[index];
+                let scoped =
+                    crate::domains::ui::library_ui::scoped_indices::keys(
+                        state, library,
+                    );
+                let uuid = scoped
+                    .and_then(|keys| keys.get(index))
+                    .map(|m| match m.media_id {
+                        MediaID::Movie(id) => id.0,
+                        MediaID::Series(id) => id.0,
+                        _ => unreachable!(),
+                    })
+                    .unwrap_or_else(|| tab.cached_index_ids[index]);
                 let media_id = match tab.library_type {
                     LibraryType::Movies => MediaID::Movie(MovieID(uuid)),
                     LibraryType::Series => MediaID::Series(SeriesID(uuid)),
@@ -176,44 +192,19 @@ pub fn demand(state: &State, now: Instant) -> Option<DemandSnapshot> {
     if keys.is_empty() {
         return None;
     }
-    let queries = keys
-        .iter()
-        .map(|(key, _)| QualifiedMediaQuery {
-            media_id: key.media_id,
-            expected_library: Some(key.library_id),
-        })
-        .collect::<Vec<_>>();
-    let records = state
-        .domains
-        .ui
-        .state
-        .repo_accessor
-        .qualified_media(grant, None, &queries)
-        .ok()?;
     let mut context = DemandContext::default();
     let mut visible_ids = Vec::new();
     let mut prefetch_ids = Vec::new();
-    for ((_, priority), record) in keys.into_iter().zip(records.records) {
-        let Some(record) = record else {
+    for (key, priority) in keys {
+        let Some(summary) = super::card_summaries::lookup(
+            state,
+            key.media_id,
+            Some(key.library_id),
+        )
+        .and_then(|c| c.summary) else {
             continue;
         };
-        let (poster, backdrop) = match record.media {
-            QualifiedMedia::Movie(y) => {
-                let d = &y.get().details;
-                (
-                    d.primary_poster_iid.as_ref().copied(),
-                    d.primary_backdrop_iid.as_ref().copied(),
-                )
-            }
-            QualifiedMedia::Series(y) => {
-                let d = &y.get().details;
-                (
-                    d.primary_poster_iid.as_ref().copied(),
-                    d.primary_backdrop_iid.as_ref().copied(),
-                )
-            }
-            _ => continue,
-        };
+        let (poster, backdrop) = (summary.poster_iid, summary.backdrop_iid);
         let bucket = if priority == Priority::Visible {
             &mut visible_ids
         } else {

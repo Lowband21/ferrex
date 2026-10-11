@@ -387,11 +387,16 @@ pub fn update(
             state,
         ),
     );
+    tasks.push(crate::domains::ui::views::library_surface::catalogue_bootstrap::reconcile(state));
     crate::domains::ui::views::library_surface::wide_images::prefetch(
         state,
         std::time::Instant::now(),
     );
 
+    tasks.push(crate::domains::ui::library_ui::query_state::reconcile(
+        state,
+    ));
+    tasks.push(crate::domains::ui::views::library_surface::card_summaries::ensure_browse(state));
     tasks.push(crate::domains::ui::library_ui::all_libraries::reconcile(
         state,
     ));

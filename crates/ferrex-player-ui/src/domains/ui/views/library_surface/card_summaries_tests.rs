@@ -304,3 +304,143 @@ async fn scrolling_a_large_index_keeps_only_bounded_summary_payloads() {
     assert_eq!(cache(&state).entries.len(), MAX_ENTRIES);
     assert!(state.media_repo.read().is_none());
 }
+
+#[tokio::test]
+async fn disconnected_scrolling_stops_until_explicit_retry_and_bounds_failure_state()
+ {
+    let mut state = fixture(400).await;
+    capability(&mut state, true);
+    super::super::retained_mut(&mut state)
+        .surface_mut(SurfaceId::BrowseAll)
+        .viewport_height = 100_000.;
+    let all_ids = all_libraries::applied(&state)
+        .unwrap()
+        .index
+        .movies
+        .iter()
+        .map(|m| m.media_id)
+        .collect::<Vec<_>>();
+    drop(ensure(&mut state, all_ids.clone()));
+    let flight = cache(&state).flight.clone().unwrap();
+    drop(update(
+        &mut state,
+        Message::Loaded(flight, Err("disconnected".into())),
+    ));
+    for page in 1..200 {
+        super::super::retained_mut(&mut state)
+            .surface_mut(SurfaceId::BrowseAll)
+            .scroll_y = page as f32 * 100.;
+        drop(ensure(&mut state, all_ids.clone()));
+        assert!(cache(&state).flight.is_none());
+        assert!(cache(&state).failed.len() <= MEDIA_CARDS_LIMIT);
+    }
+    drop(update(&mut state, Message::Retry));
+    super::super::retained_mut(&mut state)
+        .surface_mut(SurfaceId::BrowseAll)
+        .scroll_y = 0.;
+    drop(ensure(&mut state, all_ids));
+    assert!(cache(&state).flight.is_some());
+}
+
+#[tokio::test]
+async fn collection_capability_completion_and_retry_admit_summaries_without_scrolling()
+ {
+    use crate::domains::ui::library_ui::update_library_ui;
+    let (mut state, collection, _) =
+        crate::domains::ui::collections::hydration::tests::fixture(400).await;
+    *cache_mut(&mut state) = Cache::default();
+    drop(reconcile(&mut state));
+    assert!(cache(&state).flight.is_none());
+    let request = cache(&state).capability_request.unwrap();
+    let login = cache(&state).login.clone().unwrap();
+    drop(update_library_ui(
+        &mut state,
+        LibraryUiMessage::CardSummaries(Message::CapabilitiesLoaded(
+            request,
+            login,
+            Ok(CardCapabilities {
+                supported: true,
+                library_scoped_indices: true,
+                session_fence: None,
+            }),
+        )),
+    ));
+    let first = cache(&state)
+        .flight
+        .clone()
+        .expect("capability completion wakes the collection presentation");
+    assert!(first.request.wire.media_ids.len() <= MEDIA_CARDS_LIMIT);
+    drop(update_library_ui(
+        &mut state,
+        LibraryUiMessage::CardSummaries(Message::Loaded(
+            first,
+            Err("disconnected".into()),
+        )),
+    ));
+    assert!(cache(&state).flight.is_none());
+    drop(update_library_ui(
+        &mut state,
+        LibraryUiMessage::CardSummaries(Message::Retry),
+    ));
+    let flight = cache(&state)
+        .flight
+        .clone()
+        .expect("Retry wakes presentation without a scroll event");
+    let grant = flight.authority.snapshot.as_ref().unwrap();
+    let reply = CardSummaryResponse {
+        session_fence: None,
+        wire: ferrex_core::api::types::media_cards::ResolveMediaCardsResponse {
+            schema_version: 1,
+            request_id: flight.request.wire.request_id,
+            stamp: AllLibraryIndexStamp {
+                account_id: grant.account_id,
+                server_id: grant.server_id,
+                policy_revision: grant.policy_revision,
+                corpus_revision: grant.corpus_revision,
+                catalog_sequence: 7,
+                watch_sequence: 8,
+            },
+            items: flight
+                .request
+                .wire
+                .media_ids
+                .iter()
+                .map(|id| ResolvedMediaCard {
+                    media_id: *id,
+                    library_id: Some(grant.permitted_library_ids[0]),
+                    summary: Some(MediaCardSummary {
+                        title: format!("Summary {id}"),
+                        year: Some(2026),
+                        synopsis: Some("Visible summary".into()),
+                        poster_iid: Some(Uuid::from_u128(80)),
+                        backdrop_iid: Some(Uuid::from_u128(81)),
+                    }),
+                })
+                .collect(),
+        },
+    };
+    let id = flight.request.wire.media_ids[0];
+    drop(update_library_ui(
+        &mut state,
+        LibraryUiMessage::CardSummaries(Message::Loaded(flight, Ok(reply))),
+    ));
+    assert!(
+        lookup(&state, id, None)
+            .unwrap()
+            .summary
+            .unwrap()
+            .poster_iid
+            .is_some()
+    );
+    assert!(
+        cache(&state).flight.is_none(),
+        "completion reuses the same cached visible window"
+    );
+    assert!(
+        collections::collections_tab(&state).unwrap().workspaces[&collection]
+            .media_hydration
+            .flight
+            .is_none(),
+        "shared presentation never starts full hydration"
+    );
+}

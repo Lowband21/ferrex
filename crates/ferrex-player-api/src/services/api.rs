@@ -759,6 +759,10 @@ pub trait ApiService: Send + Sync + Debug {
     ) -> RepositoryResult<TmdbImportCollectionResponse>;
 
     /// Capture the login synchronously before a combined Browse read is queued.
+    fn catalog_index(&self, request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse, crate::catalog_indices::IndexReadError>> + Send + 'static>> {
+        let read = self.all_library_indices(request);
+        Box::pin(async move { read.await.map_err(|e| crate::catalog_indices::IndexReadError::from(e.to_string())) })
+    }
     fn all_library_indices(&self, _request: ferrex_core::api::types::catalog_indices::AllLibraryIndicesRequest)
     -> std::pin::Pin<Box<dyn std::future::Future<Output=RepositoryResult<ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse>> + Send + 'static>>{
         Box::pin(std::future::ready(Err(RepositoryError::QueryFailed(

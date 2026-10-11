@@ -4,7 +4,7 @@ use crate::{
     common::messages::{ContentTaskAuthority, DomainMessage},
     domains::ui::{
         collections,
-        library_ui::{LibraryUiMessage, all_libraries},
+        library_ui::{LibraryUiMessage, all_libraries, scoped_indices},
         shell_ui::Scope,
         tabs::{TabId, TabState},
         types::ViewState,
@@ -134,6 +134,12 @@ pub fn scoped_support(state: &State) -> Option<bool> {
     support(state)?;
     cache(state).scoped_capability
 }
+pub(crate) fn session_fence(state: &State) -> Option<CardSessionFence> {
+    cache(state).capability_fence.clone()
+}
+pub fn pending_capabilities(state: &State) -> Option<Uuid> {
+    cache(state).capability_request
+}
 pub fn capability_error(state: &State) -> Option<&str> {
     cache(state).capability_error.as_deref()
 }
@@ -169,9 +175,7 @@ pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
         cache_mut(state).clear_cards();
     }
     cache_mut(state).authority = Some(login.clone());
-    if state.domains.ui.state.scope == Scope::BrowseAll
-        && let Some(stamp) =
-            all_libraries::applied(state).map(|a| a.stamp.clone())
+    if let Some(stamp) = active_stamp(state).cloned()
         && cache(state).stamp.as_ref().is_some_and(|old| old != &stamp)
     {
         cache_mut(state).clear_cards();
@@ -262,6 +266,15 @@ fn from_full(
         }),
     })
 }
+fn active_stamp(state: &State) -> Option<&AllLibraryIndexStamp> {
+    match state.domains.ui.state.scope {
+        Scope::BrowseAll => all_libraries::applied(state).map(|a| &a.stamp),
+        Scope::Library(id) => {
+            scoped_indices::applied(state, id).map(|a| &a.stamp)
+        }
+        _ => None,
+    }
+}
 /// Pure point lookup apart from bounded LRU touch. Never performs network I/O.
 pub fn lookup(
     state: &State,
@@ -269,9 +282,7 @@ pub fn lookup(
     expected: Option<LibraryId>,
 ) -> Option<ResolvedMediaCard> {
     let c = cache(state);
-    let active_stamp = all_libraries::applied(state)
-        .filter(|_| state.domains.ui.state.scope == Scope::BrowseAll)
-        .map(|a| &a.stamp);
+    let active_stamp = active_stamp(state);
     if c.authority.as_ref().is_some_and(|a| a.is_current(state))
         && c.receipt_fence
             .as_ref()
@@ -343,6 +354,16 @@ fn owner(
                 ))
             }
             Scope::Library(id) => {
+                if let Some(a) = scoped_indices::applied(state, id) {
+                    return Some((
+                        Owner::Browse {
+                            surface: SurfaceId::Library(id),
+                            request: a.request,
+                        },
+                        ids.iter().map(|media| (*media, Some(id))).collect(),
+                        Some(a.stamp.clone()),
+                    ));
+                }
                 let TabState::Library(tab) =
                     state.tab_manager.get_tab(TabId::Library(id))?
                 else {
@@ -385,15 +406,13 @@ fn owner(
             let window = geometry.visible(input.rows.len(), surface);
             let occurrences = input
                 .rows
-                .iter()
-                .enumerate()
-                .filter(|(index, m)| {
-                    window.contains(index)
-                        && ids.contains(&m.media_id)
+                .window(window)
+                .filter(|m| {
+                    ids.contains(&m.media_id)
                         && m.availability.status == Availability::Available
                 })
                 .take(MEDIA_CARDS_LIMIT)
-                .map(|(_, m)| (m.item_key.clone(), m.media_id))
+                .map(|m| (m.item_key.clone(), m.media_id))
                 .collect::<Vec<_>>();
             if ids
                 .iter()
@@ -429,9 +448,9 @@ fn owner_current(state: &State, captured: &Owner, ids: &[MediaID]) -> bool {
         Owner::Browse { surface: SurfaceId::Library(id), request } => {
             matches!(state.domains.ui.state.view, ViewState::Library)
                 && state.domains.ui.state.scope == Scope::Library(*id)
-                && state.tab_manager.get_tab(TabId::Library(*id)).is_some_and(|tab| {
+                && scoped_indices::applied(state, *id).map_or_else(|| state.tab_manager.get_tab(TabId::Library(*id)).is_some_and(|tab| {
                     matches!(tab, TabState::Library(tab) if tab.query.applied.as_ref().is_some_and(|a| a.request == *request && a.authority.is_current(state)))
-                })
+                }), |a| a.request == *request)
         }
         Owner::Collection { .. } => owner(state, ids).is_some_and(|(current, _, _)| &current == captured),
         _ => false,
@@ -439,7 +458,10 @@ fn owner_current(state: &State, captured: &Owner, ids: &[MediaID]) -> bool {
 }
 /// At most50 unique passive card IDs. No rich or unsupported-server fallback.
 pub fn ensure(state: &mut State, ids: Vec<MediaID>) -> Task<DomainMessage> {
-    if support(state) != Some(true) || cache(state).flight.is_some() {
+    if support(state) != Some(true)
+        || cache(state).flight.is_some()
+        || cache(state).error.is_some()
+    {
         return Task::none();
     }
     let Some(authority) =
@@ -499,6 +521,74 @@ pub fn ensure(state: &mut State, ids: Vec<MediaID>) -> Task<DomainMessage> {
         async move { read.await.map_err(|e| e.to_string()) },
         move |result| message(Message::Loaded(flight.clone(), result)),
     )
+}
+/// Bound visible/overscan summaries for both server-owned Browse scopes.
+pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
+    if !matches!(state.domains.ui.state.view, ViewState::Library)
+        || super::retained(state).preferences.browse != super::ViewMode::Wide
+    {
+        return Task::none();
+    }
+    let Some(id) = super::current_surface(state) else {
+        return Task::none();
+    };
+    let fallback = SurfaceState::default();
+    let surface = super::retained(state)
+        .surfaces
+        .get(&id)
+        .unwrap_or(&fallback);
+    let geometry = super::super::library::geometry(
+        state,
+        super::ViewMode::Wide,
+        state.window_size.width,
+    );
+    let ids = match state.domains.ui.state.scope {
+        Scope::BrowseAll => all_libraries::applied(state)
+            .map(|a| {
+                a.index
+                    .visible(geometry, surface, MEDIA_CARDS_LIMIT)
+                    .into_iter()
+                    .map(|m| m.media_id)
+                    .collect()
+            })
+            .unwrap_or_default(),
+        Scope::Library(library) => {
+            if let Some(keys) = scoped_indices::keys(state, library) {
+                geometry
+                    .visible(keys.len(), surface)
+                    .take(MEDIA_CARDS_LIMIT)
+                    .map(|i| keys[i].media_id)
+                    .collect()
+            } else if let Some(TabState::Library(tab)) =
+                state.tab_manager.get_tab(TabId::Library(library))
+            {
+                geometry
+                    .visible(tab.cached_index_ids.len(), surface)
+                    .take(MEDIA_CARDS_LIMIT)
+                    .map(|i| match tab.library_type {
+                        ferrex_core::player_prelude::LibraryType::Movies => {
+                            MediaID::Movie(
+                                ferrex_core::player_prelude::MovieID(
+                                    tab.cached_index_ids[i],
+                                ),
+                            )
+                        }
+                        ferrex_core::player_prelude::LibraryType::Series => {
+                            MediaID::Series(
+                                ferrex_core::player_prelude::SeriesID(
+                                    tab.cached_index_ids[i],
+                                ),
+                            )
+                        }
+                    })
+                    .collect()
+            } else {
+                vec![]
+            }
+        }
+        _ => vec![],
+    };
+    ensure(state, ids)
 }
 pub(crate) fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
     match value {
@@ -598,7 +688,13 @@ pub(crate) fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
                 }
                 Err(_) => {
                     let c = cache_mut(state);
-                    c.failed.extend(flight.request.wire.media_ids);
+                    c.failed = flight
+                        .request
+                        .wire
+                        .media_ids
+                        .into_iter()
+                        .take(MEDIA_CARDS_LIMIT)
+                        .collect();
                     c.error = Some("Title summaries could not be loaded. Retry loading titles.".into());
                 }
             }

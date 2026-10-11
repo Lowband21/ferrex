@@ -36,7 +36,7 @@ impl Default for FilterDraft {
     }
 }
 impl FilterDraft {
-    fn spec(
+    pub(crate) fn spec(
         &self,
         kind: LibraryType,
         sort: SortBy,
@@ -143,6 +143,10 @@ pub(crate) fn capture_browse_save(state: &State) -> Option<BrowseSaveCapture> {
     let TabState::Library(tab) = state.tab_manager.active_tab() else {
         return None;
     };
+    if let Some(applied) = super::scoped_indices::applied(state, id) {
+        applied.observation.as_ref()?;
+        return Some(BrowseSaveCapture { input: ferrex_player_api::collection_authoring::BrowseCollectionInput::Expression { query: applied.normalized_query.clone()? }, origin: crate::domains::ui::collection_save::capture_origin(state, None)?, authority: applied.authority.clone(), request: applied.request });
+    }
     let accepted = tab.query.applied.as_ref()?;
     if tab.library_id != id || !accepted.authority.is_current(state) {
         return None;
@@ -164,6 +168,7 @@ pub(crate) struct LibraryQueryState {
     pub in_flight: Option<AcceptedQuery>,
     pub applied: Option<AcceptedQuery>,
     pub needs_reapply: bool,
+    pub preparing_retries: u8,
     pub authority: Option<ContentTaskAuthority>,
     pub error: Option<String>,
 }
@@ -242,7 +247,45 @@ pub(crate) fn submit(
 pub(crate) fn response_current(state: &State, id: LibraryId) -> bool {
     matches!(state.tab_manager.get_tab(TabId::Library(id)), Some(TabState::Library(tab)) if tab.query.authority.as_ref().is_some_and(|a| a.is_current(state)))
 }
+/// Resume a deferred legacy query once its explicitly compatible full catalogue is ready.
+pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
+    if super::scoped_indices::enabled(state) {
+        return super::scoped_indices::reconcile(state);
+    }
+    use crate::domains::ui::{
+        shell_ui::Scope, types::ViewState, views::library_surface,
+    };
+    if library_surface::card_summaries::scoped_support(state) != Some(false)
+        || !library_surface::catalogue_bootstrap::poster_ready(state)
+        || !matches!(state.domains.ui.state.view, ViewState::Library)
+    {
+        return Task::none();
+    }
+    let Scope::Library(id) = state.domains.ui.state.scope else {
+        return Task::none();
+    };
+    let Some(TabState::Library(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Library(id))
+    else {
+        return Task::none();
+    };
+    if tab.query.in_flight.is_some() || tab.query.error.is_some() {
+        return Task::none();
+    }
+    if tab.query.submitted.is_none() {
+        let (sort, order) = tab.sort();
+        tab.query.submitted =
+            Some(FilterDraft::default().spec(tab.library_type, sort, order));
+        tab.query.needs_reapply = true;
+    }
+    reapply(state, id)
+}
+
 pub(crate) fn reapply(state: &mut State, id: LibraryId) -> Task<DomainMessage> {
+    if super::scoped_indices::enabled(state) {
+        return super::scoped_indices::start(state, id);
+    }
+    if !crate::domains::ui::views::library_surface::catalogue_bootstrap::poster_ready(state) { return Task::none(); }
     let Some(authority) = ContentTaskAuthority::capture(state) else {
         return Task::none();
     };

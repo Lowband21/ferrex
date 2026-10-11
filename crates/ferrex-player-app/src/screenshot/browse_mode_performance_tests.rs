@@ -239,6 +239,61 @@ fn browse_modes_and_scopes_scale_profile() {
                     redraw.push(ms);
                     redraw_text.push(text);
                 }
+                // Ordinary row movement and distant scrollbar jumps exercise
+                // new unique paragraphs, rather than only reusing the warm top.
+                let (columns, row_height) = if let SurfaceId::Library(library) =
+                    id
+                    && mode == ViewMode::Posters
+                {
+                    let grid = state
+                        .tab_manager
+                        .get_tab(TabId::Library(library))
+                        .unwrap()
+                        .grid_state()
+                        .unwrap();
+                    (grid.columns.max(1), grid.row_height)
+                } else {
+                    let geometry = library::geometry(&state, mode, 1440.);
+                    (geometry.columns.max(1), geometry.row_height)
+                };
+                let rows = titles.div_ceil(columns);
+                let normal_offsets = (1..=8)
+                    .map(|row| row as f32 * row_height)
+                    .collect::<Vec<_>>();
+                let far_offsets =
+                    [rows / 3, rows * 2 / 3, rows.saturating_sub(8), 0]
+                        .map(|row| row as f32 * row_height);
+                let mut row_scroll = vec![];
+                let mut row_scroll_text = vec![];
+                let mut far_jump = vec![];
+                let mut far_jump_text = vec![];
+                for (offsets, samples, native) in [
+                    (
+                        normal_offsets.as_slice(),
+                        &mut row_scroll,
+                        &mut row_scroll_text,
+                    ),
+                    (far_offsets.as_slice(), &mut far_jump, &mut far_jump_text),
+                ] {
+                    for &offset in offsets {
+                        set_viewport(
+                            &mut state,
+                            id,
+                            Size::new(1440., 900.),
+                            offset,
+                        );
+                        let (next, ms, text) = sample(
+                            &state,
+                            Size::new(1440., 900.),
+                            cache,
+                            &mut renderer,
+                            Some((scroll_id(&state, id, mode), offset)),
+                        );
+                        cache = next;
+                        samples.push(ms);
+                        native.push(text);
+                    }
+                }
                 let mut scroll = vec![];
                 let mut scroll_text = vec![];
                 for offset in [2500., 5000., 0.] {
@@ -273,12 +328,12 @@ fn browse_modes_and_scopes_scale_profile() {
                     accepted,
                     "redraw, scroll and reflow preserve server membership/order"
                 );
-                results.push(json!({"scope":scope,"mode":format!("{mode:?}"),"titles":titles,"catalogue_titles":catalogue_titles,"first_view_layout_ms":cold_ms,"hover_frame_resize_redraw_ms":redraw,"retained_scroll_view_layout_ms":scroll,"mode_change_reducer_ms":mode_change_ms,"first_native_text":cold_text,"redraw_native_text":redraw_text,"scroll_native_text":scroll_text,"preserved_ordered_ids":true}));
+                results.push(json!({"scope":scope,"mode":format!("{mode:?}"),"titles":titles,"catalogue_titles":catalogue_titles,"first_view_layout_ms":cold_ms,"hover_frame_resize_redraw_ms":redraw,"retained_scroll_view_layout_ms":scroll,"ordinary_row_scroll_view_layout_ms":row_scroll,"ordinary_row_scroll_native_text":row_scroll_text,"ordinary_row_scroll_offsets":normal_offsets,"distant_jump_view_layout_ms":far_jump,"distant_jump_native_text":far_jump_text,"distant_jump_offsets":far_offsets,"mode_change_reducer_ms":mode_change_ms,"first_native_text":cold_text,"redraw_native_text":redraw_text,"scroll_native_text":scroll_text,"preserved_ordered_ids":true}));
                 println!("BROWSE_MODE_CASE {}", results.last().unwrap());
             }
         }
     }
-    let report = json!({"source_revision":std::env::var("FERREX_NATIVE_SOURCE_REVISION").unwrap_or_default(),"build_profile":"cargo test debug","rich_metadata":std::env::var_os("FERREX_BROWSE_RICH_METADATA").is_some(),"unique_synopses":std::env::var_os("FERREX_BROWSE_UNIQUE_SYNOPSIS").is_some(),"rich_fixture_per_title":{"overview_bytes":5312,"cast":48,"crew":24,"keywords":32,"recommendations":48,"similar":48},"measures":"CPU production Browse view construction + native responsive layout; retained-scroll cases also apply the actual native scroll operation to the retained widget cache. Frame reducers execute outside the redraw timer; mode-change reducers are timed separately.","fixtures":"All has 80/20 movies/series. Individual-library scope has exactly the requested number of titles plus 25% in the other library. Server-position fixture reverses canonical title positions before timing. Authorized archived batches/bundles and accepted isolated All index responses.","limits":["No real server/network or account writes","No draw, GPU presentation, frame pacing, FPS or physical input latency claim","Controlled retained offsets are applied to production State and native widget cache; not a timed physical scrolling journey"],"results":results});
+    let report = json!({"source_revision":std::env::var("FERREX_NATIVE_SOURCE_REVISION").unwrap_or_default(),"build_profile":std::env::var("FERREX_BROWSE_BUILD_PROFILE").unwrap_or_else(|_| "cargo test debug".into()),"rich_metadata":std::env::var_os("FERREX_BROWSE_RICH_METADATA").is_some(),"unique_synopses":std::env::var_os("FERREX_BROWSE_UNIQUE_SYNOPSIS").is_some(),"rich_fixture_per_title":{"overview_bytes":5312,"cast":48,"crew":24,"keywords":32,"recommendations":48,"similar":48},"measures":"CPU production Browse view construction + native responsive layout; retained-scroll cases also apply the actual native scroll operation to the retained widget cache. Ordinary rows run first after hover/resize; distant jumps then legacy fixed offsets run against the same bounded text cache. Frame reducers execute outside the redraw timer; mode-change reducers are timed separately.","fixtures":"All has 80/20 movies/series. Individual-library scope has exactly the requested number of titles plus 25% in the other library. Server-position fixture reverses canonical title positions before timing. Authorized archived batches/bundles and accepted isolated All index responses.","limits":["No real server/network or account writes","No draw, GPU presentation, frame pacing, FPS or physical input latency claim","Controlled retained offsets are applied to production State and native widget cache; not a timed physical scrolling journey"],"results":results});
     if let Some(path) = std::env::var_os("FERREX_BROWSE_PROFILE_JSON") {
         fs::write(path, serde_json::to_vec_pretty(&report).unwrap()).unwrap();
     }

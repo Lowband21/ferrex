@@ -192,6 +192,22 @@ pub async fn fetch_libraries_bootstrap(
     media_repo_cache: Option<Arc<PlayerDiskMediaRepoCache>>,
     libraries: Vec<Library>,
 ) -> anyhow::Result<LibrariesBootstrapPayload> {
+    fetch_libraries_bootstrap_with_policy(
+        api_service,
+        media_repo_cache,
+        libraries,
+        true,
+    )
+    .await
+}
+
+/// Metadata verification may precede an explicit rich consumer without loading overlays.
+pub(crate) async fn fetch_libraries_bootstrap_with_policy(
+    api_service: Arc<dyn ApiService>,
+    media_repo_cache: Option<Arc<PlayerDiskMediaRepoCache>>,
+    libraries: Vec<Library>,
+    rich: bool,
+) -> anyhow::Result<LibrariesBootstrapPayload> {
     let load_boundary = ferrex_player_repository::catalogue_load_boundary();
     let now = Instant::now();
     let identity = api_service.content_cache_identity().await;
@@ -242,6 +258,17 @@ pub async fn fetch_libraries_bootstrap(
             content_access.permitted_library_ids.contains(&library.id)
         })
         .collect();
+
+    if !rich {
+        return Ok(LibrariesBootstrapPayload {
+            catalogue_load_boundary: Some(load_boundary),
+            catalogue_receipts: Default::default(),
+            content_access: Some(content_access),
+            libraries,
+            movie_batches: vec![],
+            series_bundles: vec![],
+        });
+    }
 
     let movie_library_ids = libraries
         .iter()
@@ -620,10 +647,27 @@ fn publish_catalogue_repo(
 fn assemble_catalogue_repo(
     libraries: &[Library],
     authority: &ferrex_core::domain::content_access::ContentAccessSnapshot,
-    mut catalogue_receipts: HashMap<LibraryId, CatalogueReceipt>,
+    catalogue_receipts: HashMap<LibraryId, CatalogueReceipt>,
     movie_batches: Vec<MovieBatchInstallCart>,
     series_bundles: Vec<SeriesBundleInstallCart>,
 ) -> RepositoryResult<MediaRepo> {
+    assemble_catalogue_repo_with_readiness(
+        libraries,
+        authority,
+        catalogue_receipts,
+        movie_batches,
+        series_bundles,
+    )
+    .map(|(repo, _)| repo)
+}
+
+fn assemble_catalogue_repo_with_readiness(
+    libraries: &[Library],
+    authority: &ferrex_core::domain::content_access::ContentAccessSnapshot,
+    mut catalogue_receipts: HashMap<LibraryId, CatalogueReceipt>,
+    movie_batches: Vec<MovieBatchInstallCart>,
+    series_bundles: Vec<SeriesBundleInstallCart>,
+) -> RepositoryResult<(MediaRepo, bool)> {
     for receipt in catalogue_receipts.values_mut() {
         receipt.installed.clear();
     }
@@ -706,9 +750,21 @@ fn assemble_catalogue_repo(
             }
         }
     }
+    let complete = libraries.iter().filter(|l| l.enabled).all(|l| {
+        catalogue_receipts.get(&l.id).is_some_and(|r| {
+            r.origin != CatalogueOrigin::Unknown
+                && !r.invalidated
+                && r.failures.is_empty()
+                && r.observed.iter().all(|o| {
+                    r.installed.iter().any(|i| {
+                        i.overlay == o.overlay && i.version == o.version
+                    })
+                })
+        })
+    });
     media_repo.set_catalogue_receipts(catalogue_receipts);
     // Publish all carts and their final local receipt under one lock.
-    Ok(media_repo)
+    Ok((media_repo, complete))
 }
 
 fn record_overlay_install<T>(
@@ -757,6 +813,13 @@ pub fn install_libraries_bootstrap_payload(
     state: &mut State,
     payload: LibrariesBootstrapPayload,
 ) -> RepositoryResult<()> {
+    install_libraries_bootstrap_with_readiness(state, payload).map(|_| ())
+}
+
+pub(crate) fn install_libraries_bootstrap_with_readiness(
+    state: &mut State,
+    payload: LibrariesBootstrapPayload,
+) -> RepositoryResult<bool> {
     let LibrariesBootstrapPayload {
         content_access,
         catalogue_receipts,
@@ -827,7 +890,7 @@ pub fn install_libraries_bootstrap_payload(
     // Create and populate MediaRepo with library metadata first so admin
     // views can render library cards, while media content comes from
     // movie batches / series bundles.
-    let media_repo = assemble_catalogue_repo(
+    let (media_repo, complete) = assemble_catalogue_repo_with_readiness(
         &libraries,
         &authority,
         catalogue_receipts,
@@ -851,7 +914,7 @@ pub fn install_libraries_bootstrap_payload(
     // Refresh the All tab
     state.tab_manager.refresh_active_tab();
 
-    Ok(())
+    Ok(complete)
 }
 
 pub fn handle_libraries_loaded(

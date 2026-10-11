@@ -94,6 +94,15 @@ impl ViewPreferences {
 }
 #[derive(Debug, Default)]
 pub struct LibrarySurfaces {
+    pub browse_actions:
+        crate::domains::ui::library_ui::browse_actions::StateData,
+    pub bootstrap: super::catalogue_bootstrap::Policy,
+    pub scoped_indices: HashMap<
+        LibraryId,
+        std::sync::Arc<
+            crate::domains::ui::library_ui::all_libraries::AppliedIndex,
+        >,
+    >,
     pub card_summaries: super::card_summaries::Cache,
     pub(super) wide_text: super::wide_text::Cache,
     pub display_pixel_ratio: Option<f32>,
@@ -105,6 +114,7 @@ pub struct LibrarySurfaces {
     pub preferences: ViewPreferences,
     pub surfaces: HashMap<SurfaceId, SurfaceState>,
     pub preferences_requested: bool,
+    pub preferences_ready: bool,
     pub preference_generation: u64,
     pub preference_error: Option<String>,
 }

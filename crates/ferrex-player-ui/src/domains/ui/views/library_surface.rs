@@ -1,6 +1,7 @@
 //! Shared library/collection presentation. No membership or playback decisions.
 pub mod card_summaries;
 pub mod catalogue;
+pub mod catalogue_bootstrap;
 pub mod index;
 pub mod model;
 pub(crate) mod preferences;
@@ -127,17 +128,23 @@ pub(crate) fn change_browse_mode(
     } else {
         (previous_y / old.row_height).floor() as usize * old.columns
     };
-    let anchor = tab.cached_index_ids.get(first).map(|uuid| {
-        index::BrowseIndex::key(MediaKey {
-            library_id: library,
-            media_id: match tab.library_type {
-                ferrex_core::player_prelude::LibraryType::Movies => {
-                    MediaID::Movie(MovieID(*uuid))
-                }
-                ferrex_core::player_prelude::LibraryType::Series => {
-                    MediaID::Series(SeriesID(*uuid))
-                }
-            },
+    let scoped_anchor =
+        crate::domains::ui::library_ui::scoped_indices::keys(state, library)
+            .and_then(|keys| keys.get(first))
+            .copied();
+    let anchor = scoped_anchor.map(index::BrowseIndex::key).or_else(|| {
+        tab.cached_index_ids.get(first).map(|uuid| {
+            index::BrowseIndex::key(MediaKey {
+                library_id: library,
+                media_id: match tab.library_type {
+                    ferrex_core::player_prelude::LibraryType::Movies => {
+                        MediaID::Movie(MovieID(*uuid))
+                    }
+                    ferrex_core::player_prelude::LibraryType::Series => {
+                        MediaID::Series(SeriesID(*uuid))
+                    }
+                },
+            })
         })
     });
     let offset = if anchor.is_none() {

@@ -1,5 +1,8 @@
 pub mod all_libraries;
+pub mod browse_actions;
+pub(crate) mod index_retry;
 pub(crate) mod query_state;
+pub mod scoped_indices;
 pub mod update;
 pub use query_state::{BrowseQueryView, browse_query_view};
 
@@ -12,6 +15,20 @@ use ferrex_core::player_prelude::{
 
 #[derive(Clone)]
 pub enum LibraryUiMessage {
+    IndexRetry(index_retry::Retry),
+    BrowseAction(browse_actions::Message),
+    CatalogueBootstrap(
+        super::views::library_surface::catalogue_bootstrap::Message,
+    ),
+    ScopedIndexLoaded(
+        LibraryId,
+        uuid::Uuid,
+        crate::common::messages::ContentTaskAuthority,
+        Result<
+            ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse,
+            ferrex_player_api::catalog_indices::IndexReadError,
+        >,
+    ),
     CardSummaries(super::views::library_surface::card_summaries::Message),
     BrowseControls(super::views::browse_controls::Message),
     /// Capture the accepted Browse query at click handling, before authoring.
@@ -30,7 +47,7 @@ pub enum LibraryUiMessage {
         crate::common::messages::ContentTaskAuthority,
         Result<
             ferrex_core::api::types::catalog_indices::AllLibraryIndicesResponse,
-            String,
+            ferrex_player_api::catalog_indices::IndexReadError,
         >,
     ),
     ViewPreferencesLoaded(
@@ -73,6 +90,10 @@ impl From<LibraryUiMessage> for UiMessage {
 impl LibraryUiMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::ScopedIndexLoaded(..) => "UI::ScopedIndexLoaded",
+            Self::CatalogueBootstrap(..) => "UI::CatalogueBootstrap",
+            Self::BrowseAction(..) => "UI::BrowseAction",
+            Self::IndexRetry(..) => "UI::IndexRetry",
             Self::CardSummaries(..) => "UI::CardSummaries",
             Self::BrowseControls(..) => "UI::BrowseControls",
             Self::BeginBrowseSave => "UI::BeginBrowseSave",
@@ -111,6 +132,10 @@ impl LibraryUiMessage {
 impl std::fmt::Debug for LibraryUiMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::ScopedIndexLoaded(..) => f.write_str("ScopedIndexLoaded"),
+            Self::CatalogueBootstrap(..) => f.write_str("CatalogueBootstrap"),
+            Self::BrowseAction(..) => f.write_str("BrowseAction"),
+            Self::IndexRetry(..) => f.write_str("IndexRetry"),
             Self::CardSummaries(..) => write!(f, "UI::CardSummaries"),
             Self::BrowseControls(..) => write!(f, "UI::BrowseControls"),
             Self::BeginBrowseSave => write!(f, "UI::BeginBrowseSave"),

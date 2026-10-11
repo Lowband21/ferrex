@@ -113,19 +113,12 @@ impl LibraryUpdateContext for State {
         api_service: Arc<dyn ApiService>,
         libraries: Vec<Library>,
     ) -> DomainTask<Self::AppMessage> {
-        let media_repo_cache = self.disk_media_repo_cache.clone();
-        DomainTask::perform(
-            super::update_handlers::library_loaded::fetch_libraries_bootstrap(
-                api_service,
-                media_repo_cache,
-                libraries,
-            ),
-            |result| {
-                DomainMessage::Library(LibraryMessage::LibrariesLoaded(
-                    result.map_err(|err| format!("{err:#}")),
-                ))
-            },
-        )
+        let _ = api_service;
+        DomainTask::done(DomainMessage::Ui(
+            crate::domains::ui::library_ui::LibraryUiMessage::CatalogueBootstrap(
+                crate::domains::ui::views::library_surface::catalogue_bootstrap::Message::Requested(libraries)
+            ).into()
+        ))
     }
 }
 
