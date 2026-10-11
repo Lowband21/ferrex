@@ -21,6 +21,14 @@ use ferrex_core::player_prelude::{
 use ferrex_player_api::api_types::{Library as ApiLibrary, Media, MediaID};
 use uuid::Uuid;
 
+/// Background monitoring is distinct from an explicit scan command.
+#[derive(Debug, Clone)]
+pub enum ScanMonitorOutcome {
+    Ready(Vec<ScanSnapshotDto>),
+    Denied,
+    Failed(String),
+}
+
 /// Server-side reset result; library identity is preserved.
 pub type LibraryResetResult = ResetLibraryResult;
 
@@ -68,6 +76,10 @@ pub enum LibraryMessage {
     ScanProgressFrame(ScanProgressEvent),
     FetchActiveScans,
     ActiveScansUpdated(Vec<ScanSnapshotDto>),
+    ScanMonitorCompleted {
+        request_id: Uuid,
+        outcome: ScanMonitorOutcome,
+    },
     ScanCommandFailed {
         library_id: Option<LibraryId>,
         error: String,
@@ -191,6 +203,9 @@ impl LibraryMessage {
             Self::ScanProgressFrame(_) => "Library::ScanProgressFrame",
             Self::FetchActiveScans => "Library::FetchActiveScans",
             Self::ActiveScansUpdated(_) => "Library::ActiveScansUpdated",
+            Self::ScanMonitorCompleted { .. } => {
+                "Library::ScanMonitorCompleted"
+            }
             Self::ScanCommandFailed { .. } => "Library::ScanCommandFailed",
             Self::PauseScan { .. } => "Library::PauseScan",
             Self::ResumeScan { .. } => "Library::ResumeScan",
@@ -373,6 +388,9 @@ impl std::fmt::Debug for LibraryMessage {
             Self::FetchActiveScans => write!(f, "Library::FetchActiveScans"),
             Self::ActiveScansUpdated(scans) => {
                 write!(f, "Library::ActiveScansUpdated({} scans)", scans.len())
+            }
+            Self::ScanMonitorCompleted { request_id, .. } => {
+                write!(f, "Library::ScanMonitorCompleted({request_id})")
             }
             Self::ScanCommandFailed { library_id, error } => write!(
                 f,

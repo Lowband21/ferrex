@@ -126,21 +126,7 @@ pub fn handle_cancel_scan(
 }
 
 pub fn handle_fetch_active_scans(state: &mut State) -> Task<LibraryMessage> {
-    let api_service = state.api_service.clone();
-    Task::perform(
-        async move {
-            server::scan::fetch_active_scans(api_service)
-                .await
-                .map_err(|e| e.to_string())
-        },
-        |result| match result {
-            Ok(scans) => LibraryMessage::ActiveScansUpdated(scans),
-            Err(error) => LibraryMessage::ScanCommandFailed {
-                library_id: None,
-                error,
-            },
-        },
-    )
+    super::scan_monitor::fetch(state)
 }
 
 pub fn handle_fetch_scan_metrics(state: &mut State) -> Task<LibraryMessage> {

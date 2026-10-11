@@ -1534,7 +1534,8 @@ impl ApiService for ApiClientAdapter {
         self.client
             .get(v1::scan::ACTIVE)
             .await
-            .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
+            // Monitoring access is narrower than ordinary library access.
+            .map_err(map_discovery_error)
     }
 
     async fn fetch_latest_scan_progress(

@@ -1675,3 +1675,6 @@ mod library_surface_tests;
 
 #[cfg(test)]
 mod material_fidelity_tests;
+
+#[cfg(test)]
+mod scan_bootstrap_tests;

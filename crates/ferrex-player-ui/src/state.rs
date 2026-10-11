@@ -111,6 +111,7 @@ pub struct State {
     pub image_service: Arc<UnifiedImageService>,
     pub disk_image_cache: Option<Arc<PlayerDiskImageCache>>,
     pub disk_media_repo_cache: Option<Arc<PlayerDiskMediaRepoCache>>,
+    pub scan_monitor: crate::domains::library::update_handlers::scan_monitor::ScanMonitorState,
     pub content_access:
         Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
     pub image_receiver:
@@ -394,6 +395,7 @@ impl State {
             image_service: image_service_arc.clone(), // TODO: Fix this clone
             disk_image_cache,
             disk_media_repo_cache,
+            scan_monitor: Default::default(),
             content_access: None,
             image_receiver: Arc::new(std::sync::Mutex::new(Some(receiver))),
             loading: true,

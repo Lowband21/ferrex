@@ -749,6 +749,16 @@ pub fn update_library(
             DomainUpdateResult::task(task.map(DomainMessage::Library))
         }
 
+        LibraryMessage::ScanMonitorCompleted {
+            request_id,
+            outcome,
+        } => {
+            super::update_handlers::scan_monitor::complete(
+                state, request_id, outcome,
+            );
+            DomainUpdateResult::task(Task::none())
+        }
+
         LibraryMessage::ActiveScansUpdated(snapshots) => {
             super::update_handlers::scan_updates::apply_active_scan_snapshot(
                 state, snapshots,

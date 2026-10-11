@@ -107,7 +107,10 @@ pub fn handle_event(
             state.content_access = Some(snapshot);
             if changed {
                 clear_cached_content(state);
+                let scan = library::update_handlers::scan_monitor::fetch(state)
+                    .map(DomainMessage::Library);
                 return Task::batch([
+                    scan,
                     Task::done(DomainMessage::Player(
                         player::messages::PlayerMessage::Stop,
                     )),
@@ -123,11 +126,16 @@ pub fn handle_event(
                         | library::LibrariesLoadState::Failed { .. }
                 )
             {
-                return Task::done(DomainMessage::Library(
-                    library::messages::LibraryMessage::LoadLibraries,
-                ));
+                return Task::batch([
+                    Task::done(DomainMessage::Library(
+                        library::messages::LibraryMessage::LoadLibraries,
+                    )),
+                    library::update_handlers::scan_monitor::fetch(state)
+                        .map(DomainMessage::Library),
+                ]);
             }
-            Task::none()
+            library::update_handlers::scan_monitor::fetch(state)
+                .map(DomainMessage::Library)
         }
         CrossDomainEvent::ContentAccessExpiryCheck => {
             if state
@@ -233,6 +241,8 @@ pub fn handle_event(
 
         // User authenticated - store in state
         CrossDomainEvent::UserAuthenticated(user, permissions) => {
+            state.scan_monitor = Default::default();
+            state.domains.library.state.clear_scan_tracking();
             state.is_authenticated = true;
             state.domains.auth.state.is_authenticated = true;
             state.domains.auth.state.user_permissions = Some(permissions);
@@ -716,11 +726,13 @@ fn handle_authentication_complete(state: &State) -> Task<DomainMessage> {
         library::messages::LibraryMessage::LoadLibraries,
     )));
 
-    // Check for active scans
-    log::info!("[CrossDomain] Creating CheckActiveScans task");
-    tasks.push(Task::done(DomainMessage::Library(
-        library::messages::LibraryMessage::FetchActiveScans,
-    )));
+    // Monitoring needs a verified current grant and scan permission. The
+    // content-access completion schedules it when verification arrives later.
+    if library::update_handlers::scan_monitor::eligible(state) {
+        tasks.push(Task::done(DomainMessage::Library(
+            library::messages::LibraryMessage::FetchActiveScans,
+        )));
+    }
 
     // Additional initialization tasks can be added here
     log::info!(
@@ -785,6 +797,7 @@ pub fn emit_event(event: CrossDomainEvent) -> Task<DomainMessage> {
 
 /// Drop every resident catalog projection synchronously when authority is lost.
 fn clear_cached_content(state: &mut State) {
+    state.scan_monitor = Default::default();
     crate::domains::ui::search_sessions::clear(state);
     crate::domains::ui::exploration::clear(state);
     if let Some(cache) = state.disk_media_repo_cache.as_ref() {

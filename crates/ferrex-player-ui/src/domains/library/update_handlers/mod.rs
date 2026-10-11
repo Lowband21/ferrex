@@ -10,6 +10,7 @@ pub mod media_events;
 pub mod media_root_browser;
 pub mod movie_batches;
 pub mod refresh_library;
+pub mod scan_monitor;
 pub mod scan_updates;
 pub mod select_library;
 pub mod series_bundles;
