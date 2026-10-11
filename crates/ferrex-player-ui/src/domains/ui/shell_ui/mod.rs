@@ -17,6 +17,7 @@ pub use update::update_shell_ui;
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Destination {
     Home,
+    BrowseAll,
     Browse(LibraryId),
     Collections,
     Channels,
@@ -26,6 +27,7 @@ impl From<Scope> for Destination {
     fn from(scope: Scope) -> Self {
         match scope {
             Scope::Home => Self::Home,
+            Scope::BrowseAll => Self::BrowseAll,
             Scope::Collections => Self::Collections,
             Scope::Library(id) => Self::Browse(id),
         }
@@ -35,6 +37,8 @@ impl From<Scope> for Destination {
 /// Represents the current scope of content being displayed
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Scope {
+    /// Authorized known Movies and Series across libraries.
+    BrowseAll,
     /// Home (curated view)
     Home,
     /// Collections summary/listing view
@@ -47,7 +51,7 @@ impl Scope {
     /// Convert scope to corresponding tab ID
     pub fn to_tab_id(&self) -> TabId {
         match self {
-            Scope::Home => TabId::Home,
+            Scope::Home | Scope::BrowseAll => TabId::Home,
             Scope::Collections => TabId::Collections,
             Scope::Library(id) => TabId::Library(*id),
         }
@@ -56,7 +60,7 @@ impl Scope {
     /// Get library id from current library scope if present
     pub fn lib_id(&self) -> Option<LibraryId> {
         match self {
-            Scope::Home | Scope::Collections => None,
+            Scope::Home | Scope::BrowseAll | Scope::Collections => None,
             Scope::Library(lib_id) => Some(*lib_id),
         }
     }

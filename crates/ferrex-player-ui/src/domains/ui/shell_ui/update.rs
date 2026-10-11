@@ -158,7 +158,7 @@ pub fn update_shell_ui(
             DomainUpdateResult::task(task.map(DomainMessage::Ui))
         }
         UiShellMessage::ViewCollection(collection_id) => {
-            collections::open_collection_detail(state, collection_id)
+            super::return_point::open_collection(state, collection_id)
         }
         UiShellMessage::NavigateHome => {
             // Clear navigation history when going home
@@ -194,6 +194,11 @@ pub fn update_shell_ui(
         UiShellMessage::NavigateBack => {
             if state.domains.ui.state.collection_save.visible {
                 return crate::domains::ui::collection_save::update(state, crate::domains::ui::collection_save::CollectionSaveMessage::Dismiss);
+            }
+            if let Some(result) =
+                super::return_point::return_from_collection(state)
+            {
+                return result;
             }
             if let Some(result) =
                 crate::domains::ui::collection_save::return_from_collection(
@@ -312,7 +317,7 @@ pub fn update_shell_ui(
                                     library_id,
                                 );
 
-                            return DomainUpdateResult::task(scroll_task);
+                            return DomainUpdateResult::task(Task::batch([scroll_task, crate::domains::ui::views::library_surface::restore_scroll(state)]));
                         }
                         _ => {
                             // Detail views don't have scrollable content in current implementation

@@ -34,3 +34,90 @@ impl NavigationReturnPoint {
         ui.navigation_history = self.history;
     }
 }
+
+/// One owned child journey. Content/session authority is checked before restore.
+#[derive(Debug)]
+pub(crate) struct CollectionReturn {
+    collection: ferrex_core::api::types::collections::CollectionId,
+    authority: crate::common::messages::ContentTaskAuthority,
+    origin: crate::domains::ui::collection_save::OriginContext,
+    search_generation: u64,
+    depth: usize,
+}
+
+/// Feature owners open a collection through the shell so Collections owns its
+/// content while Back retains the exact Discovery/Home/Browse caller.
+pub fn open_collection(
+    state: &mut crate::state::State,
+    id: ferrex_core::api::types::collections::CollectionId,
+) -> crate::common::messages::DomainUpdateResult {
+    use crate::{
+        common::messages::{ContentTaskAuthority, DomainUpdateResult},
+        domains::ui::{
+            collection_save, collections, search_sessions, search_surface,
+        },
+    };
+    use iced::Task;
+    if matches!(state.domains.ui.state.view,ViewState::CollectionDetail { collection_id } if collection_id==id)
+    {
+        return DomainUpdateResult::task(Task::none());
+    }
+    let Some(authority) =
+        ContentTaskAuthority::capture(state).filter(|a| a.is_current(state))
+    else {
+        return DomainUpdateResult::task(Task::none());
+    };
+    let Some(origin) = collection_save::capture_origin(state, None) else {
+        return DomainUpdateResult::task(Task::none());
+    };
+    let retained = if state.domains.search.state.presentation.is_open() {
+        search_sessions::remember(state)
+    } else {
+        Task::none()
+    };
+    let suspend = search_surface::suspend_for_child(state);
+    let mut result = collections::open_collection_detail(state, id);
+    state.domains.ui.state.collection_return = Some(CollectionReturn {
+        collection: id,
+        authority,
+        origin,
+        search_generation: state.domains.search.state.generation,
+        depth: state.domains.ui.state.navigation_history.len(),
+    });
+    state.domains.ui.state.scope = Scope::Collections;
+    state.domains.ui.state.current_library_id = None;
+    state.tab_manager.set_active_tab(TabId::Collections);
+    result.task = Task::batch([retained, suspend, result.task]);
+    result
+}
+
+pub(super) fn return_from_collection(
+    state: &mut crate::state::State,
+) -> Option<crate::common::messages::DomainUpdateResult> {
+    use crate::{
+        common::messages::DomainUpdateResult,
+        domains::ui::views::library_surface,
+    };
+    let context = state.domains.ui.state.collection_return.as_ref()?;
+    if !matches!(state.domains.ui.state.view,ViewState::CollectionDetail { collection_id } if collection_id==context.collection)
+        || state.domains.ui.state.scope != Scope::Collections
+        || state.domains.ui.state.navigation_history.len() != context.depth
+    {
+        return None;
+    }
+    if !context.authority.is_current(state)
+        || context.search_generation != state.domains.search.state.generation
+    {
+        state.domains.ui.state.collection_return = None;
+        return Some(super::destinations::select(
+            state,
+            super::Destination::Collections,
+        ));
+    }
+    let context = state.domains.ui.state.collection_return.take().unwrap();
+    let restored = context.origin.return_to_origin(state);
+    let scroll = library_surface::restore_scroll(state);
+    Some(DomainUpdateResult::task(iced::Task::batch([
+        restored, scroll,
+    ])))
+}

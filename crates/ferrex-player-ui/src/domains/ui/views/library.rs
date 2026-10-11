@@ -20,7 +20,6 @@ use iced::{
     Element, Length,
     widget::{Space, button, column, container, row, text},
 };
-use uuid::Uuid;
 
 #[cfg_attr(
     any(
@@ -131,109 +130,13 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
         } else {
             // Check display mode FIRST to ensure Curated mode always shows all content
             let library_content = match state.domains.ui.state.scope {
+                Scope::BrowseAll => browse_all(state),
                 Scope::Home => {
                     // Always show all content in Curated mode, regardless of library selection
                     view_home_content(state)
                 }
                 Scope::Collections => view_collections(state),
-                Scope::Library(_) => {
-                    // Use the tab system to get the active tab
-                    use crate::domains::ui::tabs::TabState;
-                    use crate::infra::api_types::LibraryType;
-
-                    let active_tab = state.tab_manager.active_tab();
-                    match active_tab {
-                        TabState::Library(lib_state) => match lib_state
-                            .library_type
-                        {
-                            LibraryType::Movies => {
-                                // Preload textures for visible rows and a small prefetch window
-                                let visible_range =
-                                    lib_state.grid_state.visible_range.clone();
-                                let preload_range = lib_state.grid_state.get_preload_range(crate::infra::constants::layout::virtual_grid::PREFETCH_ROWS_ABOVE);
-                                let mut ids: Vec<Uuid> = Vec::new();
-                                if let Some(slice) = lib_state
-                                    .cached_index_ids
-                                    .get(visible_range.clone())
-                                {
-                                    ids.extend(slice.iter().copied());
-                                }
-                                if let Some(slice) = lib_state
-                                    .cached_index_ids
-                                    .get(preload_range)
-                                {
-                                    ids.extend(slice.iter().copied());
-                                }
-                                // Deduplicate
-                                ids.sort_unstable();
-                                ids.dedup();
-                                // let handles = collect_cached_handles_for_media(
-                                //     ids.into_iter(),
-                                //     MediaType::Movie,
-                                //     ImageSize::poster(),
-                                // );
-                                // let budget = crate::infra::constants::performance_config::texture_upload::MAX_UPLOADS_PER_FRAME as usize;
-                                //let preloader = texture_preloader(handles, budget);
-
-                                // column![preloader, grid].into()
-                                virtual_movie_references_grid(
-                                    &lib_state.cached_index_ids,
-                                    &lib_state.grid_state,
-                                    &state.domains.ui.state.hovered_media_id,
-                                    |vp| {
-                                        InteractionMessage::TabGridScrolled(vp)
-                                            .into()
-                                    },
-                                    state,
-                                )
-                            }
-                            LibraryType::Series => {
-                                let visible_range =
-                                    lib_state.grid_state.visible_range.clone();
-                                let preload_range = lib_state.grid_state.get_preload_range(crate::infra::constants::layout::virtual_grid::PREFETCH_ROWS_ABOVE);
-                                let mut ids: Vec<Uuid> = Vec::new();
-                                if let Some(slice) = lib_state
-                                    .cached_index_ids
-                                    .get(visible_range.clone())
-                                {
-                                    ids.extend(slice.iter().copied());
-                                }
-                                if let Some(slice) = lib_state
-                                    .cached_index_ids
-                                    .get(preload_range)
-                                {
-                                    ids.extend(slice.iter().copied());
-                                }
-                                ids.sort_unstable();
-                                ids.dedup();
-
-                                // let handles = collect_cached_handles_for_media(
-                                //     ids.into_iter(),
-                                //     MediaType::Series,
-                                //     ImageSize::poster(),
-                                // );
-                                // let preloader = texture_preloader(handles, budget);
-
-                                // column![preloader, grid].into()
-                                virtual_series_references_grid(
-                                    &lib_state.cached_index_ids,
-                                    &lib_state.grid_state,
-                                    &state.domains.ui.state.hovered_media_id,
-                                    |vp| {
-                                        InteractionMessage::TabGridScrolled(vp)
-                                            .into()
-                                    },
-                                    state,
-                                )
-                            }
-                        },
-                        TabState::Home(_all_state) => {
-                            // Use the AllViewModel from all_state
-                            view_home_content(state)
-                        }
-                        TabState::Collections(_) => view_collections(state),
-                    }
-                }
+                Scope::Library(_) => library_results(state),
             };
 
             let filter_panel: Option<Element<UiMessage>> =
@@ -260,4 +163,306 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
             main_content.into()
         }
     }
+}
+
+use super::library_surface::{self, *};
+use crate::common::messages::ContentTaskAuthority;
+use ferrex_core::player_prelude::{Media, MediaID};
+/// Read only the accepted, current-authority local projection. No inferred totals.
+pub fn catalogue_cards(state: &State) -> Result<Vec<LibraryCard>, String> {
+    let authority = ContentTaskAuthority::capture(state)
+        .filter(|a| a.is_current(state))
+        .ok_or("Library access unavailable")?;
+    let grant = authority
+        .snapshot
+        .as_ref()
+        .ok_or("Library access unavailable")?;
+    let snapshot = state
+        .domains
+        .ui
+        .state
+        .repo_accessor
+        .local_catalogue_snapshot(grant, None)
+        .map_err(|_| "Library content is loading")?;
+    let mut cards: Vec<_> = snapshot
+        .records
+        .into_iter()
+        .filter_map(|record| {
+            let media = MediaKey {
+                library_id: record.key.library_id,
+                media_id: record.key.media_id,
+            };
+            let key =
+                ItemKey(format!("{}:{:?}", media.library_id, media.media_id));
+            // Legacy shader/detail adapters resolve a typed ID. Never use a different
+            // library's record when a duplicate ID cannot be represented by that API.
+            let current = state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .get(&media.media_id)
+                .ok()?;
+            let current_library = match current {
+                Media::Movie(m) => m.library_id,
+                Media::Series(m) => m.library_id,
+                _ => return None,
+            };
+            if current_library != media.library_id {
+                return None;
+            }
+            match record.media {
+                Media::Movie(m) => Some(LibraryCard {
+                    key,
+                    media: Some(media),
+                    title: m.title.to_string(),
+                    metadata: m
+                        .details
+                        .release_date
+                        .as_deref()
+                        .and_then(|d| d.get(..4))
+                        .map_or("Movie".into(), |y| format!("{y} · Movie")),
+                    synopsis: m.details.overview.clone(),
+                    backdrop: m.details.primary_backdrop_iid,
+                }),
+                Media::Series(m) => Some(LibraryCard {
+                    key,
+                    media: Some(media),
+                    title: m.title.to_string(),
+                    metadata: "Series".into(),
+                    synopsis: m.details.overview.clone(),
+                    backdrop: m.details.primary_backdrop_iid,
+                }),
+                _ => None,
+            }
+        })
+        .collect();
+    cards.sort_by(|a, b| {
+        a.title
+            .to_lowercase()
+            .cmp(&b.title.to_lowercase())
+            .then_with(|| a.key.0.cmp(&b.key.0))
+    });
+    Ok(cards)
+}
+
+pub fn card<'a>(
+    state: &'a State,
+    card: LibraryCard,
+    geometry: SurfaceGeometry,
+    mode: ViewMode,
+) -> iced::Element<'a, crate::domains::ui::messages::UiMessage> {
+    use crate::domains::ui::{
+        collection_save::CollectionSaveMessage, playback_ui::PlaybackMessage,
+        shell_ui::UiShellMessage, views::grid,
+    };
+    use iced::widget::{button, row};
+    let Some(media) = card.media else {
+        return iced::widget::text(card.title).into();
+    };
+    let hovered = &state.domains.ui.state.hovered_media_id;
+    if mode == ViewMode::Posters {
+        return match media.media_id {
+            MediaID::Movie(id) => {
+                grid::create_movie_card(id.0, hovered, true, None, None, state)
+            }
+            MediaID::Series(id) => {
+                grid::create_series_card(id.0, hovered, true, None, None, state)
+            }
+            _ => iced::widget::text("Unavailable").into(),
+        };
+    }
+    let (details, play) = match media.media_id {
+        MediaID::Movie(id) => (
+            UiShellMessage::ViewMovieDetails(id),
+            PlaybackMessage::PlayMediaWithId(MediaID::Movie(id)),
+        ),
+        MediaID::Series(id) => (
+            UiShellMessage::ViewTvShow(id),
+            PlaybackMessage::PlaySeriesNextEpisode(id),
+        ),
+        _ => return iced::widget::text("Unavailable").into(),
+    };
+    let actions = row![
+        button("Details").on_press(details.into()),
+        button(if matches!(media.media_id, MediaID::Series(_)) {
+            "Play next"
+        } else {
+            "Play"
+        })
+        .on_press(play.into()),
+        button("Save")
+            .on_press(CollectionSaveMessage::Open(media.media_id).into())
+    ]
+    .spacing(8);
+    view::wide_card(state, card, geometry, actions.into())
+}
+
+fn browse_selector(state: &State) -> Element<'_, UiMessage> {
+    use crate::domains::ui::shell_ui::{Destination, UiShellMessage};
+    let mut choices = row![button("All libraries").on_press(
+        UiShellMessage::SelectDestination(Destination::BrowseAll).into()
+    )]
+    .spacing(8);
+    for library in state
+        .domains
+        .library
+        .state
+        .libraries
+        .iter()
+        .filter(|l| l.enabled)
+    {
+        choices = choices.push(
+            button(text(&library.name)).on_press(
+                UiShellMessage::SelectDestination(Destination::Browse(
+                    library.id,
+                ))
+                .into(),
+            ),
+        );
+    }
+    iced::widget::scrollable(choices)
+        .direction(iced::widget::scrollable::Direction::Horizontal(
+            iced::widget::scrollable::Scrollbar::default(),
+        ))
+        .into()
+}
+fn library_results(state: &State) -> Element<'_, UiMessage> {
+    use crate::domains::ui::{library_ui::LibraryUiMessage, tabs::TabState};
+    let TabState::Library(tab) = state.tab_manager.active_tab() else {
+        return view_home_content(state);
+    };
+    let id = SurfaceId::Library(tab.library_id);
+    let mode = library_surface::retained(state).preferences.mode(id);
+    let content = if mode == ViewMode::Posters {
+        match tab.library_type {
+            ferrex_model::LibraryType::Movies => virtual_movie_references_grid(
+                &tab.cached_index_ids,
+                &tab.grid_state,
+                &state.domains.ui.state.hovered_media_id,
+                |vp| InteractionMessage::TabGridScrolled(vp).into(),
+                state,
+            ),
+            ferrex_model::LibraryType::Series => {
+                virtual_series_references_grid(
+                    &tab.cached_index_ids,
+                    &tab.grid_state,
+                    &state.domains.ui.state.hovered_media_id,
+                    |vp| InteractionMessage::TabGridScrolled(vp).into(),
+                    state,
+                )
+            }
+        }
+    } else {
+        iced::widget::responsive(move |size| {
+            let mut cards = catalogue_cards(state).unwrap_or_default();
+            cards.retain(|c| {
+                c.media.is_some_and(|m| m.library_id == tab.library_id)
+            });
+            let order: std::collections::HashMap<_, _> = tab
+                .cached_index_ids
+                .iter()
+                .enumerate()
+                .map(|(i, id)| (*id, i))
+                .collect();
+            use ferrex_core::player_prelude::MediaIDLike;
+            cards.retain(|c| {
+                c.media
+                    .is_some_and(|m| order.contains_key(&m.media_id.to_uuid()))
+            });
+            cards.sort_by_key(|c| order[&c.media.unwrap().media_id.to_uuid()]);
+            let default = SurfaceState::default();
+            let retained = library_surface::retained(state)
+                .surfaces
+                .get(&id)
+                .unwrap_or(&default);
+            let geometry = geometry(state, mode, size.width);
+            library_surface::view::surface(
+                &cards,
+                retained,
+                geometry,
+                |item, g| card(state, item, g, mode),
+                move |vp| LibraryUiMessage::SurfaceScrolled(id, vp).into(),
+            )
+        })
+        .into()
+    };
+    column![
+        browse_selector(state),
+        library_surface::view::mode_control(mode, move |mode| {
+            LibraryUiMessage::SetViewMode(id, mode).into()
+        }),
+        content
+    ]
+    .spacing(8)
+    .height(Length::Fill)
+    .into()
+}
+fn geometry(state: &State, mode: ViewMode, width: f32) -> SurfaceGeometry {
+    let layout = &state.domains.ui.state.scaled_layout;
+    SurfaceGeometry::new(
+        mode,
+        width,
+        layout.scale,
+        layout.container_width,
+        layout.poster_total_height + 2.0 * layout.v_animation_padding,
+    )
+}
+fn browse_all(state: &State) -> Element<'_, UiMessage> {
+    use crate::domains::ui::library_ui::LibraryUiMessage;
+    let id = SurfaceId::BrowseAll;
+    let mode = library_surface::retained(state).preferences.mode(id);
+    let content =
+        iced::widget::responsive(move |size| match catalogue_cards(state) {
+            Err(message) => container(text(message)).padding(24).into(),
+            Ok(cards) => {
+                let movies: Vec<_> = cards
+                    .iter()
+                    .filter(|c| {
+                        c.media.is_some_and(|m| {
+                            matches!(m.media_id, MediaID::Movie(_))
+                        })
+                    })
+                    .cloned()
+                    .collect();
+                let series: Vec<_> = cards
+                    .into_iter()
+                    .filter(|c| {
+                        c.media.is_some_and(|m| {
+                            matches!(m.media_id, MediaID::Series(_))
+                        })
+                    })
+                    .collect();
+                let default = SurfaceState::default();
+                let retained = library_surface::retained(state)
+                    .surfaces
+                    .get(&id)
+                    .unwrap_or(&default);
+                library_surface::view::sections(
+                    &[("Movies", &movies), ("Series", &series)],
+                    retained,
+                    geometry(state, mode, size.width),
+                    |item, g| card(state, item, g, mode),
+                    move |vp| LibraryUiMessage::SurfaceScrolled(id, vp).into(),
+                )
+            }
+        });
+    column![
+        browse_selector(state),
+        row![
+            text("Browse")
+                .size(state.domains.ui.state.size_provider.font.body_lg),
+            Space::new().width(Length::Fill),
+            library_surface::view::mode_control(mode, move |mode| {
+                LibraryUiMessage::SetViewMode(id, mode).into()
+            })
+        ]
+        .align_y(iced::Alignment::Center),
+        text("Available library titles · More titles may still be loading")
+            .size(state.domains.ui.state.size_provider.font.caption),
+        content
+    ]
+    .spacing(8)
+    .height(Length::Fill)
+    .into()
 }

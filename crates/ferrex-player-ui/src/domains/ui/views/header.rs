@@ -893,216 +893,28 @@ fn interface_mode_toggle_button<'a>(state: &State) -> Element<'a, UiMessage> {
 }
 
 fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
-    use crate::domains::ui::tabs::TabId;
-
+    let active = crate::domains::ui::shell_ui::destinations::active(state);
     let fonts = &state.domains.ui.state.size_provider.font;
-
-    // Tabs are driven by the library domain's metadata list, not the media repo cache.
-    // This allows the header to populate as soon as libraries are known, even if the
-    // library cache is still bootstrapping/syncing in the background.
-    let mut tabs_vec: Vec<Element<UiMessage>> = Vec::new();
-
-    let active_tab_id = state.tab_manager.active_tab_id();
-    let search_active =
-        matches!(state.domains.ui.state.view, ViewState::Search(_));
-    let channels_active =
-        crate::domains::ui::shell_ui::destinations::active(state)
-            == Some(Destination::Channels);
-
-    let sizes = &state.domains.ui.state.size_provider;
-    if !state.interface_mode.is_tenfoot()
-        && sizes.design.as_ref().is_some_and(|d| {
-            d.platform == ferrex_design::Platform::Desktop
-                && d.number("preview.controls.quietMarkers") == Some(1.0)
-        })
-    {
-        use crate::domains::ui::views::components::primitives::{
-            ControlState, ControlStyle,
-        };
-        let accent = crate::infra::theme::accent::accent();
-        let mut items = Vec::new();
-        let mut add = |label: String,
-                       destination: Destination,
-                       selected: bool,
-                       id: String| {
-            items.push(ControlStyle::quiet_navigation(
-                label,
-                id,
-                Some(UiMessage::from(UiShellMessage::SelectDestination(
-                    destination,
-                ))),
-                ControlState {
-                    selected,
-                    focused: false,
-                },
-                sizes,
-                accent,
-            ));
-        };
-        add(
-            "Home".into(),
-            Destination::Home,
-            !search_active && !channels_active && active_tab_id == TabId::Home,
-            "quiet-home".into(),
-        );
-        add(
-            "Collections".into(),
-            Destination::Collections,
-            !search_active
-                && !channels_active
-                && active_tab_id == TabId::Collections,
-            "quiet-collections".into(),
-        );
-        add(
-            "Channels".into(),
-            Destination::Channels,
-            channels_active,
-            "quiet-channels".into(),
-        );
-        for library in state
-            .domains
-            .library
-            .state
-            .libraries
-            .iter()
-            .filter(|l| l.enabled)
-        {
-            add(
-                library.name.clone(),
-                Destination::Browse(library.id),
-                !search_active
-                    && !channels_active
-                    && active_tab_id == TabId::Library(library.id),
-                format!("quiet-library-{}", library.id),
-            );
-        }
-        return row(items).align_y(iced::Alignment::Center).into();
-    }
-
-    // Home tab - curated collections across all libraries
-    let home_style =
-        if !search_active && !channels_active && active_tab_id == TabId::Home {
-            if state
-                .design_preview
-                .as_ref()
-                .is_some_and(|p| p.atmosphere.is_some())
-            {
-                atmosphere_home_tab_style
-            } else {
-                theme::Button::HeaderTabActive.style()
-            }
-        } else {
-            theme::Button::HeaderIcon.style()
-        };
-    tabs_vec.push(
-        button(
-            container(text("Home").size(fonts.caption)).center_y(Length::Fill),
-        )
-        .on_press(UiShellMessage::SelectDestination(Destination::Home).into())
-        .style(home_style)
-        .padding([0, 16])
-        .height(HEIGHT)
-        .into(),
-    );
-
-    let collections_style = if !search_active
-        && !channels_active
-        && active_tab_id == TabId::Collections
-    {
-        theme::Button::HeaderTabActive.style()
-    } else {
-        theme::Button::HeaderIcon.style()
-    };
-    tabs_vec.push(
-        button(
-            container(text("Collections").size(fonts.caption))
-                .center_y(Length::Fill),
-        )
-        .on_press(
-            UiShellMessage::SelectDestination(Destination::Collections).into(),
-        )
-        .style(collections_style)
-        .padding([0, 16])
-        .height(HEIGHT)
-        .into(),
-    );
-
-    tabs_vec.push(
-        button(
-            container(text("Channels").size(fonts.caption))
-                .center_y(Length::Fill),
-        )
-        .on_press(
-            UiShellMessage::SelectDestination(Destination::Channels).into(),
-        )
-        .style(if channels_active {
-            theme::Button::HeaderTabActive.style()
-        } else {
-            theme::Button::HeaderIcon.style()
-        })
-        .padding([0, 16])
-        .height(HEIGHT)
-        .into(),
-    );
-
-    // Library tabs from server/library domain metadata
-    for library in state
-        .domains
-        .library
-        .state
-        .libraries
-        .iter()
-        .filter(|l| l.enabled)
-    {
-        let tab_id = TabId::Library(library.id);
-        let button_style =
-            if !search_active && !channels_active && active_tab_id == tab_id {
+    let items = [
+        ("Home", Destination::Home),
+        ("Browse", Destination::BrowseAll),
+        ("Collections", Destination::Collections),
+        ("Channels", Destination::Channels),
+    ];
+    row(items.into_iter().map(|(label, destination)| {
+        let selected = active == Some(destination)
+            || (destination == Destination::BrowseAll
+                && matches!(active, Some(Destination::Browse(_))));
+        button(text(label).size(fonts.caption))
+            .on_press(UiShellMessage::SelectDestination(destination).into())
+            .style(if selected {
                 theme::Button::HeaderTabActive.style()
             } else {
                 theme::Button::HeaderIcon.style()
-            };
-
-        tabs_vec.push(
-            button(
-                container(text(library.name.as_str()).size(fonts.caption))
-                    .center_y(Length::Fill),
-            )
-            .on_press(
-                UiShellMessage::SelectDestination(Destination::Browse(
-                    library.id,
-                ))
-                .into(),
-            )
-            .style(button_style)
-            .padding([0, 16])
+            })
+            .padding([0, 12])
             .height(HEIGHT)
-            .into(),
-        );
-    }
-
-    row(tabs_vec).into()
-}
-
-// A bounded native material study keeps the production tab action and input,
-// with a quieter local active treatment. Ordinary navigation is unchanged.
-fn atmosphere_home_tab_style(
-    _theme: &iced::Theme,
-    status: button::Status,
-) -> button::Style {
-    button::Style {
-        background: Some(iced::Background::Color(
-            if status == button::Status::Hovered {
-                iced::Color::from_rgb8(34, 63, 69)
-            } else {
-                iced::Color::from_rgb8(23, 38, 43)
-            },
-        )),
-        text_color: iced::Color::from_rgb8(170, 225, 230),
-        border: iced::Border {
-            color: iced::Color::from_rgb8(52, 105, 111),
-            width: 1.,
-            radius: 2.into(),
-        },
-        ..Default::default()
-    }
+            .into()
+    }))
+    .into()
 }

@@ -85,6 +85,9 @@ pub enum LibraryMaintenanceAction {
 /// UI domain state
 #[derive(Debug)]
 pub struct UIDomainState {
+    pub library_surfaces: views::library_surface::LibrarySurfaces,
+    pub(crate) collection_return:
+        Option<shell_ui::return_point::CollectionReturn>,
     pub channels: channels::ChannelsState,
     pub collection_save: collection_save::CollectionSaveState,
     pub exploration: exploration::ExplorationState,

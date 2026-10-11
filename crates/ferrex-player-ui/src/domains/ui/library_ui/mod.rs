@@ -10,6 +10,19 @@ use ferrex_core::player_prelude::{
 
 #[derive(Clone)]
 pub enum LibraryUiMessage {
+    ViewPreferencesLoaded(
+        u64,
+        Result<super::views::library_surface::ViewPreferences, String>,
+    ),
+    ViewPreferencesSaved(u64, Result<(), String>),
+    SetViewMode(
+        super::views::library_surface::SurfaceId,
+        super::views::library_surface::ViewMode,
+    ),
+    SurfaceScrolled(
+        super::views::library_surface::SurfaceId,
+        iced::widget::scrollable::Viewport,
+    ),
     // Sorting
     SetSortBy(SortBy), // Change sort field
     ToggleSortOrder,   // Toggle ascending/descending
@@ -37,6 +50,10 @@ impl From<LibraryUiMessage> for UiMessage {
 impl LibraryUiMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::ViewPreferencesLoaded(..) => "UI::ViewPreferencesLoaded",
+            Self::ViewPreferencesSaved(..) => "UI::ViewPreferencesSaved",
+            Self::SetViewMode(..) => "UI::SetViewMode",
+            Self::SurfaceScrolled(..) => "UI::SurfaceScrolled",
             Self::SetSortBy(_) => "UI::SetSortBy",
             Self::ToggleSortOrder => "UI::ToggleSortOrder",
             Self::ApplySortedPositions(_, _, _) => "UI::ApplySortedPositions",
@@ -60,6 +77,14 @@ impl LibraryUiMessage {
 impl std::fmt::Debug for LibraryUiMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::ViewPreferencesLoaded(..) => {
+                write!(f, "UI::ViewPreferencesLoaded")
+            }
+            Self::ViewPreferencesSaved(..) => {
+                write!(f, "UI::ViewPreferencesSaved")
+            }
+            Self::SetViewMode(..) => write!(f, "UI::SetViewMode"),
+            Self::SurfaceScrolled(..) => write!(f, "UI::SurfaceScrolled"),
             Self::SetSortBy(sort) => write!(f, "UI::SetSortBy({sort:?})"),
             Self::ToggleSortOrder => write!(f, "UI::ToggleSortOrder"),
             Self::ApplySortedPositions(_, cache_key, _) => match cache_key {

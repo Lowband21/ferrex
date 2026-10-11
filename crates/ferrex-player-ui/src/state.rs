@@ -228,6 +228,8 @@ impl State {
         );
 
         let ui_state = UIDomainState {
+            library_surfaces: Default::default(),
+            collection_return: None,
             channels: Default::default(),
             collection_save: Default::default(),
             exploration: Default::default(),

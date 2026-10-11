@@ -134,8 +134,10 @@ pub(super) fn select(
     state: &mut State,
     destination: Destination,
 ) -> DomainUpdateResult {
+    state.domains.ui.state.collection_return = None;
     let scope = match destination {
         Destination::Home => Scope::Home,
+        Destination::BrowseAll => Scope::BrowseAll,
         Destination::Browse(id) => Scope::Library(id),
         Destination::Collections => Scope::Collections,
         Destination::Channels => {
@@ -146,6 +148,7 @@ pub(super) fn select(
     // 1. State guard - prevent redundant work
     let current_scope = match state.domains.ui.state.scope {
         Scope::Home => Scope::Home,
+        Scope::BrowseAll => Scope::BrowseAll,
         Scope::Collections => Scope::Collections,
         Scope::Library(id)
             if state.domains.ui.state.current_library_id == Some(id) =>
@@ -181,10 +184,26 @@ pub(super) fn select(
     crate::domains::ui::library_ui::query_state::project(state);
 
     // 4. Scope-specific initialization
-    let mut tasks = vec![];
+    let mut tasks = vec![
+        crate::domains::ui::views::library_surface::load_preferences(state),
+    ];
     let mut events = vec![];
 
     match scope {
+        Scope::BrowseAll => {
+            use crate::domains::ui::views::library_surface::{
+                SurfaceId, retained_mut,
+            };
+            let surface = retained_mut(state).surface_mut(SurfaceId::BrowseAll);
+            tasks.push(scroll_to::<DomainMessage>(
+                surface.scroll_id.clone(),
+                AbsoluteOffset {
+                    x: 0.0,
+                    y: surface.scroll_y,
+                },
+            ));
+            bump_keep_alive(state);
+        }
         Scope::Home => {
             log::info!("Scope changed to Curated (Home libraries)");
 
@@ -357,7 +376,7 @@ pub(super) fn select(
     }
 
     // 6. Trigger view model update for media-backed tabs.
-    if !matches!(scope, Scope::Collections) {
+    if !matches!(scope, Scope::Collections | Scope::BrowseAll) {
         tasks.push(Task::done(DomainMessage::Ui(
             crate::domains::ui::view_model_ui::ViewModelMessage::UpdateViewModelFilters.into()
         )));

@@ -24,6 +24,46 @@ pub fn update_library_ui(
     message: LibraryUiMessage,
 ) -> DomainUpdateResult {
     let result = match message {
+        LibraryUiMessage::ViewPreferencesLoaded(generation, result) => {
+            let surfaces =
+                crate::domains::ui::views::library_surface::retained_mut(state);
+            if generation == surfaces.preference_generation {
+                match result {
+                    Ok(preferences) => surfaces.preferences = preferences,
+                    Err(error) => surfaces.preference_error = Some(error),
+                }
+            }
+            DomainUpdateResult::task(Task::none())
+        }
+        LibraryUiMessage::ViewPreferencesSaved(generation, result) => {
+            let surfaces =
+                crate::domains::ui::views::library_surface::retained_mut(state);
+            if generation == surfaces.preference_generation {
+                surfaces.preference_error = result.err();
+            }
+            DomainUpdateResult::task(Task::none())
+        }
+        LibraryUiMessage::SetViewMode(id, mode) => {
+            let scroll =
+                crate::domains::ui::views::library_surface::change_browse_mode(
+                    state, id, mode,
+                );
+            let surfaces =
+                crate::domains::ui::views::library_surface::retained_mut(state);
+            surfaces.preferences.set(id, mode);
+            surfaces.surface_mut(id);
+            surfaces.preference_generation += 1;
+            let generation = surfaces.preference_generation;
+            let preferences = surfaces.preferences.clone();
+            let sequence=crate::domains::ui::views::library_surface::preferences::next_write();
+            DomainUpdateResult::task(Task::batch([scroll,Task::perform(crate::domains::ui::views::library_surface::preferences::save(preferences,sequence), move|result|crate::common::messages::DomainMessage::Ui(LibraryUiMessage::ViewPreferencesSaved(generation,result).into()))]))
+        }
+        LibraryUiMessage::SurfaceScrolled(id, viewport) => {
+            crate::domains::ui::views::library_surface::retained_mut(state)
+                .surface_mut(id)
+                .scrolled(viewport);
+            DomainUpdateResult::task(Task::none())
+        }
         LibraryUiMessage::SetSortBy(sort_by) => {
             bump_keep_alive(state);
             // Update UI sort state and immediately refresh the active tab

@@ -10,6 +10,7 @@ pub mod home;
 pub mod library;
 pub mod library_controls_bar;
 pub mod library_filter_panel;
+pub mod library_surface;
 pub mod loading;
 pub mod movies;
 pub mod settings;
