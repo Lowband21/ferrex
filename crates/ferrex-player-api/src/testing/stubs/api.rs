@@ -1816,6 +1816,7 @@ impl ApiService for TestApiService {
             next_cursor: (next < total_groups)
                 .then(|| format!("fixture:{next}")),
             policy_revision: 1,
+            group_type: None,
         })
     }
 

@@ -123,6 +123,7 @@ async fn server_series_token_match_survives_projection_and_stages_exact_identity
         total_groups: 1,
         next_cursor: None,
         policy_revision: 1,
+        group_type: None,
     });
     state.domains.ui.state.scope = crate::domains::ui::shell_ui::Scope::Library(
         LibraryId(Uuid::from_u128(987)),

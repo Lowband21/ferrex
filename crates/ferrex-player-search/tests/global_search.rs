@@ -74,6 +74,7 @@ fn api_page(next_cursor: Option<String>) -> GlobalSearchResponse {
         total_groups: 2,
         next_cursor,
         policy_revision: 1,
+        group_type: None,
     }
 }
 

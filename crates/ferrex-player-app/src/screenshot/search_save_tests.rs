@@ -284,6 +284,7 @@ fn native_search_keyboard_save_revisit_restores_exact_results() {
         total_groups: group_count,
         next_cursor: None,
         policy_revision: 1,
+        group_type: None,
     });
     state.domains.search.service =
         Arc::new(SearchService::new(Some(api.clone()), None));
