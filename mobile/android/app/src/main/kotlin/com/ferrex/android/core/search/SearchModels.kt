@@ -3,6 +3,7 @@ package com.ferrex.android.core.search
 import kotlinx.serialization.KSerializer
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
+import kotlinx.serialization.Transient
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.descriptors.SerialDescriptor
 import kotlinx.serialization.descriptors.buildClassSerialDescriptor
@@ -35,6 +36,8 @@ data class SearchMediaFilters(
     @SerialName("rating_range") val ratingRange: JsonElement? = null,
     @SerialName("resolution_range") val resolutionRange: JsonElement? = null,
     @SerialName("library_ids") val libraryIds: List<String> = emptyList(),
+    // Result organization is sent at the request root, independently of deliberate hard filters.
+    @Transient val groupType: PhoneSearchResultTab? = null,
 )
 
 @Serializable
@@ -165,6 +168,7 @@ data class GlobalSearchRequest(
     val filters: SearchMediaFilters = SearchMediaFilters(),
     @SerialName("page_size") val pageSize: Int = SearchLimits.DEFAULT,
     val cursor: String? = null,
+    @SerialName("group_type") val groupType: String? = null,
 )
 
 @Serializable
@@ -173,6 +177,7 @@ data class GlobalSearchResponse(
     @SerialName("total_groups") val totalGroups: Int,
     @SerialName("next_cursor") val nextCursor: String? = null,
     @SerialName("policy_revision") val policyRevision: Long,
+    @SerialName("group_type") val groupType: String? = null,
 )
 
 @Serializable

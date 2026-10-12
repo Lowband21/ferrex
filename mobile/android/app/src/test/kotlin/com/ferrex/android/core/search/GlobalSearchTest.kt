@@ -58,6 +58,77 @@ class GlobalSearchTest {
         assertEquals("previous", requests.single().cursor)
     }
 
+    @Test fun seriesGroupPagingPreservesEpisodeTargetsAndDeliberateFilters() = runTest {
+        val requests = mutableListOf<GlobalSearchRequest>()
+        val transport = object : MediaSearchTransport {
+            override val supportsGlobalSearch = true
+            override suspend fun globalSearch(request: GlobalSearchRequest): ApiResult<GlobalSearchResponse> {
+                requests += request
+                val group = if (request.groupType == "movie") page().groups.first() else page().groups.last()
+                return ApiResult.Success(page().copy(groups = listOf(group), groupType = request.groupType))
+            }
+            override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("legacy")
+        }
+        val repository = MediaSearchRepository(transport, noCache)
+        val filters = SearchMediaFilters(genres = listOf("Drama"), libraryIds = listOf(library), groupType = PhoneSearchResultTab.Movies)
+        repository.search(scope, "Signal", filters = filters)
+        val seriesFilters = filters.copy(groupType = PhoneSearchResultTab.Series)
+        val first = repository.search(scope, "Signal", filters = seriesFilters) as MediaSearchOutcome.Results
+        repository.search(scope, "Signal", cursor = first.nextCursor, filters = seriesFilters)
+
+        assertEquals(listOf("movie", "series", "series"), requests.map { it.groupType })
+        assertEquals(listOf(null, null, "page-2"), requests.map { it.cursor })
+        assertEquals(seriesFilters, requests.last().filters)
+        assertNull("Tab organization must not narrow away Episode matches", requests.last().filters.mediaType)
+        val rows = first.rows.filterIsInstance<SearchResultRow.Resolved>()
+        assertEquals(listOf(series, episode), rows.map { it.sourceId })
+        assertEquals(SearchDetailTarget(SearchMediaType.Episode, episode.id, library), rows.last().target)
+        assertEquals(3, first.totalGroups)
+    }
+
+    @Test fun typedRequestsRejectMissingEchoWrongGroupsAndBroadenedLibraryScope() = runTest {
+        val scoped = page().copy(groups = listOf(page().groups.last()), groupType = "series")
+        val responses = listOf(
+            scoped.copy(groupType = null),
+            scoped.copy(groupType = "movie"),
+            scoped.copy(groups = listOf(page().groups.first())),
+        )
+        for (response in responses) {
+            val transport = object : MediaSearchTransport {
+                override val supportsGlobalSearch = true
+                override suspend fun globalSearch(request: GlobalSearchRequest) = ApiResult.Success(response)
+                override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("legacy")
+            }
+            val outcome = MediaSearchRepository(transport, noCache).search(scope, "Signal", filters = SearchMediaFilters(groupType = PhoneSearchResultTab.Series))
+            assertTrue(outcome is MediaSearchOutcome.Failure && !outcome.retryable)
+        }
+        val transport = object : MediaSearchTransport {
+            override val supportsGlobalSearch = true
+            override suspend fun globalSearch(request: GlobalSearchRequest) = ApiResult.Success(scoped)
+            override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("legacy")
+        }
+        val otherLibrary = "00000000-0000-0000-0000-000000000011"
+        val broaderScope = verifiedTestScope("https://server.example", "account-A", listOf(library, otherLibrary))
+        val outcome = MediaSearchRepository(transport, noCache).search(broaderScope, "Signal",
+            filters = SearchMediaFilters(libraryIds = listOf(otherLibrary), groupType = PhoneSearchResultTab.Series))
+        assertTrue(outcome is MediaSearchOutcome.Failure)
+    }
+
+    @Test fun typedGroupingIsEncodedOutsideHardFiltersAndEchoedByTransport() = runTest {
+        MockWebServer().use { server ->
+            server.enqueue(MockResponse().setBody("""{"status":"success","data":{"groups":[],"total_groups":0,"policy_revision":1,"group_type":"series"}}"""))
+            server.start()
+            val transport = OkHttpMediaSearchTransport(OkHttpClient(), ServerConfig().apply { setUrl(server.url("/").toString()) })
+            val filters = SearchMediaFilters(mediaType = "episode", libraryIds = listOf(library), groupType = PhoneSearchResultTab.Series)
+            val response = transport.globalSearch(GlobalSearchRequest("Signal", filters = filters, groupType = filters.groupType?.mediaType))
+            assertEquals("series", (response as ApiResult.Success).data.groupType)
+            val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+            assertEquals("series", body.getValue("group_type").jsonPrimitive.content)
+            assertEquals("episode", body.getValue("filters").jsonObject.getValue("media_type").jsonPrimitive.content)
+            assertFalse(body.getValue("filters").jsonObject.containsKey("group_type"))
+        }
+    }
+
     @Test fun cancelledAccountOrQueryRequestCannotPublishALateFailure() = runTest {
         val started = CompletableDeferred<Unit>()
         val release = CompletableDeferred<Unit>()
@@ -90,7 +161,7 @@ class GlobalSearchTest {
         val repository = MediaSearchRepository(transport, noCache)
         repository.search(scope, "quiet mysteries")
         assertTrue("Typing/Search must not dispatch Discovery", requests.isEmpty())
-        val filters = SearchMediaFilters(mediaType = "movie", genres = listOf("Mystery"), yearRange = Json.parseToJsonElement("{\"min\":1990,\"max\":2024}"), libraryIds = listOf(library))
+        val filters = SearchMediaFilters(mediaType = "movie", genres = listOf("Mystery"), yearRange = Json.parseToJsonElement("{\"min\":1990,\"max\":2024}"), libraryIds = listOf(library), groupType = PhoneSearchResultTab.Series)
         val outcome = repository.discover(scope, "quiet mysteries", filters) as MediaSearchOutcome.Results
         assertEquals(1, requests.size)
         assertFalse(requests.single().useWatchHistory)
@@ -106,6 +177,27 @@ class GlobalSearchTest {
         val unsupported = repository.discover(scope, "quiet mysteries", filters.copy(ratingRange = JsonPrimitive(80))) as MediaSearchOutcome.Failure
         assertTrue(unsupported.message.contains("rating"))
         assertEquals("Unsupported filters must fail before model dispatch", 1, requests.size)
+    }
+
+    @Test fun discoveryRetainsCompleteMixedProposalWithoutInferringATabHardFilter() = runTest {
+        val requests = mutableListOf<DiscoveryRequest>()
+        val transport = object : MediaSearchTransport {
+            override suspend fun queryMedia(searchText: String, limit: Int): ApiResult<List<SearchMediaWithStatus>> = error("legacy")
+            override suspend fun startDiscovery(request: DiscoveryRequest): ApiResult<DiscoveryStartResponse> {
+                requests += request
+                return ApiResult.Success(DiscoveryStartResponse("proposal", "run"))
+            }
+            override suspend fun readDiscovery(proposalId: String) = ApiResult.Success(DiscoveryRunRecord("succeeded", DiscoveryProposal(
+                page().groups.map { group -> DiscoveryChoice(group.card.mediaId, group.card.title, group.card, emptyList(), "") },
+                DiscoveryCoverage(20, 2, true), selectionContractVersion = 2,
+            )))
+        }
+        val result = MediaSearchRepository(transport, noCache).discover(scope, "quiet mysteries",
+            SearchMediaFilters(groupType = PhoneSearchResultTab.Movies)) as MediaSearchOutcome.Results
+        assertTrue("Display tabs must not constrain inference", requests.single().filters.mediaKinds.isEmpty())
+        assertEquals(listOf(movie, series), result.rows.map { it.sourceId })
+        assertEquals(2, result.totalGroups)
+        assertNull(result.nextCursor)
     }
 
     @Test fun legacyAndUnknownDiscoveryKeepCardsAndFactsWithoutExplanationsOrImplicitRerun() = runTest {

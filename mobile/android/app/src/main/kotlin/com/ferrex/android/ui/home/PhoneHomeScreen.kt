@@ -123,7 +123,9 @@ import com.ferrex.android.core.library.LibraryRepositoryState
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.search.MediaSearchRepository
 import com.ferrex.android.core.search.SearchDetailTarget
+import com.ferrex.android.core.search.SearchMediaFilters
 import com.ferrex.android.core.search.SearchMediaType
+import com.ferrex.android.ui.search.PhoneSearchResultTabs
 import com.ferrex.android.core.theaterplate.TheaterPlateAnalyzer
 import com.ferrex.android.core.theaterplate.TheaterPlateColor
 import com.ferrex.android.core.theaterplate.TheaterPlateImageSource
@@ -1108,6 +1110,10 @@ internal fun PhoneHomeScreen(
                         onResetConnection = onResetConnection,
                         onOpenAccountServer = { routes.selectDestination(PhoneShellDestination.AccountServer) },
                         onOpenDiagnostics = onOpenDiagnostics,
+                        query = routes.searchQuery,
+                        onQueryChange = routes::changeSearchQuery,
+                        resultTabs = PhoneSearchResultTabs(routes.selectedSearchResultTab, routes::selectSearchResultTab),
+                        searchFilters = SearchMediaFilters(groupType = routes.selectedSearchResultTab),
                     )
                     PhoneShellDestination.Collections -> if (collectionSaveController != null) {
                         LaunchedEffect(collectionSaveController, state.sessionKey) { collectionSaveController.loadDirectory() }

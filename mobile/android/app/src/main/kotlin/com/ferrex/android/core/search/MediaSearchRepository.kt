@@ -97,7 +97,8 @@ class MediaSearchRepository(
         if (!ContentAccessAuthority.isCurrent(scope)) return authorityFailure(query)
 
         if (transport.supportsGlobalSearch) {
-            val response = transport.globalSearch(GlobalSearchRequest(query, filters = filters, pageSize = SearchLimits.normalize(limit), cursor = cursor))
+            val response = transport.globalSearch(GlobalSearchRequest(query, filters = filters, pageSize = SearchLimits.normalize(limit), cursor = cursor,
+                groupType = filters.groupType?.mediaType))
             // A cancelled A-B-A or account/server effect may not publish any outcome.
             currentCoroutineContext().ensureActive()
             if (!acceptResponse(scope, response)) return authorityFailure(query)
@@ -112,6 +113,14 @@ class MediaSearchRepository(
                         !ContentAccessAuthority.permits(scope, group.card.libraryId) ||
                             group.episodes.any { !ContentAccessAuthority.permits(scope, it.card.libraryId) }
                     }) return authorityFailure(query)
+                    val requestedGroup = filters.groupType?.mediaType
+                    if (requestedGroup != null && (response.data.groupType != requestedGroup || response.data.groups.any { group ->
+                        group.card.mediaId.type.routeSegment != requestedGroup ||
+                            group.episodes.any { requestedGroup != "series" || it.card.mediaId.type != SearchMediaType.Episode }
+                    })) return resultScopeFailure(query)
+                    if (filters.libraryIds.isNotEmpty() && response.data.groups.any { group ->
+                        group.card.libraryId !in filters.libraryIds || group.episodes.any { it.card.libraryId !in filters.libraryIds }
+                    }) return resultScopeFailure(query)
                     if (response.data.groups.isEmpty()) MediaSearchOutcome.NoResults(query)
                     else MediaSearchOutcome.Results(query, response.data.groups.flatMap { group ->
                         listOf(group.card.toServerRow(group.id, false, group.primaryMatch?.label ?: "Matching episodes", group.totalMatchingEpisodes)) +
@@ -121,6 +130,7 @@ class MediaSearchRepository(
                 else -> response.toFailure(query)
             }
         }
+        if (filters.groupType != null) return resultScopeFailure(query)
         val response = transport.queryMedia(query, SearchLimits.normalize(limit))
         currentCoroutineContext().ensureActive()
         if (!acceptResponse(scope, response)) return authorityFailure(query)
@@ -161,6 +171,10 @@ class MediaSearchRepository(
 
     private fun authorityFailure(query: String) = MediaSearchOutcome.Failure(
         query, SearchFailureKind.InvalidResponse, "Content access changed. Reconnect before searching again.", false,
+    )
+
+    private fun resultScopeFailure(query: String) = MediaSearchOutcome.Failure(
+        query, SearchFailureKind.InvalidResponse, "The server could not preserve the selected result type or library filter. Update the server and search again.", false,
     )
 
     private fun acceptResponse(scope: ServerCacheScope, response: ApiResult<*>): Boolean {
