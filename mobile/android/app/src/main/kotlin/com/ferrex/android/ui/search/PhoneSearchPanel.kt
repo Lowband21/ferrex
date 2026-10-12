@@ -38,6 +38,7 @@ import com.ferrex.android.core.search.MediaSearchRepository
 import com.ferrex.android.core.search.PhoneSearchResultTab
 import com.ferrex.android.core.search.SearchDetailTarget
 import com.ferrex.android.core.search.SearchFailureKind
+import com.ferrex.android.core.search.SearchMediaType
 import com.ferrex.android.core.search.SearchResultRow
 import com.ferrex.android.ui.components.FerrexActionButton
 import com.ferrex.android.ui.components.FerrexActionRole
@@ -61,7 +62,7 @@ import kotlinx.coroutines.delay
 private const val SEARCH_DEBOUNCE_MILLIS = 350L
 private const val PRODUCT_COPY_ALLOWS_PUBLIC_CDN_IMAGES = false
 
-/** The owner supplies the matching typed query and cursor; tabs never partition a mixed page. */
+/** Normal Search uses typed pages; only a complete terminal Discovery proposal is projected locally. */
 data class PhoneSearchResultTabs(
     val selected: PhoneSearchResultTab,
     val onSelect: (PhoneSearchResultTab) -> Unit,
@@ -94,18 +95,21 @@ fun PhoneSearchPanel(
     var localQuery by rememberSaveable(scope.directoryName, initialQuery) { mutableStateOf(initialQuery) }
     val currentQuery = query ?: localQuery
     val changeQuery: (String) -> Unit = onQueryChange ?: { localQuery = it }
-    var pageCursor by remember(scope.directoryName, currentQuery, selectedLibraryId, searchFilters) { mutableStateOf<String?>(null) }
-    var accumulated by remember(scope.directoryName, currentQuery, selectedLibraryId, searchFilters) { mutableStateOf<MediaSearchOutcome.Results?>(null) }
-    var discoveryRequested by remember(scope.directoryName, currentQuery, selectedLibraryId, searchFilters) { mutableStateOf(false) }
+    // A result tab organizes the complete proposal; it is not a Discovery hard filter or run key.
+    val discoveryFilters = searchFilters.copy(groupType = null)
+    var discoveryRequested by remember(scope.directoryName, currentQuery, selectedLibraryId, discoveryFilters) { mutableStateOf(false) }
+    val requestFilters = if (discoveryRequested) discoveryFilters else searchFilters
+    var pageCursor by remember(scope.directoryName, currentQuery, selectedLibraryId, requestFilters) { mutableStateOf<String?>(null) }
+    var accumulated by remember(scope.directoryName, currentQuery, selectedLibraryId, requestFilters) { mutableStateOf<MediaSearchOutcome.Results?>(null) }
     var retryNonce by remember(scope.directoryName) { mutableStateOf(0) }
-    var uiState by remember(scope.directoryName, selectedLibraryId, searchFilters) {
+    var uiState by remember(scope.directoryName, selectedLibraryId, requestFilters) {
         mutableStateOf<PhoneSearchUiState>(
             if (currentQuery.trim().length >= 2) PhoneSearchUiState.Loading(currentQuery.trim()) else PhoneSearchUiState.Idle,
         )
     }
     val typographyDensity = density.toSearchTypographyDensity()
 
-    LaunchedEffect(searchRepository, scope.directoryName, currentQuery, retryNonce, searchDebounceMillis, pageCursor, discoveryRequested, selectedLibraryId, searchFilters) {
+    LaunchedEffect(searchRepository, scope.directoryName, currentQuery, retryNonce, searchDebounceMillis, pageCursor, discoveryRequested, selectedLibraryId, requestFilters) {
         val trimmed = currentQuery.trim()
         if (searchRepository == null) {
             uiState = PhoneSearchUiState.Unavailable
@@ -123,11 +127,11 @@ fun PhoneSearchPanel(
             delay(searchDebounceMillis)
         }
         if (pageCursor == null) uiState = PhoneSearchUiState.Loading(trimmed)
-        if (selectedLibraryId != null && searchFilters.libraryIds.isNotEmpty() && selectedLibraryId !in searchFilters.libraryIds) {
+        if (selectedLibraryId != null && requestFilters.libraryIds.isNotEmpty() && selectedLibraryId !in requestFilters.libraryIds) {
             uiState = PhoneSearchUiState.Loaded(MediaSearchOutcome.Failure(trimmed, com.ferrex.android.core.search.SearchFailureKind.InvalidResponse, "The selected library does not match the active library filter. Adjust the filters and retry.", false))
             return@LaunchedEffect
         }
-        val activeFilters = searchFilters.copy(libraryIds = selectedLibraryId?.let { listOf(it) } ?: searchFilters.libraryIds)
+        val activeFilters = requestFilters.copy(libraryIds = selectedLibraryId?.let { listOf(it) } ?: requestFilters.libraryIds)
         val outcome = if (discoveryRequested) searchRepository.discover(scope, trimmed, activeFilters) else searchRepository.search(scope, trimmed, cursor = pageCursor, filters = activeFilters)
         val combined = if (outcome is MediaSearchOutcome.Results && pageCursor != null && accumulated != null) {
             outcome.copy(rows = accumulated!!.rows + outcome.rows)
@@ -136,7 +140,21 @@ fun PhoneSearchPanel(
         uiState = PhoneSearchUiState.Loaded(combined)
     }
 
-    val rows = ((uiState as? PhoneSearchUiState.Loaded)?.outcome as? MediaSearchOutcome.Results)?.rows.orEmpty()
+    val loadedOutcome = (uiState as? PhoneSearchUiState.Loaded)?.outcome
+    val selectedTab = resultTabs?.selected
+    val displayOutcome = remember(loadedOutcome, discoveryRequested, selectedTab) {
+        // discover() returns all terminal choices with coverage and no cursor. Keep the full
+        // outcome retained; never apply this projection to a paginated normal Search response.
+        if (discoveryRequested && selectedTab != null && loadedOutcome is MediaSearchOutcome.Results &&
+            loadedOutcome.discoveryCoverage != null && loadedOutcome.nextCursor == null) {
+            val type = when (selectedTab) {
+                PhoneSearchResultTab.Movies -> SearchMediaType.Movie
+                PhoneSearchResultTab.Series -> SearchMediaType.Series
+            }
+            loadedOutcome.copy(rows = loadedOutcome.rows.filter { it.sourceId.type == type })
+        } else loadedOutcome
+    }
+    val rows = (displayOutcome as? MediaSearchOutcome.Results)?.rows.orEmpty()
     val visibleKeys = remember(rows) {
         rows.filterIsInstance<SearchResultRow.Resolved>()
             .mapNotNull { it.imageKey }
@@ -232,7 +250,7 @@ fun PhoneSearchPanel(
             PhoneSearchUiState.Unavailable -> SearchCopy("Search is unavailable until the protected API client is ready.", density, error = true)
             is PhoneSearchUiState.Loading -> SearchLoading(state.query, density)
             is PhoneSearchUiState.Loaded -> SearchOutcomeContent(
-                outcome = state.outcome,
+                outcome = displayOutcome ?: state.outcome,
                 imageLoader = imageLoader,
                 scope = scope,
                 density = density,
