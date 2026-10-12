@@ -203,15 +203,16 @@ internal fun LibraryDestinationContent(
             if (libraries.isEmpty()) item { Text("No permitted libraries are available.") }
             items(libraries, key = { it.id }) { library ->
                 val chosen = library.id == activeInfo?.id
+                val type = library.kind.name.takeUnless { library.name.trim().equals(it, ignoreCase = true) }
                 TextButton(onClick = {
                     if (library.kind == com.ferrex.android.core.library.LibraryKind.Movies) onSelectedMovieLibrary(library.id)
                     else onSelectedSeriesLibrary(library.id)
                     onLibraryChooserDismiss()
-                }, Modifier.fillMaxWidth().semantics { selected = chosen; contentDescription = "${library.name}, ${library.kind.name}" }) {
+                }, Modifier.fillMaxWidth().semantics { selected = chosen; contentDescription = listOfNotNull(library.name, type).joinToString(", ") }) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                         Column(Modifier.weight(1f)) {
                             Text(library.name, color = if (chosen) PhoneMediaColors.Accent else PhoneMediaColors.Primary)
-                            Text(library.kind.name, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
+                            if (type != null) Text(type, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
                         }
                         if (chosen) Text("✓", color = PhoneMediaColors.Accent)
                     }
