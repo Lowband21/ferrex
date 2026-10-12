@@ -9,6 +9,8 @@ pub(super) struct ToolbarPopup<'a> {
     pub(super) underlay: Element<'a, UiMessage>,
     pub(super) popup: Element<'a, UiMessage>,
     pub(super) offset: f32,
+    pub(super) triggers: Vec<iced::widget::Id>,
+    pub(super) panel_size: Size,
 }
 impl iced::advanced::Widget<UiMessage, iced::Theme, iced::Renderer>
     for ToolbarPopup<'_>
@@ -113,7 +115,7 @@ impl iced::advanced::Widget<UiMessage, iced::Theme, iced::Renderer>
         &'b mut self,
         tree: &'b mut iced::advanced::widget::Tree,
         layout: iced::advanced::Layout<'b>,
-        _: &iced::Renderer,
+        renderer: &iced::Renderer,
         _: &iced::Rectangle,
         translation: iced::Vector,
     ) -> Option<
@@ -124,24 +126,79 @@ impl iced::advanced::Widget<UiMessage, iced::Theme, iced::Renderer>
             iced::Renderer,
         >,
     > {
+        let mut trigger = TriggerBounds {
+            targets: &self.triggers,
+            found: None,
+        };
+        self.underlay.as_widget_mut().operate(
+            &mut tree.children[0],
+            layout,
+            renderer,
+            &mut trigger,
+        );
+        let bounds =
+            trigger.found.map_or(layout.bounds(), |(_, bounds)| bounds);
         Some(iced::advanced::overlay::Element::new(Box::new(
             AttachedPanel {
                 content: &mut self.popup,
                 tree: &mut tree.children[1],
-                anchor: layout.bounds().position()
+                anchor: bounds.position()
                     + translation
-                    + iced::Vector::new(
-                        0.0,
-                        layout.bounds().height + self.offset,
-                    ),
+                    + iced::Vector::new(0.0, bounds.height + self.offset),
+                panel_size: self.panel_size,
+                margin: self.offset,
             },
         )))
+    }
+}
+struct TriggerBounds<'a> {
+    targets: &'a [iced::widget::Id],
+    found: Option<(usize, iced::Rectangle)>,
+}
+impl TriggerBounds<'_> {
+    fn record(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+    ) {
+        if let Some(rank) =
+            self.targets.iter().position(|target| Some(target) == id)
+        {
+            if self.found.is_none_or(|(old, _)| rank < old) {
+                self.found = Some((rank, bounds));
+            }
+        }
+    }
+}
+impl iced::advanced::widget::Operation for TriggerBounds<'_> {
+    fn traverse(
+        &mut self,
+        operate: &mut dyn FnMut(&mut dyn iced::advanced::widget::Operation),
+    ) {
+        operate(self);
+    }
+    fn container(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+    ) {
+        self.record(id, bounds);
+    }
+    fn focusable(
+        &mut self,
+        id: Option<&iced::widget::Id>,
+        bounds: iced::Rectangle,
+        _: &mut dyn iced::advanced::widget::operation::Focusable,
+    ) {
+        self.record(id, bounds);
     }
 }
 struct AttachedPanel<'a, 'b> {
     content: &'b mut Element<'a, UiMessage>,
     tree: &'b mut iced::advanced::widget::Tree,
     anchor: iced::Point,
+    panel_size: Size,
+    margin: f32,
 }
 impl iced::advanced::overlay::Overlay<UiMessage, iced::Theme, iced::Renderer>
     for AttachedPanel<'_, '_>
@@ -154,14 +211,24 @@ impl iced::advanced::overlay::Overlay<UiMessage, iced::Theme, iced::Renderer>
         let limits = iced::advanced::layout::Limits::new(
             Size::ZERO,
             Size::new(
-                (bounds.width - self.anchor.x).max(0.0),
-                (bounds.height - self.anchor.y).max(0.0),
+                self.panel_size
+                    .width
+                    .min((bounds.width - 2.0 * self.margin).max(0.0)),
+                self.panel_size.height.min(
+                    (bounds.height - self.anchor.y - self.margin).max(0.0),
+                ),
             ),
         );
-        self.content
+        let node = self
+            .content
             .as_widget_mut()
-            .layout(self.tree, renderer, &limits)
-            .move_to(self.anchor)
+            .layout(self.tree, renderer, &limits);
+        let margin = self.margin.min(bounds.width / 2.0);
+        let x = self.anchor.x.clamp(
+            margin,
+            (bounds.width - node.size().width - margin).max(margin),
+        );
+        node.move_to(iced::Point::new(x, self.anchor.y))
     }
     fn operate(
         &mut self,

@@ -91,7 +91,7 @@ fn permitted(
         item.library_id.is_some_and(|owner| grant.permitted_library_ids.contains(&owner))
             && item.media_kind == (&item.media_id).into()
             && !item.media_id.as_uuid().is_nil()
-            && (!draft.is_live() || matches!(item.media_id,ferrex_model::MediaID::Movie(_)|ferrex_model::MediaID::Episode(_)))
+            && (!draft.is_live() || matches!(item.media_id,ferrex_model::MediaID::Movie(_)|ferrex_model::MediaID::Series(_)))
             && super::validate_media_scope_for_picker(&draft.definition.summary,item).is_ok()
             && (!matches!(&draft.definition.summary.media_scope,CollectionMediaScope::Library {library_id,..} if item.library_id!=Some(*library_id)))
             && seen.insert(item.media_id)

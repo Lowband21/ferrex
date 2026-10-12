@@ -254,9 +254,9 @@ impl CollectionWorkspace {
                 if !matches!(
                     member.media_id,
                     ferrex_model::MediaID::Movie(_)
-                        | ferrex_model::MediaID::Episode(_)
+                        | ferrex_model::MediaID::Series(_)
                 ) {
-                    return Err("Only playable titles can be pinned");
+                    return Err("Only movies and series can be pinned");
                 }
                 if draft.overlay(member.media_id) == Some(Overlay::Pin) {
                     return Err("Title is already pinned");

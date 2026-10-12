@@ -50,6 +50,7 @@ pub(super) fn with_panel<'a>(
     let Some(panel) = workspace.toolbar_panel else {
         return background;
     };
+    let origin = workspace.toolbar_origin.unwrap_or(panel);
     let id = detail.summary.identity.id;
     let paint = collections::view::source_control_paint(state);
     let s = paint.scale;
@@ -336,10 +337,33 @@ pub(super) fn with_panel<'a>(
             }
         },
     );
+    // Keep nested panels attached to the control that opened this panel chain.
+    // Responsive fallback follows visible native controls, never pointer history.
+    let mut triggers = vec![iced::widget::Id::new(origin.trigger())];
+    if origin == P::Mode {
+        triggers.push(iced::widget::Id::new(if mode == ViewMode::Wide {
+            "collection-toolbar-wide"
+        } else {
+            "collection-toolbar-posters"
+        }));
+    }
+    if origin == P::Query {
+        triggers.push(iced::widget::Id::new("collection-title-filter"));
+    }
+    triggers.extend(
+        [
+            "collection-toolbar-actions",
+            "collection-toolbar-more",
+            "collection-toolbar-details",
+        ]
+        .map(iced::widget::Id::new),
+    );
     Element::new(ToolbarPopup {
         underlay: background,
         popup,
         offset: 8.0 * s,
+        triggers,
+        panel_size: Size::new(width, height),
     })
 }
 
@@ -386,3 +410,7 @@ impl iced::widget::canvas::Program<UiMessage> for PopupMark {
         vec![frame.into_geometry()]
     }
 }
+
+#[cfg(test)]
+#[path = "popup_tests.rs"]
+mod tests;

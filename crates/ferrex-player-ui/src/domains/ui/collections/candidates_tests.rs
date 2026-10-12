@@ -770,3 +770,148 @@ async fn native_logout_after_seed_read_before_completion_cannot_publish_candidat
     assert!(c.items.is_empty());
     assert!(c.error.is_some());
 }
+
+#[tokio::test]
+async fn live_series_candidate_stages_canonical_pin_without_changing_saved_scope_or_membership()
+ {
+    use ferrex_core::api::types::live_collections::LiveCollectionPolicyState;
+    use ferrex_model::{EpisodeID, SeasonID};
+    use ferrex_player_api::collection_authoring::*;
+    for scope in [
+        CollectionMediaScope::All,
+        CollectionMediaScope::Types {
+            media_types: vec![CollectionMediaKind::Series],
+        },
+    ] {
+        let (mut state, id, _) = fixture(scope.clone()).await;
+        let original = collections_tab(&state).unwrap().workspaces[&id]
+            .published()
+            .unwrap()
+            .clone();
+        let grant = state.content_access.as_ref().unwrap().clone();
+        let owner = grant.permitted_library_ids[0];
+        let revision = original.detail.summary.version.revision;
+        let authority = CollectionAuthoringAuthority {
+            server_id: grant.server_id,
+            policy_revision: grant.policy_revision,
+            corpus_revision: grant.corpus_revision,
+        };
+        let version =
+            ferrex_core::api::types::live_collections::LiveCollectionVersion {
+                policy: 2,
+                membership: 3,
+                overlay: 4,
+            };
+        let w = collections_tab_mut(&mut state)
+            .workspaces
+            .get_mut(&id)
+            .unwrap();
+        let draft = w.draft.as_mut().unwrap();
+        // The actual configured authoring definition is authoritative even when
+        // the read summary labels this saved Discovery collection Manual.
+        assert_eq!(draft.definition.summary.kind, CollectionKind::Manual);
+        draft.authoring = Some(CollectionAuthoringState { schema_version:1, collection_id:id, definition_revision:revision, title:original.detail.summary.title.clone(), duplicate_policy:original.detail.summary.duplicate_policy,
+            definition:CollectionAuthoringDefinition::Live { version, policy:LiveCollectionPolicyState::Configured { policy:serde_json::from_value(serde_json::json!({"discovery":{"request_id":Uuid::from_u128(99),"pipeline":ferrex_core::api::types::semantic_discovery::DiscoveryPipelineOptions::default(),"prompt":"fixture","language":null},"refresh_interval_minutes":60,"automatic":false})).unwrap() }, pinned:vec![],excluded:vec![],order:vec![] }, authority:authority.clone() });
+        draft.observation = Some(CollectionEditObservation {
+            definition_revision: revision,
+            authority,
+            live_version: Some(version),
+            ordered_membership_hash: "disposable-complete-live-source".into(),
+            member_count: original.members.len(),
+        });
+        assert!(draft.is_live());
+        w.edit_source = Some(CollectionEditableSnapshot {
+            schema_version: 1,
+            state: draft.authoring.clone().unwrap(),
+            observation: draft.observation.clone().unwrap(),
+            items: original
+                .members
+                .iter()
+                .map(|member| CollectionEditableMember {
+                    item_key: member.item_key.clone(),
+                    position: member.position,
+                    media_id: Some(member.media_id),
+                    title: Some(member.title.clone()),
+                    availability: CollectionEditableAvailability::Available,
+                })
+                .collect(),
+            complete: true,
+        });
+        w.source_changed();
+        let _ = update(&mut state, id, CandidateAction::Open);
+        let generation = collections_tab(&state).unwrap().workspaces[&id]
+            .candidates
+            .as_ref()
+            .unwrap()
+            .generation;
+        let series_id = MediaID::Series(SeriesID(Uuid::from_u128(88)));
+        let item = |media_id| CollectionPickerItem {
+            media_id,
+            media_kind: (&media_id).into(),
+            library_id: Some(owner),
+            title: "The Good Place".into(),
+            subtitle: None,
+        };
+        let series = item(series_id);
+        let episode = item(MediaID::Episode(EpisodeID(Uuid::from_u128(89))));
+        let season = item(MediaID::Season(SeasonID(Uuid::from_u128(90))));
+        let _ = loaded(
+            &mut state,
+            id,
+            generation,
+            String::new(),
+            Ok(vec![series, episode.clone(), season.clone()]),
+        );
+        let w = collections_tab_mut(&mut state)
+            .workspaces
+            .get_mut(&id)
+            .unwrap();
+        let rows = w.library_input().unwrap().rows;
+        assert_eq!(
+            rows.len(),
+            1,
+            "Live admits Series and refuses Episode/Season"
+        );
+        w.select(rows[0].item_key.clone(), true).unwrap();
+        let _ = update(&mut state, id, CandidateAction::StageSelected);
+        let w = collections_tab_mut(&mut state)
+            .workspaces
+            .get_mut(&id)
+            .unwrap();
+        assert!(w.error.is_none(), "{:?}", w.error);
+        assert_eq!(w.published(), Some(&original));
+        assert_eq!(
+            w.draft.as_ref().unwrap().definition.summary.media_scope,
+            scope
+        );
+        assert_eq!(
+            w.draft.as_ref().unwrap().members,
+            original.members,
+            "no predicted Live membership"
+        );
+        let request = w.edit_request(Uuid::new_v4()).unwrap();
+        assert!(
+            matches!(request.expected, CollectionEditVersion::Live { version:v,.. } if v==version)
+        );
+        assert!(
+            matches!(request.edits.as_slice(),[CollectionEdit::Add { media_id,title_override:None,.. }] if *media_id==series_id)
+        );
+        for rejected in [episode, season] {
+            let member =
+                CollectionMember::new(rejected.media_id, rejected.title, 0);
+            assert!(
+                w.stage_add(member).is_err(),
+                "direct staging cannot bypass Live media kinds"
+            );
+        }
+        assert_eq!(w.draft.as_ref().unwrap().edits.len(), 1);
+        let _ = update(&mut state, id, CandidateAction::Back);
+        let w = collections_tab_mut(&mut state)
+            .workspaces
+            .get_mut(&id)
+            .unwrap();
+        w.undo_last_change().unwrap();
+        assert!(w.draft.as_ref().unwrap().edits.is_empty());
+        assert_eq!(w.published(), Some(&original));
+    }
+}
