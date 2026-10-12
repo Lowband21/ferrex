@@ -22,7 +22,7 @@ pub fn capabilities() -> CatalogIndicesCapabilities {
         all_libraries_v1: true,
         card_summaries_v1: true,
         library_scoped_indices_v1: true,
-        home_row_windows_v1: false,
+        home_row_windows_v1: true,
         supported_sorts: vec![
             SortBy::Title,
             SortBy::DateAdded,

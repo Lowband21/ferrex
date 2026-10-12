@@ -190,6 +190,22 @@ async fn assert_pin_viewer_bootstrap(
     verified.assert_status_ok();
     assert_eq!(verified.json::<Value>()["data"], json!(true));
 
+    let home = server
+        .post(v1::home::READ_ROWS)
+        .add_header("Authorization", bearer(token))
+        .json(&json!({
+            "schema_version": 1,
+            "request_id": Uuid::now_v7(),
+            "expected": null,
+            "windows": [{"row_key": {"kind": "continue_watching"}, "query": null, "start": 0, "limit": 1}],
+        }))
+        .await;
+    home.assert_status_ok();
+    assert_eq!(
+        home.json::<Value>()["data"]["windows"][0]["state"],
+        json!("empty")
+    );
+
     for route in [v1::media::RESOLVE_CARDS, v1::media::RESOLVE_REFERENCES] {
         server
             .post(route)
@@ -219,6 +235,8 @@ async fn assert_pin_viewer_bootstrap(
         v1::auth::device::REVOKE,
         v1::libraries::COLLECTION,
         v1::admin::dev::RESET_DATABASE,
+        v1::home::ATTACH,
+        v1::home::DETACH,
     ] {
         server
             .post(route)
@@ -229,6 +247,12 @@ async fn assert_pin_viewer_bootstrap(
     }
     server
         .put(v1::users::CHANGE_PASSWORD)
+        .add_header("Authorization", bearer(token))
+        .json(&json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    server
+        .put(v1::home::LAYOUT)
         .add_header("Authorization", bearer(token))
         .json(&json!({}))
         .await
@@ -531,6 +555,17 @@ async fn pin_login_profiles_lockout_and_revoked_fallback(
                 .await
                 .assert_status(StatusCode::FORBIDDEN);
         }
+        server
+            .post(v1::home::READ_ROWS)
+            .add_header("Authorization", bearer(ticket.as_str()))
+            .json(&json!({
+                "schema_version": 1,
+                "request_id": Uuid::now_v7(),
+                "expected": null,
+                "windows": [{"row_key": {"kind": "continue_watching"}, "query": null, "start": 0, "limit": 1}],
+            }))
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
     }
 
     let consumed_reuse = server

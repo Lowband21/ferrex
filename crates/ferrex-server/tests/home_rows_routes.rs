@@ -361,7 +361,7 @@ async fn home_rows_enforce_scope_counts_readiness_and_request_contract_after_048
         .add_header("authorization", &auth)
         .await
         .json();
-    assert_eq!(capabilities["data"]["home_row_windows_v1"], false);
+    assert_eq!(capabilities["data"]["home_row_windows_v1"], true);
     state
         .unit_of_work()
         .content_access
@@ -392,7 +392,7 @@ async fn home_rows_enforce_scope_counts_readiness_and_request_contract_after_048
     );
     println!(
         "HOME_ROWS_CONTRACT_EVIDENCE {}",
-        json!({"cold_is_preparing_without_inline_extraction":true,"mixed_ready_preparing":true,"empty_counts_only_exhausted_distinct":true,"denied_owners_and_query_scope":true,"normalized_duplicates_and_8_50_bounds":true,"expected_stamp":true,"capability_false":true})
+        json!({"cold_is_preparing_without_inline_extraction":true,"mixed_ready_preparing":true,"empty_counts_only_exhausted_distinct":true,"denied_owners_and_query_scope":true,"normalized_duplicates_and_8_50_bounds":true,"expected_stamp":true,"capability_advertised":true})
     );
     Ok(())
 }
