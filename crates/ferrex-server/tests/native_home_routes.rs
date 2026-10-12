@@ -19,11 +19,171 @@ use sqlx::PgPool;
 use std::{net::SocketAddr, sync::Arc};
 use uuid::Uuid;
 mod common;
+#[path = "fixtures/home_rows.rs"]
+mod home_fixture;
 fn server(router: Router) -> Result<TestServer> {
     TestServer::builder()
         .http_transport()
         .build(router.into_make_service_with_connect_info::<SocketAddr>())
         .map_err(|e| anyhow::anyhow!(e.to_string()))
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn home_continue_uses_authorized_parent_backdrops_without_changing_playback(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_model::{MediaID, MovieID, SeriesID};
+    use home_fixture::{Libraries, episode, id};
+
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let server = server(router.with_state(state.clone()))?;
+    let (owner, token) =
+        common::create_test_account(&server, &state, "home-backdrops").await?;
+    let bearer = format!("Bearer {token}");
+    let libraries = Libraries::new();
+    home_fixture::seed(&pool, libraries, 3, 1, false).await?;
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1").bind(owner).execute(&pool).await?;
+    for library in [libraries.movies, libraries.series] {
+        sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)").bind(owner).bind(library).execute(&pool).await?;
+    }
+    let movie_art = Uuid::now_v7();
+    let series_art = Uuid::now_v7();
+    let denied_art = Uuid::now_v7();
+    for (kind, media, image) in [
+        ("movie", id(1), movie_art),
+        ("series", id(1), series_art),
+        ("movie", id(900_000), denied_art),
+    ] {
+        sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'backdrop',$2,$3,$4::media_type,1920,1080,0,0)")
+            .bind(image).bind(format!("/{image}.jpg")).bind(media).bind(kind).execute(&pool).await?;
+    }
+    let series_poster = Uuid::now_v7();
+    sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt) VALUES($1,'poster',$2,$3,'series',600,900,0,0)")
+        .bind(series_poster).bind(format!("/{series_poster}.jpg")).bind(id(1)).execute(&pool).await?;
+    sqlx::query("INSERT INTO series_metadata(series_id,tmdb_id,name,primary_poster_image_id) VALUES($1,1000001,'Alpha',$2)")
+        .bind(id(1)).bind(series_poster).execute(&pool).await?;
+    // Canonical snapshot art is present even without normalized metadata art.
+    for (kind, media, image) in [
+        ("movie", id(1), movie_art),
+        ("series", id(1), series_art),
+        ("movie", id(2), denied_art),
+    ] {
+        sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||jsonb_build_object('primary_backdrop_iid',$3::uuid) WHERE media_kind=$1 AND media_id=$2")
+            .bind(kind).bind(media).bind(image).execute(&pool).await?;
+    }
+    for media in [id(1), id(2), id(3), id(900_000)] {
+        home_fixture::movie_progress(&pool, owner, media, 500., 1000., 1000, 1)
+            .await?;
+    }
+    // Historical file-keyed and logical progress can both name the same card.
+    // Art demand deduplicates its batch without altering existing watch rows.
+    home_fixture::movie_progress(
+        &pool,
+        owner,
+        home_fixture::movie_file(1),
+        500.,
+        1000.,
+        1000,
+        1,
+    )
+    .await?;
+    home_fixture::episode_progress(
+        &pool,
+        owner,
+        1,
+        1,
+        500.,
+        1000.,
+        2000,
+        false,
+        episode(1, 1),
+    )
+    .await?;
+    let cold = server
+        .get(v1::home::ROOT)
+        .add_header("authorization", bearer.as_str())
+        .await;
+    cold.assert_status_ok();
+    let cold = cold.json::<ApiResponse<HomeResponse>>().data.unwrap();
+    assert_eq!(cold.rows[0].state, HomeRowState::Ready);
+    assert_eq!(cold.rows[0].items.len(), 5);
+    assert!(
+        cold.rows[0]
+            .items
+            .iter()
+            .all(|item| item.backdrop_iid.is_none())
+    );
+    home_fixture::refresh(&pool).await?;
+    let response = server
+        .get(v1::home::ROOT)
+        .add_header("authorization", bearer.as_str())
+        .await;
+    response.assert_status_ok();
+    let body: Value = response.json();
+    assert!(!body.to_string().contains(&denied_art.to_string()));
+    assert!(!body.to_string().contains("PRIVATE HOME TITLE"));
+    let home = response.json::<ApiResponse<HomeResponse>>().data.unwrap();
+    assert_eq!(home.layout_revision, 0);
+    assert_eq!(
+        home.suggestions.as_ref().unwrap().v1().unwrap().enrollment,
+        HomeSuggestionEnrollment::Pending
+    );
+    assert_eq!(home.rows.len(), 1);
+    let row = &home.rows[0];
+    assert_eq!(row.state, HomeRowState::Ready, "{row:?}");
+    assert_eq!(row.items.len(), 5);
+    assert_eq!(
+        row.items
+            .iter()
+            .filter(|item| item.media_id == MediaID::Movie(MovieID(id(1)))
+                && item.backdrop_iid == Some(movie_art))
+            .count(),
+        2
+    );
+    let movie = row
+        .items
+        .iter()
+        .find(|item| item.media_id == MediaID::Movie(MovieID(id(1))))
+        .unwrap();
+    assert_eq!(movie.backdrop_iid, Some(movie_art));
+    assert_eq!(movie.playback.as_ref().unwrap().target_media_id, id(1));
+    assert_eq!(movie.watch.as_ref().unwrap().position_seconds, Some(500.));
+    let series = row
+        .items
+        .iter()
+        .find(|item| item.media_id == MediaID::Series(SeriesID(id(1))))
+        .unwrap();
+    assert_eq!(series.backdrop_iid, Some(series_art));
+    assert_eq!(
+        series.playback.as_ref().unwrap().target_media_id,
+        episode(1, 1)
+    );
+    for media in [id(2), id(3)] {
+        let item = row
+            .items
+            .iter()
+            .find(|item| item.media_id == MediaID::Movie(MovieID(media)))
+            .unwrap();
+        assert_eq!(
+            item.backdrop_iid, None,
+            "denied or absent art remains unknown"
+        );
+    }
+    // Exercise the additive search transport alongside the same real account.
+    let search = server.post(v1::media::SEARCH).add_header("authorization", bearer.as_str())
+        .json(&json!({"text":"Alpha","fields":["title"],"group_type":"series","page_size":1})).await;
+    search.assert_status_ok();
+    let search: Value = search.json();
+    assert_eq!(search["data"]["group_type"], "series");
+    assert_eq!(search["data"]["total_groups"], 1);
+    assert_eq!(
+        search["data"]["groups"][0]["card"]["media_id"],
+        json!({"Series":id(1)})
+    );
+    Ok(())
 }
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
 async fn home_production_empty_fixture_reads_layout_copy_and_existing_edit_routes(

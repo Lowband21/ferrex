@@ -9,6 +9,14 @@ use uuid::Uuid;
 pub const GLOBAL_SEARCH_DEFAULT_PAGE_SIZE: usize = 20;
 pub const GLOBAL_SEARCH_MAX_PAGE_SIZE: usize = 100;
 
+/// Parent result kind, independent of the kinds of independently matching items.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum GlobalSearchGroupType {
+    Movie,
+    Series,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct GlobalSearchRequest {
     pub text: String,
@@ -18,6 +26,10 @@ pub struct GlobalSearchRequest {
     pub fields: Vec<SearchField>,
     #[serde(default)]
     pub filters: MediaFilters,
+    /// Select parent groups without excluding episode matches in Series groups.
+    /// Omission preserves the existing request bytes and cursor fingerprint.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_type: Option<GlobalSearchGroupType>,
     #[serde(default = "default_page_size")]
     pub page_size: usize,
     #[serde(default)]
@@ -41,6 +53,7 @@ impl GlobalSearchRequest {
             fuzzy: true,
             fields: default_fields(),
             filters: MediaFilters::default(),
+            group_type: None,
             page_size: default_page_size(),
             cursor: None,
         }
@@ -53,6 +66,8 @@ pub struct GlobalSearchResponse {
     pub total_groups: usize,
     pub next_cursor: Option<String>,
     pub policy_revision: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_type: Option<GlobalSearchGroupType>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

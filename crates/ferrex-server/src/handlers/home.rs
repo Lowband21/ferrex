@@ -14,12 +14,17 @@ use ferrex_core::{
         ApiResponse,
         routes::v1,
         types::{
+            catalog_indices::CATALOG_INDEX_PREPARING,
             collections::CollectionMember,
             discovery::{
                 DiscoveryItem, DiscoveryRatingSummary,
                 discovery_item_from_continue_watching, release_year_from_date,
             },
             home::*,
+            media_cards::{
+                MEDIA_CARDS_VERSION, ResolveMediaCardsRequest,
+                ResolveMediaCardsResponse,
+            },
         },
     },
     database::repositories::home::{HomeError, HomeRepository},
@@ -30,9 +35,11 @@ use ferrex_core::{
             MAX_HOME_ROWS, attached_collection,
         },
     },
+    error::MediaError,
     types::Media,
 };
 use std::{sync::Arc, time::Duration};
+use uuid::Uuid;
 
 mod rows;
 
@@ -140,6 +147,74 @@ async fn project(
     }
     Ok(items)
 }
+
+async fn project_continue_backdrops(
+    state: &AppState,
+    c: &AuthorizedCorpus,
+    items: &mut [DiscoveryItem],
+) -> AppResult<()> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    // Continue cards use Movie/Series parent identities, even when playback
+    // targets an Episode. Reuse one bounded authorized summary batch rather
+    // than hydrating full Media or fetching images for individual cards.
+    let mut media_ids = Vec::with_capacity(items.len());
+    for item in items.iter() {
+        if !media_ids.contains(&item.media_id) {
+            media_ids.push(item.media_id);
+        }
+    }
+    let bytes = match state
+        .unit_of_work()
+        .indices
+        .prepare_media_cards_authorized(
+            c,
+            ResolveMediaCardsRequest {
+                schema_version: MEDIA_CARDS_VERSION,
+                request_id: Uuid::now_v7(),
+                media_ids,
+                expected: None,
+            },
+        )
+        .await
+    {
+        Ok(bytes) => bytes,
+        // Optional art must not make operational Continue depend on a cold
+        // presentation index. A later Home read fills the ready summary.
+        Err(MediaError::Conflict(reason))
+            if reason == CATALOG_INDEX_PREPARING =>
+        {
+            return Ok(());
+        }
+        Err(error) => return Err(error.into()),
+    };
+    let cards: ApiResponse<ResolveMediaCardsResponse> =
+        serde_json::from_slice(&bytes)
+            .map_err(|_| AppError::internal("home_card_projection_invalid"))?;
+    let cards = cards.data.ok_or_else(|| {
+        AppError::internal("home_card_projection_unavailable")
+    })?;
+    for card in cards.items {
+        if let Some(id) = card.summary.and_then(|summary| summary.backdrop_iid)
+        {
+            if state
+                .unit_of_work()
+                .content_access
+                .ensure_image_access(c, id)
+                .await?
+            {
+                for item in items
+                    .iter_mut()
+                    .filter(|item| item.media_id == card.media_id)
+                {
+                    item.backdrop_iid = Some(id);
+                }
+            }
+        }
+    }
+    Ok(())
+}
 pub async fn read(
     State(state): State<AppState>,
     Extension(c): Extension<AuthorizedCorpus>,
@@ -245,6 +320,8 @@ pub async fn read(
                         .iter()
                         .map(discovery_item_from_continue_watching)
                         .collect();
+                    project_continue_backdrops(&state, &c, &mut row.items)
+                        .await?;
                 } else {
                     let (id, hash, members) = repo
                         .evaluate(&c, &pref.row_key, limit)

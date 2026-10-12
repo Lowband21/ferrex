@@ -694,7 +694,20 @@ impl PostgresQueryRepository {
                 group.matched = Some(matched);
             }
         }
-        let mut groups: Vec<_> = groups.into_values().collect();
+        // Filter parent identities only after independent matches have formed
+        // groups. Counts, media-ID windows and cursors all consume this set.
+        let mut groups: Vec<_> = groups
+            .into_values()
+            .filter(|group| match request.group_type {
+                None => true,
+                Some(GlobalSearchGroupType::Movie) => {
+                    matches!(group.media_id, MediaID::Movie(_))
+                }
+                Some(GlobalSearchGroupType::Series) => {
+                    matches!(group.media_id, MediaID::Series(_))
+                }
+            })
+            .collect();
         groups.sort_by_cached_key(group_key);
         Ok(groups)
     }
@@ -885,6 +898,7 @@ impl PostgresQueryRepository {
             total_groups,
             next_cursor,
             policy_revision: corpus.policy_revision(),
+            group_type: request.group_type,
         })
     }
 }

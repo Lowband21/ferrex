@@ -13,7 +13,7 @@ use ferrex_core::{
         },
     },
     domain::watch::WatchStatusFilter,
-    query::types::SearchField,
+    query::types::{MediaTypeFilter, SearchField},
 };
 use ferrex_model::{EpisodeID, LibraryId, MediaID, MovieID, VideoMediaType};
 use sqlx::PgPool;
@@ -127,6 +127,76 @@ async fn grouped_search_does_not_pad_descendants_or_starve_exact_works(
     assert_eq!(group.total_matching_episodes, 319);
     assert_eq!(group.episodes.len(), 8);
     assert!(group.primary_match.is_none());
+
+    let mut tab = GlobalSearchRequest::new("Signal");
+    tab.group_type = Some(GlobalSearchGroupType::Movie);
+    tab.page_size = 1;
+    let movies = repository.global_search(&tab, &corpus).await.unwrap();
+    assert_eq!(movies.group_type, Some(GlobalSearchGroupType::Movie));
+    assert_eq!(movies.total_groups, 2);
+    assert_eq!(movies.groups.len(), 1);
+    assert!(matches!(movies.groups[0].card.media_id, MediaID::Movie(_)));
+    tab.cursor = movies.next_cursor.clone();
+    let next_movie = repository.global_search(&tab, &corpus).await.unwrap();
+    assert_eq!(next_movie.total_groups, 2);
+    assert_eq!(next_movie.groups.len(), 1);
+    assert_ne!(next_movie.groups[0].id, movies.groups[0].id);
+    assert!(next_movie.next_cursor.is_none());
+    tab.group_type = Some(GlobalSearchGroupType::Series);
+    assert!(
+        matches!(
+            repository.global_search(&tab, &corpus).await,
+            Err(ferrex_core::error::MediaError::Conflict(_))
+        ),
+        "a cursor from Movies cannot be reused for Series"
+    );
+    tab.cursor = None;
+    let series_only = repository.global_search(&tab, &corpus).await.unwrap();
+    assert_eq!(series_only.total_groups, 1);
+    assert_eq!(series_only.group_type, Some(GlobalSearchGroupType::Series));
+    assert!(matches!(
+        series_only.groups[0].card.media_id,
+        MediaID::Series(_)
+    ));
+    tab.text = "Unique Landing".into();
+    let episode_only = repository.global_search(&tab, &corpus).await.unwrap();
+    assert_eq!(episode_only.total_groups, 1);
+    assert!(episode_only.groups[0].primary_match.is_none());
+    assert_eq!(episode_only.groups[0].total_matching_episodes, 1);
+    assert_eq!(
+        episode_only.groups[0].episodes[0].card.media_id,
+        MediaID::Episode(EpisodeID(exact_episode))
+    );
+    tab.filters.media_type = Some(MediaTypeFilter::Series);
+    assert_eq!(
+        repository
+            .global_search(&tab, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        0,
+        "group selection must not broaden an explicit matching-item filter"
+    );
+    tab.filters.media_type = Some(MediaTypeFilter::Episode);
+    assert_eq!(
+        repository
+            .global_search(&tab, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        1
+    );
+    tab.filters.library_ids = vec![hidden];
+    assert_eq!(
+        repository
+            .global_search(&tab, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        0,
+        "group selection must not broaden authorized library scope"
+    );
+
     for text in ["Unique Landing", "Signal S01E02"] {
         let exact = repository
             .global_search(&GlobalSearchRequest::new(text), &corpus)
