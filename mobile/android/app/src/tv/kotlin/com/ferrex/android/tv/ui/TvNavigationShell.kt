@@ -40,6 +40,7 @@ internal fun TvNavigationShell(
     onBack: (() -> Unit)? = null,
     onRefresh: (() -> Unit)? = null,
     onDiagnostics: () -> Unit,
+    onNavigationInterrupted: () -> Unit = {},
     content: @Composable (PaddingValues) -> Unit,
 ) {
     if (!enabled) { content(PaddingValues(0.dp)); return }
@@ -56,11 +57,11 @@ internal fun TvNavigationShell(
             Spacer(Modifier.height(24.dp))
             Row(Modifier.fillMaxWidth().height(36.dp).padding(horizontal = 36.dp).testTag("tv-sticky-header"),
                 verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                HeaderButton("menu", "Open navigation", headerFocus) { drawer = true }
+                HeaderButton("menu", "Open navigation", headerFocus) { onNavigationInterrupted(); drawer = true }
                 onBack?.let { HeaderButton("back", "Back to Collections", onSelect = it) }
                 Text(title, fontSize = 18.sp, fontWeight = FontWeight.SemiBold, letterSpacing = (-.6).sp, color = ModernBrowseTheme.Text, modifier = Modifier.weight(1f))
                 HeaderButton("search", "Search media") { onDestination("search") }
-                HeaderButton(if (onRefresh != null) "refresh" else "more", if (onRefresh != null) "Refresh collections" else "More actions") { onRefresh?.invoke() ?: run { more = true } }
+                HeaderButton(if (onRefresh != null) "refresh" else "more", if (onRefresh != null) "Refresh collections" else "More actions") { onNavigationInterrupted(); onRefresh?.invoke() ?: run { more = true } }
             }
             CompositionLocalProvider(LocalTvFocusAllowed provides (!modalVisible && !drawer && !more)) {
                 Box(Modifier.weight(1f)) { content(PaddingValues(start = 36.dp, top = 0.dp, end = 36.dp, bottom = 24.dp)) }

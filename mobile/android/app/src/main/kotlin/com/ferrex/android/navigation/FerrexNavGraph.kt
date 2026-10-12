@@ -1,10 +1,12 @@
 package com.ferrex.android.navigation
 
+import android.util.Log
+import com.ferrex.android.BuildConfig
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -12,9 +14,9 @@ import androidx.compose.runtime.setValue
 import androidx.navigation.NavHostController
 import androidx.navigation.compose.NavHost
 import androidx.navigation.compose.composable
+import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.ferrex.android.core.auth.AuthManager
-import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.collections.CollectionSaveController
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.browse.LibraryIndexTransport
@@ -74,9 +76,41 @@ internal fun FerrexNavGraph(
     navController: NavHostController = rememberNavController(),
 ) {
     val sessionState by authManager.sessionState.collectAsState()
-    val contentAuthority by ContentAccessAuthority.state.collectAsState()
     val retryScope = rememberCoroutineScope()
     var diagnosticsOpen by remember { mutableStateOf(false) }
+
+    if (BuildConfig.DEBUG) {
+        val entry by navController.currentBackStackEntryAsState()
+        val route = entry?.destination?.route
+        val destination = when (route) {
+            FerrexRoutes.LOADING -> "loading"
+            FerrexRoutes.SERVER -> "server"
+            FerrexRoutes.LOGIN -> "login"
+            FerrexRoutes.RECOVERY -> "recovery"
+            FerrexRoutes.HOME -> "home"
+            null -> "none"
+            else -> "other"
+        }
+        val sessionKind = when (sessionState) {
+            SessionState.Loading -> "loading"
+            is SessionState.NoServer -> "no_server"
+            is SessionState.NeedsLogin -> "needs_login"
+            is SessionState.RecoverableFailure -> "recoverable_failure"
+            is SessionState.Authenticated -> "authenticated"
+        }
+        val projection = "session_kind=$sessionKind destination=$destination " +
+            "route_matches=${route == sessionState.routeName()} " +
+            "server_fallback=${route == FerrexRoutes.SERVER && sessionState !is SessionState.NoServer}"
+        val previous = remember { arrayOf<String?>(null) }
+        val remaining = remember { intArrayOf(128) }
+        SideEffect {
+            if (previous[0] != projection && remaining[0] > 0) {
+                previous[0] = projection
+                remaining[0]--
+                Log.i("FerrexBootstrap", projection)
+            }
+        }
+    }
 
     if (diagnosticsOpen) {
         PhoneDiagnosticsScreen(
@@ -130,10 +164,9 @@ internal fun FerrexNavGraph(
             val state = sessionState as? SessionState.Authenticated
             if (state == null) {
                 PhoneLoadingScreen()
-            } else if (ContentAccessAuthority.snapshot(state.serverUrl, state.user.id) == null) {
-                ContentAccessScreen(authManager::signOut)
             } else {
-                key(contentAuthority.snapshot?.cacheKey, contentAuthority.epoch) {
+                ContentAccessGate(state.serverUrl, state.user.id,
+                    unavailable = { ContentAccessScreen(authManager::signOut) }) {
                     PhoneHomeScreen(
                         state = state,
                         shell = shell,

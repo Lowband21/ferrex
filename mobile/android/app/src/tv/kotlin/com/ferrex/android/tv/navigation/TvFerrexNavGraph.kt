@@ -4,14 +4,13 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import com.ferrex.android.core.collections.CollectionSaveController
 import com.ferrex.android.core.auth.AuthManager
-import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+import com.ferrex.android.navigation.ContentAccessGate
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.browse.LibraryIndexTransport
 import com.ferrex.android.core.diagnostics.AndroidDiagnosticsCore
@@ -62,7 +61,6 @@ internal fun TvFerrexNavGraph(
     diagnostics: AndroidDiagnosticsCore? = null,
 ) {
     val sessionState by authManager.sessionState.collectAsState()
-    val contentAuthority by ContentAccessAuthority.state.collectAsState()
     val retryScope = rememberCoroutineScope()
     var diagnosticsOpen by remember { mutableStateOf(false) }
 
@@ -103,9 +101,8 @@ internal fun TvFerrexNavGraph(
             onResetConnection = authManager::resetConnection,
             onOpenDiagnostics = { diagnosticsOpen = true },
         )
-        is SessionState.Authenticated -> if (ContentAccessAuthority.snapshot(state.serverUrl, state.user.id) == null) {
-            ContentAccessScreen(authManager::signOut)
-        } else key(contentAuthority.snapshot?.cacheKey, contentAuthority.epoch) {
+        is SessionState.Authenticated -> ContentAccessGate(state.serverUrl, state.user.id,
+            unavailable = { ContentAccessScreen(authManager::signOut) }) {
             TvHomeScreen(
             state = state,
             layoutPreferences = layoutPreferences,

@@ -6,7 +6,6 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.setValue
 
 
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.key
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.CompositionLocalProvider
@@ -35,6 +34,10 @@ import com.ferrex.android.ui.theme.ModernBrowseTheme
 import com.ferrex.android.core.browse.CachedBrowseProjection
 import com.ferrex.android.core.browse.BrowseViewportDemand
 import com.ferrex.android.core.browse.BrowseViewportIndex
+import com.ferrex.android.core.browse.BrowseViewMode
+import com.ferrex.android.core.browse.LayoutView
+import com.ferrex.android.core.browse.LayoutChoice
+import androidx.compose.runtime.rememberUpdatedState
 import com.ferrex.android.core.browse.CollectionViewMode
 import com.ferrex.android.core.browse.CollectionLayoutAnchor
 import com.ferrex.android.core.browse.CollectionLayoutRetention
@@ -165,7 +168,6 @@ internal fun TvHomeScreen(
         PlaybackRoutePersistence.scopeKey(state.serverUrl, state.user.id)
     }
     val homeFocusRestorer = rememberTvFocusRestorer(TvHomeFocusPolicy.SCREEN_HOME)
-    val gridFocusRestorer = rememberTvFocusRestorer(TvGridFocusPolicy.SCREEN_GRID)
     val searchFocusRestorer = rememberTvFocusRestorer(TvSearchFocusPolicy.SCREEN_SEARCH)
 
 
@@ -357,10 +359,44 @@ internal fun TvHomeScreen(
     val collectionCards = remember(cachedBrowse, collectionDemandIndex, collectionVisibleKeys, childScreen) {
         if (childScreen == TvHomeChild.Collections) collectionDemandIndex.window(collectionVisibleKeys).mapNotNull(cachedBrowse::cardForMember) else emptyList()
     }
-    val retainedLibraryGrids = remember { mutableMapOf<String, LazyGridState>() }
-    val libraryGridKey = "$selectedTab:$selectedMovieLibraryId:$selectedSeriesLibraryId:$movieSort:$movieFilter"
-    val libraryGridState = retainedLibraryGrids.getOrPut(libraryGridKey) { LazyGridState() }
+    val browseTab = (childScreen as? TvHomeChild.Grid)?.tab ?: selectedTab
+    val allGridCards = when (browseTab) {
+        HomeLibraryTab.Movies -> indexedMovieCards.cards
+        HomeLibraryTab.Series -> selectedSeriesCards
+    }
+    val appliedMovieOrder = movieIndexState as? MovieIndexUiState.Applied
+    val browseBinding = indexBinding?.route
+    val browseQuery = TvBrowseQuery(browseTab.name,
+        if (browseTab == HomeLibraryTab.Movies) selectedMovieInfo?.id else selectedSeriesInfo?.id,
+        if (browseTab == HomeLibraryTab.Movies) appliedMovieOrder?.sortMode?.name ?: "Cached" else "Cached",
+        if (browseTab == HomeLibraryTab.Movies) appliedMovieOrder?.filterMode?.name ?: "All" else "All")
+    val browseLayouts = remember(browseBinding) { TvBrowseLayoutRetention() }
+    val browsePreference = layoutPreferenceState.takeIf { layoutBinding != null && layoutBinding == browseBinding }
+    val browseFallback = BrowseViewMode.valueOf(browsePreference?.choices?.mode(LayoutView.Browse)?.name ?: "Posters")
+    val browseMode = browseLayouts.mode(browseFallback, browsePreference?.intentRevision)
+    val browseGridIndex = remember(allGridCards) { TvBrowseGridIndex(allGridCards) }
+    val browseLayout = browseLayouts.layout(browseQuery, browseMode, browseGridIndex)
+    val libraryGridState = browseLayout.grid
+    val gridFocusRestorer = browseLayout.focus
     val libraryGridVisibleKeys by remember(libraryGridState) { derivedStateOf { libraryGridState.layoutInfo.visibleItemsInfo.map { it.key.toString() } } }
+    var browsePlayRequest by remember(browseBinding) { mutableStateOf<String?>(null) }
+    fun currentBrowseBinding() = com.ferrex.android.navigation.RouteRestoreBinding.current(
+        state, com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.value, System.currentTimeMillis())
+    fun changeBrowseLayout(next: BrowseViewMode) {
+        if (next == browseMode || childScreen !is TvHomeChild.Grid || modalVisible || playbackSession?.activeRoute != null ||
+            browseBinding == null || currentBrowseBinding() != browseBinding || browseLayouts.mode(browseFallback, browsePreference?.intentRevision) != browseMode) return
+        val liveCollections = collectionSaveController?.state?.value
+        if (liveCollections?.chooser != null || liveCollections?.visibleOperation != null || collectionActionId != null) return
+        if (layoutPreferences != null && (layoutBinding != browseBinding ||
+            !layoutPreferences.select(browseBinding, LayoutView.Browse, LayoutChoice.valueOf(next.name)))) return
+        browsePlayRequest = null
+        browseLayouts.select(browseQuery, browseMode, next, browseGridIndex, layoutPreferences?.state?.value?.intentRevision)
+    }
+    val latestBrowseQuery by rememberUpdatedState(browseQuery)
+    val latestBrowseMode by rememberUpdatedState(browseMode)
+    val latestBrowseCards by rememberUpdatedState(allGridCards)
+    val latestBrowseBinding by rememberUpdatedState(browseBinding)
+    val latestBrowseOnline by rememberUpdatedState(detailConnectionUi.networkActionsEnabled)
     val imageLoader = rememberScopedImageLoader(imagePipeline, scope)
 
     val detailScreen = childScreen as? TvHomeChild.Detail
@@ -390,13 +426,9 @@ internal fun TvHomeScreen(
         }
     }
 
-    val allGridCards = when ((childScreen as? TvHomeChild.Grid)?.tab ?: selectedTab) {
-        HomeLibraryTab.Movies -> indexedMovieCards.cards
-        HomeLibraryTab.Series -> selectedSeriesCards
-    }
-    val gridDemandIndex = remember(allGridCards) { BrowseViewportIndex(allGridCards) { "${TvGridFocusPolicy.SURFACE_CARDS}:${it.stableKey}" } }
+    val gridDemandIndex = remember(browseGridIndex) { BrowseViewportIndex(browseGridIndex.items) { it.second.focusKey } }
     val gridCardsForImages = remember(gridDemandIndex, libraryGridVisibleKeys, childScreen) {
-        if (childScreen is TvHomeChild.Grid) gridDemandIndex.window(libraryGridVisibleKeys) else emptyList()
+        if (childScreen is TvHomeChild.Grid) gridDemandIndex.window(libraryGridVisibleKeys).map { it.first } else emptyList()
     }
     val imageKeys = remember(homeFeature, gridCardsForImages, collectionCards, detailResult) {
         BrowseViewportDemand.imageKeys(homeFeature.cards) + BrowseViewportDemand.imageKeys(gridCardsForImages) +
@@ -410,6 +442,7 @@ internal fun TvHomeScreen(
     val imageResolutions = visibleImageState.resolutions
 
     fun openDetail(route: MediaRouteArgs, returnTo: TvReturnTarget) {
+        browsePlayRequest = null
         playbackNotice = null
         childScreen = TvHomeChild.Detail(route, returnTo)
     }
@@ -594,6 +627,7 @@ internal fun TvHomeScreen(
         collectionSaveController?.open(CollectionSaveTarget(media,title,CollectionCaller(screen.route,"tv-detail:${screen.focusScope}")))
     }
     fun selectRoot(destination: String) {
+        browsePlayRequest = null
         if (admittedCollectionAuthority() == null) return
         homePlayRequest = null
         collectionActionId = null; collectionActionBusy = false
@@ -616,6 +650,61 @@ internal fun TvHomeScreen(
             ?: page.actions.firstOrNull { it.kind == DetailPageActionKind.Play && it.enabled && it.playbackContract != null }
         if (action?.playbackContract != null) launchPlayback(action.playbackContract)
         else playbackNotice = page.actions.firstOrNull { it.kind in setOf(DetailPageActionKind.Play, DetailPageActionKind.Resume) }?.disabledReason ?: "Playback is unavailable. Use Retry in Details."
+    }
+    val browsePlayActions = remember(repositoryState, watchState, browseBinding, state.connectionHealth,
+        playbackSession, playbackTicketTransport, playbackStreamUrlFactory, streamingHttpClient) {
+        object : LinkedHashMap<MediaRouteArgs, com.ferrex.android.core.detail.DetailPageAction?>(64, .75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MediaRouteArgs, com.ferrex.android.core.detail.DetailPageAction?>?) = size > 128
+        }
+    }
+    fun browsePlayAction(card: LibraryMediaCard): com.ferrex.android.core.detail.DetailPageAction? {
+        if (watchRepository == null || !indexCacheCurrent || !detailConnectionUi.networkActionsEnabled || browseBinding == null || currentBrowseBinding() != browseBinding) return null
+        if (browsePlayActions.containsKey(card.route)) return browsePlayActions[card.route]
+        val detail = DetailCache.resolve(repositoryState, card.route)
+        val page = DetailPageMapper.toPage(detail, watchState = watchState,
+            networkActionsEnabled = detailConnectionUi.networkActionsEnabled, networkActionMessage = detailConnectionUi.networkActionMessage)
+        val action = page.actions.firstOrNull { it.kind == DetailPageActionKind.Resume && it.enabled && it.playbackContract != null }
+            ?: page.actions.firstOrNull { it.kind == DetailPageActionKind.Play && it.enabled && it.playbackContract != null }
+        val admitted = action?.takeIf { PlaybackLaunchPolicy.tv(it.playbackContract!!,
+            detailConnectionUi.networkActionsEnabled, detailConnectionUi.networkActionMessage,
+            playbackSession != null && playbackTicketTransport != null, playbackStreamUrlFactory != null,
+            streamingHttpClient != null) is PlaybackLaunchDecision.Launch }
+        browsePlayActions[card.route] = admitted
+        return admitted
+    }
+    fun playBrowse(card: LibraryMediaCard) {
+        val caller = childScreen as? TvHomeChild.Grid ?: return
+        val binding = browseBinding ?: return
+        val query = browseQuery
+        val mode = browseMode
+        val cards = allGridCards
+        val accessor = if (caller.tab == HomeLibraryTab.Movies) selectedMovieLibrary?.accessor else selectedSeriesLibrary?.accessor
+        val capturedRepository = libraryRepository?.state?.value ?: return
+        fun stillCurrent(): Boolean {
+            val live = libraryRepository?.state?.value ?: return false
+            val currentAccessor = if (caller.tab == HomeLibraryTab.Movies)
+                live.movieLibraries.firstOrNull { it.library.id == query.library }?.accessor
+                else live.seriesLibraries.firstOrNull { it.library.id == query.library }?.accessor
+            val collections = collectionSaveController?.state?.value
+            return childScreen == caller && latestBrowseBinding == binding && currentBrowseBinding() == binding &&
+                latestBrowseQuery == query && latestBrowseMode == mode && latestBrowseCards === cards &&
+                currentAccessor === accessor && live.scope == capturedRepository.scope &&
+                indexBinding?.matchesCache(live.scope) == true && card.route.libraryId?.let { it in binding.permittedLibraries } == true &&
+                cards.any { it === card } && collections?.chooser == null && collections?.visibleOperation == null &&
+                collectionActionId == null && playbackSession?.activeRoute == null && latestBrowseOnline
+        }
+        if (mode != BrowseViewMode.Wide || !stillCurrent() || browsePlayAction(card) == null) return
+        val request = java.util.UUID.randomUUID().toString()
+        browsePlayRequest = request
+        coroutineScope.launch {
+            val detail = withContext(Dispatchers.IO) { DetailCache.resolve(capturedRepository, card.route) }
+            if (browsePlayRequest != request || !stillCurrent()) return@launch
+            refreshVisibleWatchState(detail)
+            if (browsePlayRequest != request || !stillCurrent()) return@launch
+            // Keep the exact Browse pair alive behind Details and the existing playback return route.
+            openDetail(card.route, TvReturnTarget.Grid(caller.tab))
+            playResolved(detail)
+        }
     }
     fun homeActionAllowed(): Boolean {
         val collections = collectionSaveController?.state?.value
@@ -706,7 +795,7 @@ internal fun TvHomeScreen(
         enabled = childScreen !is TvHomeChild.Detail, modalVisible = modalVisible, connectionLabel = state.connectionHealth.name,
         headerFocus = headerFocus, onDestination = ::selectRoot, onBack = if(inspection != null && childScreen == TvHomeChild.Collections) ::closeCollection else null,
         onRefresh = if(childScreen == TvHomeChild.Collections && inspection == null) ({ collectionSaveController?.loadDirectory() }) else null,
-        onDiagnostics = onOpenDiagnostics) { rootPadding ->
+        onDiagnostics = onOpenDiagnostics, onNavigationInterrupted = { browsePlayRequest = null }) { rootPadding ->
     when (val screen = childScreen) {
         TvHomeChild.Account -> TvAccountServerScreen(rootPadding, state.connectionHealth.name,
             onRetryConnection, { syncSelectedLibrary(selectedTab) },
@@ -744,16 +833,17 @@ internal fun TvHomeScreen(
             selectedSeriesLibraryId = selectedSeriesLibraryId,
             cachedMovieLibraryIds = movieLibraries.map { it.library.id }.toSet(),
             cachedSeriesLibraryIds = seriesLibraries.map { it.library.id }.toSet(),
-            onSelectedMovieLibrary = { selectedMovieLibraryId = it },
-            onSelectedSeriesLibrary = { selectedSeriesLibraryId = it },
+            onSelectedMovieLibrary = { browsePlayRequest = null; selectedMovieLibraryId = it },
+            onSelectedSeriesLibrary = { browsePlayRequest = null; selectedSeriesLibraryId = it },
             onSelectedTab = {
+                browsePlayRequest = null
                 selectedTab = it
                 childScreen = TvHomeChild.Grid(it)
             },
             movieSort = movieSort,
             movieFilter = movieFilter,
-            onMovieSort = { movieSort = it },
-            onMovieFilter = { movieFilter = it },
+            onMovieSort = { browsePlayRequest = null; movieSort = it },
+            onMovieFilter = { browsePlayRequest = null; movieFilter = it },
             movieIndexState = movieIndexState,
             indexedMovieCards = indexedMovieCards,
             selectedSeriesCards = selectedSeriesCards,
@@ -765,6 +855,11 @@ internal fun TvHomeScreen(
             focusRestorer = gridFocusRestorer,
             gridState = libraryGridState,
             onSelect = { openDetail(it.route, TvReturnTarget.Grid(screen.tab)) },
+            viewMode = browseMode, onViewModeChanged = ::changeBrowseLayout,
+            onNavigationInterrupted = { browsePlayRequest = null },
+            presentation = cachedBrowse::presentation,
+            onPlay = if (playbackSession != null && watchRepository != null) ::playBrowse else null,
+            playable = { browsePlayAction(it) != null }, playLabel = { browsePlayAction(it)?.label ?: "Play" },
             libraryFreshness = when (screen.tab) {
                 HomeLibraryTab.Movies -> selectedMovieFreshness
                 HomeLibraryTab.Series -> selectedSeriesFreshness
@@ -783,7 +878,7 @@ internal fun TvHomeScreen(
             onChangeServer = onChangeServer,
             onResetConnection = onResetConnection,
             onOpenDiagnostics = onOpenDiagnostics,
-            onBack = { childScreen = null },
+            onBack = { browsePlayRequest = null; childScreen = null },
             contentPadding = rootPadding, onFocusHeader = { runCatching { headerFocus.requestFocus(); true }.getOrDefault(false) },
         )
         is TvHomeChild.Detail -> TvMediaDetailScreen(
@@ -828,8 +923,8 @@ internal fun TvHomeScreen(
             selectedSeriesLibraryId = selectedSeriesLibraryId,
             selectedMovieInfo = selectedMovieInfo,
             selectedSeriesInfo = selectedSeriesInfo,
-            onSelectedMovieLibrary = { selectedMovieLibraryId = it },
-            onSelectedSeriesLibrary = { selectedSeriesLibraryId = it },
+            onSelectedMovieLibrary = { browsePlayRequest = null; selectedMovieLibraryId = it },
+            onSelectedSeriesLibrary = { browsePlayRequest = null; selectedSeriesLibraryId = it },
             imageResolutions = imageResolutions,
             imageLoader = imageLoader,
             scope = scope,

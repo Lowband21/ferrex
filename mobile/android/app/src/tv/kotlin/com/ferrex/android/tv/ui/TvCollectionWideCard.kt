@@ -43,6 +43,7 @@ internal fun TvCollectionWideCard(
     modifier: Modifier = Modifier,
     playLabel: String = "Play",
     detailsEnabled: Boolean = true,
+    semanticTitle: String = card.title,
 ) {
     var hasFocus by remember { mutableStateOf(false) }
     Surface(
@@ -77,7 +78,7 @@ internal fun TvCollectionWideCard(
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         TvCompactButton(playLabel, onClick = { onPlay?.invoke() }, enabled = onPlay != null,
                             role = TvActionRole.Primary, focusRequester = playRequester,
-                            contentDescription = "$playLabel ${card.title}", testTag = playTag, onFocused = onPlayFocused,
+                            contentDescription = "$playLabel $semanticTitle", testTag = playTag, onFocused = onPlayFocused,
                             containerColor = Color(0xFFB77A53).copy(alpha=if(onPlay==null) 0.3f else 1f),
                             containerShape = RoundedCornerShape(2.dp),
                             contentColor = Color(0xFFF2F2EB).copy(alpha=if(onPlay==null) 0.38f else 1f)) {
@@ -87,7 +88,7 @@ internal fun TvCollectionWideCard(
                             }
                         }
                         TvCompactButton("Details", onDetails, focusRequester = detailsRequester, enabled = detailsEnabled,
-                            contentDescription = "Details for ${card.title}", testTag = detailsTag, onFocused = onDetailsFocused,
+                            contentDescription = "Details for $semanticTitle", testTag = detailsTag, onFocused = onDetailsFocused,
                             containerColor = Color(0xFF1B343C).copy(alpha=if(detailsEnabled) 1f else 0.3f),
                             containerShape = RoundedCornerShape(2.dp),
                             contentColor = Color(0xFFF2F2EB).copy(alpha=if(detailsEnabled) 1f else 0.38f)) {

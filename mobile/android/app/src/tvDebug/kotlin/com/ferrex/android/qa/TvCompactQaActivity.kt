@@ -9,7 +9,6 @@ import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.focusGroup
 import androidx.compose.foundation.lazy.grid.LazyGridState
-import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -31,8 +30,6 @@ import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.image.*
 import com.ferrex.android.core.library.*
 import com.ferrex.android.core.tvfocus.TvGridFocusPolicy
-import com.ferrex.android.core.tvfocus.TvFocusKey
-import com.ferrex.android.core.tvfocus.TvFocusRestoreState
 import com.ferrex.android.tv.ui.*
 import com.ferrex.android.tv.ui.foundation.*
 import com.ferrex.android.ui.theme.FerrexTheme
@@ -94,6 +91,11 @@ class TvCompactQaActivity : ComponentActivity() {
         val scene=intent.getStringExtra("scene") ?: "browse"
         require(scene in setOf("browse","wide","posters"))
         authoredScene=scene
+        val initialBrowseMode = when (intent.getStringExtra("browse_mode") ?: "posters") {
+            "posters" -> BrowseViewMode.Posters
+            "wide" -> BrowseViewMode.Wide
+            else -> error("Unknown authored Browse mode")
+        }
         val missing=intent.getBooleanExtra("missing_art",false)
         val cold=intent.getBooleanExtra("cold_metadata",false)
         val large=intent.getBooleanExtra("large_text",false)
@@ -131,9 +133,9 @@ class TvCompactQaActivity : ComponentActivity() {
         val restoreIndex=intent.getIntExtra("restore_index",-1)
         require(restoreIndex == -1 || restoreIndex in members.indices)
         val restoreAction=intent.getStringExtra("restore_action") ?: if(scene=="wide") "play" else "details"
-        require(restoreAction in setOf("play","details") && (restoreAction!="play" || scene=="wide"))
+        require(restoreAction in setOf("play","details") && (restoreAction!="play" || scene=="wide" || scene=="browse" && initialBrowseMode==BrowseViewMode.Wide))
         val membersByKey=members.associateBy { it.itemKey }
-        val cardsByKey=cards.associateBy { it.stableKey }
+        val authoredBrowseIndex=TvBrowseGridIndex(cards)
         val occurrenceKeys=members.map { it.itemKey }
         val byId=sourceCards.associateBy { it.route.mediaId }
         val summaries=sourceCards.zip(rows).associate { (card,row) -> card.stableKey to BrowseMediaPresentation(
@@ -171,7 +173,7 @@ class TvCompactQaActivity : ComponentActivity() {
             if(owner !== lastEntryOwner) { if(owner != null) entryOwnerSequence++;lastEntryOwner=owner }
             val focused=focus.state.lastTarget(focus.screen)
             val member=membersByKey[focused?.item?.removeSuffix(":play")]
-            val browseCard=cardsByKey[focused?.item]
+            val browseCard=authoredBrowseIndex.items.getOrNull(authoredBrowseIndex.indexForAction(focused?.item) ?: -1)?.first
             val record=buildJsonObject {
                 put("boundary","Isolated authored fixture; real TV leaves, focus, image rendering and callbacks. No authenticated production route/controller/playback acceptance.")
                 put("invocation_id",journalWriter.invocationId)
@@ -223,12 +225,18 @@ class TvCompactQaActivity : ComponentActivity() {
             val normalDensity=LocalDensity.current
             val density=if(large) Density(normalDensity.density,1.3f) else normalDensity
             CompositionLocalProvider(LocalDensity provides density) {
-                val browseFocus=remember {
-                    val seed=if(scene=="browse" && restoreIndex>=0) TvFocusRestoreState().record(
-                        TvFocusKey(TvGridFocusPolicy.SCREEN_GRID,TvGridFocusPolicy.SURFACE_CARDS,cards[restoreIndex].stableKey)) else TvFocusRestoreState()
-                    TvFocusRestorer(TvGridFocusPolicy.SCREEN_GRID,seed)
+                val browseQuery=remember { TvBrowseQuery("Movies","preview-library","TitleAsc","All") }
+                val browseLayouts=remember {
+                    TvBrowseLayoutRetention().also { retained ->
+                        if(scene=="browse" && restoreIndex>=0) retained.layout(browseQuery,initialBrowseMode,authoredBrowseIndex).focus.record(
+                            TvGridFocusPolicy.SURFACE_CARDS,authoredBrowseIndex.items[restoreIndex].second.renderKey +
+                                if(restoreAction=="play") ":play" else "")
+                    }
                 }
-                val browseGrid=rememberLazyGridState()
+                val browseMode=browseLayouts.mode(initialBrowseMode)
+                val browseLayout=browseLayouts.layout(browseQuery,browseMode,authoredBrowseIndex)
+                val browseFocus=browseLayout.focus
+                val browseGrid=browseLayout.grid
                 val collectionLayouts=remember {
                     val initial=if(scene=="posters") CollectionViewMode.Posters else CollectionViewMode.Wide
                     val item=if(scene!="browse" && restoreIndex>=0) members[restoreIndex].itemKey + (if(restoreAction=="play") ":play" else "") else null
@@ -286,7 +294,7 @@ class TvCompactQaActivity : ComponentActivity() {
                     }
                 }
                 val frameCommandSequence=appliedCommandSequence
-                val frameMode=if(scene=="browse") "browse" else if(wide) "wide" else "posters"
+                val frameMode=if(scene=="browse") browseMode.name.lowercase() else if(wide) "wide" else "posters"
                 val frameContent=if(detail!=null) "action-panel" else if(scene=="browse") "browse" else "collection"
                 val frameCardCount=if(scene=="browse") shownBrowseCards.size else if(membersReady) members.size else 0
                 val framePhase=browsePhase
@@ -363,6 +371,10 @@ class TvCompactQaActivity : ComponentActivity() {
                             {},{},{},MovieSortMode.TitleAsc,MovieFilterMode.All,{},{},MovieIndexUiState.Idle,IndexedMovieCards(shownBrowseCards,0,0),emptyList(),
                             shownBrowseCards.size,0,LibraryFreshness.Empty,"Retry",resolutions,loader,scope,focus,grid,
                             onSelect={card->action="Details ${card.route.mediaId}";detail=members[cards.indexOfFirst { it.stableKey==card.stableKey }]},
+                            viewMode=browseMode,onViewModeChanged={browseLayouts.select(browseQuery,browseMode,it,authoredBrowseIndex)},
+                            presentation={summaries[byId[it.route.mediaId]?.stableKey]},
+                            onPlay={card->action="Authored Play ${card.route.mediaId}";detail=members[cards.indexOfFirst { it.stableKey==card.stableKey }]},
+                            playable={true},playLabel={"Play"},
                             onSyncSelected={hydrate("Retry selected library")},onRetryAll={hydrate("Retry all libraries")},onClearSelected={},onClearAll={},onChangeServer={},onResetConnection={},onOpenDiagnostics={},onBack={finish()},
                             contentPadding=rootPadding,onFocusHeader={runCatching {headerEntry.requestFocus();true}.getOrDefault(false)})
                     } else {

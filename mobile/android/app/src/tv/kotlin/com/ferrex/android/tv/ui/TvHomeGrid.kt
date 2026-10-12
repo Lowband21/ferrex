@@ -52,6 +52,8 @@ import com.ferrex.android.core.browse.HomeLibraryTab
 import com.ferrex.android.core.browse.IndexedMovieCards
 import com.ferrex.android.core.browse.LibraryBrowseModels
 import com.ferrex.android.core.browse.LibraryMediaCard
+import com.ferrex.android.core.browse.BrowseMediaPresentation
+import com.ferrex.android.core.browse.BrowseViewMode
 import com.ferrex.android.core.browse.LibraryRecoveryActionKeys
 import com.ferrex.android.core.browse.MovieFilterMode
 import com.ferrex.android.core.browse.MovieSortMode
@@ -60,7 +62,6 @@ import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.core.library.ServerCacheScope
-import com.ferrex.android.core.mediaart.MediaRailIdentityResolver
 import com.ferrex.android.core.tvfocus.TvGridFocusPolicy
 import com.ferrex.android.tv.ui.foundation.TvActionPanel
 import com.ferrex.android.tv.ui.foundation.TvActionPanelAction
@@ -115,8 +116,15 @@ internal fun TvLibraryGridScreen(
     onResetConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
     onBack: () -> Unit,
+    viewMode: BrowseViewMode,
+    onViewModeChanged: (BrowseViewMode) -> Unit,
+    presentation: (LibraryMediaCard) -> BrowseMediaPresentation?,
+    onPlay: ((LibraryMediaCard) -> Unit)?,
+    playable: (LibraryMediaCard) -> Boolean,
+    playLabel: (LibraryMediaCard) -> String,
     contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
     onFocusHeader: (() -> Boolean)? = null,
+    onNavigationInterrupted: () -> Unit = {},
 ) {
     RememberTvFocusEntry(focusRestorer)
     var openPanel by remember { mutableStateOf<TvGridControlPanel?>(null) }
@@ -143,7 +151,7 @@ internal fun TvLibraryGridScreen(
         HomeLibraryTab.Movies -> fullMovieCount
         HomeLibraryTab.Series -> fullSeriesCount
     }
-    val lastGridTarget = focusRestorer.restorationState.lastTarget(TvGridFocusPolicy.SCREEN_GRID)
+    val lastGridTarget = focusRestorer.restorationState.lastTarget(focusRestorer.screen)
     val preferredSurface = TvGridFocusPolicy.preferredSurface(
         lastTarget = lastGridTarget,
         hasCards = cards.isNotEmpty(),
@@ -185,7 +193,9 @@ internal fun TvLibraryGridScreen(
                         libraryFreshness = libraryFreshness,
                         movieSort = movieSort,
                         movieFilter = movieFilter,
-                        onOpenPanel = { openPanel = it },
+                        viewMode = viewMode,
+                        onViewModeChanged = onViewModeChanged,
+                        onOpenPanel = { onNavigationInterrupted(); openPanel = it },
                     ),
                     focusRestorer = focusRestorer,
                     surfaceKey = TvGridFocusPolicy.SURFACE_TOP_CONTROLS,
@@ -214,8 +224,9 @@ internal fun TvLibraryGridScreen(
                             .weight(1f),
                     )
                 } else {
-                    TvPosterGrid(
+                    TvBrowseMediaGrid(
                         cards = cards,
+                        viewMode = viewMode,
                         imageResolutions = imageResolutions,
                         imageLoader = imageLoader,
                         scope = scope,
@@ -223,6 +234,10 @@ internal fun TvLibraryGridScreen(
                         gridState = gridState,
                         autoFocus = preferredSurface == TvGridFocusPolicy.SURFACE_CARDS,
                         onSelect = onSelect,
+                        presentation = presentation,
+                        onPlay = onPlay,
+                        playable = playable,
+                        playLabel = playLabel,
                         entryFocusRequester = cardEntry,
                         onMoveUp = { runCatching { toolbarEntry.requestFocus(); true }.getOrDefault(false) },
                         modifier = Modifier
@@ -284,6 +299,8 @@ private fun tvGridTopActions(
     libraryFreshness: LibraryFreshness,
     movieSort: MovieSortMode,
     movieFilter: MovieFilterMode,
+    viewMode: BrowseViewMode,
+    onViewModeChanged: (BrowseViewMode) -> Unit,
     onOpenPanel: (TvGridControlPanel) -> Unit,
 ): List<TvButtonAction> = buildList {
     add(
@@ -303,6 +320,20 @@ private fun tvGridTopActions(
             onSelect = { onOpenPanel(TvGridControlPanel.Library) },
         ),
     )
+    add(TvButtonAction(
+        key = "browse-wide",
+        label = "Wide",
+        role = TvActionRole.Cache,
+        selected = viewMode == BrowseViewMode.Wide,
+        onSelect = { onViewModeChanged(BrowseViewMode.Wide) },
+    ))
+    add(TvButtonAction(
+        key = "browse-posters",
+        label = "Posters",
+        role = TvActionRole.Cache,
+        selected = viewMode == BrowseViewMode.Posters,
+        onSelect = { onViewModeChanged(BrowseViewMode.Posters) },
+    ))
     if (tab == HomeLibraryTab.Movies) {
         add(
             TvButtonAction(
@@ -605,8 +636,9 @@ private fun movieIndexReconciliationCopy(invalidIndexCount: Int, appendedMissing
     }
 
 @Composable
-internal fun TvPosterGrid(
+internal fun TvBrowseMediaGrid(
     cards: List<LibraryMediaCard>,
+    viewMode: BrowseViewMode,
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
@@ -614,31 +646,28 @@ internal fun TvPosterGrid(
     gridState: LazyGridState,
     autoFocus: Boolean,
     onSelect: (LibraryMediaCard) -> Unit,
+    presentation: (LibraryMediaCard) -> BrowseMediaPresentation?,
+    onPlay: ((LibraryMediaCard) -> Unit)?,
+    playable: (LibraryMediaCard) -> Boolean,
+    playLabel: (LibraryMediaCard) -> String,
     modifier: Modifier = Modifier,
     entryFocusRequester: FocusRequester? = null,
     onMoveUp: (() -> Boolean)? = null,
-    columns: Int = TvCompactGeometry.posterColumns,
 ) {
-    val gridItems = remember(cards) {
-        cards.zip(
-            MediaRailIdentityResolver.assign(
-                railKey = TvGridFocusPolicy.SURFACE_CARDS,
-                stableIds = cards.map { it.stableKey },
-            ),
-        )
-    }
-    val indexByKey = remember(gridItems) { gridItems.mapIndexed { i, pair -> pair.second.renderKey to i }.toMap() }
+    val wide = viewMode == BrowseViewMode.Wide
+    val columns = if (wide) TvCompactGeometry.inspectionColumns else TvCompactGeometry.posterColumns
+    val index = remember(cards) { TvBrowseGridIndex(cards) }
     val remembered = focusRestorer.restorationState.rememberedTarget(focusRestorer.screen, TvGridFocusPolicy.SURFACE_CARDS)?.item
-    val restoredKey = remembered?.takeIf { it in indexByKey } ?: gridItems.firstOrNull()?.second?.renderKey
+    val restoredKey = index.focusTarget(remembered, viewMode) { onPlay != null && playable(it) }
     val focusAllowed = LocalTvFocusAllowed.current
-    val lifetime = remember(gridItems, scope, focusRestorer) { TvGridCompositionLifetime() }
+    val lifetime = remember(index, scope, focusRestorer, viewMode) { TvGridCompositionLifetime() }
     val currentLifetime by rememberUpdatedState(lifetime)
     val currentAllowed by rememberUpdatedState(focusAllowed)
     val registry = remember(lifetime) { TvComposedGridFocus() }
     DisposableEffect(lifetime) { onDispose { lifetime.attached = false } }
     fun current() = lifetime.attached && currentLifetime === lifetime && currentAllowed
-    RestoreComposedGridFocus(registry, gridState, focusAllowed, autoFocus, restoredKey, indexByKey[restoredKey], focusRestorer)
-    ObserveComposedGridFocus(registry, gridItems.size, indexByKey)
+    RestoreComposedGridFocus(registry, gridState, focusAllowed, autoFocus, restoredKey, index.indexForAction(restoredKey), focusRestorer)
+    ObserveComposedGridFocus(registry, index.items.size, index)
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),
         state = gridState,
@@ -648,7 +677,7 @@ internal fun TvPosterGrid(
             .onPreviewKeyEvent { event ->
                 val focused = focusRestorer.state.lastTarget(focusRestorer.screen)?.item
                 event.type == KeyEventType.KeyDown && event.key == Key.DirectionUp &&
-                    (indexByKey[focused] ?: -1) in 0 until columns && (onMoveUp?.invoke() ?: false)
+                    (index.indexForAction(focused) ?: -1) in 0 until columns && (onMoveUp?.invoke() ?: false)
             }
             .testTag(FerrexQaTags.Tv.surface(TvGridFocusPolicy.SURFACE_CARDS)),
         contentPadding = PaddingValues(
@@ -658,10 +687,34 @@ internal fun TvPosterGrid(
         horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
         verticalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
     ) {
-        items(gridItems, key = { it.second.focusKey }) { (card, identity) ->
+        items(index.items, key = { it.second.focusKey }) { (card, identity) ->
             val itemKey = identity.renderKey
             val requester = rememberComposedGridRequester(registry, itemKey, true, entryFocusRequester.takeIf { itemKey == restoredKey })
-            TvPosterCard(
+            if (wide) {
+                val playKey = "$itemKey:play"
+                val canPlay = onPlay != null && playable(card)
+                val playRequester = rememberComposedGridRequester(registry, playKey, canPlay, entryFocusRequester.takeIf { playKey == restoredKey })
+                // Metadata and artwork are projected only for composed cells. Browse keeps its
+                // typed route: this pure presentation never invokes a collection resolver.
+                TvCollectionWideCard(
+                    card = card.toPosterEntry(),
+                    presentation = presentation(card),
+                    images = imageResolutions,
+                    imageLoader = imageLoader,
+                    scope = scope,
+                    detailsRequester = requester,
+                    playRequester = playRequester,
+                    onDetailsFocused = { if (current()) focusRestorer.record(TvGridFocusPolicy.SURFACE_CARDS, itemKey) },
+                    onPlayFocused = { if (current()) focusRestorer.record(TvGridFocusPolicy.SURFACE_CARDS, playKey) },
+                    onDetails = { if (current()) onSelect(card) },
+                    onPlay = onPlay?.takeIf { canPlay }?.let { play -> { if (current()) play(card) } },
+                    detailsTag = FerrexQaTags.Tv.poster(TvGridFocusPolicy.SURFACE_CARDS, itemKey),
+                    playTag = FerrexQaTags.Tv.action(TvGridFocusPolicy.SURFACE_CARDS, playKey),
+                    modifier = Modifier.fillMaxWidth(),
+                    playLabel = playLabel(card),
+                    semanticTitle = identity.semanticLabel(card.title),
+                )
+            } else TvPosterCard(
                 entry = card.toPosterEntry(),
                 imageResolutions = imageResolutions,
                 imageLoader = imageLoader,
