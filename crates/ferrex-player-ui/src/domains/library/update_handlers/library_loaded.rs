@@ -23,7 +23,7 @@ use crate::{
 
 use ferrex_core::player_prelude::{
     Library, LibraryId, MovieBatchFetchRequest, MovieBatchId,
-    MovieBatchSyncRequest, MovieBatchVersionManifestEntry,
+    MovieBatchSyncRequest, MovieBatchSyncResponse,
     MovieReferenceBatchBundleResponse, SeriesBundleBundleResponse,
     SeriesBundleFetchRequest, SeriesBundleSyncRequest,
     SeriesBundleVersionManifestEntry, SeriesID,
@@ -968,6 +968,38 @@ pub fn handle_libraries_loaded(
 const FULL_BUNDLE_FETCH_THRESHOLD: usize = 256;
 const CACHE_BLOB_READ_PARALLELISM: usize = 4;
 
+async fn current_movie_batch_manifest(
+    api_service: &Arc<dyn ApiService>,
+    library_id: LibraryId,
+    cached_ids: impl IntoIterator<Item = MovieBatchId>,
+) -> anyhow::Result<MovieBatchSyncResponse> {
+    // Versions can be reused across different payloads. Ask the existing sync
+    // endpoint for the full small manifest, then compare content hashes before
+    // reusing bytes. An empty client manifest requests every current batch.
+    let mut manifest = api_service
+        .sync_movie_reference_batches(
+            library_id,
+            MovieBatchSyncRequest { batches: Vec::new() },
+        )
+        .await?;
+    anyhow::ensure!(
+        manifest.library_id == library_id && manifest.removals.is_empty(),
+        "Invalid complete movie batch manifest for library {library_id}"
+    );
+    let mut current_ids = HashSet::with_capacity(manifest.updates.len());
+    for entry in &manifest.updates {
+        anyhow::ensure!(
+            current_ids.insert(entry.batch_id),
+            "Duplicate movie batch in complete manifest for library {library_id}"
+        );
+    }
+    manifest.removals = cached_ids
+        .into_iter()
+        .filter(|id| !current_ids.contains(id))
+        .collect();
+    Ok(manifest)
+}
+
 async fn bootstrap_movie_batches_for_library(
     api_service: Arc<dyn ApiService>,
     cache: Option<Arc<PlayerDiskMediaRepoCache>>,
@@ -997,7 +1029,6 @@ async fn sync_movie_batches_from_seed(
     mut installed: Vec<MovieBatchInstallCart>,
     evidence: &BootstrapEvidence,
 ) -> anyhow::Result<Vec<MovieBatchInstallCart>> {
-    let mut manifest = Vec::with_capacity(installed.len());
     for entry in &installed {
         evidence.observe(
             library_id,
@@ -1005,20 +1036,15 @@ async fn sync_movie_batches_from_seed(
             entry.version,
             CatalogueOrigin::VerifiedCache,
         );
-        manifest.push(MovieBatchVersionManifestEntry {
-            batch_id: entry.batch_id,
-            version: entry.version,
-            content_hash: None,
-        });
     }
 
     let sync_started = Instant::now();
-    let sync = api_service
-        .sync_movie_reference_batches(
-            library_id,
-            MovieBatchSyncRequest { batches: manifest },
-        )
-        .await?;
+    let sync = current_movie_batch_manifest(
+        &api_service,
+        library_id,
+        installed.iter().map(|entry| entry.batch_id),
+    )
+    .await?;
     for id in &sync.removals {
         evidence.remove(library_id, CatalogueOverlay::MovieBatch(*id));
     }
@@ -1184,7 +1210,6 @@ async fn bootstrap_movie_batches_with_cache(
     let mut dirty_index = false;
     let mut installed = Vec::new();
 
-    let mut manifest = Vec::with_capacity(cached_entries.len());
     let mut cached_versions_by_id =
         HashMap::with_capacity(cached_entries.len());
     for entry in &cached_entries {
@@ -1194,21 +1219,16 @@ async fn bootstrap_movie_batches_with_cache(
             entry.version,
             CatalogueOrigin::VerifiedCache,
         );
-        manifest.push(MovieBatchVersionManifestEntry {
-            batch_id: entry.batch_id,
-            version: entry.version,
-            content_hash: None,
-        });
         cached_versions_by_id.insert(entry.batch_id, entry.version);
     }
 
     let sync_started = Instant::now();
-    let sync = api_service
-        .sync_movie_reference_batches(
-            library_id,
-            MovieBatchSyncRequest { batches: manifest },
-        )
-        .await?;
+    let sync = current_movie_batch_manifest(
+        &api_service,
+        library_id,
+        cached_entries.iter().map(|entry| entry.batch_id),
+    )
+    .await?;
     for id in &sync.removals {
         evidence.remove(library_id, CatalogueOverlay::MovieBatch(*id));
     }
@@ -1893,6 +1913,9 @@ fn aligned_from_slice(bytes: &[u8]) -> AlignedVec {
     }
     aligned
 }
+
+#[cfg(test)]
+mod movie_sync_tests;
 
 #[cfg(test)]
 mod catalogue_bootstrap_tests {
