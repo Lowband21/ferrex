@@ -183,12 +183,13 @@ internal fun TvCompactActionPanel(
     surfaceKey: String = "actions",
     autoFocus: Boolean = true,
     buttonMaxWidth: androidx.compose.ui.unit.Dp = 420.dp,
+    onFocusWithinChanged: (Boolean) -> Unit = {},
 ) {
     Column(modifier.fillMaxWidth(), verticalArrangement=Arrangement.spacedBy(8.dp)) {
         title?.let { TvCompactText(it,TvCompactTextRole.Section) }
         supportingText?.takeIf { it.isNotBlank() }?.let { TvCompactText(it) }
         TvActionPanel(actions=actions,focusRestorer=focusRestorer,surfaceKey=surfaceKey,autoFocus=autoFocus,
-            buttonMaxWidth=buttonMaxWidth,presentation=TvControlPresentation.Compact)
+            buttonMaxWidth=buttonMaxWidth,presentation=TvControlPresentation.Compact,onFocusWithinChanged=onFocusWithinChanged)
     }
 }
 

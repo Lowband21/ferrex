@@ -175,6 +175,31 @@ class HomeFeatureStateTest {
             assertEquals(0, commands.get())
         }
     }
+    @Test fun typedContinueCaptionSeparatesServiceSubtitleWithoutChangingSharedTvCopyOrCapabilities() = runBlocking {
+        fixture { controller, session, repo, response, commands ->
+            val subtitle = "Episode 2 · Le retour — Details unavailable is part of this supplied title"
+            response.set(response.get().copy(rows = response.get().rows.map { row -> row.copy(items = row.items.map {
+                if (row.row_key == "continue_watching") it.copy(subtitle = subtitle, watch = it.watch?.copy(position_seconds = 3723.9)) else it
+            }) }))
+            controller.load().await()
+            val available = HomeFeatureState.project(controller, session, repo).rows.first().items.single()
+            assertEquals(HomeContinueCaption(ContinueDetailsAvailability.Available, subtitle), available.continueCaption)
+            assertEquals(subtitle, available.card.subtitle)
+            assertEquals("Resume · 1:02:03", available.resumeLabel)
+            assertEquals(HOME_OPERATION, available.openRoute?.mediaId)
+            assertEquals(HOME_OPERATION, available.playRoute?.mediaId)
+
+            val unavailable = HomeFeatureState.project(controller, session, null).rows.first().items.single()
+            assertEquals(HomeContinueCaption(ContinueDetailsAvailability.Unavailable, subtitle), unavailable.continueCaption)
+            assertEquals("$subtitle · Details unavailable until the authorized library cache is ready", unavailable.card.subtitle)
+            assertEquals(unavailable.card.subtitle, unavailable.continueCard.subtitle)
+            assertEquals(available.card.stableKey, unavailable.card.stableKey)
+            assertEquals(available.resumeLabel, unavailable.resumeLabel)
+            assertNull(unavailable.openRoute)
+            assertNull(unavailable.playRoute)
+            assertEquals(0, commands.get())
+        }
+    }
     @OptIn(ExperimentalUnsignedTypes::class)
     private fun repository(scope: ServerCacheScope): LibraryRepositoryState {
         val builder = FlatBufferBuilder(1024)

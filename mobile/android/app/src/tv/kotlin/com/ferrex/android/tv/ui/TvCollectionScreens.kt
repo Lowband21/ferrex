@@ -103,6 +103,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
     onPlayOccurrence: ((CollectionMember) -> Unit)? = null, onFocusHeader: (() -> Boolean)? = null,
     showHeader: Boolean = true,
 ) {
+    RememberTvFocusEntry(restorer)
     BackHandler(onBack=onBack)
     val inspection=state.inspection
     val snapshot = inspection?.snapshot ?: directoryPreview?.snapshot.takeIf { inspection == null }
@@ -111,7 +112,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
     val error = if (inspection != null) inspection.error else directoryPreview?.error
     val previewTitle = state.destinations.firstOrNull { it.identity.id == directoryPreview?.collectionId }?.title
     val members = snapshot?.members.orEmpty()
-    val last=restorer.state.lastTarget(restorer.screen)
+    val last=restorer.restorationState.lastTarget(restorer.screen)
     var rememberedWide by rememberSaveable { mutableStateOf(true) }
     val showWide = wide ?: rememberedWide
     val toolbarEntry = remember { FocusRequester() }
@@ -131,7 +132,7 @@ internal fun TvCollectionsScreen(state: CollectionSaveState, controller: Collect
         }
     }
     TvFullScreenSurface(paintBackground = !com.ferrex.android.core.appearance.LocalSelectedBackground.current, contentPadding = contentPadding) {
-    Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+    Column(Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(restorer), verticalArrangement = Arrangement.spacedBy(12.dp)) {
         if (showHeader) {
         Row(Modifier.fillMaxWidth(),horizontalArrangement=Arrangement.spacedBy(24.dp)) {
             TvCompactText(inspection?.title ?: "Collections",TvCompactTextRole.Heading, Modifier.weight(1f), maxLines=1)

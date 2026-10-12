@@ -667,6 +667,7 @@ internal fun TvHomeScreen(
         target?.surface.orEmpty(),target?.item.orEmpty(),"${libraryGridState.firstVisibleItemIndex},${libraryGridState.firstVisibleItemScrollOffset}","${currentCollectionGrid.firstVisibleItemIndex},${currentCollectionGrid.firstVisibleItemScrollOffset}","${currentDetailScroll?.value ?: 0}",movieSort.name,movieFilter.name,if (modalVisible) modalFocus else "").joinToString("|")
     SideEffect { onCollectionNavigationObserved(navigation) }
     SelectedBackgroundHost(enabled = childScreen == null || childScreen is TvHomeChild.Grid || childScreen == TvHomeChild.Collections) {
+    Box(Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(focus)) {
     CompositionLocalProvider(LocalTvFocusAllowed provides !modalVisible) {
     val rootDestination = when (childScreen) { TvHomeChild.Collections -> "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Account -> "account"; is TvHomeChild.Grid -> "browse"; else -> "home" }
     TvNavigationShell(rootDestination, inspection?.title ?: when(rootDestination) { "collections" -> "Collections"; "browse" -> "Browse"; "search" -> "Search"; "account" -> "Account & Server"; else -> "Home" },
@@ -831,6 +832,7 @@ internal fun TvHomeScreen(
             onOpenDiagnostics = onOpenDiagnostics,
             contentPadding = rootPadding,
         )
+    }
     }
     }
     }

@@ -14,6 +14,10 @@ internal data class HomeFeatureCard(
     val playRoute: MediaRouteArgs? = null,
     val playLabel: String? = null,
     val resumeLabel: String? = null,
+    val continueCaption: HomeContinueCaption = HomeContinueCaption(
+        if (openRoute != null) ContinueDetailsAvailability.Available else ContinueDetailsAvailability.Unavailable,
+        card.subtitle,
+    ),
 )
 internal data class HomeFeatureRow(val key: String, val title: String, val subtitle: String, val kind: HomeRowKind,
     val state: HomeRowState, val items: List<HomeFeatureCard>, val destination: HomeRowDestination? = null) {
@@ -68,7 +72,11 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
                                 val clock = if (seconds >= 3600) String.format(Locale.ROOT, "%d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60)
                                     else String.format(Locale.ROOT, "%d:%02d", seconds / 60, seconds % 60)
                                 "Resume · $clock"
-                            }?.takeIf { item.playback?.hint == HomePlaybackHint.Resume })
+                            }?.takeIf { item.playback?.hint == HomePlaybackHint.Resume },
+                            continueCaption = HomeContinueCaption(
+                                if (resolved != null) ContinueDetailsAvailability.Available else ContinueDetailsAvailability.Unavailable,
+                                item.subtitle,
+                            ))
                     }
                     val explanation = when (row.state) {
                         HomeRowState.Unavailable -> row.unavailable_reason ?: "This Home row is unavailable"

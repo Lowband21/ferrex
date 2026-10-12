@@ -284,7 +284,7 @@ internal fun HomeContinueSection(
                         onClick = { onSelect(item) }, modifier = Modifier.width(180.dp),
                         testTag = "home-continue.${row.key}.${card.stableKey}",
                         onPlay = onPlay?.takeIf { item.playRoute != null }?.let { play -> { play(item) } },
-                        playLabel = item.playLabel, resumeLabel = item.resumeLabel)
+                        playLabel = item.playLabel, resumeLabel = item.resumeLabel, caption = item.continueCaption)
                 }
             }
         }

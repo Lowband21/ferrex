@@ -3,6 +3,9 @@ package com.ferrex.android.tv.ui
 import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.runtime.*
 import androidx.compose.ui.focus.FocusRequester
+import com.ferrex.android.core.tvfocus.TvFocusKey
+import com.ferrex.android.core.tvfocus.TvGridFocusPolicy
+import com.ferrex.android.tv.ui.foundation.TvFocusRestorer
 import kotlinx.coroutines.flow.first
 
 /** Observation is opt-in for the isolated native QA host; no catalog-sized focus registry. */
@@ -15,6 +18,24 @@ internal class TvComposedGridFocus {
 }
 
 internal class TvGridCompositionLifetime { var attached = true }
+
+/** The final guard also covers input/disposal between attachment and the next frame. */
+internal suspend fun <T : Any> awaitTvGridFocus(
+    targetIndex: Int,
+    isCurrent: () -> Boolean,
+    isVisible: (Int) -> Boolean,
+    scrollTo: suspend (Int) -> Unit,
+    awaitRequester: suspend () -> T,
+    awaitFrame: suspend () -> Unit,
+    requestFocus: (T) -> Unit,
+) {
+    if (!isCurrent()) return
+    if (!isVisible(targetIndex)) scrollTo(targetIndex)
+    if (!isCurrent()) return
+    val requester = awaitRequester()
+    awaitFrame()
+    if (isCurrent()) requestFocus(requester)
+}
 
 @Composable
 internal fun rememberComposedGridRequester(
@@ -41,13 +62,29 @@ internal fun RestoreComposedGridFocus(
     autoFocus: Boolean,
     target: String?,
     targetIndex: Int?,
+    restorer: TvFocusRestorer,
 ) {
-    LaunchedEffect(registry, grid, allowed, autoFocus, target, targetIndex) {
+    val pending = restorer.gridRestorationPending
+    val pendingRecovery = restorer.pendingGridRecovery
+    val currentAllowed by rememberUpdatedState(allowed)
+    val currentAutoFocus by rememberUpdatedState(autoFocus)
+    LaunchedEffect(registry, grid, allowed, autoFocus, target, targetIndex, restorer, pending, pendingRecovery) {
         if (!allowed || !autoFocus || target == null || targetIndex == null) return@LaunchedEffect
-        if (grid.layoutInfo.visibleItemsInfo.none { it.index == targetIndex }) grid.scrollToItem(targetIndex)
-        val requester = snapshotFlow { registry.nodes[target] }.first { it != null }
-        withFrameNanos { }
-        runCatching { requester?.requestFocus() }
+        val key = TvFocusKey(restorer.screen, TvGridFocusPolicy.SURFACE_CARDS, target)
+        val entry = restorer.expectGridFocus(key)
+        val recovery = if (entry == null) restorer.expectRecoveryFocus(key) else null
+        if (entry == null && recovery == null) return@LaunchedEffect
+        awaitTvGridFocus(
+            targetIndex = targetIndex,
+            isCurrent = { currentAllowed && currentAutoFocus &&
+                ((entry != null && restorer.acceptsGridFocus(entry, key)) ||
+                    (recovery != null && restorer.acceptsRecoveryFocus(recovery, key))) },
+            isVisible = { index -> grid.layoutInfo.visibleItemsInfo.any { it.index == index } },
+            scrollTo = { grid.scrollToItem(it) },
+            awaitRequester = { snapshotFlow { registry.nodes[target] }.first { it != null }!! },
+            awaitFrame = { withFrameNanos { } },
+            requestFocus = { requester -> runCatching { requester.requestFocus() } },
+        )
     }
 }
 

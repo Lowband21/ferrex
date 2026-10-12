@@ -56,7 +56,7 @@ internal fun TvCollectionMemberGrid(
         if (member.availability.status != "available") return null
         return if (key?.endsWith(":play") == true && wide && onPlay != null && playable(member)) "${identity.renderKey}:play" else identity.renderKey
     }
-    val remembered = restorer.state.rememberedTarget(restorer.screen, TvGridFocusPolicy.SURFACE_CARDS)?.item
+    val remembered = restorer.restorationState.rememberedTarget(restorer.screen, TvGridFocusPolicy.SURFACE_CARDS)?.item
     val fallback = firstAvailable?.let { index ->
         val (member, identity) = occurrences[index]
         if (wide && onPlay != null && playable(member)) "${identity.renderKey}:play" else identity.renderKey
@@ -69,7 +69,7 @@ internal fun TvCollectionMemberGrid(
     val registry = remember(lifetime) { TvComposedGridFocus() }
     DisposableEffect(lifetime) { onDispose { lifetime.attached = false } }
     fun current() = lifetime.attached && currentLifetime === lifetime && currentAllowed
-    RestoreComposedGridFocus(registry, grid, allowed, autoFocus, target, indexByKey[target?.removeSuffix(":play")])
+    RestoreComposedGridFocus(registry, grid, allowed, autoFocus, target, indexByKey[target?.removeSuffix(":play")], restorer)
     ObserveComposedGridFocus(registry, occurrences.size, indexByKey)
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns), state = grid,

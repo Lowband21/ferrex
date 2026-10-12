@@ -44,6 +44,8 @@ import androidx.compose.ui.zIndex
 import coil.ImageLoader
 import coil.compose.AsyncImage
 import com.ferrex.android.core.browse.BrowseMediaPresentation
+import com.ferrex.android.core.home.ContinueDetailsAvailability
+import com.ferrex.android.core.home.HomeContinueCaption
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.mediaart.*
@@ -247,11 +249,16 @@ fun FerrexMobileContinueCard(
     onPlay: (() -> Unit)? = null,
     playLabel: String? = null,
     resumeLabel: String? = null,
+    caption: HomeContinueCaption = HomeContinueCaption(
+        if (state.enabled) ContinueDetailsAvailability.Available else ContinueDetailsAvailability.Unavailable,
+        subtitle,
+    ),
 ) {
     val fallback = remember(art, resolution, serverUrl) {
         if (resolution is ImageResolution.Pending || resolution is ImageResolution.Failed) art.runtimeFallback(serverUrl) else null
     }
     val progress = resumeLabel?.takeIf(String::isNotBlank) ?: state.progressLabel?.takeIf(String::isNotBlank)
+    val unavailableBlocks = unavailableContinueCaptionBlocks(caption, resumeLabel, state.progressLabel)
     Column(
         modifier = modifier
             .heightIn(min = 48.dp)
@@ -259,7 +266,8 @@ fun FerrexMobileContinueCard(
             .clickable(enabled = state.enabled, role = Role.Button, onClick = onClick)
             .semantics(mergeDescendants = true) {
                 contentDescription = state.copy(artworkLabels = MobileMediaCardPresenter.artworkLabels(art, resolution, fallback))
-                    .contentDescription(title, subtitle, progress)
+                    .contentDescription(title, unavailableBlocks?.joinToString(". ") ?: subtitle,
+                        progress.takeIf { unavailableBlocks == null })
             },
     ) {
         Box {
@@ -269,9 +277,11 @@ fun FerrexMobileContinueCard(
                 MobileMediaProgressBar(it, state.progressLabel ?: "$title progress", Modifier.align(Alignment.BottomCenter))
             }
         }
-        // Keep the 48dp Play target above the following caption's semantics where its lower
-        // 8dp overlaps a long status line. This changes paint/semantic order, not slot geometry.
-        Row(Modifier.fillMaxWidth().padding(top = 7.dp).heightIn(min = 40.dp).zIndex(1f), verticalAlignment = Alignment.Top) {
+        // Source008 keeps the independent 48dp Play semantics above adjacent text. Approved051
+        // starts unavailable captions below max(actual title height, Play extent); available
+        // cards retain the exact 40dp minimum and existing pixels.
+        Row(Modifier.fillMaxWidth().padding(top = 7.dp)
+            .heightIn(min = if (unavailableBlocks != null && onPlay != null) 48.dp else 40.dp).zIndex(1f), verticalAlignment = Alignment.Top) {
             Text(title, modifier = Modifier.weight(1f),
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp, lineHeight = 18.2.sp, fontWeight = FontWeight(550)),
                 color = PhoneMediaColors.Primary, maxLines = 2, overflow = TextOverflow.Ellipsis)
@@ -293,11 +303,17 @@ fun FerrexMobileContinueCard(
                 }
             }
         }
-        val copy = if (state.enabled) progress ?: subtitle?.takeIf(String::isNotBlank)
-            else listOfNotNull(subtitle?.takeIf(String::isNotBlank), progress).distinct().joinToString(" · ")
-        copy?.takeIf(String::isNotBlank)?.let {
-            Text(it, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.8.sp),
-                color = PhoneMediaColors.Secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+        if (unavailableBlocks != null) {
+            unavailableBlocks.forEach { block ->
+                Text(block, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.8.sp),
+                    color = PhoneMediaColors.Secondary)
+            }
+        } else {
+            val copy = progress ?: subtitle?.takeIf(String::isNotBlank)
+            copy?.let {
+                Text(it, style = MaterialTheme.typography.bodySmall.copy(fontSize = 12.sp, lineHeight = 16.8.sp),
+                    color = PhoneMediaColors.Secondary, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            }
         }
     }
 }

@@ -69,10 +69,12 @@ class PhoneBrowseLeafQaActivity : ComponentActivity() {
         val variant = intent.getStringExtra("variant") ?: "normal"
         val layout = intent.getStringExtra("layout") ?: "posters"
         val homeActionsMode = AuthoredHomeActionMode.from(intent.getStringExtra("home_actions") ?: "full")
+        val continueCaptionCase = AuthoredContinueCaptionCase.from(intent.getStringExtra("continue_caption") ?: "existing")
         journal["boundary"] = JsonPrimitive("Authored leaf QA only; no authenticated journey, server data, admission, watch history or playback claim")
         journal["scene"] = JsonPrimitive(scene)
         journal["variant"] = JsonPrimitive(variant)
         journal["home_actions"] = JsonPrimitive(homeActionsMode.wireName)
+        journal["continue_caption"] = JsonPrimitive(continueCaptionCase.wireName)
         journal["continue_long_caption"] = JsonPrimitive(scene == "home" && variant == "long")
         val samples = authoredSamples(variant)
         val resolutions = samples.flatMap { sample ->
@@ -112,7 +114,7 @@ class PhoneBrowseLeafQaActivity : ComponentActivity() {
                             }
                             Box(Modifier.weight(1f)) {
                                 AuthoredPhoneLeaves(scene, layout, samples, resolutions, imageLoader, homeActionsMode, onAction,
-                                    longContinueTitle = variant == "long")
+                                    longContinueTitle = variant == "long", continueCaptionCase = continueCaptionCase)
                             }
                         }
                         action?.let { callback ->
@@ -156,7 +158,7 @@ private const val SERIES_LIBRARY = "636f6c6c-6c69-7000-8000-000000000002"
 private data class AuthoredPhoneSample(val slug: String, val card: LibraryMediaCard, val presentation: BrowseMediaPresentation?, val poster: String, val backdrop: String)
 
 @Composable
-private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: List<AuthoredPhoneSample>, resolutions: Map<ImageRequestKey, ImageResolution>, imageLoader: ImageLoader, homeActionsMode: AuthoredHomeActionMode, onAction: (String) -> Unit, longContinueTitle: Boolean = false) {
+private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: List<AuthoredPhoneSample>, resolutions: Map<ImageRequestKey, ImageResolution>, imageLoader: ImageLoader, homeActionsMode: AuthoredHomeActionMode, onAction: (String) -> Unit, longContinueTitle: Boolean = false, continueCaptionCase: AuthoredContinueCaptionCase = AuthoredContinueCaptionCase.Existing) {
     val session = remember { SessionState.Authenticated("https://phone-leaf-preview.invalid", CurrentUser("636f6c6c-7361-7000-8000-000000000999", "authored-leaf"), false, sessionKey = "authored-leaf-only") }
     val scope = remember { ServerCacheScope.from(session.serverUrl, session.user.id) }
     val connection = session.connectionRecoveryUi(AuthenticatedConnectionSurface.Home)
@@ -165,8 +167,8 @@ private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: L
     val freshness = LibraryFreshness.Fresh(cards.size, 0L)
     when (scene) {
         "home" -> {
-            val home = remember(samples, homeActionsMode, longContinueTitle) {
-                authoredPhoneHomeState(samples.associate { it.slug to it.card }, homeActionsMode, longContinueTitle)
+            val home = remember(samples, homeActionsMode, longContinueTitle, continueCaptionCase) {
+                authoredPhoneHomeState(samples.associate { it.slug to it.card }, homeActionsMode, longContinueTitle, continueCaptionCase)
             }
             val actions = authoredPhoneHomeActions(home, homeActionsMode, onAction)
             HomeDestinationContent(rememberLazyListState(), PaddingValues(), session, connection, null, freshness, home,

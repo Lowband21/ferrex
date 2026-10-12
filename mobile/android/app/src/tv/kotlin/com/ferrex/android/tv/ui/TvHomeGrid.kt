@@ -2,6 +2,9 @@ package com.ferrex.android.tv.ui
 
 import com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed
 import com.ferrex.android.tv.ui.foundation.tvCompactFocusViewport
+import com.ferrex.android.tv.ui.foundation.RememberTvFocusEntry
+import com.ferrex.android.tv.ui.foundation.RememberTvGridDisappearanceRecovery
+import com.ferrex.android.tv.ui.foundation.cancelTvFocusEntryOnNavigation
 
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
@@ -115,6 +118,7 @@ internal fun TvLibraryGridScreen(
     contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
     onFocusHeader: (() -> Boolean)? = null,
 ) {
+    RememberTvFocusEntry(focusRestorer)
     var openPanel by remember { mutableStateOf<TvGridControlPanel?>(null) }
     val toolbarEntry = remember { FocusRequester() }
     val cardEntry = remember { FocusRequester() }
@@ -130,6 +134,7 @@ internal fun TvLibraryGridScreen(
         HomeLibraryTab.Movies -> indexedMovieCards.cards
         HomeLibraryTab.Series -> selectedSeriesCards
     }
+    RememberTvGridDisappearanceRecovery(focusRestorer, cards.isNotEmpty())
     val selectedLibrary = when (tab) {
         HomeLibraryTab.Movies -> selectedMovieInfo
         HomeLibraryTab.Series -> selectedSeriesInfo
@@ -138,7 +143,7 @@ internal fun TvLibraryGridScreen(
         HomeLibraryTab.Movies -> fullMovieCount
         HomeLibraryTab.Series -> fullSeriesCount
     }
-    val lastGridTarget = focusRestorer.state.lastTarget(TvGridFocusPolicy.SCREEN_GRID)
+    val lastGridTarget = focusRestorer.restorationState.lastTarget(TvGridFocusPolicy.SCREEN_GRID)
     val preferredSurface = TvGridFocusPolicy.preferredSurface(
         lastTarget = lastGridTarget,
         hasCards = cards.isNotEmpty(),
@@ -164,7 +169,7 @@ internal fun TvLibraryGridScreen(
             HomeLibraryTab.Series -> onSelectedSeriesLibrary
         }
 
-        Box(modifier = Modifier.fillMaxSize()) {
+        Box(modifier = Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(focusRestorer)) {
             Column(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -333,6 +338,7 @@ private fun TvGridEmptyState(
     onOpenDiagnostics: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val owner = remember(focusRestorer) { focusRestorer.currentFocusEntry }
     TvCompactActionPanel(
         modifier = modifier,
         title = "No cached ${tab.label.lowercase()} for this library",
@@ -351,6 +357,7 @@ private fun TvGridEmptyState(
         focusRestorer = focusRestorer,
         surfaceKey = TvGridFocusPolicy.SURFACE_EMPTY_ACTIONS,
         autoFocus = autoFocus,
+        onFocusWithinChanged = { focusRestorer.observeEmptyActionsFocus(owner, it) },
         buttonMaxWidth = FerrexDesignTokens.DenseLibraryGrid.tvControlPanelMaxWidth,
     )
 }
@@ -620,7 +627,7 @@ internal fun TvPosterGrid(
         )
     }
     val indexByKey = remember(gridItems) { gridItems.mapIndexed { i, pair -> pair.second.renderKey to i }.toMap() }
-    val remembered = focusRestorer.state.rememberedTarget(focusRestorer.screen, TvGridFocusPolicy.SURFACE_CARDS)?.item
+    val remembered = focusRestorer.restorationState.rememberedTarget(focusRestorer.screen, TvGridFocusPolicy.SURFACE_CARDS)?.item
     val restoredKey = remembered?.takeIf { it in indexByKey } ?: gridItems.firstOrNull()?.second?.renderKey
     val focusAllowed = LocalTvFocusAllowed.current
     val lifetime = remember(gridItems, scope, focusRestorer) { TvGridCompositionLifetime() }
@@ -629,7 +636,7 @@ internal fun TvPosterGrid(
     val registry = remember(lifetime) { TvComposedGridFocus() }
     DisposableEffect(lifetime) { onDispose { lifetime.attached = false } }
     fun current() = lifetime.attached && currentLifetime === lifetime && currentAllowed
-    RestoreComposedGridFocus(registry, gridState, focusAllowed, autoFocus, restoredKey, indexByKey[restoredKey])
+    RestoreComposedGridFocus(registry, gridState, focusAllowed, autoFocus, restoredKey, indexByKey[restoredKey], focusRestorer)
     ObserveComposedGridFocus(registry, gridItems.size, indexByKey)
     LazyVerticalGrid(
         columns = GridCells.Fixed(columns),

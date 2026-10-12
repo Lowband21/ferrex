@@ -74,6 +74,7 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.ui.unit.TextUnit
 import com.ferrex.android.core.tvfocus.TvFocusKey
 import com.ferrex.android.core.tvfocus.TvFocusRestoreState
+import com.ferrex.android.core.tvfocus.TvGridFocusPolicy
 import com.ferrex.android.ui.components.FerrexActionRole
 import com.ferrex.android.ui.components.FerrexStatusTone
 import com.ferrex.android.ui.components.TheaterPlateDensityRole
@@ -94,16 +95,87 @@ class TvFocusRestorer internal constructor(
 ) {
     var state by mutableStateOf(initialState)
         private set
+    private var entry: TvFocusEntryRestoration? = null
+    private var recovery by mutableStateOf<TvGridDisappearanceRecovery?>(null)
+    private var navigationGeneration = 0L
+    private var hadGridCards: Boolean? = null
+    private var emptyActionsFocused = false
+
+    // Focus history remains truthful while automatic toolbar focus cannot replace an entry target.
+    internal val restorationState: TvFocusRestoreState
+        get() = entry?.takeIf { it.pending }?.history ?: pendingGridRecovery?.history ?: state
+    internal val gridRestorationPending: Boolean get() = entry?.pending == true
+    internal val pendingGridRecovery: TvGridDisappearanceRecovery? get() = recovery?.takeIf { it.pending }
+    internal val currentFocusEntry: TvFocusEntryRestoration? get() = entry
+
+    internal fun beginEntry(): TvFocusEntryRestoration = TvFocusEntryRestoration(state).also {
+        entry?.cancel()
+        recovery?.cancel()
+        recovery = null
+        hadGridCards = null
+        emptyActionsFocused = false
+        entry = it
+    }
+
+    internal fun endEntry(owner: TvFocusEntryRestoration) {
+        owner.cancel()
+        if (entry === owner) {
+            entry = null
+            recovery?.cancel()
+            recovery = null
+            hadGridCards = null
+            emptyActionsFocused = false
+        }
+    }
+
+    internal fun cancelPendingEntry() { entry?.cancel() }
+
+    internal fun cancelPendingFocusForNavigation() {
+        navigationGeneration++
+        cancelPendingEntry()
+        recovery?.cancel()
+    }
+
+    internal fun observeEmptyActionsFocus(owner: TvFocusEntryRestoration?, focused: Boolean) {
+        if (owner != null && entry === owner) emptyActionsFocused = focused
+    }
+
+    internal fun gridCardPresenceChanged(hasCards: Boolean, allowed: Boolean = true) {
+        val previous = hadGridCards
+        hadGridCards = hasCards
+        if (!hasCards || !allowed) { recovery?.cancel(); return }
+        val owner = entry ?: return
+        if (previous != false || owner.pending || !emptyActionsFocused) return
+        val source = state.lastTarget(screen)?.takeIf { it.surface == TvGridFocusPolicy.SURFACE_EMPTY_ACTIONS } ?: return
+        recovery?.cancel()
+        recovery = TvGridDisappearanceRecovery(owner, navigationGeneration, source, state)
+    }
+
+    internal fun expectGridFocus(target: TvFocusKey): TvFocusEntryRestoration? =
+        entry?.takeIf { it.pending }?.also { it.expect(target) }
+
+    internal fun acceptsGridFocus(owner: TvFocusEntryRestoration, target: TvFocusKey): Boolean =
+        entry === owner && owner.accepts(target)
+
+    internal fun expectRecoveryFocus(target: TvFocusKey): TvGridDisappearanceRecovery? =
+        pendingGridRecovery?.takeIf { target.surface == TvGridFocusPolicy.SURFACE_CARDS && entry === it.owner }
+            ?.also { it.expect(target) }
+
+    internal fun acceptsRecoveryFocus(owner: TvGridDisappearanceRecovery, target: TvFocusKey): Boolean =
+        recovery === owner && entry === owner.owner && navigationGeneration == owner.navigationGeneration && owner.accepts(target)
 
     fun record(surface: String, item: String) {
-        state = state.record(TvFocusKey(screen = screen, surface = surface, item = item))
+        val target = TvFocusKey(screen = screen, surface = surface, item = item)
+        state = state.record(target)
+        entry?.observed(target)
+        recovery?.observed(target)
     }
 
     fun restoreItem(
         surface: String,
         availableItems: Collection<String>,
         fallbackItem: String,
-    ): String = state.restore(
+    ): String = restorationState.restore(
         screen = screen,
         surface = surface,
         availableItems = availableItems,
@@ -395,6 +467,7 @@ fun TvActionPanel(
     autoFocus: Boolean = true,
     buttonMaxWidth: Dp = FerrexDesignTokens.Tv.ActionPanelMaxWidth,
     presentation: TvControlPresentation? = null,
+    onFocusWithinChanged: (Boolean) -> Unit = {},
 ) {
     if (actions.isEmpty()) return
 
@@ -422,6 +495,7 @@ fun TvActionPanel(
         modifier = modifier
             .fillMaxWidth()
             .testTag(FerrexQaTags.Tv.surface(surfaceKey))
+            .onFocusChanged { onFocusWithinChanged(it.hasFocus) }
             .focusGroup(),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(presentation?.gap ?: FerrexDesignTokens.Space.Md),
