@@ -278,6 +278,10 @@ pub fn clear(state: &mut State) {
     s.sync = sync;
 }
 fn checkpoint(state: &State) -> Option<Checkpoint> {
+    // A partial or failed restore is not a new saved search or exploration.
+    if state.domains.ui.state.exploration.restoring_history {
+        return None;
+    }
     let (_, grant) = authority(state)?;
     let e = &state.domains.ui.state.exploration;
     let s = &state.domains.search.state;
@@ -650,7 +654,9 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             s.loading = false;
             match result {
                 Ok(store) => {
-                    s.rows = store.summaries();
+                    s.rows = history::present(
+                        store.summaries(), s.sync.snapshot.as_deref(),
+                    );
                     s.store = Some(store);
                     s.error = None;
                 }
@@ -683,7 +689,9 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             if let Err(e) = result {
                 s.error = Some(e);
             } else if let Some(store) = &s.store {
-                s.rows = store.summaries();
+                s.rows = history::present(
+                    store.summaries(), s.sync.snapshot.as_deref(),
+                );
             }
             DomainUpdateResult::task(Task::none())
         }
@@ -693,7 +701,9 @@ pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
             if let Err(e) = result {
                 s.error = Some(e);
             } else if let Some(store) = &s.store {
-                s.rows = store.summaries();
+                s.rows = history::present(
+                    store.summaries(), s.sync.snapshot.as_deref(),
+                );
                 s.page = 0;
             }
             DomainUpdateResult::task(Task::none())

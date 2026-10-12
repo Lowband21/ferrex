@@ -1203,3 +1203,45 @@ async fn b1_cached_summaries_cannot_resurrect_pending_delete_or_clear() {
         StoreError::Conflict
     );
 }
+
+#[test]
+fn history_repair_chronology_uses_typed_submission_times_without_rewriting_sources()
+ {
+    use super::super::history;
+    let session = Uuid::new_v4();
+    let other = Uuid::new_v4();
+    let row = |id, timestamp| {
+        serde_json::from_value::<history::Summary>(json!({
+            "id": id, "title": "same title", "discover": true,
+            "updated_at": timestamp, "checkpoint": "unchanged", "revision": 1
+        }))
+        .unwrap()
+    };
+    let rows = vec![row(session, 900), row(other, 500)];
+    let original = serde_json::to_vec(&rows).unwrap();
+    let mut snapshot = Snapshot::empty(scope());
+    let first = Uuid::new_v4();
+    let later = Uuid::new_v4();
+    for (id, timestamp) in [(first, 100), (later, 300)] {
+        let mut fact = admission(id);
+        fact.recorded_at =
+            chrono::DateTime::from_timestamp_millis(timestamp).unwrap();
+        snapshot.admissions.insert(id, fact);
+        snapshot.recorded.insert(
+            id,
+            RecordedIdentity {
+                session_id: session,
+                submission_id: id,
+                generation: 1,
+            },
+        );
+    }
+    let projected = history::present(rows.clone(), Some(&snapshot));
+    assert_eq!(
+        projected.iter().map(|row| row.id).collect::<Vec<_>>(),
+        [other, session]
+    );
+    assert_eq!(projected[1].timestamp(), 100);
+    assert_eq!(serde_json::to_vec(&rows).unwrap(), original);
+    assert_eq!(history::present(rows, None)[0].timestamp(), 900);
+}

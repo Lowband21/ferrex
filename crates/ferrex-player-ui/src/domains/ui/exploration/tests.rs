@@ -1008,3 +1008,185 @@ async fn input_drafts_survive_invalid_intermediate_values_and_journal_restore()
 
 #[cfg(feature = "discovery-diagnostics")]
 mod diagnostic_controller;
+
+#[tokio::test]
+async fn history_repair_projects_saved_results_with_nonempty_query_without_resubmitting()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("history.json");
+    let (mut state, api) = fixture(&path).await;
+    let first = start(&mut state, &api).await;
+    act(&mut state, Message::Keep(ids()[0])).await;
+    act(&mut state, Message::Exclude(ids()[1])).await;
+    state.domains.search.state.window_scroll_offset = 80.0;
+    let task = remember_view(&mut state);
+    drain(&mut state, task).await;
+    let journal = state.domains.ui.state.exploration.journal.clone().unwrap();
+    let query = state.domains.search.state.query.clone();
+    clear(&mut state);
+    state.domains.search.state = Default::default();
+    state.domains.search.state.query = query.clone();
+    let (scope, _) = authority(&state).unwrap();
+    let task = prepare_history(&mut state, scope, journal, Store::at(path));
+    drain(&mut state, task).await;
+    assert_eq!(state.domains.search.state.query, query);
+    assert_eq!(state.domains.search.state.results.len(), 2);
+    assert_eq!(
+        state.domains.search.state.discovery_id,
+        Some(first.record.proposal_id)
+    );
+    assert_eq!(state.domains.search.state.window_scroll_offset, 80.0);
+    let journal = state.domains.ui.state.exploration.journal.as_ref().unwrap();
+    assert_eq!(journal.keeps, [ids()[0]]);
+    assert_eq!(journal.excluded, [ids()[1]]);
+    assert_eq!(
+        api.discovery_requests().len(),
+        1,
+        "history restoration only reads"
+    );
+    assert!(!state.domains.ui.state.exploration.restoring_history);
+}
+
+#[tokio::test]
+async fn history_repair_unavailable_preserves_journal_and_retry_restores_results()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("unavailable-history.json");
+    let (mut state, api) = fixture(&path).await;
+    start(&mut state, &api).await;
+    let journal = state.domains.ui.state.exploration.journal.clone().unwrap();
+    let original = std::fs::read(&path).unwrap();
+    clear(&mut state);
+    state.domains.search.state = Default::default();
+    state.domains.search.state.query =
+        "science-fiction mysteries through 1999".into();
+    api.set_discovery_read_error(Some(503));
+    let (scope, _) = authority(&state).unwrap();
+    let task =
+        prepare_history(&mut state, scope, journal, Store::at(path.clone()));
+    drain(&mut state, task).await;
+    let e = &state.domains.ui.state.exploration;
+    assert!(e.blocked);
+    assert!(e.error.as_ref().unwrap().contains("restore"));
+    assert!(e.restoring_history, "retry must retain the history origin");
+    assert!(state.domains.search.state.discovery.is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    api.set_discovery_read_error(None);
+    act(&mut state, Message::RetryRestore).await;
+    assert!(!state.domains.ui.state.exploration.blocked);
+    assert_eq!(state.domains.search.state.results.len(), 3);
+    assert_eq!(api.discovery_requests().len(), 1, "retry only reads");
+}
+
+#[tokio::test]
+async fn history_repair_legacy_selection_does_not_use_or_overwrite_account_recovery()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("selected.json");
+    let (mut state, api) = fixture(&path).await;
+    let first = start(&mut state, &api).await;
+    let selected = state.domains.ui.state.exploration.journal.clone().unwrap();
+    let (_, grant) = authority(&state).unwrap();
+    let account = Store::for_account(&state.server_url, &grant).unwrap();
+    let mut unrelated = Journal::new(state.server_url.clone(), grant);
+    unrelated.current_request = Some(Uuid::new_v4());
+    account.write(account.ticket(), unrelated).await.unwrap();
+    let account_path =
+        account.history_record().await.unwrap().unwrap().namespace;
+    let account_bytes = std::fs::read(&account_path).unwrap();
+    state.domains.ui.state.search_sessions.active = Uuid::new_v4();
+    state.domains.ui.state.search_sessions.legacy = true;
+    state.domains.search.state.results.clear();
+    state.domains.search.state.discovery = None;
+    let task = restore_history(&mut state, selected);
+    drain(&mut state, task).await;
+    assert_eq!(
+        state.domains.search.state.discovery_id,
+        Some(first.record.proposal_id)
+    );
+    assert_eq!(state.domains.search.state.results.len(), 3);
+    assert_eq!(std::fs::read(&account_path).unwrap(), account_bytes);
+    assert_eq!(api.discovery_requests().len(), 1);
+    let session_path = state
+        .domains
+        .ui
+        .state
+        .exploration
+        .store
+        .as_ref()
+        .unwrap()
+        .history_record()
+        .await
+        .unwrap()
+        .unwrap()
+        .namespace;
+    assert_ne!(session_path, account_path);
+    std::fs::remove_file(account_path).unwrap();
+    std::fs::remove_file(session_path).unwrap();
+}
+
+#[tokio::test]
+async fn history_repair_retired_completed_results_stay_preserved_and_explicitly_unavailable()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("retired.json");
+    let (mut state, api) = fixture(&path).await;
+    let first = start(&mut state, &api).await;
+    let journal = state.domains.ui.state.exploration.journal.clone().unwrap();
+    let original = std::fs::read(&path).unwrap();
+    clear(&mut state);
+    state.domains.search.state = Default::default();
+    state.domains.search.state.query = "saved Discovery".into();
+    api.set_discovery_request_read_error(first.request_id, 410);
+    let (scope, _) = authority(&state).unwrap();
+    let task =
+        prepare_history(&mut state, scope, journal, Store::at(path.clone()));
+    drain(&mut state, task).await;
+    let e = &state.domains.ui.state.exploration;
+    assert!(e.blocked);
+    assert!(e.error.as_ref().unwrap().contains("format"));
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    assert!(state.domains.search.state.discovery.is_none());
+    assert_eq!(api.discovery_requests().len(), 1);
+}
+
+#[tokio::test]
+async fn history_repair_conflicting_recovery_cannot_substitute_the_selected_request()
+ {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("conflicting.json");
+    let (mut state, api) = fixture(&path).await;
+    start(&mut state, &api).await;
+    let mut selected =
+        state.domains.ui.state.exploration.journal.clone().unwrap();
+    selected.current_request = Some(Uuid::new_v4());
+    let original = std::fs::read(&path).unwrap();
+    clear(&mut state);
+    state.domains.search.state = Default::default();
+    state.domains.search.state.query = "selected Discovery".into();
+    let (scope, _) = authority(&state).unwrap();
+    let task =
+        prepare_history(&mut state, scope, selected, Store::at(path.clone()));
+    drain(&mut state, task).await;
+    let e = &state.domains.ui.state.exploration;
+    assert!(e.blocked);
+    assert!(e.error.as_ref().unwrap().contains("differs"));
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+    assert!(state.domains.search.state.discovery.is_none());
+    assert_eq!(api.discovery_requests().len(), 1);
+    act(&mut state, Message::RetryRestore).await;
+    assert!(state.domains.ui.state.exploration.blocked);
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .exploration
+            .error
+            .as_ref()
+            .unwrap()
+            .contains("differs")
+    );
+    assert!(state.domains.search.state.discovery.is_none());
+    assert_eq!(std::fs::read(&path).unwrap(), original);
+}

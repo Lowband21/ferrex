@@ -22,9 +22,63 @@ pub struct Summary {
     pub title: String,
     pub discover: bool,
     pub updated_at: i64,
+    /// First local record time. Older indexes retain their last known timestamp.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recorded_at: Option<i64>,
     checkpoint: String,
     revision: u64,
 }
+impl Summary {
+    pub fn timestamp(&self) -> i64 {
+        self.recorded_at.unwrap_or(self.updated_at)
+    }
+
+    pub fn label(&self) -> std::borrow::Cow<'_, str> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct DiscoveryIntent {
+            original_intent: String,
+            semantic_steering: Vec<String>,
+        }
+        if self.discover
+            && let Ok(prompt) =
+                serde_json::from_str::<DiscoveryIntent>(&self.title)
+            && !prompt.original_intent.trim().is_empty()
+        {
+            let _ = prompt.semantic_steering;
+            return prompt.original_intent.into();
+        }
+        self.title.as_str().into()
+    }
+}
+
+/// Presentation only: use immutable submissions linked by typed session identity.
+/// Never rewrite the source checkpoint or infer chronology from UUIDs or titles.
+pub(super) fn present(
+    mut rows: Vec<Summary>,
+    snapshot: Option<&super::history_sync::Snapshot>,
+) -> Vec<Summary> {
+    if let Some(snapshot) = snapshot {
+        let mut times = BTreeMap::<Uuid, i64>::new();
+        for (id, identity) in &snapshot.recorded {
+            if let Some(admission) = snapshot.admissions.get(id) {
+                let timestamp = admission.recorded_at.timestamp_millis();
+                times
+                    .entry(identity.session_id)
+                    .and_modify(|time| *time = (*time).min(timestamp))
+                    .or_insert(timestamp);
+            }
+        }
+        for row in &mut rows {
+            if let Some(timestamp) = times.get(&row.id) {
+                row.recorded_at = Some(*timestamp);
+            }
+        }
+    }
+    rows.sort_by_key(|row| std::cmp::Reverse((row.timestamp(), row.id)));
+    rows
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Index {
     version: u32,
@@ -120,7 +174,7 @@ impl Store {
     }
     fn rows(index: &Index) -> Vec<Summary> {
         let mut rows = index.entries.values().cloned().collect::<Vec<_>>();
-        rows.sort_by_key(|r| std::cmp::Reverse((r.updated_at, r.id)));
+        rows.sort_by_key(|r| std::cmp::Reverse((r.timestamp(), r.id)));
         rows
     }
     pub async fn save(
@@ -164,6 +218,11 @@ impl Store {
         let name = format!("{}-{digest}.json", record.id);
         let path = self.root.join(&name);
         atomic_write(&path, &bytes)?;
+        let recorded_at = index
+            .entries
+            .get(&record.id)
+            .map(Summary::timestamp)
+            .unwrap_or(record.updated_at);
         let old = index.entries.insert(
             record.id,
             Summary {
@@ -171,6 +230,7 @@ impl Store {
                 title: record.search.query.clone(),
                 discover: record.journal.is_some(),
                 updated_at: record.updated_at,
+                recorded_at: Some(recorded_at),
                 checkpoint: name.clone(),
                 revision: ticket,
             },

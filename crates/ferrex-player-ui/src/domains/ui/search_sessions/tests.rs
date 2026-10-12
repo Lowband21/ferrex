@@ -317,3 +317,161 @@ fn request_identity(
         filters_identity: format!("{:?}", q.filters),
     }
 }
+
+#[tokio::test]
+async fn history_repair_chronology_does_not_change_when_an_old_entry_is_saved_again()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("history");
+    let store = history::Store::at(dir.clone()).unwrap();
+    let a = Uuid::new_v4();
+    let b = Uuid::new_v4();
+    store.save(store.ticket(), record(a)).await.unwrap();
+    let mut newer = record(b);
+    newer.updated_at = 100;
+    store.save(store.ticket(), newer).await.unwrap();
+    let mut reopened = record(a);
+    reopened.updated_at = 500;
+    store.save(store.ticket(), reopened).await.unwrap();
+    let rows = store.summaries();
+    assert_eq!(rows.iter().map(|row| row.id).collect::<Vec<_>>(), [b, a]);
+    assert_eq!(rows[1].timestamp(), 42);
+    assert_eq!(store.load(a).await.unwrap().updated_at, 500);
+    // An older index has no first-recorded field. Preserve its last known date,
+    // then keep it stable, without inventing an original creation date.
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("index.json")).unwrap())
+            .unwrap();
+    for entry in index["entries"].as_object_mut().unwrap().values_mut() {
+        entry.as_object_mut().unwrap().remove("recorded_at");
+    }
+    std::fs::write(dir.join("index.json"), serde_json::to_vec(&index).unwrap())
+        .unwrap();
+    let store = history::Store::at(dir).unwrap();
+    let mut reopened = record(a);
+    reopened.updated_at = 900;
+    store.save(store.ticket(), reopened).await.unwrap();
+    assert_eq!(
+        store
+            .summaries()
+            .iter()
+            .find(|row| row.id == a)
+            .unwrap()
+            .timestamp(),
+        500
+    );
+}
+
+#[tokio::test]
+async fn history_repair_readable_label_keeps_the_original_prompt_and_unknown_data()
+ {
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("history");
+    let store = history::Store::at(dir.clone()).unwrap();
+    let id = Uuid::new_v4();
+    let mut saved = record(id);
+    saved.search.query = r#"{"original_intent":"30 minute or less binge-able comedies","semantic_steering":["praised for ensemble chemistry"]}"#.into();
+    saved.journal =
+        Some(crate::domains::ui::exploration::journal::Journal::new(
+            saved.server_url.clone(),
+            saved.authority.clone(),
+        ));
+    store.save(store.ticket(), saved.clone()).await.unwrap();
+    assert_eq!(
+        store.summaries()[0].label(),
+        "30 minute or less binge-able comedies"
+    );
+    assert_eq!(
+        store.load(id).await.unwrap().search.query,
+        saved.search.query
+    );
+    let mut summary = store.summaries().remove(0);
+    summary.discover = false;
+    assert_eq!(
+        summary.label(),
+        saved.search.query,
+        "ordinary JSON searches remain literal"
+    );
+    summary.discover = true;
+    summary.title =
+        r#"{"original_intent":"known","semantic_steering":[],"unknown":true}"#
+            .into();
+    assert_eq!(
+        summary.label(),
+        summary.title,
+        "unknown formats stay visible verbatim"
+    );
+    // Unsupported checkpoint versions fail before any result-state restoration.
+    let path = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| {
+            path.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&id.to_string())
+        })
+        .unwrap();
+    let original = std::fs::read(&path).unwrap();
+    let mut unsupported: serde_json::Value =
+        serde_json::from_slice(&original).unwrap();
+    unsupported["version"] = 99.into();
+    let bytes = serde_json::to_vec(&unsupported).unwrap();
+    use sha2::{Digest, Sha256};
+    let name = format!("{id}-{:x}.json", Sha256::digest(&bytes));
+    let unsupported_path = dir.join(&name);
+    std::fs::write(&unsupported_path, &bytes).unwrap();
+    std::fs::set_permissions(
+        &unsupported_path,
+        std::fs::metadata(&path).unwrap().permissions(),
+    )
+    .unwrap();
+    let mut index: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(dir.join("index.json")).unwrap())
+            .unwrap();
+    index["entries"][id.to_string()]["checkpoint"] = name.into();
+    std::fs::write(dir.join("index.json"), serde_json::to_vec(&index).unwrap())
+        .unwrap();
+    let store = history::Store::at(dir).unwrap();
+    assert!(store.load(id).await.unwrap_err().contains("incompatible"));
+    assert_eq!(std::fs::read(unsupported_path).unwrap(), bytes);
+    assert_eq!(std::fs::read(path).unwrap(), original);
+    assert_eq!(store.summaries().len(), 1);
+}
+
+#[tokio::test]
+async fn history_repair_partial_restore_cannot_replace_the_original_checkpoint()
+{
+    let root = tempfile::tempdir().unwrap();
+    let dir = root.path().join("history");
+    let store = history::Store::at(dir.clone()).unwrap();
+    let mut state = state().await;
+    let id = Uuid::new_v4();
+    let mut saved = record(id);
+    saved.server_url = state.server_url.clone();
+    saved.authority = authority(&state).unwrap().1;
+    store.save(store.ticket(), saved).await.unwrap();
+    let original = std::fs::read(dir.join("index.json")).unwrap();
+    state.domains.ui.state.search_sessions.active = id;
+    state.domains.ui.state.search_sessions.store = Some(store.clone());
+    state.domains.search.state.query = "partially restored request".into();
+    state.domains.search.state.current_strategy =
+        Some(ferrex_player_search::types::SearchStrategy::Server);
+    state.domains.ui.state.exploration.restoring_history = true;
+    if let Some(mut stream) = iced_runtime::task::into_stream(persist(&state)) {
+        while stream.next().await.is_some() {}
+    }
+    assert_eq!(std::fs::read(dir.join("index.json")).unwrap(), original);
+    assert_eq!(
+        store.load(id).await.unwrap().search.query,
+        "Quiet science fiction"
+    );
+    state.domains.ui.state.exploration.restoring_history = false;
+    if let Some(mut stream) = iced_runtime::task::into_stream(persist(&state)) {
+        while stream.next().await.is_some() {}
+    }
+    assert_eq!(
+        store.load(id).await.unwrap().search.query,
+        "partially restored request"
+    );
+}

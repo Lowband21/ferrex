@@ -55,6 +55,15 @@ pub(super) fn pump(state: &mut State) -> Task<DomainMessage> {
         .extend(c.pending_facts().map(|f| f.identity.session_id));
     if let Effect::Publish { snapshot, status } = &effect {
         b.snapshot = Some(snapshot.clone());
+        // Refresh the visible local index without changing its persisted records.
+        let sessions = &mut state.domains.ui.state.search_sessions;
+        if let Some(store) = &sessions.store {
+            sessions.rows = super::super::history::present(
+                store.summaries(),
+                Some(snapshot.as_ref()),
+            );
+        }
+        let b = &mut sessions.sync;
         let held = b.sources.held.lock().unwrap();
         b.status = Some(if held.is_empty() {
             format!("{status:?}")

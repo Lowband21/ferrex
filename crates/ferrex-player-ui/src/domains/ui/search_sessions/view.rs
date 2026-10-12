@@ -157,7 +157,7 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
     for entry in rows(state) {
         let open = Focus::Open(entry.id);
         let delete = Focus::Delete(entry.id);
-        let date = chrono::DateTime::from_timestamp_millis(entry.updated_at)
+        let date = chrono::DateTime::from_timestamp_millis(entry.timestamp())
             .map(|d| {
                 d.with_timezone(&chrono::Local)
                     .format("%b %-d · %-I:%M %p")
@@ -165,7 +165,7 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
             })
             .unwrap_or_default();
         let card = action_row(
-            &entry.title,
+            entry.label().as_ref(),
             Some(format!(
                 "{} · {date}",
                 if entry.discover { "Discover" } else { "Search" }

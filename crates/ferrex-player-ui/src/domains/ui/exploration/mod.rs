@@ -144,6 +144,7 @@ pub struct ExplorationState {
     view_generation: Option<u64>,
     cancel_sent: bool,
     start_after_load: Option<u64>,
+    pub(super) restoring_history: bool,
 }
 impl Default for ExplorationState {
     fn default() -> Self {
@@ -180,6 +181,7 @@ impl Default for ExplorationState {
             view_generation: None,
             cancel_sent: false,
             start_after_load: None,
+            restoring_history: false,
         }
     }
 }
@@ -658,6 +660,7 @@ async fn restore_compatible(
     store: &Store,
     server_url: &str,
     grant: &DiscoveryAuthority,
+    restoring_history: bool,
 ) -> Result<CompatibleJournal, String> {
     let Some(stored) = store.load().await? else {
         return Ok(CompatibleJournal {
@@ -671,6 +674,9 @@ async fn restore_compatible(
         });
     };
     let (journal, source, upgrade) = match stored {
+        StoredJournal::Historical(_) if restoring_history => {
+            return Err("This saved Discovery uses a format this Ferrex version cannot restore. The original history entry was preserved.".into());
+        }
         StoredJournal::Historical(source) => {
             return resolve_history(api, store, server_url, grant, source)
                 .await;
@@ -701,6 +707,7 @@ async fn restore_compatible(
     ] {
         if let Some(id) = id {
             match network::read_operation(api, id).await {
+                Ok(Outcome::Retired) if restoring_history => return Err("This saved Discovery uses a result format this Ferrex version cannot restore. The original history entry was preserved.".into()),
                 Ok(Outcome::Retired) => return resolve_history(api, store, server_url, grant, source).await,
                 Ok(Outcome::Operation(operation)) => {
                     network::validate_operation(&operation, grant)?;
@@ -949,11 +956,9 @@ pub(super) fn restore_history(
     };
     clear(state);
     let sessions = &state.domains.ui.state.search_sessions;
-    let store = if sessions.legacy {
-        Store::for_account(&state.server_url, &grant)
-    } else {
-        Store::for_session(&state.server_url, &grant, sessions.active)
-    };
+    // A selected legacy checkpoint is a history session, not the account's
+    // startup recovery record. Never substitute or overwrite account recovery.
+    let store = Store::for_session(&state.server_url, &grant, sessions.active);
     let store = match store {
         Ok(s) => s,
         Err(error) => {
@@ -961,18 +966,49 @@ pub(super) fn restore_history(
             return Task::none();
         }
     };
-    let id = sessions.active;
+    prepare_history(state, scope, journal, store)
+}
+
+fn prepare_history(
+    state: &mut State,
+    scope: ContentTaskAuthority,
+    journal: Journal,
+    store: Store,
+) -> Task<DomainMessage> {
+    let id = state.domains.ui.state.search_sessions.active;
     let e = &mut state.domains.ui.state.exploration;
     e.store = Some(store.clone());
     e.loading = true;
+    e.restoring_history = true;
+    e.journal = Some(journal.clone());
     let epoch = e.epoch;
     Task::perform(
         async move {
-            // Recovery takes precedence over a potentially older history snapshot.
-            if store.load().await?.is_none() {
-                let ticket = store.ticket();
-                if !store.write(ticket, journal).await? {
-                    return Err("History restoration was superseded.".into());
+            // A newer recovery record may belong to this same history session,
+            // but it must never silently substitute a different selected request.
+            match store.load().await? {
+                Some(StoredJournal::Typed {
+                    journal: recovery, ..
+                }) => {
+                    if recovery.current_request != journal.current_request
+                        || recovery.preview_request != journal.preview_request
+                        || recovery.created_request != journal.created_request
+                        || recovery.pending.as_ref().map(|p| p.command.id())
+                            != journal.pending.as_ref().map(|p| p.command.id())
+                    {
+                        return Err("This history entry differs from its recovery record and cannot be reopened. Both were preserved.".into());
+                    }
+                }
+                Some(StoredJournal::Historical(_)) => {
+                    return Err("This session has an incompatible recovery record. It and the selected history entry were preserved.".into());
+                }
+                None => {
+                    let ticket = store.ticket();
+                    if !store.write(ticket, journal).await? {
+                        return Err(
+                            "History restoration was superseded.".into()
+                        );
+                    }
                 }
             }
             Ok(())
@@ -988,6 +1024,23 @@ pub(super) fn restore_history(
         },
     )
 }
+fn retry_restore_from_store(
+    state: &mut State,
+    scope: ContentTaskAuthority,
+    grant: DiscoveryAuthority,
+    store: Store,
+) -> Task<DomainMessage> {
+    let e = &state.domains.ui.state.exploration;
+    if e.restoring_history
+        && let Some(selected) = e.journal.clone()
+    {
+        // Recheck the selected/recovery binding on every retry as well.
+        prepare_history(state, scope, selected, store)
+    } else {
+        restore_from_store(state, scope, grant, store)
+    }
+}
+
 fn restore_from_store(
     state: &mut State,
     scope: ContentTaskAuthority,
@@ -995,17 +1048,27 @@ fn restore_from_store(
     store: Store,
 ) -> Task<DomainMessage> {
     let epoch = state.domains.ui.state.exploration.epoch;
+    let restoring_history =
+        state.domains.ui.state.exploration.restoring_history;
     let server_url = state.server_url.clone();
     let api = state.api_service.clone();
     state.domains.ui.state.exploration.store = Some(store.clone());
     state.domains.ui.state.exploration.loading = true;
-    state.domains.ui.state.exploration.journal =
-        Some(Journal::new(server_url.clone(), grant.clone()));
+    if !restoring_history {
+        state.domains.ui.state.exploration.journal =
+            Some(Journal::new(server_url.clone(), grant.clone()));
+    }
     Task::perform(
         async move {
             network::verify(&api, &grant).await?;
-            let compatible =
-                restore_compatible(&api, &store, &server_url, &grant).await?;
+            let compatible = restore_compatible(
+                &api,
+                &store,
+                &server_url,
+                &grant,
+                restoring_history,
+            )
+            .await?;
             let journal = compatible.journal;
             let current = compatible.current;
             let preview = compatible.preview;
@@ -1968,7 +2031,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         else {
             return Task::none();
         };
-        return restore_from_store(state, scope, grant, store);
+        return retry_restore_from_store(state, scope, grant, store);
     }
     match msg {
         Message::HistoryRecorded { .. } => Task::none(),
@@ -2467,6 +2530,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                 return Task::none();
             }
             e.loading = false;
+            let restoring_history = e.restoring_history;
             match result {
                 Err(error) => {
                     e.blocked = true;
@@ -2474,6 +2538,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                     return Task::none();
                 }
                 Ok(restored) => {
+                    e.restoring_history = false;
                     let restored = *restored;
                     e.blocked = restored.quarantined.is_some();
                     e.quarantined = restored.quarantined;
@@ -2503,12 +2568,25 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             if state.domains.ui.state.exploration.blocked {
                 return Task::none();
             }
+            if restoring_history {
+                let e = &mut state.domains.ui.state.exploration;
+                if e.displayed().is_none()
+                    && e.pending().is_none()
+                    && e.failed_attempt().is_none()
+                    && e.receipt.is_none()
+                    && e.error.is_none()
+                {
+                    e.error = Some("This saved Discovery has no readable result reference. The original history entry was preserved.".into());
+                }
+            }
             let start =
                 state.domains.ui.state.exploration.start_after_load.take();
             if start == Some(state.domains.search.state.generation) {
                 return update_task(state, Message::Start);
             }
-            if state.domains.search.state.query.trim().is_empty() {
+            if restoring_history
+                || state.domains.search.state.query.trim().is_empty()
+            {
                 if let Some(prompt) = state
                     .domains
                     .ui
@@ -2809,7 +2887,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
             if let Some(store) =
                 state.domains.ui.state.exploration.store.clone()
             {
-                restore_from_store(state, scope, grant, store)
+                retry_restore_from_store(state, scope, grant, store)
             } else {
                 clear(state);
                 initialize(state)

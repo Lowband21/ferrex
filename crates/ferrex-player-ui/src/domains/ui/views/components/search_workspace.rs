@@ -432,6 +432,9 @@ fn workspace(
         && !search.is_searching
         && !search.is_discovering
         && search.error.is_none()
+        && !exploration.loading
+        && !exploration.blocked
+        && exploration.error.is_none()
         && !stopped_without_results
     {
         body = body.push(
