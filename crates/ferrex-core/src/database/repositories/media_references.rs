@@ -5,9 +5,10 @@ use crate::{
             SeriesReferenceRow, TmdbMetadataRepository,
         },
         repository_ports::media_references::{
+            ARCHIVE_FORMAT_REVISION, ArchiveKey, ArchivePublication,
             MediaReferencesRepository, MovieBatchManifestRecord,
-            MovieBatchVersionRecord, SeriesBundleVersionRecord,
-            TvReferenceOrphanCleanup,
+            MovieBatchVersionRecord, PublishedArchive,
+            SeriesBundleVersionRecord, TvReferenceOrphanCleanup,
         },
     },
     error::{MediaError, Result},
@@ -32,6 +33,45 @@ use sqlx::{
 };
 use tracing::{error, info};
 
+type PublicationRow = (String, i64, i64, i64, Option<String>, bool, i32);
+fn publication_from_row(
+    kind: &str,
+    row: PublicationRow,
+) -> Result<ArchivePublication> {
+    let (
+        key,
+        source_revision,
+        published_revision,
+        version,
+        hash,
+        has_payload,
+        format_revision,
+    ) = row;
+    let invalid =
+        || MediaError::Internal("invalid archive publication identity".into());
+    let key = match kind {
+        "movie" => ArchiveKey::Movie(
+            MovieBatchId::new(key.parse().map_err(|_| invalid())?)
+                .map_err(|_| invalid())?,
+        ),
+        "series" => ArchiveKey::Series(SeriesID(
+            Uuid::parse_str(&key).map_err(|_| invalid())?,
+        )),
+        _ => return Err(invalid()),
+    };
+    Ok(ArchivePublication {
+        key,
+        source_revision,
+        published_revision,
+        version: u64::try_from(version).map_err(|_| invalid())?,
+        content_hash: hash
+            .map(|h| h.parse().map_err(|_| invalid()))
+            .transpose()?,
+        has_payload,
+        format_revision,
+    })
+}
+
 #[derive(Clone, Debug)]
 pub struct PostgresMediaReferencesRepository {
     pool: PgPool,
@@ -40,6 +80,24 @@ pub struct PostgresMediaReferencesRepository {
 impl PostgresMediaReferencesRepository {
     pub fn new(pool: PgPool) -> Self {
         Self { pool }
+    }
+    /// Compatibility storage used by existing scan lifecycle readers. Public
+    /// archive identity is owned by archive_publications. This separate write
+    /// holds no publication lock, so it cannot invert scanner lock ordering.
+    /// The current-state predicates make an unchanged manifest a factual no-op.
+    async fn reconcile_archive_versions(
+        &self,
+        library: LibraryId,
+        kind: &str,
+    ) -> Result<()> {
+        if kind == "movie" {
+            sqlx::query("UPDATE movie_reference_batches b SET version=p.version,batch_hash=p.content_hash FROM archive_publications p WHERE p.library_id=$1 AND p.kind='movie' AND p.archive_key=b.batch_id::text AND b.library_id=p.library_id AND p.published_revision=p.source_revision AND p.format_revision=$2 AND p.payload IS NOT NULL AND (b.version IS DISTINCT FROM p.version OR b.batch_hash IS DISTINCT FROM p.content_hash)")
+                .bind(library.0).bind(ARCHIVE_FORMAT_REVISION).execute(&self.pool).await?;
+        } else {
+            sqlx::query("INSERT INTO series_bundle_versioning(library_id,series_id,finalized,version,bundle_hash) SELECT p.library_id,s.id,true,p.version,p.content_hash FROM archive_publications p JOIN series s ON s.library_id=p.library_id AND s.id::text=p.archive_key WHERE p.library_id=$1 AND p.kind='series' AND p.published_revision=p.source_revision AND p.format_revision=$2 AND p.payload IS NOT NULL AND NOT EXISTS(SELECT 1 FROM series_bundle_versioning v WHERE v.library_id=p.library_id AND v.series_id=s.id AND v.finalized AND v.version=p.version AND v.bundle_hash IS NOT DISTINCT FROM p.content_hash) ON CONFLICT(library_id,series_id) DO UPDATE SET finalized=true,version=EXCLUDED.version,bundle_hash=EXCLUDED.bundle_hash")
+                .bind(library.0).bind(ARCHIVE_FORMAT_REVISION).execute(&self.pool).await?;
+        }
+        Ok(())
     }
     async fn visible_reference_owner(
         &self,
@@ -116,6 +174,72 @@ impl PostgresMediaReferencesRepository {
 
 #[async_trait]
 impl MediaReferencesRepository for PostgresMediaReferencesRepository {
+    async fn archive_publications(
+        &self,
+        library: LibraryId,
+        kind: &str,
+    ) -> Result<Vec<ArchivePublication>> {
+        self.reconcile_archive_versions(library, kind).await?;
+        let rows = sqlx::query_as::<_, PublicationRow>("SELECT p.archive_key,p.source_revision,p.published_revision,p.version,p.content_hash::text,p.payload IS NOT NULL,p.format_revision FROM archive_publications p JOIN archive_eligible e USING(library_id,kind,archive_key) WHERE p.library_id=$1 AND p.kind=$2 ORDER BY p.archive_key")
+            .bind(library.0).bind(kind).fetch_all(&self.pool).await?;
+        rows.into_iter()
+            .map(|r| publication_from_row(kind, r))
+            .collect()
+    }
+    async fn load_published_archive(
+        &self,
+        library: LibraryId,
+        key: ArchiveKey,
+    ) -> Result<Option<PublishedArchive>> {
+        let row = sqlx::query_as::<_, (i64,i64,i64,Option<String>,Vec<u8>)>("SELECT p.source_revision,p.published_revision,p.version,p.content_hash::text,p.payload FROM archive_publications p JOIN archive_eligible e USING(library_id,kind,archive_key) WHERE p.library_id=$1 AND p.kind=$2 AND p.archive_key=$3 AND p.published_revision=p.source_revision AND p.payload IS NOT NULL AND p.format_revision=$4")
+            .bind(library.0).bind(key.kind()).bind(key.storage_key()).bind(ARCHIVE_FORMAT_REVISION).fetch_optional(&self.pool).await?;
+        row.map(|(source, published, version, hash, bytes)| {
+            Ok(PublishedArchive {
+                publication: publication_from_row(
+                    key.kind(),
+                    (
+                        key.storage_key(),
+                        source,
+                        published,
+                        version,
+                        hash,
+                        true,
+                        ARCHIVE_FORMAT_REVISION,
+                    ),
+                )?,
+                bytes,
+            })
+        })
+        .transpose()
+    }
+    async fn discard_archive_payload(
+        &self,
+        library: LibraryId,
+        state: &ArchivePublication,
+    ) -> Result<()> {
+        sqlx::query("UPDATE archive_publications SET payload=NULL,format_revision=0 WHERE library_id=$1 AND kind=$2 AND archive_key=$3 AND published_revision=$4 AND version=$5")
+            .bind(library.0).bind(state.key.kind()).bind(state.key.storage_key()).bind(state.published_revision).bind(state.version as i64).execute(&self.pool).await?;
+        Ok(())
+    }
+    async fn publish_archive(
+        &self,
+        library: LibraryId,
+        key: ArchiveKey,
+        source_revision: i64,
+        hash: u64,
+        bytes: &[u8],
+    ) -> Result<Option<ArchivePublication>> {
+        // One UPDATE locks only the publication row. Source triggers hold this
+        // same row until their transaction commits. Never lock source/version
+        // rows here: Movie assignment already holds them before invalidation.
+        // A second publisher of the same source must reload the winner's bytes.
+        let row = sqlx::query_as::<_, PublicationRow>("UPDATE archive_publications p SET published_revision=source_revision,version=CASE WHEN content_hash IS DISTINCT FROM $5 THEN version+1 ELSE version END,content_hash=$5,payload=$6,format_revision=$7 WHERE library_id=$1 AND kind=$2 AND archive_key=$3 AND source_revision=$4 AND (published_revision<>source_revision OR payload IS NULL OR format_revision<>$7) AND EXISTS(SELECT 1 FROM archive_eligible e WHERE e.library_id=p.library_id AND e.kind=p.kind AND e.archive_key=p.archive_key) RETURNING archive_key,source_revision,published_revision,version,content_hash::text,payload IS NOT NULL,format_revision")
+            .bind(library.0).bind(key.kind()).bind(key.storage_key()).bind(source_revision)
+            .bind(BigDecimal::from_biguint(BigUint::from(hash),0)).bind(bytes).bind(ARCHIVE_FORMAT_REVISION)
+            .fetch_optional(&self.pool).await?;
+        row.map(|r| publication_from_row(key.kind(), r)).transpose()
+    }
+
     async fn get_media_reference_authorized(
         &self,
         corpus: &crate::domain::content_access::AuthorizedCorpus,

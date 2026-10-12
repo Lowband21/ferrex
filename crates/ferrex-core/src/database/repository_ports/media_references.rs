@@ -35,12 +35,102 @@ pub struct SeriesBundleVersionRecord {
     pub version: u64,
 }
 
+/// Bump when the server changes any rkyv payload schema or encoding settings.
+/// This tags server storage only; it does not alter a public protocol revision.
+pub const ARCHIVE_FORMAT_REVISION: i32 = 1;
+
+/// Internal archive identity; not a public API or wire-format revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum ArchiveKey {
+    Movie(MovieBatchId),
+    Series(SeriesID),
+}
+impl ArchiveKey {
+    pub fn kind(self) -> &'static str {
+        match self {
+            Self::Movie(_) => "movie",
+            Self::Series(_) => "series",
+        }
+    }
+    pub fn storage_key(self) -> String {
+        match self {
+            Self::Movie(id) => id.as_u32().to_string(),
+            Self::Series(id) => id.to_uuid().to_string(),
+        }
+    }
+}
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ArchivePublication {
+    pub key: ArchiveKey,
+    pub source_revision: i64,
+    pub published_revision: i64,
+    pub version: u64,
+    pub content_hash: Option<u64>,
+    pub has_payload: bool,
+    pub format_revision: i32,
+}
+impl ArchivePublication {
+    pub fn is_current(&self) -> bool {
+        self.has_payload
+            && self.source_revision == self.published_revision
+            && self.format_revision == ARCHIVE_FORMAT_REVISION
+    }
+}
+#[derive(Debug)]
+pub struct PublishedArchive {
+    pub publication: ArchivePublication,
+    pub bytes: Vec<u8>,
+}
+
 /// Repository port for media references in the catalog context.
 ///
 /// Focuses on lightweight references (Movie/Series/Season/Episode) used by
 /// navigation, lists, and query flows.
 #[async_trait]
 pub trait MediaReferencesRepository: Send + Sync {
+    /// Cheap source/publication state; payloads are not loaded by manifest reads.
+    async fn archive_publications(
+        &self,
+        _library: LibraryId,
+        _kind: &str,
+    ) -> Result<Vec<ArchivePublication>> {
+        Err(crate::error::MediaError::Internal(
+            "archive publication unsupported".into(),
+        ))
+    }
+    async fn load_published_archive(
+        &self,
+        _library: LibraryId,
+        _key: ArchiveKey,
+    ) -> Result<Option<PublishedArchive>> {
+        Err(crate::error::MediaError::Internal(
+            "archive publication unsupported".into(),
+        ))
+    }
+    /// Retire unreadable internal storage without changing public identity.
+    async fn discard_archive_payload(
+        &self,
+        _library: LibraryId,
+        _state: &ArchivePublication,
+    ) -> Result<()> {
+        Err(crate::error::MediaError::Internal(
+            "archive publication unsupported".into(),
+        ))
+    }
+    /// Compare source revision and commit the exact bytes/hash/version together.
+    /// A racing source change or publisher returns None; the caller reloads.
+    async fn publish_archive(
+        &self,
+        _library: LibraryId,
+        _key: ArchiveKey,
+        _source_revision: i64,
+        _hash: u64,
+        _bytes: &[u8],
+    ) -> Result<Option<ArchivePublication>> {
+        Err(crate::error::MediaError::Internal(
+            "archive publication unsupported".into(),
+        ))
+    }
     // Store operations
     /// Store/refresh a movie reference and return the canonical reference id.
     ///

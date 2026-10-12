@@ -11,14 +11,12 @@ use ferrex_core::{
         ApiResponse, MovieBatchFetchRequest, MovieBatchSyncRequest,
         MovieBatchSyncResponse, MovieBatchVersionManifestEntry,
     },
-    application::unit_of_work::AppUnitOfWork,
     types::{LibraryId, MovieBatchId},
 };
 use ferrex_flatbuffers::{
     FLATBUFFERS_MIME, conversions::batch_sync as fb_batch_sync,
 };
-use sha2::Digest;
-use tracing::{error, info, warn};
+use tracing::{info, warn};
 use uuid::Uuid;
 
 use crate::infra::{
@@ -28,96 +26,6 @@ use crate::infra::{
     demo_mode,
     fb_request_parsing::parse_json_or_flatbuffers,
 };
-
-async fn refresh_unfinalized_movie_batch_hash(
-    uow: &AppUnitOfWork,
-    library_id: &LibraryId,
-) -> Result<(), StatusCode> {
-    let batch_id = uow
-        .media_refs
-        .get_unfinalized_movie_reference_batch_id(library_id)
-        .await
-        .map_err(|err| {
-            error!(
-                "failed to query unfinalized movie batch id for library {}: {}",
-                library_id, err
-            );
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-
-    let Some(batch_id) = batch_id else {
-        return Ok(());
-    };
-
-    let existing_hash = uow
-        .media_refs
-        .get_movie_batch_hash(library_id, batch_id)
-        .await
-        .map_err(|err| {
-            error!(
-                "failed to fetch movie batch hash state for library {} batch {}: {}",
-                library_id, batch_id, err
-            );
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-
-    if existing_hash.is_some() {
-        return Ok(());
-    }
-
-    let movies = uow
-        .media_refs
-        .get_movie_references_by_batch(library_id, batch_id)
-        .await
-        .map_err(|err| {
-            error!(
-                "failed to fetch unfinalized movie batch for library {} batch {}: {}",
-                library_id, batch_id, err
-            );
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
-
-    if movies.is_empty() {
-        return Ok(());
-    }
-
-    let batch_size = movies.len() as u32;
-
-    let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(
-        &ferrex_core::api::types::MovieReferenceBatchResponse {
-            library_id: *library_id,
-            batch_id,
-            movies,
-        },
-    )
-    .map_err(|err| {
-        error!(
-            "failed to serialize MovieReferenceBatchResponse for library {} batch {}: {:?}",
-            library_id, batch_id, err
-        );
-        StatusCode::INTERNAL_SERVER_ERROR
-    })?;
-
-    let digest = sha2::Sha256::digest(bytes.as_slice());
-    let hash = u64::from_be_bytes(
-        digest[..8]
-            .try_into()
-            .expect("sha256 digest must be at least 8 bytes"),
-    );
-
-    if let Err(err) = uow
-        .media_refs
-        .upsert_movie_batch_hash(library_id, &batch_id, hash, batch_size)
-        .await
-    {
-        error!(
-            "movie batch hash backfill failed for library {} batch {}: {}",
-            library_id, batch_id, err
-        );
-    }
-
-    Ok(())
-}
 
 pub async fn get_movie_reference_batch_handler(
     State(state): State<AppState>,
@@ -213,19 +121,8 @@ pub async fn post_movie_reference_batch_sync_handler(
     let library_id = LibraryId(library_id);
     let uow = state.unit_of_work();
 
-    refresh_unfinalized_movie_batch_hash(&uow, &library_id).await?;
-
-    let server_versions = uow
-        .media_refs
-        .list_movie_batch_manifest_with_movies(&library_id)
-        .await
-        .map_err(|err| {
-            error!(
-                "failed to list movie batch versions for library {}: {}",
-                library_id, err
-            );
-            StatusCode::INTERNAL_SERVER_ERROR
-        })?;
+    let server_versions =
+        state.movie_batches_cache.manifest(uow, library_id).await?;
 
     let mut client_versions = std::collections::HashMap::new();
     for entry in request.batches {

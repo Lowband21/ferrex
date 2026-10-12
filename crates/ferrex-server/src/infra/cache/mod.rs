@@ -1,3 +1,4 @@
+pub(crate) mod archive_publication;
 pub mod movie_batches_cache;
 pub mod series_bundles_cache;
 

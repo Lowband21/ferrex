@@ -1,7 +1,6 @@
 use std::{collections::HashSet, fmt, sync::Arc};
 
 use ferrex_core::{
-    api::types::{MovieReferenceBatchResponse, SeriesBundleResponse},
     application::unit_of_work::AppUnitOfWork,
     domain::scan::actors::index::{IndexingChange, IndexingOutcome},
     error::MediaError,
@@ -11,9 +10,8 @@ use ferrex_core::{
         ScanEventMetadata, ScanProgressEvent, SeriesID,
     },
 };
-use sha2::Digest;
 use tokio::sync::Mutex;
-use tracing::{error, warn};
+use tracing::warn;
 
 use super::{
     media_event_bus::{MediaEventBus, MediaEventFrame},
@@ -374,39 +372,22 @@ impl CatalogEventProjection {
         library_id: &LibraryId,
         batch_id: MovieBatchId,
     ) -> anyhow::Result<Vec<MovieReference>> {
-        let movies = self
-            .inner
-            .unit_of_work
-            .media_refs
-            .get_movie_references_by_batch(library_id, batch_id)
-            .await?;
-
-        let response = MovieReferenceBatchResponse {
-            library_id: *library_id,
-            batch_id,
-            movies,
+        use crate::infra::cache::archive_publication::{
+            movie_members, publish_for_scan,
         };
-
-        let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&response)?;
-        let digest = sha2::Sha256::digest(bytes.as_slice());
-        let hash = u64::from_be_bytes(
-            digest[..8]
-                .try_into()
-                .expect("sha256 digest must be at least 8 bytes"),
-        );
-
-        self.inner
-            .unit_of_work
-            .media_refs
-            .upsert_movie_batch_hash(
-                library_id,
-                &batch_id,
-                hash,
-                response.movies.len() as u32,
-            )
-            .await?;
-
-        Ok(response.movies)
+        use ferrex_core::database::repository_ports::media_references::ArchiveKey;
+        let bytes = publish_for_scan(
+            Arc::clone(&self.inner.unit_of_work),
+            *library_id,
+            ArchiveKey::Movie(batch_id),
+        )
+        .await
+        .map_err(|status| {
+            anyhow::anyhow!("movie publication failed: {status}")
+        })?;
+        movie_members(&bytes).map_err(|status| {
+            anyhow::anyhow!("movie publication decode failed: {status}")
+        })
     }
 
     async fn upsert_series_bundle_hash(
@@ -414,107 +395,18 @@ impl CatalogEventProjection {
         library_id: LibraryId,
         series_id: SeriesID,
     ) -> bool {
-        let uow = &self.inner.unit_of_work;
-
-        let (series, seasons, episodes) = tokio::join!(
-            uow.media_refs.get_series_reference(&series_id),
-            uow.media_refs.get_series_seasons(&series_id),
-            uow.media_refs.get_series_episodes(&series_id),
-        );
-
-        let mut series = match series {
-            Ok(series) if series.library_id == library_id => series,
-            Ok(_) => {
-                warn!(
-                    library = %library_id,
-                    series_id = %series_id,
-                    "series bundle finalization library mismatch"
-                );
-                return false;
-            }
-            Err(err) => {
-                warn!(
-                    library = %library_id,
-                    series_id = %series_id,
-                    error = %err,
-                    "series bundle finalization failed to hydrate series"
-                );
-                return false;
-            }
-        };
-
-        let seasons = match seasons {
-            Ok(seasons) => seasons,
-            Err(err) => {
-                warn!(
-                    library = %library_id,
-                    series_id = %series_id,
-                    error = %err,
-                    "series bundle finalization failed to hydrate seasons"
-                );
-                return false;
-            }
-        };
-
-        let episodes = match episodes {
-            Ok(episodes) => episodes,
-            Err(err) => {
-                warn!(
-                    library = %library_id,
-                    series_id = %series_id,
-                    error = %err,
-                    "series bundle finalization failed to hydrate episodes"
-                );
-                return false;
-            }
-        };
-
-        // Keep the server-side versioning record synchronized with the exact
-        // serialized bundle that clients invalidate after the emitted event.
-        series.details.available_seasons = Some(seasons.len() as u16);
-        series.details.available_episodes = Some(episodes.len() as u16);
-
-        let response = SeriesBundleResponse {
+        use crate::infra::cache::archive_publication::publish_for_scan;
+        use ferrex_core::database::repository_ports::media_references::ArchiveKey;
+        match publish_for_scan(
+            Arc::clone(&self.inner.unit_of_work),
             library_id,
-            series_id,
-            series,
-            seasons,
-            episodes,
-        };
-
-        let bytes = match rkyv::to_bytes::<rkyv::rancor::Error>(&response) {
-            Ok(bytes) => bytes,
-            Err(err) => {
-                warn!(
-                    library = %library_id,
-                    series_id = %series_id,
-                    error = ?err,
-                    "series bundle finalization failed to serialize bundle response"
-                );
-                return false;
-            }
-        };
-
-        let digest = sha2::Sha256::digest(bytes.as_slice());
-        let hash = u64::from_be_bytes(
-            digest[..8]
-                .try_into()
-                .expect("sha256 digest must be at least 8 bytes"),
-        );
-
-        match uow
-            .media_refs
-            .upsert_series_bundle_hash(&library_id, &series_id, hash)
-            .await
+            ArchiveKey::Series(series_id),
+        )
+        .await
         {
-            Ok(()) => true,
-            Err(err) => {
-                error!(
-                    library = %library_id,
-                    series_id = %series_id,
-                    error = %err,
-                    "failed to upsert series bundle hash during finalization"
-                );
+            Ok(_) => true,
+            Err(status) => {
+                warn!(%library_id,%series_id,%status,"series archive publication failed");
                 false
             }
         }

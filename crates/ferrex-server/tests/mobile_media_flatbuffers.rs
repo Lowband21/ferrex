@@ -2008,7 +2008,12 @@ async fn series_bundle_fetch_and_collection_flatbuffers_are_complete_for_large_l
     pool: PgPool,
 ) -> Result<()> {
     let (server, state, _tempdir) = build_server(pool.clone()).await?;
-    let token = login_test_user(&server, "media_fb_series_fetch_large").await?;
+    let (_, token) = common::create_test_account(
+        &server,
+        &state,
+        "media_fb_series_fetch_large",
+    )
+    .await?;
     let (library_id, series_ids) =
         seed_large_series_library(&state, &pool, LARGE_SERIES_COUNT).await?;
     let expected_series_ids = sorted_series_uuids(&series_ids);
