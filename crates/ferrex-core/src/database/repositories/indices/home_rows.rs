@@ -33,6 +33,10 @@ use uuid::Uuid;
 
 const CONTINUE_SQL: &str = include_str!("home_continue.sql");
 const IDENTITY_COLUMNS: &str = "e.kind,e.media_id,e.library_id,NULL::uuid target_id,NULL::boolean resume,NULL::real position,NULL::real duration,NULL::bigint last_watched";
+// Keep the existing ASCII comparator independent of the database locale.
+// Unicode titles were previously rejected; their normalization now comes from
+// the maintained catalog key, with the same UTF-8 byte comparison profile.
+const TITLE_ORDER_KEY: &str = "(CASE WHEN octet_length(e.title)=char_length(e.title) THEN lower(e.title COLLATE \"C\") ELSE e.title_key END) COLLATE \"C\"";
 
 struct Window {
     request: HomeRowWindowRequest,
@@ -354,28 +358,38 @@ fn projection_query(
 
 fn library_order(query: &CollectionBrowseQuery) -> String {
     let expr = match query.sort.primary {
-        SortBy::Title => "lower(e.title COLLATE \"C\") COLLATE \"C\"",
+        SortBy::Title => TITLE_ORDER_KEY,
         SortBy::DateAdded => "e.discovered_at",
         SortBy::CreatedAt => "coalesce(e.created_at,e.discovered_at)",
         SortBy::ReleaseDate => "e.home_release_date",
         SortBy::Rating => "e.rating::real",
         SortBy::Popularity => "e.popularity::real",
-        SortBy::Runtime => "CASE WHEN e.kind='movie' AND e.runtime BETWEEN 0 AND 4294967295 THEN e.runtime END",
-        SortBy::Bitrate => "CASE WHEN e.kind='movie' AND e.bitrate>=0 THEN e.bitrate END",
-        SortBy::FileSize => "CASE WHEN e.kind='movie' AND e.file_size>=0 THEN e.file_size END",
-        SortBy::ContentRating => "nullif(btrim(e.content_rating,E' \\t\\n\\r\\013\\014'),'') COLLATE \"C\"",
-        SortBy::Resolution => "CASE WHEN e.kind='movie' AND e.resolution>=0 THEN e.resolution END",
+        SortBy::Runtime => {
+            "CASE WHEN e.kind='movie' AND e.runtime BETWEEN 0 AND 4294967295 THEN e.runtime END"
+        }
+        SortBy::Bitrate => {
+            "CASE WHEN e.kind='movie' AND e.bitrate>=0 THEN e.bitrate END"
+        }
+        SortBy::FileSize => {
+            "CASE WHEN e.kind='movie' AND e.file_size>=0 THEN e.file_size END"
+        }
+        SortBy::ContentRating => {
+            "nullif(btrim(e.content_rating,E' \\t\\n\\r\\013\\014'),'') COLLATE \"C\""
+        }
+        SortBy::Resolution => {
+            "CASE WHEN e.kind='movie' AND e.resolution>=0 THEN e.resolution END"
+        }
         // The native comparator returns None for both user-context sorts.
-        SortBy::LastWatched | SortBy::WatchProgress => return "lower(e.title COLLATE \"C\") COLLATE \"C\" ASC,e.media_id ASC".into(),
+        SortBy::LastWatched | SortBy::WatchProgress => {
+            return format!("{TITLE_ORDER_KEY} ASC,e.media_id ASC");
+        }
     };
     let direction = if query.sort.order == SortOrder::Descending {
         "DESC NULLS FIRST"
     } else {
         "ASC NULLS LAST"
     };
-    format!(
-        "{expr} {direction},lower(e.title COLLATE \"C\") COLLATE \"C\" ASC,e.media_id ASC"
-    )
+    format!("{expr} {direction},{TITLE_ORDER_KEY} ASC,e.media_id ASC")
 }
 
 async fn comparator_supported(
@@ -385,10 +399,9 @@ async fn comparator_supported(
     let Some(query) = &window.request.query else {
         return Ok(true);
     };
-    // Rust Unicode lowercase and the server locale can differ. Refuse that
-    // Library window explicitly instead of claiming a different native order.
-    // Check before filtering: a database-side filter must not hide a value
-    // whose native filter/order semantics cannot be reproduced.
+    // Unicode titles use the authoritative catalog title_key under the existing
+    // C comparison profile. Remaining native-only scalar/filter parity boundaries
+    // are checked before filtering so a predicate cannot hide one.
     let mut q: QueryBuilder<'static, Postgres> = QueryBuilder::new(
         "SELECT 1 FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.library_id=ANY(",
     );
@@ -401,7 +414,7 @@ async fn comparator_supported(
                 "series"
             },
         );
-    q.push(" AND (current_setting('server_encoding')<>'UTF8' OR octet_length(e.title)<>char_length(e.title)");
+    q.push(" AND (current_setting('server_encoding')<>'UTF8'");
     if query.sort.primary == SortBy::ContentRating {
         q.push(
             " OR octet_length(e.content_rating)<>char_length(e.content_rating)",

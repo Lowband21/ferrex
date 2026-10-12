@@ -71,8 +71,9 @@ pub struct ReadHomeRowsRequest {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum HomeRowOrderingProfile {
-    /// Existing native query comparator, including its optional-value direction
-    /// and lowercase-title/UUID fallback. Generic Browse is unchanged.
+    /// Native optional-value directions and ASCII title/UUID ordering. Newly
+    /// supported Unicode titles use catalog title_key under the same C collation.
+    /// Generic Browse is unchanged.
     LibraryQuery,
     /// Greatest watch activity first, then Movie/Series, UUID, library UUID.
     ContinueActivity,

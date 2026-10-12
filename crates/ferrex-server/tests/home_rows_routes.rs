@@ -626,10 +626,15 @@ async fn home_library_order_matches_native_comparator_and_retains_filters_canoni
             .unwrap()
             .fuzzy
     );
-    sqlx::query("UPDATE movie_references SET title='Éclair' WHERE id=$1")
-        .bind(id(1))
-        .execute(&pool)
-        .await?;
+    for (number, title) in
+        [(1, "éclair"), (2, "éCLAIR"), (3, "ωmega"), (4, "東京")]
+    {
+        sqlx::query("UPDATE movie_references SET title=$1 WHERE id=$2")
+            .bind(title)
+            .bind(id(number))
+            .execute(&pool)
+            .await?;
+    }
     fixture::refresh(&pool).await?;
     let mut w = library(libs.movies, HomeLibraryMediaKind::Movie, 20);
     let mut q = query(SortBy::Title, SortOrder::Ascending);
@@ -645,12 +650,39 @@ async fn home_library_order_matches_native_comparator_and_retains_filters_canoni
         &request(vec![w, window(HomeRowKey::RecentlyAddedMovies, 0, 12)]),
     )
     .await;
+    assert_eq!(unicode.windows[0].state, HomeRowWindowState::Ready);
+    assert_eq!(unicode.windows[0].total, Some(8));
     assert_eq!(
-        unicode.windows[0].state,
-        HomeRowWindowState::Unsupported,
-        "filter may not hide Unicode parity boundary"
+        ids(&unicode.windows[0]),
+        (5..=12).map(movie).collect::<Vec<_>>()
     );
     assert_eq!(unicode.windows[1].total, Some(12));
+    // Unicode is newly supported in the existing C comparison profile. Check
+    // both directions, normalized title ties and bounded offset windows; the
+    // earlier native oracle covers every formerly supported ASCII sort.
+    for order in [SortOrder::Ascending, SortOrder::Descending] {
+        let wanted = match order {
+            SortOrder::Ascending => {
+                (5..=12).chain([1, 2, 3, 4]).map(movie).collect::<Vec<_>>()
+            }
+            SortOrder::Descending => [4, 3, 1, 2]
+                .into_iter()
+                .chain((5..=12).rev())
+                .map(movie)
+                .collect::<Vec<_>>(),
+        };
+        let mut full = library(libs.movies, HomeLibraryMediaKind::Movie, 20);
+        full.query = Some(query(SortBy::Title, order));
+        let mut bounded = full.clone();
+        bounded.start = 1;
+        bounded.limit = 3;
+        let rows = read(&server, &auth, &request(vec![full])).await;
+        assert_eq!(rows.windows[0].state, HomeRowWindowState::Ready);
+        assert_eq!(rows.windows[0].total, Some(12));
+        assert_eq!(ids(&rows.windows[0]), wanted);
+        let rows = read(&server, &auth, &request(vec![bounded])).await;
+        assert_eq!(ids(&rows.windows[0]), wanted[1..4]);
+    }
     // PostgreSQL-only permissive dates cannot silently change a Library sort.
     sqlx::query("UPDATE movie_references SET title='Alpha' WHERE id=$1")
         .bind(id(1))
@@ -671,7 +703,7 @@ async fn home_library_order_matches_native_comparator_and_retains_filters_canoni
     assert_eq!(dates.windows[1].members.last().unwrap().media_id, movie(12));
     println!(
         "HOME_ROWS_ORDER_EVIDENCE {}",
-        json!({"native_comparisons":52,"fields":13,"directions":2,"kinds":2,"optional_reverse_and_title_uuid_fallback":true,"series_unknown_fields":true,"literal_search_and_tenths_rating_filters":true,"watch_filters":true,"secondary_unicode_permissive_dates_explicit_unsupported":true})
+        json!({"native_comparisons":52,"fields":13,"directions":2,"kinds":2,"optional_reverse_and_title_uuid_fallback":true,"series_unknown_fields":true,"literal_search_and_tenths_rating_filters":true,"watch_filters":true,"unicode_catalog_order_and_windows":true,"secondary_permissive_dates_explicit_unsupported":true})
     );
     Ok(())
 }
