@@ -49,7 +49,7 @@ class CollectionSaveQaActivity : ComponentActivity() {
 }
 
 internal class CollectionSaveQaFixture(private val activity: ComponentActivity, loseFirstSave: Boolean, title: String = "Strange company") {
-    val session = SessionState.Authenticated("https://collection-save-preview.invalid", CurrentUser("636f6c6c-7361-7000-8000-000000000999", "isolated-preview"), false, sessionKey = "collection-save-debug-001")
+    val session = SessionState.Authenticated("https://collection-save-preview.invalid", CurrentUser("636f6c6c-7361-7000-8000-000000000999", "isolated-preview"), false, sessionKey = "collection-save-debug-001", loginGeneration = "collection-save-debug-001")
     val movieLibrary = LibraryInfo("636f6c6c-6c69-7000-8000-000000000001", "Movies", LibraryKind.Movies)
     val seriesLibrary = LibraryInfo("636f6c6c-6c69-7000-8000-000000000002", "Series", LibraryKind.Series)
     val libraries = listOf(movieLibrary, seriesLibrary)
@@ -60,12 +60,25 @@ internal class CollectionSaveQaFixture(private val activity: ComponentActivity, 
     val repository = LibraryRepository(libraryFixture, LibraryDiskCache(File(activity.cacheDir, "collection-save-001/metadata")))
     val indices = object : LibraryIndexTransport {
         private val movies = rows.filter { it.getValue("kind").jsonPrimitive.content == "movie" }
-        override suspend fun fetchSortedMovieIndices(libraryId: String, sort: MovieSortMode): LibraryIndexResult<List<Int>> =
-            fetchFilteredMovieIndices(libraryId, sort, MovieFilterMode.All)
-        override suspend fun fetchFilteredMovieIndices(libraryId: String, sort: MovieSortMode, filter: MovieFilterMode): LibraryIndexResult<List<Int>> {
-            if (filter != MovieFilterMode.All || sort == MovieSortMode.RatingDesc || sort == MovieSortMode.RecentlyAddedDesc) return LibraryIndexResult.Unsupported("Fixture has no rating or addition history")
-            val sorted = movies.indices.sortedWith(if (sort == MovieSortMode.ReleaseDateDesc) compareByDescending { movies[it].getValue("year").jsonPrimitive.int } else compareBy { movies[it].getValue("title").jsonPrimitive.content })
-            return LibraryIndexResult.Success(sorted)
+        override fun isCurrent(binding: LibraryIndexBinding) = binding == LibraryIndexBinding.current(session, com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.value)
+        override suspend fun capabilities(binding: LibraryIndexBinding) = LibraryIndexResult.Success(
+            LibraryIndexCapabilities(1, true, true, listOf("title", "release_date"), listOf("media_type"), 100_000))
+        override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogResponse> {
+            if (!isCurrent(binding) || request.library_id != movieLibrary.id) return LibraryIndexResult.Failure("Fixture authority changed")
+            if (request.filters.rating_range != null || request.filters.sort !in listOf("title", "release_date")) return LibraryIndexResult.Unsupported("Fixture has no rating or addition history")
+            val sorted = movies.sortedWith(if (request.filters.sort == "release_date") compareByDescending { it.getValue("year").jsonPrimitive.int } else compareBy { it.getValue("title").jsonPrimitive.content })
+            val query = buildJsonObject {
+                put("expression", JsonNull); put("search", JsonNull)
+                putJsonObject("filters") {
+                    put("media_type", "movie"); putJsonArray("library_ids") { add(movieLibrary.id) }; put("genres", JsonArray(emptyList()))
+                    put("year_range", JsonNull); put("rating_range", JsonNull); put("resolution_range", JsonNull); put("watch_status", JsonNull)
+                }
+                putJsonObject("sort") { put("primary", request.filters.sort); put("order", request.filters.order); put("secondary", JsonNull) }
+            }
+            return LibraryIndexResult.Success(LibraryCatalogResponse(1, request.request_id,
+                LibraryIndexStamp(session.user.id, binding.route.identity.serverId, binding.policy, binding.corpus, 1, 0),
+                sorted.map { LibraryCatalogEntry(CollectionSaveQaLibrary.mediaId(it), movieLibrary.id) }, sorted.indices.toList(), emptyList(),
+                LibraryPartitionCounts(LibraryPartitionCount(movies.size, sorted.size), LibraryPartitionCount(0, 0)), true, query))
         }
     }
     private val imageCache = ImageDiskCache(File(activity.cacheDir, "collection-save-001/images"))

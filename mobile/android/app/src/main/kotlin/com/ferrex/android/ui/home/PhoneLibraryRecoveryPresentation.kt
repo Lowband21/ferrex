@@ -251,14 +251,14 @@ internal fun movieIndexStatusCopy(
 ): String {
     val base = when (movieIndexState) {
         MovieIndexUiState.Idle -> "Movie index idle; showing cached batch order."
-        MovieIndexUiState.Loading -> "Loading movie indices…"
+        MovieIndexUiState.Loading -> "Loading movie sorting and filters; showing cached order until the requested controls apply…"
         is MovieIndexUiState.Applied -> if (movieIndexState.filterMode == MovieFilterMode.All) {
-            "Endpoint sorted $totalCards of $fullCachedCount cached movie(s) with ${movieIndexState.sortMode.label}."
+            "Server sorted $totalCards movie(s) with ${movieIndexState.sortMode.label}."
         } else {
-            "Endpoint filter ${movieIndexState.filterMode.label} returned $totalCards of $fullCachedCount cached movie(s)."
+            "Server filter ${movieIndexState.filterMode.label} returned $totalCards movie(s) with ${movieIndexState.sortMode.label}."
         }
-        is MovieIndexUiState.Error -> "Movie index request failed: ${movieIndexState.message}. Showing uncapped cached order."
-        is MovieIndexUiState.Unsupported -> "Unsupported movie index request: ${movieIndexState.message}. Showing uncapped cached order."
+        is MovieIndexUiState.Error -> "Movie index request failed: ${movieIndexState.message}. Showing uncapped cached order; requested sorting and filters are not applied."
+        is MovieIndexUiState.Unsupported -> "Unsupported movie index request: ${movieIndexState.message}. Showing uncapped cached order; requested sorting and filters are not applied."
         is MovieIndexUiState.Unavailable -> movieIndexState.message
     }
     val reconciliation = if (invalidIndexCount > 0 || appendedMissingCount > 0) {

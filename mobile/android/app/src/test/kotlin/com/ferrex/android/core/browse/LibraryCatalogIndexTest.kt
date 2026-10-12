@@ -1,0 +1,234 @@
+package com.ferrex.android.core.browse
+
+import com.ferrex.android.core.collections.CollectionMediaId
+import com.ferrex.android.core.api.CurrentUser
+import com.ferrex.android.core.auth.SessionState
+import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+import com.ferrex.android.core.contentaccess.ContentAccessSnapshot
+import com.ferrex.android.core.home.HomeJsonBounds
+import com.ferrex.android.core.library.*
+import com.ferrex.android.navigation.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.test.*
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+import org.junit.Test
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import java.time.Instant
+
+internal const val INDEX039_LIBRARY = "560a93a4-1098-54e1-a98b-a2a34a4c19be"
+internal const val INDEX_ACCOUNT = "10000000-0000-0000-0000-000000000001"
+internal const val INDEX_SERVER = "20000000-0000-0000-0000-000000000001"
+internal fun indexMovie(number: Int) = "00000000-0000-0000-0000-${number.toString().padStart(12, '0')}"
+internal fun indexBinding(origin: String = "http://server", account: String = INDEX_ACCOUNT, login: String = "login") = LibraryIndexBinding(
+    RouteRestoreBinding(RouteRestoreIdentity(origin.trimEnd('/'), account, login, INDEX_SERVER),
+        login, "grant", 1, setOf(INDEX039_LIBRARY)), 1, 1)
+internal fun index039Bytes(name: String) = requireNotNull(LibraryCatalogIndexTest::class.java.getResourceAsStream("/library-index039/$name")).use { it.readBytes() }
+internal fun index039Library(): CachedMovieLibrary {
+    val batches = LibraryFlatBuffers.parseMoviePayload(ByteBuffer.wrap(index039Bytes("movie-fetch.fb")).order(ByteOrder.LITTLE_ENDIAN), 1).getOrThrow()
+    return CachedMovieLibrary(LibraryInfo(INDEX039_LIBRARY, "039 Phone Movies", LibraryKind.Movies), MovieLibraryAccessor(batches))
+}
+internal fun indexCapabilities() = LibraryIndexCapabilities(1, true, true,
+    listOf("title", "release_date", "date_added", "rating"), listOf("media_type", "rating_range"), 100000)
+internal fun indexResponse(binding: LibraryIndexBinding, request: LibraryCatalogRequest, ids: List<Int> = listOf(3, 5, 4), total: Int = 3) =
+    LibraryCatalogResponse(1, request.request_id,
+        LibraryIndexStamp(binding.route.identity.accountId, binding.route.identity.serverId, binding.policy, binding.corpus, 4, 2),
+        ids.map { LibraryCatalogEntry(CollectionMediaId("movie", indexMovie(it)), request.library_id) },
+        ids.indices.toList(), emptyList(), LibraryPartitionCounts(LibraryPartitionCount(total, ids.size), LibraryPartitionCount(0, 0)), true,
+        buildJsonObject {
+            put("expression", JsonNull); put("search", JsonNull)
+            putJsonObject("filters") {
+                put("media_type", "movie"); putJsonArray("library_ids") { add(request.library_id) }
+                put("genres", JsonArray(emptyList())); put("year_range", JsonNull); put("resolution_range", JsonNull); put("watch_status", JsonNull)
+                put("rating_range", request.filters.rating_range?.let { buildJsonObject { put("min", it.min); put("max", it.max) } } ?: JsonNull)
+            }
+            putJsonObject("sort") { put("primary", request.filters.sort); put("order", request.filters.order); put("secondary", JsonNull) }
+        })
+
+internal class FakeScopedIndexTransport(var current: LibraryIndexBinding) : LibraryIndexTransport {
+    var capability: LibraryIndexResult<LibraryIndexCapabilities> = LibraryIndexResult.Success(indexCapabilities())
+    val requests = mutableListOf<LibraryCatalogRequest>()
+    var read: (suspend (LibraryIndexBinding, LibraryCatalogRequest) -> LibraryIndexResult<LibraryCatalogResponse>)? = null
+    override fun isCurrent(binding: LibraryIndexBinding) = current == binding
+    override suspend fun capabilities(binding: LibraryIndexBinding) = capability
+    override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogResponse> {
+        requests += request
+        return read?.invoke(binding, request) ?: LibraryIndexResult.Success(indexResponse(binding, request))
+    }
+}
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class LibraryCatalogIndexTest {
+    private fun TestScope.controller(transport: LibraryIndexTransport) = LibraryIndexController(transport, StandardTestDispatcher(testScheduler))
+
+    @Test fun previousAccountOrGrantCacheCannotBeAdoptedByTheCurrentOrdering() {
+        val session = SessionState.Authenticated("https://index-cache.invalid", CurrentUser(INDEX_ACCOUNT, "index"), false, loginGeneration = "login")
+        fun grant(account: String, policy: Long): LibraryIndexBinding {
+            val now = Instant.now()
+            ContentAccessAuthority.beginSession(session.serverUrl, account)
+            check(ContentAccessAuthority.observe(session.serverUrl, account, ContentAccessSnapshot(account, INDEX_SERVER,
+                policy, 1, listOf(INDEX039_LIBRARY), now.toString(), now.plusSeconds(3600).toString())))
+            return requireNotNull(LibraryIndexBinding.current(session.copy(user = CurrentUser(account, "index")), ContentAccessAuthority.state.value))
+        }
+        try {
+            val initial = grant(INDEX_ACCOUNT, 1); val cache = ServerCacheScope.from(session.serverUrl, INDEX_ACCOUNT)
+            assertTrue(initial.matchesCache(cache))
+            assertFalse(grant(INDEX_SERVER, 1).matchesCache(cache))
+            val newerGrant = grant(INDEX_ACCOUNT, 2)
+            assertFalse(newerGrant.matchesCache(cache))
+            assertTrue(newerGrant.matchesCache(ServerCacheScope.from(session.serverUrl, INDEX_ACCOUNT)))
+        } finally { ContentAccessAuthority.revoke() }
+    }
+
+    @Test fun saved039PositionalMismatchResolvesByIdentityWithoutChangingRawMeasurementIndices() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding); val library = index039Library()
+        val raw = LibraryBrowseModels.movieGridCards(library)
+        val legacy = OkHttpLibraryIndexTransport.decodeArchivedIndices(index039Bytes("title-indices.rkyv")).getOrThrow()
+        assertEquals(listOf(indexMovie(3), indexMovie(4), indexMovie(5)), LibraryBrowseModels.applyMovieIndices(raw, legacy, false).cards.map { it.route.mediaId })
+        val order = (controller(transport).load(binding, library, MovieSortMode.TitleAsc, MovieFilterMode.All, null) as LibraryIndexResult.Success).value
+        assertEquals(listOf(indexMovie(3), indexMovie(5), indexMovie(4)), order.cards.map { it.route.mediaId })
+        assertEquals("039 Poster only", library.accessor.movieAt(1)!!.title)
+        assertEquals("039 No usable color", library.accessor.movieAt(2)!!.title)
+    }
+
+    @Test fun allFourSortsPreserveServerIdentityOrderAndUseTheExistingScopedWire() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding); val owner = controller(transport)
+        val expected = mapOf("title" to listOf(3, 5, 4), "release_date" to listOf(4, 3, 5), "date_added" to listOf(5, 4, 3), "rating" to listOf(4, 5, 3))
+        transport.read = { b, request -> LibraryIndexResult.Success(indexResponse(b, request, expected.getValue(request.filters.sort))) }
+        for (sort in MovieSortMode.entries) {
+            val result = (owner.load(binding, index039Library(), sort, MovieFilterMode.All, null) as LibraryIndexResult.Success).value
+            val request = transport.requests.last()
+            assertEquals(INDEX039_LIBRARY, request.library_id); assertEquals("movie", request.filters.media_type)
+            assertEquals(if (sort == MovieSortMode.TitleAsc) "ascending" else "descending", request.filters.order)
+            assertEquals(expected.getValue(sort.endpointSort).map(::indexMovie), result.cards.map { it.route.mediaId })
+        }
+    }
+
+    @Test fun highRatedUsesTenthsAndNeverAppendsTheOtherCachedMovies() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.read = { b, request -> LibraryIndexResult.Success(indexResponse(b, request, listOf(4))) }
+        val result = (controller(transport).load(binding, index039Library(), MovieSortMode.RatingDesc, MovieFilterMode.HighRated, null) as LibraryIndexResult.Success).value
+        assertEquals(ScalarRange(70, 100), transport.requests.single().filters.rating_range)
+        assertEquals(listOf(indexMovie(4)), result.cards.map { it.route.mediaId })
+    }
+
+    @Test fun unknownIdentityStaysIncompleteRatherThanDroppingItOrAppendingCacheExtras() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.read = { b, request -> LibraryIndexResult.Success(indexResponse(b, request, listOf(3, 6, 4))) }
+        assertEquals(LibraryIndexResult.Incomplete(3, 2, 1), controller(transport).load(binding, index039Library(), MovieSortMode.TitleAsc, MovieFilterMode.All, null))
+    }
+
+    @Test fun duplicateForeignOrUnstampedIdentityVectorsCannotApply() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding); val owner = controller(transport)
+        val mutations: List<(LibraryCatalogResponse) -> LibraryCatalogResponse> = listOf(
+            { it.copy(items = listOf(it.items[0], it.items[0], it.items[2])) },
+            { it.copy(items = it.items.mapIndexed { i, item -> if (i == 0) item.copy(library_id = INDEX_SERVER) else item }) },
+            { it.copy(items = it.items.mapIndexed { i, item -> if (i == 0) item.copy(media_id = CollectionMediaId("series", item.media_id.id)) else item }) },
+            { it.copy(request_id = INDEX_SERVER) }, { it.copy(schema_version = 2) }, { it.copy(complete = false) },
+            { it.copy(stamp = it.stamp.copy(account_id = INDEX_SERVER)) },
+            { it.copy(stamp = it.stamp.copy(server_id = INDEX_ACCOUNT)) },
+            { it.copy(stamp = it.stamp.copy(policy_revision = 2)) },
+            { it.copy(stamp = it.stamp.copy(corpus_revision = 2)) },
+            { it.copy(stamp = it.stamp.copy(catalog_sequence = -1)) },
+            { it.copy(stamp = it.stamp.copy(watch_sequence = -1)) },
+            { it.copy(movies = listOf(0, 1, 1)) }, { it.copy(movies = listOf(0, 1, 9)) },
+            { it.copy(counts = it.counts.copy(movies = LibraryPartitionCount(3, 2))) },
+            { it.copy(normalized_query = null) },
+            { it.copy(normalized_query = JsonObject(it.normalized_query!! + ("search" to buildJsonObject { put("text", "wrong query") }))) },
+            { it.copy(normalized_query = JsonObject(it.normalized_query!! + ("filters" to JsonObject(it.normalized_query.getValue("filters").jsonObject + ("genres" to buildJsonArray { add("Drama") }))))) },
+            { it.copy(normalized_query = JsonObject(it.normalized_query!! + ("sort" to JsonObject(it.normalized_query.getValue("sort").jsonObject + ("order" to JsonPrimitive("descending")))))) },
+        )
+        for (mutate in mutations) {
+            transport.read = { b, request -> LibraryIndexResult.Success(mutate(indexResponse(b, request))) }
+            assertTrue(owner.load(binding, index039Library(), MovieSortMode.TitleAsc, MovieFilterMode.All, null) is LibraryIndexResult.Failure)
+        }
+    }
+
+    @Test fun advertisedMemberLimitAndCurrentLibraryScopeAreEnforcedBeforeAdoption() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding); val owner = controller(transport)
+        transport.capability = LibraryIndexResult.Success(indexCapabilities().copy(max_members = 2))
+        assertTrue(owner.load(binding, index039Library(), MovieSortMode.TitleAsc, MovieFilterMode.All, null) is LibraryIndexResult.Failure)
+        val reads = transport.requests.size
+        val forbidden = binding.copy(route = binding.route.copy(permittedLibraries = emptySet()))
+        transport.current = forbidden
+        assertTrue(owner.load(forbidden, index039Library(), MovieSortMode.TitleAsc, MovieFilterMode.All, null) is LibraryIndexResult.Failure)
+        assertEquals(reads, transport.requests.size)
+    }
+
+    @Test fun duplicateCachedIdentitiesCannotBeSilentlyOverwrittenByTheLookupMap() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        val parsed = LibraryFlatBuffers.parseMoviePayload(ByteBuffer.wrap(index039Bytes("movie-fetch.fb")).order(ByteOrder.LITTLE_ENDIAN), 1).getOrThrow()
+        val library = index039Library().copy(accessor = MovieLibraryAccessor(parsed + parsed))
+        assertTrue(controller(transport).load(binding, library, MovieSortMode.TitleAsc, MovieFilterMode.All, null) is LibraryIndexResult.Failure)
+    }
+
+    @Test fun validEmptyResultIsAppliedWithoutRestoringUnfilteredCachedMovies() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.read = { b, request -> LibraryIndexResult.Success(indexResponse(b, request, emptyList())) }
+        val result = (controller(transport).load(binding, index039Library(), MovieSortMode.TitleAsc, MovieFilterMode.HighRated, null) as LibraryIndexResult.Success).value
+        assertTrue(result.cards.isEmpty())
+    }
+
+    @Test fun missingCapabilitiesAndUnsupportedControlsNeverReadLegacyPositions() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding); val owner = controller(transport)
+        for (capability in listOf(indexCapabilities().copy(library_scoped_indices_v1 = false), indexCapabilities().copy(schema_version = 2),
+            indexCapabilities().copy(supported_sorts = listOf("title")), indexCapabilities().copy(supported_filter_modes = listOf("media_type")))) {
+            transport.capability = LibraryIndexResult.Success(capability)
+            assertTrue(owner.load(binding, index039Library(), MovieSortMode.RatingDesc, MovieFilterMode.HighRated, null) is LibraryIndexResult.Unsupported)
+        }
+        assertTrue(transport.requests.isEmpty())
+    }
+
+    @Test fun delayedOldQueryCannotReplaceTheNewerAppliedQueryOrBecomeAdmittedAgain() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding); val owner = controller(transport)
+        val release = CompletableDeferred<Unit>(); var captured: LibraryCatalogRequest? = null
+        transport.read = { b, request -> captured = request; withContext(NonCancellable) { release.await() }; LibraryIndexResult.Success(indexResponse(b, request)) }
+        val old = async { owner.load(binding, index039Library(), MovieSortMode.TitleAsc, MovieFilterMode.All, null) }; runCurrent()
+        assertNotNull(captured); transport.read = null
+        val latest = (owner.load(binding, index039Library(), MovieSortMode.RatingDesc, MovieFilterMode.All, null) as LibraryIndexResult.Success).value
+        release.complete(Unit); assertNull(old.await()); assertTrue(owner.admitted(latest))
+        owner.invalidate(); assertFalse(owner.admitted(latest))
+    }
+
+    @Test fun accountReloginServerAndGrantChangesDiscardAnUncancellableOldRead() = runTest {
+        val binding = indexBinding()
+        val replacements = listOf(indexBinding(account = INDEX_SERVER), indexBinding(login = "new-login"),
+            binding.copy(route = binding.route.copy(identity = binding.route.identity.copy(serverId = INDEX_ACCOUNT))),
+            binding.copy(route = binding.route.copy(epoch = 2), policy = 2))
+        for (replacement in replacements) {
+            val transport = FakeScopedIndexTransport(binding); val owner = controller(transport); val release = CompletableDeferred<Unit>()
+            transport.read = { b, request -> withContext(NonCancellable) { release.await() }; LibraryIndexResult.Success(indexResponse(b, request)) }
+            val old = async { owner.load(binding, index039Library(), MovieSortMode.TitleAsc, MovieFilterMode.All, null) }; runCurrent()
+            transport.current = replacement; release.complete(Unit); assertNull(old.await())
+        }
+    }
+
+    @Test fun replacingTheCacheWithTheSameQueryDiscardsThePendingRead() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding); val owner = controller(transport)
+        val firstCache = index039Library(); val replacement = index039Library(); val release = CompletableDeferred<Unit>()
+        transport.read = { b, request -> withContext(NonCancellable) { release.await() }; LibraryIndexResult.Success(indexResponse(b, request)) }
+        val pending = async { owner.load(binding, firstCache, MovieSortMode.TitleAsc, MovieFilterMode.All, null) }; runCurrent()
+        transport.read = null
+        val latest = (owner.load(binding, replacement, MovieSortMode.TitleAsc, MovieFilterMode.All, null) as LibraryIndexResult.Success).value
+        assertSame(replacement.accessor, latest.library.accessor); assertNotSame(firstCache.accessor, latest.library.accessor)
+        release.complete(Unit); assertNull(pending.await()); assertTrue(owner.admitted(latest))
+    }
+
+    @Test fun closingDiscardsThePendingReadAndRefusesFurtherLoads() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding); val owner = controller(transport)
+        val release = CompletableDeferred<Unit>()
+        transport.read = { b, request -> withContext(NonCancellable) { release.await() }; LibraryIndexResult.Success(indexResponse(b, request)) }
+        val pending = async { owner.load(binding, index039Library(), MovieSortMode.TitleAsc, MovieFilterMode.All, null) }; runCurrent()
+        owner.close(); release.complete(Unit); assertNull(pending.await())
+        assertNull(owner.load(binding, index039Library(), MovieSortMode.TitleAsc, MovieFilterMode.All, null))
+    }
+
+    @Test fun scopedArraysMayExceedHomeLimitsWhileDuplicatesAndDepthRemainRejected() {
+        val array = List(2049) { "0" }.joinToString(prefix = "[", postfix = "]")
+        assertThrows(Exception::class.java) { HomeJsonBounds.check(array) }
+        HomeJsonBounds.check(array, maxArray = LIBRARY_INDEX_MAX_MEMBERS)
+        assertThrows(Exception::class.java) { HomeJsonBounds.check("{\"items\":[],\"items\":[]}", maxArray = LIBRARY_INDEX_MAX_MEMBERS) }
+        assertThrows(Exception::class.java) { HomeJsonBounds.check("[".repeat(17) + "0" + "]".repeat(17), maxArray = LIBRARY_INDEX_MAX_MEMBERS) }
+    }
+}

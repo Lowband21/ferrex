@@ -45,11 +45,10 @@ internal sealed interface TvReturnTarget {
 internal sealed interface MovieIndexUiState {
     data object Idle : MovieIndexUiState
     data object Loading : MovieIndexUiState
-    data class Applied(
-        val indices: List<Int>,
-        val filterMode: MovieFilterMode,
-        val sortMode: MovieSortMode,
-    ) : MovieIndexUiState
+    data class Applied(val order: com.ferrex.android.core.browse.ResolvedLibraryMovieOrder) : MovieIndexUiState {
+        val filterMode get() = order.filter
+        val sortMode get() = order.sort
+    }
     data class Unsupported(val message: String) : MovieIndexUiState
     data class Error(val message: String) : MovieIndexUiState
     data class Unavailable(val message: String) : MovieIndexUiState

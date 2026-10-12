@@ -324,7 +324,16 @@ internal fun PhoneHomeScreen(
             fallbackCollectionMode = next.name
     }
     val collectionVisibleKeys by remember(collectionGridState) { derivedStateOf { collectionGridState.layoutInfo.visibleItemsInfo.map { it.key.toString() } } }
-    var movieIndexState by remember { mutableStateOf<MovieIndexUiState>(MovieIndexUiState.Idle) }
+    var pendingMovieIndexState by remember { mutableStateOf<MovieIndexUiState>(MovieIndexUiState.Idle) }
+    val indexAuthority by com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.collectAsState()
+    val indexBinding = com.ferrex.android.core.browse.LibraryIndexBinding.current(state, indexAuthority)
+    val indexCacheCurrent = indexBinding?.matchesCache(repositoryState?.scope) == true
+    val indexController = remember(libraryIndexTransport, state.sessionKey) {
+        libraryIndexTransport?.let { com.ferrex.android.core.browse.LibraryIndexController(it) }
+    }
+    androidx.compose.runtime.DisposableEffect(indexController) {
+        onDispose { indexController?.close() }
+    }
     var playbackNotice by remember { mutableStateOf<String?>(null) }
     var homePlayRequest by remember(routePersistenceScope) { mutableStateOf<String?>(null) }
     var hydratedDetail by remember(routePersistenceScope) { mutableStateOf<DetailLoadResult?>(null) }
@@ -389,47 +398,44 @@ internal fun PhoneHomeScreen(
         }
     }
 
-    LaunchedEffect(selectedDestination, selectedMovieLibrary?.library?.id, selectedMovieLibrary?.accessor, movieSort, movieFilter, libraryIndexTransport, state.connectionHealth) {
+    LaunchedEffect(selectedDestination, selectedMovieLibrary, movieSort, movieFilter, indexController, indexBinding, indexCacheCurrent, state.connectionHealth, browseBackdropSize) {
+        indexController?.invalidate()
         if (selectedDestination != PhoneShellDestination.Libraries || selectedMovieLibrary == null) {
-            movieIndexState = MovieIndexUiState.Idle
+            pendingMovieIndexState = MovieIndexUiState.Idle
             return@LaunchedEffect
         }
-        if (state.connectionHealth != AuthConnectionHealth.Online) {
-            movieIndexState = MovieIndexUiState.Unavailable("Movie sorting and filters are paused until Ferrex reconnects; showing uncapped cached order.")
+        if (state.connectionHealth != AuthConnectionHealth.Online || indexBinding == null || !indexCacheCurrent) {
+            pendingMovieIndexState = MovieIndexUiState.Unavailable("Movie sorting and filters are pending a current connection and grant; showing cached order without applying the requested controls.")
             return@LaunchedEffect
         }
-        if (libraryIndexTransport == null) {
-            movieIndexState = MovieIndexUiState.Unavailable("Movie index endpoints are unavailable in this build; showing cached batch order without silently capping results.")
+        if (indexController == null) {
+            pendingMovieIndexState = MovieIndexUiState.Unsupported("Movie sorting and filters are unavailable in this build")
             return@LaunchedEffect
         }
-        movieIndexState = MovieIndexUiState.Loading
-        movieIndexState = when (val result = libraryIndexTransport.fetchFilteredMovieIndices(selectedMovieLibrary.library.id, movieSort, movieFilter)) {
-            is LibraryIndexResult.Success -> MovieIndexUiState.Applied(
-                indices = result.value,
-                filterMode = movieFilter,
-                sortMode = movieSort,
-            )
+        pendingMovieIndexState = MovieIndexUiState.Loading
+        val result = indexController.load(indexBinding, selectedMovieLibrary, movieSort, movieFilter, browseBackdropSize)
+        if (result != null) pendingMovieIndexState = when (result) {
+            is LibraryIndexResult.Success -> MovieIndexUiState.Applied(result.value)
             is LibraryIndexResult.Unsupported -> MovieIndexUiState.Unsupported(result.message)
             is LibraryIndexResult.Failure -> MovieIndexUiState.Error(result.message)
+            is LibraryIndexResult.Preparing -> MovieIndexUiState.Unavailable("Ferrex is preparing titles; requested sorting and filters are pending. Retry the selected library when preparation finishes. Showing cached order.")
+            is LibraryIndexResult.Incomplete -> MovieIndexUiState.Unavailable("Cached titles are incomplete: ${result.resolved} of ${result.matched} matches resolved, ${result.missing} missing. Requested sorting and filters are not applied. Retry the selected library to sync its cache. Showing cached order.")
         }
+    }
+    val movieIndexState = pendingMovieIndexState.let { value ->
+        if (value is MovieIndexUiState.Applied && (state.connectionHealth != AuthConnectionHealth.Online || !indexCacheCurrent || value.order.binding != indexBinding ||
+            value.order.library.accessor !== selectedMovieLibrary?.accessor || value.order.library.library.id != selectedMovieLibrary?.library?.id ||
+            value.sortMode != movieSort || value.filterMode != movieFilter || indexController?.admitted(value.order) != true))
+            MovieIndexUiState.Unavailable("Movie sorting and filters are pending a current library response; showing cached order.")
+        else value
     }
 
     val selectedMovieCards = remember(selectedMovieLibrary, browseBackdropSize) {
         selectedMovieLibrary?.let { LibraryBrowseModels.movieGridCards(it, browseBackdropSize) }.orEmpty()
     }
     val indexedMovieCards = remember(selectedMovieCards, movieIndexState) {
-        when (val indexState = movieIndexState) {
-            is MovieIndexUiState.Applied -> LibraryBrowseModels.applyMovieIndices(
-                cards = selectedMovieCards,
-                indices = indexState.indices,
-                appendMissing = indexState.filterMode == MovieFilterMode.All,
-            )
-            else -> LibraryBrowseModels.applyMovieIndices(
-                cards = selectedMovieCards,
-                indices = selectedMovieCards.indices.toList(),
-                appendMissing = false,
-            )
-        }
+        val cards = (movieIndexState as? MovieIndexUiState.Applied)?.order?.cards ?: selectedMovieCards
+        com.ferrex.android.core.browse.IndexedMovieCards(cards, invalidIndexCount = 0, appendedMissingCount = 0)
     }
     val selectedSeriesCards = remember(selectedSeriesLibrary, browseBackdropSize) {
         selectedSeriesLibrary?.let { LibraryBrowseModels.seriesGridCards(it, browseBackdropSize) }.orEmpty()
@@ -999,11 +1005,10 @@ internal fun PhoneHomeScreen(
 internal sealed interface MovieIndexUiState {
     data object Idle : MovieIndexUiState
     data object Loading : MovieIndexUiState
-    data class Applied(
-        val indices: List<Int>,
-        val filterMode: MovieFilterMode,
-        val sortMode: MovieSortMode,
-    ) : MovieIndexUiState
+    data class Applied(val order: com.ferrex.android.core.browse.ResolvedLibraryMovieOrder) : MovieIndexUiState {
+        val filterMode get() = order.filter
+        val sortMode get() = order.sort
+    }
     data class Unsupported(val message: String) : MovieIndexUiState
     data class Error(val message: String) : MovieIndexUiState
     data class Unavailable(val message: String) : MovieIndexUiState

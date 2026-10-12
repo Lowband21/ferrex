@@ -101,7 +101,18 @@ internal class AndroidAuthDependencies(
     val playbackProgressReporter = OkHttpPlaybackProgressReporter(httpClient, serverConfig)
     val playbackResumeProgressProvider = WatchStatePlaybackResumeProgressProvider(watchStateTransport)
 
-    val libraryIndexTransport = OkHttpLibraryIndexTransport(httpClient, serverConfig)
+    private fun libraryIndexBinding() = com.ferrex.android.core.browse.LibraryIndexBinding.current(
+        authManager.sessionState.value, ContentAccessAuthority.state.value)
+    val libraryIndexTransport = OkHttpLibraryIndexTransport(capture = { binding ->
+        synchronized(authInterceptor) {
+            if (libraryIndexBinding() != binding) null else runCatching {
+                val credential = authInterceptor.bindAuthRequest(binding.origin)
+                credential.bearer?.let { bearer -> com.ferrex.android.core.browse.LibraryIndexCredentials(bearer) {
+                    libraryIndexBinding() == binding && authInterceptor.isCurrent(credential)
+                } }
+            }.getOrNull()
+        }
+    })
     val watchStateInvalidationBus = WatchStateInvalidationBus()
 
     val continueWatchingRepository = ContinueWatchingRepository(

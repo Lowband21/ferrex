@@ -259,6 +259,7 @@ class MovieLibraryAccessor internal constructor(
 
     private val moviesById by lazy { movieReferences.associateBy { it.id.toUuidString() } }
     fun movieById(mediaId: String): MovieReference? = moviesById[mediaId]
+    internal val distinctMovieIdentityCount: Int get() = moviesById.size
 
 
     fun findMovie(id: String): CachedMediaReference.Movie? {

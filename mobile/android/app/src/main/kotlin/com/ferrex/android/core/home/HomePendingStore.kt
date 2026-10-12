@@ -12,7 +12,8 @@ import java.security.MessageDigest
 
 /** Streaming lexical guard runs before the recursive serializer. No deep tree is allocated first. */
 internal object HomeJsonBounds {
-    fun check(text: String, maxString: Int = 32768) {
+    fun check(text: String, maxString: Int = 32768, maxArray: Int = 2048) {
+        require(maxArray in 1..100_000)
         var i = 0
         fun space() { while (i < text.length && text[i].isWhitespace()) i++ }
         fun string(): String {
@@ -43,7 +44,7 @@ internal object HomeJsonBounds {
                     i++; space(); var count = 0
                     if (i < text.length && text[i] == ']') { i++; return }
                     while (true) {
-                        require(++count <= 2048); value(depth + 1); space(); require(i < text.length)
+                        require(++count <= maxArray); value(depth + 1); space(); require(i < text.length)
                         val end = text[i++]; if (end == ']') break; require(end == ',')
                     }
                 }

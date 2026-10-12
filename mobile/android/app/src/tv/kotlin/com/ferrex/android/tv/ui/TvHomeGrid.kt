@@ -585,15 +585,15 @@ private fun movieControlsSupportingText(
 }.joinToString(separator = "\n")
 
 private fun movieIndexStatusCopy(movieIndexState: MovieIndexUiState, fullCachedCount: Int): String = when (movieIndexState) {
-    MovieIndexUiState.Idle -> "Movie index idle. Showing cached batch order."
-    MovieIndexUiState.Loading -> "Loading movie indices…"
+    MovieIndexUiState.Idle -> "Movie index idle. Showing cached batch order; requested sorting and filters are not applied."
+    MovieIndexUiState.Loading -> "Loading movie sorting and filters; showing cached order until the requested controls apply…"
     is MovieIndexUiState.Applied -> if (movieIndexState.filterMode == MovieFilterMode.All) {
-        "Endpoint sorted ${movieIndexState.indices.size} index value(s) for $fullCachedCount cached movie(s) with ${movieIndexState.sortMode.label}."
+        "Server sorted ${movieIndexState.order.cards.size} movie(s) with ${movieIndexState.sortMode.label}."
     } else {
-        "Endpoint filter ${movieIndexState.filterMode.label} returned ${movieIndexState.indices.size} index value(s) for $fullCachedCount cached movie(s)."
+        "Server filter ${movieIndexState.filterMode.label} returned ${movieIndexState.order.cards.size} movie(s)."
     }
-    is MovieIndexUiState.Error -> "Movie index request failed: ${movieIndexState.message}. Showing uncapped cached order."
-    is MovieIndexUiState.Unsupported -> "Unsupported movie index request: ${movieIndexState.message}. Showing uncapped cached order."
+    is MovieIndexUiState.Error -> "Movie index request failed: ${movieIndexState.message}. Showing uncapped cached order; requested sorting and filters are not applied."
+    is MovieIndexUiState.Unsupported -> "Unsupported movie index request: ${movieIndexState.message}. Showing uncapped cached order; requested sorting and filters are not applied."
     is MovieIndexUiState.Unavailable -> movieIndexState.message
 }
 

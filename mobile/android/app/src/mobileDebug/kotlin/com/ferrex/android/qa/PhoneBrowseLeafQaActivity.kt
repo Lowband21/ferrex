@@ -188,7 +188,7 @@ private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: L
                 onSelectedTab = { onAction("scope:${it.name}") }, movieLibraries = emptyList(), seriesLibraries = emptyList(), movieLibraryInfos = listOf(movies), seriesLibraryInfos = listOf(series),
                 selectedMovieLibraryId = movies.id, selectedSeriesLibraryId = series.id, onSelectedMovieLibrary = { onAction("movie-library:$it") }, onSelectedSeriesLibrary = { onAction("series-library:$it") },
                 selectedMovieInfo = movies, selectedSeriesInfo = series, movieSort = MovieSortMode.TitleAsc, movieFilter = MovieFilterMode.All,
-                onMovieSort = { onAction("sort:${it.name}") }, onMovieFilter = { onAction("filter:${it.name}") }, movieIndexState = MovieIndexUiState.Applied(cards.indices.toList(), MovieFilterMode.All, MovieSortMode.TitleAsc),
+                onMovieSort = { onAction("sort:${it.name}") }, onMovieFilter = { onAction("filter:${it.name}") }, movieIndexState = MovieIndexUiState.Unavailable("Authored local order; server sorting and filters are not applied."),
                 indexedMovieCards = IndexedMovieCards(cards, 0, 0), selectedSeriesCards = seriesCards, imageResolutions = resolutions, imageLoaderAvailable = true, imageLoader = imageLoader, scope = scope,
                 gridState = rememberLazyGridState(), freshness = freshness, selectedLibraryId = movies.id, onSelect = { onAction("details:${it.stableKey}") }, onSyncSelected = { onAction("sync") },
                 onClearSelected = { onAction("clear") }, onChangeServer = { onAction("change-server") }, onResetConnection = { onAction("reset") }, onOpenDiagnostics = { onAction("diagnostics") },

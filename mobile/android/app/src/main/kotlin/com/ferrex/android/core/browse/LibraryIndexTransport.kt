@@ -1,151 +1,106 @@
 package com.ferrex.android.core.browse
 
-import com.ferrex.android.core.api.FerrexApiClient
-import com.ferrex.android.core.api.ServerConfig
-import kotlinx.coroutines.CoroutineDispatcher
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import kotlinx.serialization.SerialName
-import kotlinx.serialization.Serializable
+import com.ferrex.android.core.home.HomeJsonBounds
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.serialization.encodeToString
-import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.*
+import okhttp3.*
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
-import okhttp3.OkHttpClient
-import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import java.nio.charset.CodingErrorAction
+import java.util.concurrent.TimeUnit
+import kotlin.coroutines.resume
 
-sealed interface LibraryIndexResult<out T> {
+internal sealed interface LibraryIndexResult<out T> {
     data class Success<T>(val value: T) : LibraryIndexResult<T>
     data class Unsupported(val message: String) : LibraryIndexResult<Nothing>
     data class Failure(val message: String) : LibraryIndexResult<Nothing>
+    data class Preparing(val retryAfterSeconds: Long) : LibraryIndexResult<Nothing>
+    data class Incomplete(val matched: Int, val resolved: Int, val missing: Int) : LibraryIndexResult<Nothing>
 }
 
-@Serializable
-data class MovieFilterIndicesRequest(
-    @SerialName("media_type") val mediaType: String = "movie",
-    @SerialName("rating_range") val ratingRange: ScalarRange? = null,
-    val sort: String? = null,
-    val order: String? = null,
-)
-
-@Serializable
-data class ScalarRange(
-    val min: Int,
-    val max: Int,
-)
-
-interface LibraryIndexTransport {
-    suspend fun fetchSortedMovieIndices(
-        libraryId: String,
-        sort: MovieSortMode,
-    ): LibraryIndexResult<List<Int>>
-
-    suspend fun fetchFilteredMovieIndices(
-        libraryId: String,
-        sort: MovieSortMode,
-        filter: MovieFilterMode,
-    ): LibraryIndexResult<List<Int>>
+internal interface LibraryIndexTransport {
+    fun isCurrent(binding: LibraryIndexBinding): Boolean
+    suspend fun capabilities(binding: LibraryIndexBinding): LibraryIndexResult<LibraryIndexCapabilities>
+    suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest): LibraryIndexResult<LibraryCatalogResponse>
 }
 
-class OkHttpLibraryIndexTransport(
-    private val httpClient: OkHttpClient,
-    private val serverConfig: ServerConfig,
-    private val json: Json = FerrexApiClient.DefaultJson,
-    private val ioDispatcher: CoroutineDispatcher = Dispatchers.IO,
+/** A captured bearer/authority owns both capability negotiation and its scoped read. No legacy fallback. */
+internal class OkHttpLibraryIndexTransport(
+    private val capture: (LibraryIndexBinding) -> LibraryIndexCredentials?,
 ) : LibraryIndexTransport {
-    override suspend fun fetchSortedMovieIndices(
-        libraryId: String,
-        sort: MovieSortMode,
-    ): LibraryIndexResult<List<Int>> = withContext(ioDispatcher) {
-        val all = mutableListOf<Int>()
-        var offset = 0
-        do {
-            val path = "/api/v1/libraries/$libraryId/indices/sorted" +
-                "?sort=${sort.endpointSort}&order=${sort.endpointOrder}&offset=$offset&limit=$SORT_PAGE_SIZE"
-            val page = executeBinary(
-                Request.Builder()
-                    .url(url(path))
-                    .get()
-                    .header("Accept", RKYV_MIME)
-                    .build(),
-            )
-            when (page) {
-                is LibraryIndexResult.Failure -> return@withContext page
-                is LibraryIndexResult.Unsupported -> return@withContext page
-                is LibraryIndexResult.Success -> {
-                    all += page.value
-                    offset += page.value.size
-                    if (page.value.size < SORT_PAGE_SIZE) return@withContext LibraryIndexResult.Success(all)
-                }
+    private val client = OkHttpClient.Builder().followRedirects(false).followSslRedirects(false)
+        .authenticator(Authenticator.NONE).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build()
+    override fun isCurrent(binding: LibraryIndexBinding): Boolean = capture(binding)?.stillCurrent?.invoke() == true
+    override suspend fun capabilities(binding: LibraryIndexBinding) =
+        execute<LibraryIndexCapabilities>(binding, "/api/v1/libraries/indices/capabilities", null, true)
+    override suspend fun read(binding: LibraryIndexBinding, request: LibraryCatalogRequest) =
+        execute<LibraryCatalogResponse>(binding, "/api/v1/libraries/indices/all", indexJson.encodeToString(request), false)
+
+    private suspend inline fun <reified T> execute(binding: LibraryIndexBinding, path: String, body: String?, capability: Boolean): LibraryIndexResult<T> {
+        val credentials = capture(binding) ?: return LibraryIndexResult.Failure("Movie index authority changed; request not submitted")
+        return try {
+            val origin = binding.origin.toHttpUrl()
+            val bound = client.newBuilder().addNetworkInterceptor { chain ->
+                val url = chain.request().url
+                if (!credentials.stillCurrent() || url.scheme != origin.scheme || url.host != origin.host || url.port != origin.port ||
+                    !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw IOException("Movie index authority changed")
+                chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
+            }.build()
+            val builder = Request.Builder().url(binding.origin.trimEnd('/') + path).header("Accept", "application/json")
+            if (body == null) builder.get() else builder.post(body.toRequestBody("application/json; charset=utf-8".toMediaType()))
+            val call = bound.newCall(builder.build())
+            suspendCancellableCoroutine { continuation ->
+                continuation.invokeOnCancellation { call.cancel() }
+                call.enqueue(object : Callback {
+                    override fun onFailure(call: Call, e: IOException) {
+                        continuation.resume(LibraryIndexResult.Failure("Movie index request unavailable"))
+                    }
+                    override fun onResponse(call: Call, response: Response) {
+                        continuation.resume(response.use { parse<T>(it, credentials, capability) })
+                    }
+                })
             }
-        } while (true)
-        @Suppress("UNREACHABLE_CODE")
-        LibraryIndexResult.Success(all)
+        } catch (cancelled: CancellationException) { throw cancelled }
+        catch (_: Exception) { LibraryIndexResult.Failure("Movie index request was not understood") }
     }
 
-    override suspend fun fetchFilteredMovieIndices(
-        libraryId: String,
-        sort: MovieSortMode,
-        filter: MovieFilterMode,
-    ): LibraryIndexResult<List<Int>> {
-        if (filter == MovieFilterMode.All) return fetchSortedMovieIndices(libraryId, sort)
-        val request = MovieFilterIndicesRequest(
-            ratingRange = when (filter) {
-                MovieFilterMode.HighRated -> ScalarRange(min = 70, max = 100)
-                MovieFilterMode.All -> null
-            },
-            sort = sort.endpointSort,
-            order = when (sort.endpointOrder) {
-                "desc" -> "descending"
-                else -> "ascending"
-            },
-        )
-        return executeBinary(
-            Request.Builder()
-                .url(url("/api/v1/libraries/$libraryId/indices/filter"))
-                .post(json.encodeToString(request).toRequestBody(JSON_MEDIA_TYPE))
-                .header("Accept", RKYV_MIME)
-                .header("Content-Type", JSON_MEDIA_TYPE.toString())
-                .build(),
-        )
-    }
-
-    private suspend fun executeBinary(request: Request): LibraryIndexResult<List<Int>> = withContext(ioDispatcher) {
-        try {
-            httpClient.newCall(request).execute().use { response ->
-                if (response.code == 501) {
-                    return@withContext LibraryIndexResult.Unsupported("This library is not supported by the current movie index endpoint.")
+    private inline fun <reified T> parse(response: Response, credentials: LibraryIndexCredentials, capability: Boolean): LibraryIndexResult<T> {
+        if (!credentials.stillCurrent()) return LibraryIndexResult.Failure("Movie index response belongs to expired authority")
+        if (capability && response.code in listOf(404, 501)) return LibraryIndexResult.Unsupported("This server does not support movie sorting and filters")
+        return try {
+            val body = requireNotNull(response.body)
+            val maximum = if (response.isSuccessful && !capability) LIBRARY_INDEX_MAX_BYTES else 65536
+            require(body.contentLength() <= maximum)
+            val bytes = body.byteStream().use { input ->
+                val output = java.io.ByteArrayOutputStream(); val buffer = ByteArray(8192)
+                while (true) {
+                    val count = input.read(buffer); if (count < 0) break
+                    require(output.size() + count <= maximum); output.write(buffer, 0, count)
                 }
-                if (!response.isSuccessful) {
-                    return@withContext LibraryIndexResult.Failure(response.message.ifBlank { "HTTP ${response.code}" })
-                }
-                val bytes = response.body?.bytes() ?: ByteArray(0)
-                if (bytes.isEmpty()) return@withContext LibraryIndexResult.Failure("Index endpoint returned an empty response")
-                decodeArchivedIndices(bytes).fold(
-                    onSuccess = { LibraryIndexResult.Success(it) },
-                    onFailure = { LibraryIndexResult.Failure(it.message ?: "Could not decode index response") },
-                )
+                output.toByteArray()
             }
-        } catch (e: IOException) {
-            LibraryIndexResult.Failure(e.localizedMessage ?: "Network unavailable")
-        } catch (e: IllegalArgumentException) {
-            LibraryIndexResult.Failure(e.localizedMessage ?: "Invalid server URL")
-        } catch (e: IllegalStateException) {
-            LibraryIndexResult.Failure(e.localizedMessage ?: "Server URL is not configured")
-        }
+            val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
+                .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
+            HomeJsonBounds.check(text, maxArray = LIBRARY_INDEX_MAX_MEMBERS)
+            if (!credentials.stillCurrent()) LibraryIndexResult.Failure("Movie index response belongs to expired authority")
+            else if (!response.isSuccessful) classifyIndexError(response.code, text, response.header("Retry-After"))
+            else {
+                val envelope = indexJson.parseToJsonElement(text).jsonObject
+                require(envelope.getValue("status").jsonPrimitive.content == "success")
+                LibraryIndexResult.Success(indexJson.decodeFromJsonElement<T>(envelope.getValue("data")))
+            }
+        } catch (_: Exception) { LibraryIndexResult.Failure("Movie index response was not understood") }
     }
-
-    private fun url(path: String): String = "${serverConfig.requireUrl()}$path"
 
     companion object {
-        private const val SORT_PAGE_SIZE = 500
-        private const val RKYV_MIME = "application/octet-stream"
-        private val JSON_MEDIA_TYPE = "application/json; charset=utf-8".toMediaType()
-
         /**
+         * Regression-fixture decoder for the legacy rkyv archive; production reads never call it.
          * Decode Ferrex's rkyv-archived `IndicesResponse { content_version: u32, indices: Vec<u32> }`.
          *
          * Server builds use little-endian, 32-bit relative pointers. For this specific archive shape,
@@ -165,4 +120,16 @@ class OkHttpLibraryIndexTransport(
             List(length) { index -> buffer.getInt(dataStart + index * Int.SIZE_BYTES) }
         }
     }
+}
+
+internal val indexJson = Json { ignoreUnknownKeys = true; encodeDefaults = true; isLenient = false; coerceInputValues = false }
+
+internal fun classifyIndexError(status: Int, text: String, retryAfter: String?): LibraryIndexResult<Nothing> {
+    val preparing = runCatching {
+        val error = indexJson.parseToJsonElement(text).jsonObject.getValue("error").jsonObject
+        status == 409 && error["code"]?.jsonPrimitive?.content == "catalog_index_preparing" &&
+            error["message"]?.jsonPrimitive?.content == "catalog_index_preparing" &&
+            error["retry_after_seconds"]?.jsonPrimitive?.long == 1L && retryAfter == "1"
+    }.getOrDefault(false)
+    return if (preparing) LibraryIndexResult.Preparing(1) else LibraryIndexResult.Failure("Movie index request returned HTTP $status")
 }
