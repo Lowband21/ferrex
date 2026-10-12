@@ -382,6 +382,16 @@ pub fn initialize(state: &mut State) {
             .set_vertical_scroll_px(scroll);
     }
     for spec in specs {
+        // The native scroll callback owns an existing carousel's viewport.
+        // Reconciliation updates data/config without replacing that width with
+        // the outer window or clamping a retained end position to it.
+        let width = state
+            .domains
+            .ui
+            .state
+            .carousel_registry
+            .get(&spec.key.carousel)
+            .map_or(width, |vc| vc.viewport_width);
         // Unknown count readiness must not clamp the retained horizontal origin
         // to zero while exact Back waits for a fresh count at the same scroll.
         let total = controller(state)

@@ -2924,3 +2924,480 @@ async fn natural_home_geometry_duplicate_titles_keep_active_extents_and_anchor()
     );
     assert_no_rich(&server.calls);
 }
+
+#[derive(Debug, Clone, Copy)]
+struct NativeHomeViewport {
+    bounds: iced::Rectangle,
+    content: iced::Rectangle,
+    translation: iced::Vector,
+}
+struct NativeHomeUi {
+    renderer: iced::Renderer,
+    cache: iced_runtime::user_interface::Cache,
+    target: iced::widget::Id,
+}
+impl NativeHomeUi {
+    async fn new(target: iced::widget::Id) -> Self {
+        use iced::advanced::renderer::Headless;
+        Self {
+            renderer: <iced::Renderer as Headless>::new(
+                iced::Font::DEFAULT,
+                iced::Pixels(16.0),
+                Some("wgpu"),
+            )
+            .await
+            .expect("headless renderer for the actual Home widget tree"),
+            cache: iced_runtime::user_interface::Cache::new(),
+            target,
+        }
+    }
+    fn operate(
+        &mut self,
+        state: &State,
+        operation: &mut dyn iced::advanced::widget::Operation,
+    ) {
+        let mut ui = iced_runtime::UserInterface::build(
+            crate::domains::ui::home_rows::view::content(state),
+            state.window_size,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        ui.operate(&self.renderer, operation);
+        self.cache = ui.into_cache();
+    }
+    fn redraw(
+        &mut self,
+        state: &State,
+    ) -> (Vec<UiMessage>, Option<NativeHomeViewport>) {
+        self.redraw_with_bounds(state, None)
+    }
+    fn redraw_with_bounds(
+        &mut self,
+        state: &State,
+        relayout: Option<iced::Size>,
+    ) -> (Vec<UiMessage>, Option<NativeHomeViewport>) {
+        use iced::advanced::widget::{Operation, operation::Scrollable};
+        struct Observe<'a> {
+            id: &'a iced::widget::Id,
+            viewport: Option<NativeHomeViewport>,
+        }
+        impl Operation for Observe<'_> {
+            fn traverse(
+                &mut self,
+                operate: &mut dyn FnMut(&mut dyn Operation),
+            ) {
+                operate(self);
+            }
+            fn scrollable(
+                &mut self,
+                id: Option<&iced::widget::Id>,
+                bounds: iced::Rectangle,
+                content: iced::Rectangle,
+                translation: iced::Vector,
+                _state: &mut dyn Scrollable,
+            ) {
+                if id == Some(self.id) {
+                    assert!(self.viewport.is_none(), "unique native target");
+                    self.viewport = Some(NativeHomeViewport {
+                        bounds,
+                        content,
+                        translation,
+                    });
+                }
+            }
+        }
+        let mut ui = iced_runtime::UserInterface::build(
+            crate::domains::ui::home_rows::view::content(state),
+            state.window_size,
+            std::mem::take(&mut self.cache),
+            &mut self.renderer,
+        );
+        // Match pinned Winit's resize path: relayout the existing root before
+        // rebuilding program.view. Its callbacks still belong to the old view.
+        if let Some(bounds) = relayout {
+            ui = ui.relayout(bounds, &mut self.renderer);
+        }
+        let mut messages = Vec::new();
+        ui.update(
+            &[iced::Event::Window(iced::window::Event::RedrawRequested(
+                std::time::Instant::now(),
+            ))],
+            iced::mouse::Cursor::Unavailable,
+            &mut self.renderer,
+            &mut iced::advanced::clipboard::Null,
+            &mut messages,
+        );
+        let mut observed = Observe {
+            id: &self.target,
+            viewport: None,
+        };
+        ui.operate(&self.renderer, &mut observed);
+        let viewport = observed.viewport;
+        self.cache = ui.into_cache();
+        (messages, viewport)
+    }
+    async fn apply(&mut self, state: &mut State, messages: Vec<UiMessage>) {
+        let tasks = messages
+            .into_iter()
+            .map(|message| {
+                crate::update::update(state, DomainMessage::Ui(message))
+            })
+            .collect::<Vec<_>>();
+        self.drain(state, tasks).await;
+    }
+    async fn drain(
+        &mut self,
+        state: &mut State,
+        mut tasks: Vec<iced::Task<DomainMessage>>,
+    ) {
+        let mut completed = 0;
+        while let Some(task) = tasks.pop() {
+            let Some(mut actions) = iced_runtime::task::into_stream(task)
+            else {
+                continue;
+            };
+            while let Some(action) = actions.next().await {
+                completed += 1;
+                assert!(completed < 150, "bounded native Home task drainage");
+                match action {
+                    iced_runtime::Action::Output(message) => {
+                        tasks.push(crate::update::update(state, message));
+                    }
+                    iced_runtime::Action::Widget(mut operation) => {
+                        self.operate(state, operation.as_mut());
+                    }
+                    other => panic!("unexpected native Home effect {other:?}"),
+                }
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn native_home_viewport_survives_reconcile_counts_resize_scale_and_reaches_end()
+ {
+    use crate::domains::ui::{
+        home_rows::{geometry, runtime},
+        shell_ui::return_point::NavigationReturnPoint,
+        update_handlers::virtual_carousel_helpers::restore_all_tab_carousel_scroll_positions,
+        views::virtual_carousel::{CarouselKey, VirtualCarouselMessage},
+        window_ui::WindowUiMessage,
+    };
+    use iced::advanced::widget::operation::scrollable::{
+        AbsoluteOffset, scroll_to,
+    };
+    fn native_event_count(messages: &[UiMessage], key: &CarouselKey) -> usize {
+        messages.iter().filter(|message| matches!(message,
+            UiMessage::VirtualCarousel(VirtualCarouselMessage::ViewportChanged(owner, _))
+                if owner == key
+        )).count()
+    }
+    fn assert_end(
+        state: &State,
+        key: &runtime::RowSpec,
+        observed: NativeHomeViewport,
+    ) {
+        let vc = state
+            .domains
+            .ui
+            .state
+            .carousel_registry
+            .get(&key.key.carousel)
+            .unwrap();
+        let native_max =
+            (observed.content.width - observed.bounds.width).max(0.0);
+        assert!((vc.max_scroll - native_max).abs() < 0.1);
+        assert!((observed.translation.x - native_max).abs() < 0.1);
+        assert!(
+            (observed.content.x + observed.content.width
+                - observed.translation.x
+                - observed.bounds.x
+                - observed.bounds.width)
+                .abs()
+                < 0.1,
+            "last native card edge must be inside the actual viewport"
+        );
+        assert!((vc.scroll_x - native_max).abs() < 0.1);
+        let stride = vc.item_width + vc.item_spacing;
+        let total = runtime::controller(state)
+            .rows
+            .count(&key.key)
+            .total()
+            .unwrap();
+        let expected = (observed.translation.x / stride).floor() as usize
+            ..(((observed.translation.x + observed.bounds.width) / stride)
+                .ceil() as usize)
+                .min(total);
+        let demands = runtime::demand(state, &runtime::specs(state));
+        let demand =
+            demands.iter().find(|d| d.retained.row == key.key).unwrap();
+        assert_eq!(demand.visible, expected);
+        assert!(demand.visible.contains(&(total - 1)));
+    }
+    let (mut state, server, libraries) = fixture_with_libraries(800, 20).await;
+    state.window_size = iced::Size::new(900.0, 700.0);
+    server.home_supported.store(true, Ordering::SeqCst);
+    server.empty_curated.store(true, Ordering::SeqCst);
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    state.domains.ui.state.scope = Scope::Home;
+    state.tab_manager.set_active_tab(TabId::Home);
+    if let Some(TabState::Home(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Home)
+    {
+        tab.focus.viewport_height = state.window_size.height;
+        tab.focus.scroll_y = 0.0;
+    }
+    settle_home(&mut state).await;
+    let spec = runtime::specs(&state).into_iter().next().unwrap();
+    let vc = state
+        .domains
+        .ui
+        .state
+        .carousel_registry
+        .get(&spec.key.carousel)
+        .unwrap();
+    let id = vc.scrollable_id.clone();
+    assert_eq!(
+        vc.viewport_width, 900.0,
+        "new carousel bootstrap is unmeasured"
+    );
+    let mut ui = NativeHomeUi::new(id.clone()).await;
+    let (messages, native) = ui.redraw(&state);
+    let native = native.expect("initial native target");
+    assert!(native.bounds.width < state.window_size.width);
+    assert!(native_event_count(&messages, &spec.key.carousel) > 0);
+    ui.apply(&mut state, messages).await;
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .carousel_registry
+            .get(&spec.key.carousel)
+            .unwrap()
+            .viewport_width,
+        native.bounds.width,
+        "full Root reconciliation must preserve the actual callback width"
+    );
+
+    // Preserve the retained native tree. Count refresh and equal bounds must
+    // not require another callback after Iced has deduplicated the viewport.
+    runtime::invalidate(&mut state);
+    settle_home(&mut state).await;
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .carousel_registry
+            .get(&spec.key.carousel)
+            .unwrap()
+            .viewport_width,
+        native.bounds.width
+    );
+    let (messages, unchanged) = ui.redraw(&state);
+    assert_eq!(unchanged.unwrap().bounds, native.bounds);
+    assert_eq!(native_event_count(&messages, &spec.key.carousel), 0);
+    ui.apply(&mut state, messages).await;
+    let end = state
+        .domains
+        .ui
+        .state
+        .carousel_registry
+        .get(&spec.key.carousel)
+        .unwrap()
+        .max_scroll;
+    ui.operate(
+        &state,
+        &mut scroll_to::<()>(
+            id.clone(),
+            AbsoluteOffset {
+                x: Some(end),
+                y: None,
+            },
+        ),
+    );
+    let (messages, end_viewport) = ui.redraw(&state);
+    assert!(native_event_count(&messages, &spec.key.carousel) > 0);
+    ui.apply(&mut state, messages).await;
+    assert_end(&state, &spec, end_viewport.unwrap());
+
+    // Drive the native vertical widget far enough that this row is not even an
+    // offscreen template representative. Its registry width/end must survive.
+    let vertical_id = match state.tab_manager.get_tab(TabId::Home).unwrap() {
+        TabState::Home(tab) => tab.focus.scrollable_id.clone(),
+        _ => unreachable!(),
+    };
+    ui.operate(
+        &state,
+        &mut scroll_to::<()>(
+            vertical_id.clone(),
+            AbsoluteOffset {
+                x: None,
+                y: Some(f32::MAX),
+            },
+        ),
+    );
+    let (messages, _) = ui.redraw(&state);
+    ui.apply(&mut state, messages).await;
+    let sections = geometry::sections(
+        &state,
+        &runtime::specs(&state),
+        geometry::width(&state),
+    );
+    assert!(
+        !geometry::constructed_sections(&sections, &runtime::vertical(&state))
+            .contains(&0),
+        "target must leave the actual constructed set"
+    );
+    let (messages, offscreen) = ui.redraw(&state);
+    assert!(offscreen.is_none(), "target native row is not constructed");
+    ui.apply(&mut state, messages).await;
+    let retained = state
+        .domains
+        .ui
+        .state
+        .carousel_registry
+        .get(&spec.key.carousel)
+        .unwrap();
+    assert_eq!(retained.viewport_width, native.bounds.width);
+    assert!((retained.scroll_x - end).abs() < 0.1);
+    ui.operate(
+        &state,
+        &mut scroll_to::<()>(
+            vertical_id,
+            AbsoluteOffset {
+                x: None,
+                y: Some(0.0),
+            },
+        ),
+    );
+    let (messages, _) = ui.redraw(&state);
+    ui.apply(&mut state, messages).await;
+    let restore = restore_all_tab_carousel_scroll_positions(&mut state)
+        .map(DomainMessage::Ui);
+    ui.drain(&mut state, vec![restore]).await;
+    let (messages, returned) = ui.redraw(&state);
+    ui.apply(&mut state, messages).await;
+    assert_end(&state, &spec, returned.expect("returned native row"));
+
+    // Exact navigation return retains the same carousel owner and width.
+    let origin = NavigationReturnPoint::capture(
+        &state.domains.ui.state,
+        &state.tab_manager,
+    );
+    let visit = runtime::controller(&state).rows.visit();
+    state.domains.ui.state.scope = Scope::BrowseAll;
+    drop(runtime::reconcile(&mut state));
+    origin.restore(&mut state.domains.ui.state, &mut state.tab_manager);
+    settle_home(&mut state).await;
+    assert_eq!(runtime::controller(&state).rows.visit(), visit);
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .carousel_registry
+            .get(&spec.key.carousel)
+            .unwrap()
+            .viewport_width,
+        native.bounds.width
+    );
+    let (messages, returned) = ui.redraw(&state);
+    ui.apply(&mut state, messages).await;
+    assert_end(&state, &spec, returned.unwrap());
+
+    // Relayout the retained old root before applying the window message, as
+    // pinned Winit permits. No new callback owner or forced notification is
+    // needed: the unchanged native callback remains accepted through Root.
+    for width in [1_000.0, 950.0] {
+        let resized_size = iced::Size::new(width, state.window_size.height);
+        let (messages, resized) =
+            ui.redraw_with_bounds(&state, Some(resized_size));
+        let resized = resized.expect("relayout keeps target constructed");
+        assert!(native_event_count(&messages, &spec.key.carousel) > 0);
+        ui.apply(
+            &mut state,
+            vec![UiMessage::Window(WindowUiMessage::WindowResized(
+                resized_size,
+            ))],
+        )
+        .await;
+        ui.apply(&mut state, messages).await;
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .carousel_registry
+                .get(&spec.key.carousel)
+                .unwrap()
+                .viewport_width,
+            resized.bounds.width
+        );
+        let (messages, same_bounds) = ui.redraw(&state);
+        assert_eq!(same_bounds.unwrap().bounds, resized.bounds);
+        assert_eq!(
+            native_event_count(&messages, &spec.key.carousel),
+            0,
+            "accepted changed-bounds notification must survive native deduplication"
+        );
+        ui.apply(&mut state, messages).await;
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .carousel_registry
+                .get(&spec.key.carousel)
+                .unwrap()
+                .viewport_width,
+            resized.bounds.width
+        );
+    }
+    state.domains.ui.state.scaled_layout =
+        crate::infra::constants::calculations::ScaledLayout::new(1.5, 15.0);
+    state.domains.ui.state.size_provider =
+        crate::infra::design_tokens::SizeProvider::new(
+            crate::infra::design_tokens::ScalingContext::new()
+                .with_user_scale(1.5),
+        );
+    runtime::initialize(&mut state);
+    let (messages, scaled) = ui.redraw(&state);
+    let scaled = scaled.unwrap();
+    ui.apply(&mut state, messages).await;
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .carousel_registry
+            .get(&spec.key.carousel)
+            .unwrap()
+            .viewport_width,
+        scaled.bounds.width
+    );
+    let end = state
+        .domains
+        .ui
+        .state
+        .carousel_registry
+        .get(&spec.key.carousel)
+        .unwrap()
+        .max_scroll;
+    ui.operate(
+        &state,
+        &mut scroll_to::<()>(
+            id,
+            AbsoluteOffset {
+                x: Some(end),
+                y: None,
+            },
+        ),
+    );
+    let (messages, scaled_end) = ui.redraw(&state);
+    ui.apply(&mut state, messages).await;
+    assert_end(&state, &spec, scaled_end.unwrap());
+    assert_no_rich(&server.calls);
+}
