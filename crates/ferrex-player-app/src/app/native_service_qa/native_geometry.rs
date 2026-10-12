@@ -134,6 +134,10 @@ impl Target {
             spacing: vc.item_spacing,
         };
         spec.validate()?;
+        let font_version = iced_wgpu::graphics::text::font_system()
+            .read()
+            .expect("native font system")
+            .version();
         Ok(Self {
             spec,
             main,
@@ -142,7 +146,7 @@ impl Target {
             observation,
             render_context: json!({"window":[state.window_size.width,state.window_size.height],
                 "scale":layout.scale,"fonts":format!("{:?}", state.domains.ui.state.size_provider.font),
-                "font_version":format!("{:?}", crate::domains::ui::home_rows::geometry::font_version())}),
+                "font_version":format!("{:?}", font_version)}),
             authority: ContentTaskAuthority::capture(state)
                 .ok_or("native witness authority missing")?,
         })

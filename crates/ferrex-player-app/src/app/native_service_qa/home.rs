@@ -8,6 +8,7 @@ use sha2::{Digest, Sha256};
 use crate::domains::ui::{
     home_rows::demand::RowKey,
     menu::{MenuButton, PosterMenuMessage},
+    messages::UiMessage,
     shell_ui::Scope,
     tabs::{TabId, TabState},
     types::ViewState,
@@ -83,9 +84,9 @@ pub(crate) fn action(
     }
     let poster = poster(state, media, library)
         .ok_or("current Continue poster missing")?;
-    Ok(DomainMessage::Ui(
-        PosterMenuMessage::ButtonClicked(poster, button).into(),
-    ))
+    Ok(DomainMessage::Ui(UiMessage::PosterMenu(
+        PosterMenuMessage::ButtonClicked(poster, button),
+    )))
 }
 
 /// These are real retained scroll IDs/offsets, copied only for native QA capture.

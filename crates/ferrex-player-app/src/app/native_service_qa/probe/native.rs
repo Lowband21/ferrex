@@ -121,13 +121,12 @@ impl Probe {
                 // The domain action is returned by this exact native callback,
                 // avoiding another timer or Task::done hop between ACK and action.
                 let action = pending.purpose.button().map(|button| {
-                    DomainMessage::Ui(
+                    DomainMessage::Ui(UiMessage::PosterMenu(
                         PosterMenuMessage::ButtonClicked(
                             pending.target.poster.clone(),
                             button,
-                        )
-                        .into(),
-                    )
+                        ),
+                    ))
                 });
                 action.unwrap_or(DomainMessage::NoOp)
             }),

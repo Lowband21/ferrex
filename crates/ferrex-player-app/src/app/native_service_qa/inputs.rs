@@ -278,6 +278,8 @@ impl Inputs {
             .map_err(|_| "preserve QA preferences")?;
         preferences.write_all(br#"{"version":1,"preferences":{"browse":"Wide","collections":"Wide","channels":"Wide"}}"#)
             .map_err(|_| "write normal QA preferences")?;
-        preferences.sync_all().map_err(|_| "flush QA preferences")
+        preferences
+            .sync_all()
+            .map_err(|_| "flush QA preferences".to_owned())
     }
 }
