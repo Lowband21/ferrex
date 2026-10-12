@@ -27,6 +27,7 @@ class PhoneShellViewModel internal constructor(
     private val sessions: StateFlow<SessionState>,
     private val authorities: StateFlow<ContentAccessState>,
     private val resolve: suspend (RouteRestoreBinding, PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope?,
+    private val layoutPreferences: LayoutPreferenceRepository? = null,
     private val now: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     internal var state by mutableStateOf<PhoneShellRestoreEnvelope?>(null)
@@ -38,12 +39,14 @@ class PhoneShellViewModel internal constructor(
     private var revision = 0L
     private var readJob: Job? = null
     private var closed = false
+    private var layoutState by mutableStateOf(LayoutPreferenceState())
     internal var admissionGeneration by mutableStateOf(0L)
         private set
     internal var collectionsPending by mutableStateOf(false)
         private set
 
     init {
+        layoutPreferences?.let { repository -> viewModelScope.launch { repository.state.collect { layoutState = it } } }
         if (pending == null) savedState.remove<String>(PhoneShellRestoreEnvelope.KEY)
         viewModelScope.launch {
             combine(sessions, authorities) { session, authority -> session to authority }
@@ -110,7 +113,13 @@ class PhoneShellViewModel internal constructor(
             resolving = false
             if (resolved != null && resolved.identity == captured.identity) {
                 collectionsPending = resolved.collections.isNotEmpty()
-                publish(resolved)
+                // Migration restores the captured mode of the admitted visit, never a durable choice.
+                val visits = resolved.layoutVisits.ifEmpty {
+                    listOf(PhoneLayoutVisit("browse:${resolved.browseVisit}", LayoutView.Browse, LayoutChoice.valueOf(resolved.browseLayout)),
+                        PhoneLayoutVisit("collection:${resolved.collections.lastOrNull()?.navigationId ?: resolved.collectionDirectoryVisit}",
+                            LayoutView.Collections, LayoutChoice.valueOf(resolved.collectionLayout)))
+                }
+                publish(resolved.copy(layoutVisits = visits))
                 admissionGeneration++
             } else {
                 // Existing Home recovery remains usable. Keep the quarantined candidate for Retry.
@@ -131,7 +140,43 @@ class PhoneShellViewModel internal constructor(
         revision++
         readJob?.cancel()
         resolving = false
-        publish(update(state!!))
+        val before = state!!
+        var after = update(before)
+        if (before.destination != after.destination) {
+            if (after.selectedDestination == PhoneShellDestination.Libraries) after = after.copy(browseVisit = java.util.UUID.randomUUID().toString())
+            if (after.selectedDestination == PhoneShellDestination.Collections) after = after.copy(collectionDirectoryVisit = java.util.UUID.randomUUID().toString())
+        }
+        publish(after)
+    }
+
+    internal fun layoutMode(view: LayoutView, key: String): LayoutChoice {
+        state?.layoutVisits?.lastOrNull { it.view == view && it.key == key }?.let { return it.mode }
+        val choices = layoutState.takeIf { it.binding == actionBinding() && it.binding != null }?.choices
+        return choices?.mode(view) ?: LayoutChoices().mode(view)
+    }
+
+    internal fun recordLayoutVisit(expected: RouteRestoreBinding?, generation: Long, view: LayoutView, key: String, mode: LayoutChoice) {
+        if (!accepts(expected) || admissionGeneration != generation || key.length !in 1..8192 ||
+            state?.layoutVisits?.any { it.view == view && it.key == key } == true) return
+        change { it.copy(layoutVisits = it.layoutVisits + PhoneLayoutVisit(key, view, mode)) }
+    }
+
+    internal fun selectLayout(expected: RouteRestoreBinding?, generation: Long, view: LayoutView, key: String, mode: LayoutChoice): Boolean {
+        if (!accepts(expected) || admissionGeneration != generation || expected == null) return false
+        val value = state ?: return false
+        val activeKey = when (view) {
+            LayoutView.Browse -> "browse:${value.browseVisit}"
+            LayoutView.Collections -> "collection:${value.collections.lastOrNull()?.navigationId ?: value.collectionDirectoryVisit}"
+            LayoutView.Channels -> return false
+        }
+        if (key != activeKey) return false
+        if (layoutPreferences != null && !layoutPreferences.select(expected, view, mode)) return false
+        change { old -> old.copy(
+            browseLayout = if (view == LayoutView.Browse) mode.name else old.browseLayout,
+            collectionLayout = if (view == LayoutView.Collections) mode.name else old.collectionLayout,
+            layoutVisits = old.layoutVisits.filterNot { it.view == view && it.key == key } + PhoneLayoutVisit(key, view, mode),
+        ) }
+        return true
     }
 
     internal fun selectDetail(route: MediaRouteArgs?) {
@@ -203,6 +248,7 @@ class PhoneShellViewModel internal constructor(
             collections = restored.map { PhoneCollectionFrame(it.collectionId, it.navigationId,
                 it.caller.route?.let(MediaRoutePersistence::encode), it.caller.surfaceKey) },
             viewports = value.viewports.map { anchor -> anchor.copy(key = replacements.entries.firstOrNull { anchor.key == it.key || anchor.key.startsWith(it.key + ":") }?.let { it.value + anchor.key.removePrefix(it.key) } ?: anchor.key) },
+            layoutVisits = value.layoutVisits.map { visit -> visit.copy(key = replacements[visit.key] ?: visit.key) },
         ))
         return true
     }

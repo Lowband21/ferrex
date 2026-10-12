@@ -26,6 +26,8 @@ import com.ferrex.android.core.image.ImageRepository
 import com.ferrex.android.core.image.OkHttpImageManifestTransport
 import com.ferrex.android.core.image.ScopedImageCacheClearer
 import com.ferrex.android.core.browse.OkHttpLibraryIndexTransport
+import com.ferrex.android.core.browse.LayoutPreferenceRepository
+import com.ferrex.android.core.browse.LayoutPreferenceStore
 import com.ferrex.android.core.library.LibraryDiskCache
 import com.ferrex.android.core.library.LibraryRepository
 import com.ferrex.android.core.library.OkHttpLibrarySyncTransport
@@ -214,6 +216,10 @@ internal class AndroidAuthDependencies(
         val grant = state.snapshot ?: return null
         return HomeBinding(route, grant.policyRevision, grant.corpusRevision)
     }
+    val layoutPreferences = LayoutPreferenceRepository(
+        LayoutPreferenceStore({ context.noBackupFilesDir.toPath().resolve("ferrex/layout-preferences/v1") }),
+        currentBinding = { homeBinding()?.route },
+    )
     private val homeTransport = OkHttpHomeTransport(capture = { binding ->
         synchronized(authInterceptor) {
             if (homeBinding() != binding) null else runCatching {
@@ -265,11 +271,13 @@ internal class AndroidAuthDependencies(
         authScope.launch {
             combine(authManager.sessionState, ContentAccessAuthority.state) { _, _ -> homeBinding() }
                 .distinctUntilChanged().collectLatest { binding ->
+                    layoutPreferences.bind(binding?.route)
                     homeController.bind(binding)
                     if (binding != null) {
                         val expires = ContentAccessAuthority.state.value.snapshot?.expiresAt
                         val remaining = expires?.let { Instant.parse(it).toEpochMilli() - System.currentTimeMillis() } ?: 0L
                         delay(remaining.coerceAtLeast(0))
+                        layoutPreferences.bind(homeBinding()?.route)
                         homeController.bind(homeBinding())
                     }
                 }
@@ -296,6 +304,7 @@ internal class AndroidAuthDependencies(
             }
         } finally {
             homeController.close()
+            layoutPreferences.close()
             authDurability.close()
             authScope.cancel()
             collectionScope.cancel()

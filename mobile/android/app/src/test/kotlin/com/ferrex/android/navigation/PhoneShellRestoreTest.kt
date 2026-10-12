@@ -34,8 +34,8 @@ class PhoneShellRestoreTest {
     private var clock = 1000L
     private fun candidate() = PhoneShellRestoreEnvelope(identity, destination = PhoneShellDestination.Libraries.name,
         movieLibraryId = "library", detail = MediaRoutePersistence.encode(detail))
-    private fun owner(handle: SavedStateHandle, resolve: suspend (RouteRestoreBinding, PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope? = { _, it -> it }): PhoneShellViewModel =
-        PhoneShellViewModel(handle, sessions, authorities, resolve) { clock }.also { owners.put("owner", it) }
+    private fun owner(handle: SavedStateHandle, preferences: LayoutPreferenceRepository? = null, resolve: suspend (RouteRestoreBinding, PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope? = { _, it -> it }): PhoneShellViewModel =
+        PhoneShellViewModel(handle, sessions, authorities, resolve, preferences) { clock }.also { owners.put("owner", it) }
     private fun handle(value: PhoneShellRestoreEnvelope = candidate()) = SavedStateHandle(mapOf(PhoneShellRestoreEnvelope.KEY to PhoneShellRestoreEnvelope.encode(value)))
     private fun authorize() {
         sessions.value = authenticated
@@ -43,6 +43,84 @@ class PhoneShellRestoreTest {
     }
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
     @After fun close() { owners.clear(); Dispatchers.resetMain() }
+
+    @Test fun primaryNavigationKeepsNonzeroTypedBrowseViewportAcrossNewLayoutVisit() = runTest(dispatcher) {
+        authorize()
+        val owner = owner(SavedStateHandle()); runCurrent()
+        owner.selectLibrary("library", HomeLibraryTab.Movies)
+        owner.change { it.copy(destination = PhoneShellDestination.Libraries.name) }
+        val firstVisit = owner.state!!.browseVisit
+        val key = browseViewportKey(owner.state!!.movieLibraryId, owner.state!!.seriesLibraryId,
+            BrowseViewMode.Posters, MovieFilterMode.All, MovieSortMode.TitleAsc)
+        val anchor = PhoneViewport(key, detail.stableKey, index = 43, offset = 27)
+        owner.recordViewport(anchor)
+        owner.change { it.copy(destination = PhoneShellDestination.Home.name) }
+        owner.change { it.copy(destination = PhoneShellDestination.Libraries.name) }
+        assertNotEquals(firstVisit, owner.state!!.browseVisit)
+        val returnedKey = browseViewportKey(owner.state!!.movieLibraryId, owner.state!!.seriesLibraryId,
+            BrowseViewMode.Posters, MovieFilterMode.All, MovieSortMode.TitleAsc)
+        assertEquals(anchor, owner.viewport(returnedKey))
+        assertEquals(detail.stableKey, owner.viewport(returnedKey)!!.itemId)
+        assertEquals(43, owner.viewport(returnedKey)!!.index)
+        assertEquals(27, owner.viewport(returnedKey)!!.offset)
+    }
+
+    @Test fun capturedCollectionBackModeNeverWritesOverNewerExplicitPreference() = runTest(dispatcher) {
+        val root = java.nio.file.Files.createTempDirectory("phone-layout-")
+        try {
+            authorize()
+            val current = RouteRestoreBinding.current(sessions.value, authorities.value, clock)!!
+            val preferences = LayoutPreferenceRepository(LayoutPreferenceStore(root),
+                { RouteRestoreBinding.current(sessions.value, authorities.value, clock) }, backgroundScope)
+            preferences.bind(current)
+            val owner = owner(SavedStateHandle(), preferences); runCurrent()
+            owner.change { it.copy(destination = PhoneShellDestination.Collections.name) }
+            val parent = "collection:${owner.state!!.collectionDirectoryVisit}"
+            owner.recordLayoutVisit(current, owner.admissionGeneration, LayoutView.Collections, parent, LayoutChoice.Wide)
+            owner.change { it.copy(collections = listOf(PhoneCollectionFrame("collection", "child", null, PhoneShellDestination.Collections.name))) }
+            assertTrue(owner.selectLayout(current, owner.admissionGeneration, LayoutView.Collections, "collection:child", LayoutChoice.Posters))
+            runCurrent()
+            val intent = preferences.state.value.intentRevision
+            owner.change { it.copy(collections = emptyList()) }
+            assertEquals(LayoutChoice.Wide, owner.layoutMode(LayoutView.Collections, parent))
+            assertEquals(intent, preferences.state.value.intentRevision)
+            assertEquals(LayoutChoice.Posters, preferences.state.value.choices.collections)
+            owner.change { it.copy(destination = PhoneShellDestination.Home.name) }
+            owner.change { it.copy(destination = PhoneShellDestination.Collections.name) }
+            val next = "collection:${owner.state!!.collectionDirectoryVisit}"
+            assertNotEquals(parent, next)
+            assertEquals(LayoutChoice.Posters, owner.layoutMode(LayoutView.Collections, next))
+            assertFalse(owner.selectLayout(current, owner.admissionGeneration, LayoutView.Collections, parent, LayoutChoice.Wide))
+            assertEquals(LayoutChoice.Posters, LayoutPreferenceStore(root).read(current.layoutScope()).record!!.choices.collections)
+            preferences.close()
+        } finally { root.toFile().deleteRecursively() }
+    }
+
+    @Test fun delayedPreferenceLoadCannotReplaceAlreadyCapturedVisibleVisit() = runTest(dispatcher) {
+        authorize()
+        val current = RouteRestoreBinding.current(sessions.value, authorities.value, clock)!!
+        val release = CompletableDeferred<Unit>()
+        val store = object : LayoutPreferenceStore({ error("fake store") }) {
+            override suspend fun read(scope: LayoutPreferenceScope): LayoutPreferenceRead {
+                release.await()
+                return LayoutPreferenceRead(LayoutPreferenceRecord(scope = scope, revision = 1,
+                    choices = LayoutChoices(browse = LayoutChoice.Wide)))
+            }
+        }
+        val preferences = LayoutPreferenceRepository(store, { current }, backgroundScope)
+        preferences.bind(current)
+        val owner = owner(SavedStateHandle(), preferences); runCurrent()
+        owner.change { it.copy(destination = PhoneShellDestination.Libraries.name) }
+        val visit = "browse:${owner.state!!.browseVisit}"
+        owner.recordLayoutVisit(current, owner.admissionGeneration, LayoutView.Browse, visit, owner.layoutMode(LayoutView.Browse, visit))
+        release.complete(Unit); runCurrent()
+        assertEquals(LayoutChoice.Posters, owner.layoutMode(LayoutView.Browse, visit))
+        owner.change { it.copy(destination = PhoneShellDestination.Home.name) }
+        owner.change { it.copy(destination = PhoneShellDestination.Libraries.name) }
+        assertEquals(LayoutChoice.Wide, owner.layoutMode(LayoutView.Browse, "browse:${owner.state!!.browseVisit}"))
+        assertEquals(preferences.state.value.intentRevision, preferences.state.value.durableIntentRevision)
+        preferences.close()
+    }
 
     @Test fun restoredReferencesWaitForGrantAndReadCompletion() = runTest(dispatcher) {
         val release = CompletableDeferred<Unit>()
@@ -248,7 +326,7 @@ class PhoneShellRestoreTest {
             try {
                 val repository = LibraryRepository(transport,
                     LibraryDiskCache(directory), dispatcher)
-                val owner = owner(saved, PhoneShellViewModel.resolver(repository))
+                val owner = owner(saved, resolve = PhoneShellViewModel.resolver(repository))
                 runCurrent()
                 assertTrue(movieSyncs >= 2)
                 if (series) assertEquals(1, seriesSyncs)
@@ -304,12 +382,25 @@ class PhoneShellRestoreTest {
         owner.retryAdmission()
         runCurrent()
         assertTrue(owner.admissionGeneration > beforeGeneration)
+        val originalEnvelope = PhoneShellRestoreEnvelope.decode(original)!!
+        assertTrue(originalEnvelope.layoutVisits.isEmpty())
+        val admittedBytes = saved.get<String>(PhoneShellRestoreEnvelope.KEY)!!
+        val admittedEnvelope = PhoneShellRestoreEnvelope.decode(admittedBytes)!!
+        assertEquals(listOf(
+            PhoneLayoutVisit("browse:${originalEnvelope.browseVisit}", LayoutView.Browse, LayoutChoice.Posters),
+            PhoneLayoutVisit("collection:${frame.navigationId}", LayoutView.Collections, LayoutChoice.Wide),
+        ), admittedEnvelope.layoutVisits)
+        // Admission may migrate captured visit modes, but no identity, caller, frame or viewport.
+        assertEquals(originalEnvelope, admittedEnvelope.copy(layoutVisits = originalEnvelope.layoutVisits))
+        assertEquals(original, PhoneShellRestoreEnvelope.encode(admittedEnvelope.copy(layoutVisits = emptyList())))
+        assertEquals(listOf(frame), admittedEnvelope.collections)
+        assertEquals(listOf(anchor), admittedEnvelope.viewports)
         val restore = async { owner.restoreCollections(controller) }
         runCurrent()
         assertFalse(restore.isCompleted)
         owner.recordCollections(emptyList())
         owner.recordViewport(anchor.copy(index = 0, offset = 0))
-        assertEquals(original, saved.get<String>(PhoneShellRestoreEnvelope.KEY))
+        assertEquals(admittedBytes, saved.get<String>(PhoneShellRestoreEnvelope.KEY))
         directoryFails = false
         controller.loadDirectory()
         runCurrent()
@@ -317,7 +408,7 @@ class PhoneShellRestoreTest {
         assertFalse(restore.isCompleted)
         assertTrue(owner.collectionsPending)
         owner.recordCollections(emptyList())
-        assertEquals(original, saved.get<String>(PhoneShellRestoreEnvelope.KEY))
+        assertEquals(admittedBytes, saved.get<String>(PhoneShellRestoreEnvelope.KEY))
         inspectionFails = false
         controller.refreshInspection()
         runCurrent()

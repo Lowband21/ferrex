@@ -29,6 +29,7 @@ class TvMainActivity : ComponentActivity() {
                 TvFerrexNavGraph(
                     authManager = dependencies.authManager,
                     playbackSession = playbackSession,
+                    layoutPreferences = dependencies.layoutPreferences,
                     collectionSaveController = dependencies.collectionSaveController,
                     collectionOccurrenceResolver = dependencies.collectionOccurrenceResolver,
                     libraryRepository = dependencies.libraryRepository,

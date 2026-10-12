@@ -98,6 +98,7 @@ private data class TvCollectionLayoutState(val focus: TvFocusRestorer, val grid:
 @Composable
 internal fun TvHomeScreen(
     state: SessionState.Authenticated,
+    layoutPreferences: com.ferrex.android.core.browse.LayoutPreferenceRepository? = null,
     libraryRepository: LibraryRepository? = null,
     libraryIndexTransport: LibraryIndexTransport? = null,
     imageRepository: ImageRepository? = null,
@@ -147,8 +148,13 @@ internal fun TvHomeScreen(
     var hydratedDetail by remember { mutableStateOf<DetailLoadResult?>(null) }
     val modalVisible = collectionState.chooser != null || collectionState.visibleOperation != null || collectionActionId != null
     val headerFocus = remember { FocusRequester() }
-    var collectionModeName by rememberSaveable { mutableStateOf("Wide") }
-    val collectionMode = CollectionViewMode.valueOf(collectionModeName)
+    val emptyLayoutState = remember { mutableStateOf(com.ferrex.android.core.browse.LayoutPreferenceState()) }
+    val layoutPreferenceState by layoutPreferences?.state?.collectAsState() ?: emptyLayoutState
+    var collectionDirectoryVisit by rememberSaveable(collectionAuthority) { mutableStateOf(java.util.UUID.randomUUID().toString()) }
+    var collectionVisitModes by rememberSaveable(collectionAuthority) { mutableStateOf(hashMapOf<String, String>()) }
+    var savedLayoutAdmission by rememberSaveable { mutableStateOf(arrayListOf<String?>()) }
+    val layoutAdmission = arrayListOf(state.serverUrl, state.user.id, state.sessionKey, state.loginGeneration,
+        collectionAuthority?.contentAccessKey, collectionAuthority?.contentAccessEpoch?.toString())
     var modalFocus by remember { mutableStateOf("") }
     val inspectionOrigins = remember(collectionAuthority) { mutableMapOf<String,TvHomeChild?>() }
     val collectionLayouts = remember(collectionAuthority) { CollectionLayoutRetention<TvCollectionLayoutState>(collectionAuthority) }
@@ -287,7 +293,27 @@ internal fun TvHomeScreen(
     val cachedBrowse = remember(repositoryState, browseBackdropSize) { CachedBrowseProjection(repositoryState, browseBackdropSize) }
     val inspection = collectionState.inspection
     val collectionVisit = inspection?.let { "inspection:${it.navigationId}" }
-        ?: collectionState.preview?.let { "preview:${it.collectionId}" } ?: "directory"
+        ?: collectionState.preview?.let { "preview:$collectionDirectoryVisit:${it.collectionId}" } ?: "directory:$collectionDirectoryVisit"
+    val layoutBinding = layoutPreferenceState.binding?.takeIf {
+        it.identity.serverUrl == ServerCacheScope.canonicalizeServerUrl(state.serverUrl) &&
+            it.identity.accountId == state.user.id && it.identity.loginGeneration == state.loginGeneration &&
+            it.sessionKey == state.sessionKey && it.grantKey == collectionAuthority?.contentAccessKey && it.epoch == collectionAuthority?.contentAccessEpoch
+    }
+    val admittedVisitModes = collectionVisitModes.takeIf { savedLayoutAdmission == layoutAdmission }.orEmpty()
+    val collectionModeName = admittedVisitModes[collectionVisit] ?: layoutPreferenceState.choices
+        .takeIf { layoutBinding != null }?.mode(com.ferrex.android.core.browse.LayoutView.Collections)?.name ?: "Wide"
+    val collectionMode = CollectionViewMode.valueOf(collectionModeName)
+    fun captureCollectionMode(visit: String, mode: String) {
+        val modes = LinkedHashMap(admittedVisitModes)
+        modes.remove(visit); modes[visit] = mode
+        while (modes.size > 32) modes.remove(modes.keys.first())
+        collectionVisitModes = modes
+        savedLayoutAdmission = layoutAdmission
+    }
+    SideEffect {
+        if (childScreen == TvHomeChild.Collections && collectionVisit !in admittedVisitModes)
+            captureCollectionMode(collectionVisit, collectionModeName)
+    }
     val collectionStateKey = "$collectionVisit:${collectionMode.name}"
     val initialCollectionLayout = remember(collectionAuthority, collectionStateKey) {
         TvCollectionLayoutState(TvFocusRestorer("collection:$collectionStateKey"), LazyGridState())
@@ -306,9 +332,9 @@ internal fun TvHomeScreen(
         val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return
         val live = collectionSaveController?.state?.value ?: return
         val liveVisit = live.inspection?.let { "inspection:${it.navigationId}" }
-            ?: live.preview?.let { "preview:${it.collectionId}" } ?: "directory"
+            ?: live.preview?.let { "preview:$collectionDirectoryVisit:${it.collectionId}" } ?: "directory:$collectionDirectoryVisit"
         if (authority != collectionAuthority || live.authority != authority || liveVisit != collectionVisit || childScreen != TvHomeChild.Collections ||
-            collectionModeName != collectionMode.name || playbackSession?.activeRoute != null ||
+            (if (savedLayoutAdmission == layoutAdmission) collectionVisitModes[collectionVisit] else null)?.let { it != collectionMode.name } == true || playbackSession?.activeRoute != null ||
             live.chooser != null || live.visibleOperation != null || collectionActionId != null) return
         val nextKey = "$collectionVisit:${next.name}"
         val nextScreen = "collection:$nextKey"
@@ -320,7 +346,10 @@ internal fun TvHomeScreen(
             val focus = TvFocusRestorer(nextScreen, currentCollectionFocus.state.forScreen(currentCollectionFocus.screen, nextScreen))
             if (!collectionLayouts.put(authority, collectionVisit, next, TvCollectionLayoutState(focus, LazyGridState(seed?.index ?: 0, seed?.offset ?: 0)))) return
         }
-        collectionModeName = next.name
+        if (layoutPreferences != null && (layoutBinding == null ||
+            !layoutPreferences.select(layoutBinding, com.ferrex.android.core.browse.LayoutView.Collections,
+                com.ferrex.android.core.browse.LayoutChoice.valueOf(next.name)))) return
+        captureCollectionMode(collectionVisit, next.name)
     }
     val collectionDemandIndex = remember(shownSnapshot) { BrowseViewportIndex(shownSnapshot?.members.orEmpty()) { "${TvGridFocusPolicy.SURFACE_CARDS}:${it.itemKey}" } }
     val collectionCards = remember(cachedBrowse, collectionDemandIndex, collectionVisibleKeys, childScreen) {
@@ -568,6 +597,7 @@ internal fun TvHomeScreen(
         collectionActionId = null; collectionActionBusy = false
         collectionSaveController?.clearInspection()
         inspectionOrigins.clear()
+        if (destination == "collections") collectionDirectoryVisit = java.util.UUID.randomUUID().toString()
         childScreen = when (destination) {
             "home" -> null
             "browse" -> TvHomeChild.Grid(selectedTab)
@@ -808,7 +838,7 @@ internal fun TvHomeScreen(
             onRetryContinueWatching = { coroutineScope.launch { homeController?.load()?.await() } },
             onRetryConnection = onRetryConnection,
             onOpenSearch = { childScreen = TvHomeChild.Search },
-            onOpenCollections = if (collectionSaveController != null) { { if (admittedCollectionAuthority() != null) { collectionSaveController.loadDirectory(); childScreen = TvHomeChild.Collections } } } else null,
+            onOpenCollections = if (collectionSaveController != null) { { if (admittedCollectionAuthority() != null) { collectionDirectoryVisit = java.util.UUID.randomUUID().toString(); collectionSaveController.loadDirectory(); childScreen = TvHomeChild.Collections } } } else null,
             onOpenGrid = {
                 selectedTab = it
                 childScreen = TvHomeChild.Grid(it)

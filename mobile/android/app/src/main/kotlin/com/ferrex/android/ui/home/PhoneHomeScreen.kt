@@ -53,6 +53,8 @@ import com.ferrex.android.core.browse.CollectionViewMode
 import com.ferrex.android.core.browse.CollectionLayoutAnchor
 import com.ferrex.android.core.browse.CollectionLayoutRetention
 import com.ferrex.android.core.browse.BrowseViewMode
+import com.ferrex.android.core.browse.LayoutChoice
+import com.ferrex.android.core.browse.LayoutView
 import com.ferrex.android.core.detail.DetailPageMapper
 import com.ferrex.android.core.detail.DetailPageActionKind
 import androidx.compose.runtime.setValue
@@ -255,11 +257,21 @@ internal fun PhoneHomeScreen(
     val inspectionAnchorId = collectionState.inspection?.let { inspection ->
         shell?.state?.collections?.lastOrNull { it.collectionId == inspection.collectionId }?.navigationId
             ?: inspection.navigationId
-    } ?: "directory"
+    } ?: shell?.state?.collectionDirectoryVisit ?: "directory"
     var fallbackCollectionMode by rememberSaveable(routePersistenceScope) { mutableStateOf("Wide") }
     var fallbackBrowseMode by rememberSaveable(routePersistenceScope) { mutableStateOf("Posters") }
-    val collectionMode = CollectionViewMode.valueOf(shell?.state?.collectionLayout ?: fallbackCollectionMode)
-    val browseMode = BrowseViewMode.valueOf(shell?.state?.browseLayout ?: fallbackBrowseMode)
+    val collectionModeVisit = "collection:$inspectionAnchorId"
+    val browseModeVisit = "browse:${shell?.state?.browseVisit ?: routePersistenceScope}"
+    val collectionMode = CollectionViewMode.valueOf(shell?.layoutMode(LayoutView.Collections, collectionModeVisit)?.name ?: fallbackCollectionMode)
+    val browseMode = BrowseViewMode.valueOf(shell?.layoutMode(LayoutView.Browse, browseModeVisit)?.name ?: fallbackBrowseMode)
+    val layoutBinding = shell?.actionBinding()
+    val layoutGeneration = shell?.admissionGeneration ?: 0L
+    SideEffect {
+        if ((selectedDestination == PhoneShellDestination.Collections || collectionState.inspection != null) && selectedDetailRoute == null && activePlaybackContract == null)
+            shell?.recordLayoutVisit(layoutBinding, layoutGeneration, LayoutView.Collections, collectionModeVisit, LayoutChoice.valueOf(collectionMode.name))
+        if (selectedDestination == PhoneShellDestination.Libraries && collectionState.inspection == null && selectedDetailRoute == null && activePlaybackContract == null)
+            shell?.recordLayoutVisit(layoutBinding, layoutGeneration, LayoutView.Browse, browseModeVisit, LayoutChoice.valueOf(browseMode.name))
+    }
     var libraryChooserRequested by remember(routePersistenceScope) { mutableStateOf(false) }
     val collectionItemKeys = remember(collectionState.inspection?.snapshot, collectionState.destinations) {
         if (collectionState.inspection == null) collectionState.destinations.map { "directory:${it.identity.id}" }
@@ -285,9 +297,10 @@ internal fun PhoneHomeScreen(
         val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return
         val live = collectionSaveController?.state?.value ?: return
         if (authority != collectionRetentionAuthority || live.authority != authority || shell?.isAdmitted() == false ||
+            routes.selectedDestination != selectedDestination ||
             shell?.admissionGeneration != collectionAdmissionGeneration ||
             live.inspection?.navigationId != collectionState.inspection?.navigationId ||
-            (shell?.state?.collectionLayout ?: fallbackCollectionMode) != collectionMode.name ||
+            (shell?.layoutMode(LayoutView.Collections, collectionModeVisit)?.name ?: fallbackCollectionMode) != collectionMode.name ||
             routes.selectedDetailRoute != null || routes.activePlaybackContract != null || live.chooser != null || live.visibleOperation != null) return
         val firstVisible = collectionGridState.layoutInfo.visibleItemsInfo.firstOrNull { it.index == collectionGridState.firstVisibleItemIndex }
         val current = PhoneViewport(collectionLayoutKey, firstVisible?.key?.toString(), collectionGridState.firstVisibleItemIndex, collectionGridState.firstVisibleItemScrollOffset)
@@ -307,8 +320,8 @@ internal fun PhoneHomeScreen(
                     else fallbackCollectionLayouts.put(authority, collectionVisit, next, anchor)
                 }
         }
-        fallbackCollectionMode = next.name
-        shell?.change { it.copy(collectionLayout = next.name) }
+        if (shell == null || shell.selectLayout(layoutBinding, layoutGeneration, LayoutView.Collections, collectionModeVisit, LayoutChoice.valueOf(next.name)))
+            fallbackCollectionMode = next.name
     }
     val collectionVisibleKeys by remember(collectionGridState) { derivedStateOf { collectionGridState.layoutInfo.visibleItemsInfo.map { it.key.toString() } } }
     var movieIndexState by remember { mutableStateOf<MovieIndexUiState>(MovieIndexUiState.Idle) }
@@ -433,7 +446,8 @@ internal fun PhoneHomeScreen(
         add("browse-section:Movies"); addAll(indexedMovieCards.cards.map { it.stableKey }); if (indexedMovieCards.cards.isEmpty()) add("browse-empty:Movies")
         add("browse-section:Series"); addAll(selectedSeriesCards.map { it.stableKey }); if (selectedSeriesCards.isEmpty()) add("browse-empty:Series")
     } }
-    val libraryGridState = rememberRetainedPhoneGrid(shell, "library:$selectedMovieLibraryId:$selectedSeriesLibraryId:${browseMode.name}:${movieFilter.name}:${movieSort.name}", libraryItemKeys)
+    val libraryGridState = rememberRetainedPhoneGrid(shell, com.ferrex.android.navigation.browseViewportKey(
+        selectedMovieLibraryId, selectedSeriesLibraryId, browseMode, movieFilter, movieSort), libraryItemKeys)
     val homeListState = rememberRetainedPhoneList(shell, "home")
     val libraryGridVisibleKeys by remember(libraryGridState) {
         derivedStateOf { libraryGridState.layoutInfo.visibleItemsInfo.map { it.key.toString() } }
@@ -910,7 +924,11 @@ internal fun PhoneHomeScreen(
                         onResetConnection = onResetConnection,
                         onOpenDiagnostics = onOpenDiagnostics,
                         layout = PhoneLibraryViewMode.valueOf(browseMode.name),
-                        onLayout = { fallbackBrowseMode = it.name; shell?.change { old -> old.copy(browseLayout = it.name) } },
+                        onLayout = { next ->
+                            if (routes.selectedDestination == PhoneShellDestination.Libraries && collectionSaveController?.state?.value?.inspection == null && routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
+                                (shell == null || shell.selectLayout(layoutBinding, layoutGeneration, LayoutView.Browse, browseModeVisit, LayoutChoice.valueOf(next.name))))
+                                fallbackBrowseMode = next.name
+                        },
                         libraryChooserRequested = libraryChooserRequested, onLibraryChooserDismiss = { libraryChooserRequested = false },
                         presentationFor = cachedBrowse::presentation,
                         onPlay = ::playCard,

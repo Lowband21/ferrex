@@ -36,7 +36,8 @@ class MainActivity : ComponentActivity() {
         val shell = ViewModelProvider(this, viewModelFactory {
             initializer {
                 PhoneShellViewModel(createSavedStateHandle(), dependencies.authManager.sessionState,
-                    ContentAccessAuthority.state, PhoneShellViewModel.resolver(dependencies.libraryRepository))
+                    ContentAccessAuthority.state, PhoneShellViewModel.resolver(dependencies.libraryRepository),
+                    layoutPreferences = dependencies.layoutPreferences)
             }
         })[PhoneShellViewModel::class.java]
         val playbackSession = ViewModelProvider(this, viewModelFactory {

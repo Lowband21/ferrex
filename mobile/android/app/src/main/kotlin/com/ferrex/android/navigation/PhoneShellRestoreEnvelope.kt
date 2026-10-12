@@ -6,6 +6,10 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 
+/** Primary navigation keeps each library/query/mode viewport, independently of a layout-choice visit. */
+internal fun browseViewportKey(movieLibrary: String?, seriesLibrary: String?, mode: BrowseViewMode,
+    filter: MovieFilterMode, sort: MovieSortMode) = "library:$movieLibrary:$seriesLibrary:${mode.name}:${filter.name}:${sort.name}"
+
 @Serializable
 internal data class PhoneLibraryView(
     val libraryId: String,
@@ -25,6 +29,9 @@ internal data class PhoneViewport(
 @Serializable
 internal data class PhoneCollectionFrame(val collectionId: String, val navigationId: String, val callerDetail: String?, val callerDestination: String)
 
+@Serializable
+internal data class PhoneLayoutVisit(val key: String, val view: LayoutView, val mode: LayoutChoice)
+
 /** Non-executable primitives only. Playback contracts and operation/draft payloads are not fields. */
 @Serializable
 internal data class PhoneShellRestoreEnvelope(
@@ -40,6 +47,9 @@ internal data class PhoneShellRestoreEnvelope(
     val libraries: List<PhoneLibraryView> = emptyList(),
     val viewports: List<PhoneViewport> = emptyList(),
     val collections: List<PhoneCollectionFrame> = emptyList(),
+    val browseVisit: String = java.util.UUID.randomUUID().toString(),
+    val collectionDirectoryVisit: String = java.util.UUID.randomUUID().toString(),
+    val layoutVisits: List<PhoneLayoutVisit> = emptyList(),
 ) {
     val detailRoute: MediaRouteArgs? get() = detail?.let(MediaRoutePersistence::decode)
     val selectedTab: HomeLibraryTab get() = HomeLibraryTab.entries.first { it.name == tab }
@@ -51,6 +61,7 @@ internal data class PhoneShellRestoreEnvelope(
         libraries = libraries.distinctBy { it.tab to it.libraryId }.takeLast(16),
         viewports = viewports.distinctBy { it.key }.takeLast((32 - collections.size.coerceAtMost(32)).coerceAtLeast(0)),
         collections = collections.takeLast(32),
+        layoutVisits = layoutVisits.distinctBy { it.key to it.view }.takeLast(32),
     )
 
     companion object {
@@ -67,6 +78,7 @@ internal data class PhoneShellRestoreEnvelope(
                     bounded.viewports.isNotEmpty() -> bounded.copy(viewports = bounded.viewports.drop(1))
                     bounded.libraries.isNotEmpty() -> bounded.copy(libraries = bounded.libraries.drop(1))
                     bounded.collections.isNotEmpty() -> bounded.copy(collections = bounded.collections.drop(1))
+                    bounded.layoutVisits.isNotEmpty() -> bounded.copy(layoutVisits = bounded.layoutVisits.drop(1))
                     else -> return null
                 }
             }
@@ -79,6 +91,7 @@ internal data class PhoneShellRestoreEnvelope(
                 PhoneShellDestination.entries.none { it.name == value.destination } ||
                 HomeLibraryTab.entries.none { it.name == value.tab } ||
                 value.browseLayout !in setOf("Wide", "Posters") || value.collectionLayout !in setOf("Wide", "Posters") ||
+                listOf(value.browseVisit, value.collectionDirectoryVisit).any { it.length !in 1..128 } ||
                 listOfNotNull(value.movieLibraryId, value.seriesLibraryId).any { it.isBlank() || it.length > 2048 }) return null
             value.copy(
                 detail = value.detail?.takeIf { it.length <= 8192 && MediaRoutePersistence.decode(it) != null },
@@ -94,6 +107,7 @@ internal data class PhoneShellRestoreEnvelope(
                 },
                 viewports = value.viewports.filter { it.key.length in 1..8192 &&
                     (it.itemId == null || it.itemId.length in 1..2048) && it.index >= 0 && it.offset >= 0 },
+                layoutVisits = value.layoutVisits.filter { it.key.length in 1..8192 && it.view != LayoutView.Channels },
             ).bounded()
         }.getOrNull()
     }

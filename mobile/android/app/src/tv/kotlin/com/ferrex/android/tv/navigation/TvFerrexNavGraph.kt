@@ -42,6 +42,7 @@ import okhttp3.OkHttpClient
 internal fun TvFerrexNavGraph(
     authManager: AuthManager,
     playbackSession: com.ferrex.android.ui.player.PlaybackSessionViewModel,
+    layoutPreferences: com.ferrex.android.core.browse.LayoutPreferenceRepository? = null,
     collectionSaveController: CollectionSaveController? = null,
     collectionOccurrenceResolver: com.ferrex.android.core.collections.CollectionOccurrenceResolver? = null,
     libraryRepository: LibraryRepository? = null,
@@ -107,6 +108,7 @@ internal fun TvFerrexNavGraph(
         } else key(contentAuthority.snapshot?.cacheKey, contentAuthority.epoch) {
             TvHomeScreen(
             state = state,
+            layoutPreferences = layoutPreferences,
             collectionSaveController = collectionSaveController,
                         collectionOccurrenceResolver = collectionOccurrenceResolver,
             libraryRepository = libraryRepository,
