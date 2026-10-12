@@ -349,6 +349,16 @@ fn seed_http_fixture(
     String,
     std::thread::JoinHandle<Vec<(String, serde_json::Value)>>,
 ) {
+    seed_http_fixture_scoped(grant, None, None)
+}
+fn seed_http_fixture_scoped(
+    grant: ferrex_core::domain::content_access::ContentAccessSnapshot,
+    expected_type: Option<MediaTypeFilter>,
+    expected_library: Option<LibraryId>,
+) -> (
+    String,
+    std::thread::JoinHandle<Vec<(String, serde_json::Value)>>,
+) {
     use ferrex_core::api::types::{
         catalog_indices::*, collection_authoring::BrowseCollectionObservation,
         media_cards::*,
@@ -358,6 +368,18 @@ fn seed_http_fixture(
     listener.set_nonblocking(true).unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let worker = std::thread::spawn(move || {
+        let movie_count: usize =
+            if matches!(expected_type, Some(MediaTypeFilter::Series)) {
+                0
+            } else {
+                60
+            };
+        let series_count: usize =
+            if matches!(expected_type, Some(MediaTypeFilter::Movie)) {
+                0
+            } else {
+                2
+            };
         let mut journal = Vec::new();
         let deadline =
             std::time::Instant::now() + std::time::Duration::from_secs(10);
@@ -427,7 +449,18 @@ fn seed_http_fixture(
                 let request: ResolveMediaCardsRequest =
                     serde_json::from_value(body.clone()).unwrap();
                 assert_eq!(request.expected, Some(stamp.clone()));
-                assert_eq!(request.media_ids.len(), 50);
+                assert_eq!(
+                    request.media_ids.len(),
+                    (movie_count + series_count).min(50)
+                );
+                if matches!(expected_type, Some(MediaTypeFilter::Series)) {
+                    assert!(
+                        request
+                            .media_ids
+                            .iter()
+                            .all(|id| matches!(id, MediaID::Series(_)))
+                    );
+                }
                 let items = request
                     .media_ids
                     .iter()
@@ -464,21 +497,29 @@ fn seed_http_fixture(
             } else {
                 let request: AllLibraryIndicesRequest =
                     serde_json::from_value(body.clone()).unwrap();
-                assert_eq!(request.filters.media_type, None);
-                assert_eq!(request.library_id, None);
-                let query = crate::domains::ui::library_ui::all_libraries::expected_query(&request.filters, &grant.permitted_library_ids);
-                let mut items: Vec<_> = (0..60)
+                assert_eq!(request.filters.media_type, expected_type);
+                assert_eq!(request.library_id, expected_library);
+                let libraries = expected_library.map_or_else(
+                    || grant.permitted_library_ids.clone(),
+                    |library| vec![library],
+                );
+                let query = crate::domains::ui::library_ui::all_libraries::expected_query(&request.filters, &libraries);
+                let mut items: Vec<_> = (0..movie_count)
                     .map(|i| CatalogIndexEntry {
                         media_id: MediaID::Movie(MovieID(Uuid::from_u128(
-                            1000 + i,
+                            1000 + i as u128,
                         ))),
                         library_id: grant.permitted_library_ids[0],
                     })
                     .collect();
-                items.extend([700, 701].map(|id| CatalogIndexEntry {
-                    media_id: MediaID::Series(SeriesID(Uuid::from_u128(id))),
-                    library_id: grant.permitted_library_ids[0],
-                }));
+                items.extend([700, 701].into_iter().take(series_count).map(
+                    |id| CatalogIndexEntry {
+                        media_id: MediaID::Series(SeriesID(Uuid::from_u128(
+                            id,
+                        ))),
+                        library_id: grant.permitted_library_ids[0],
+                    },
+                ));
                 let ids: Vec<_> = items.iter().map(|i| i.media_id).collect();
                 let observation = BrowseCollectionObservation { authority:ferrex_core::api::types::collection_authoring::CollectionAuthoringAuthority { server_id:grant.server_id, policy_revision:grant.policy_revision, corpus_revision:grant.corpus_revision }, query_hash:ferrex_core::application::lab_selection::canonical_hash(&query).unwrap(), ordered_membership_hash:ferrex_core::application::lab_selection::canonical_hash(&ids).unwrap(), member_count:items.len() };
                 serde_json::to_value(AllLibraryIndicesResponse {
@@ -486,16 +527,18 @@ fn seed_http_fixture(
                     request_id: request.request_id,
                     stamp: stamp.clone(),
                     items,
-                    movies: (0..60).collect(),
-                    series: vec![60, 61],
+                    movies: (0..movie_count as u32).collect(),
+                    series: (movie_count as u32
+                        ..(movie_count + series_count) as u32)
+                        .collect(),
                     counts: CatalogPartitionCounts {
                         movies: CatalogPartitionCount {
                             total: 60,
-                            matched: 60,
+                            matched: movie_count as _,
                         },
                         series: CatalogPartitionCount {
                             total: 2,
-                            matched: 2,
+                            matched: series_count as _,
                         },
                     },
                     complete: true,
@@ -915,4 +958,325 @@ async fn live_series_candidate_stages_canonical_pin_without_changing_saved_scope
         assert!(w.draft.as_ref().unwrap().edits.is_empty());
         assert_eq!(w.published(), Some(&original));
     }
+}
+
+#[tokio::test]
+async fn candidate_media_type_search_keeps_valid_selection_query_order_and_staged_series()
+ {
+    let (mut state, id, api) = fixture(CollectionMediaScope::All).await;
+    let original = collections_tab(&state).unwrap().workspaces[&id]
+        .published()
+        .unwrap()
+        .clone();
+    let owner = state.content_access.as_ref().unwrap().permitted_library_ids[0];
+    let movie = card(owner, false, "A movie", Uuid::from_u128(500));
+    let series = card(owner, true, "The Good Place", Uuid::from_u128(501));
+    api.set_global_search_response(GlobalSearchResponse {
+        groups: [movie.clone(), series.clone()]
+            .into_iter()
+            .map(|card| GlobalSearchGroup {
+                id: card.id.clone(),
+                card,
+                primary_match: Some(GlobalSearchMatch {
+                    tier: GlobalSearchMatchTier::FullToken,
+                    field: ferrex_core::query::types::SearchField::Title,
+                    label: "Fixture token match".into(),
+                }),
+                episodes: vec![],
+                total_matching_episodes: 0,
+            })
+            .collect(),
+        total_groups: 2,
+        next_cursor: None,
+        policy_revision: 1,
+    });
+    let _ = update(&mut state, id, CandidateAction::Open);
+    let task = collections::update_collections_ui(
+        &mut state,
+        M::Workspace {
+            collection_id: id,
+            command: C::Query("good place the".into()),
+        },
+    )
+    .task;
+    complete(&mut state, task).await;
+    let w = collections_tab_mut(&mut state)
+        .workspaces
+        .get_mut(&id)
+        .unwrap();
+    let movie_key = w
+        .candidates
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .find(|row| row.media_id == movie.media_id)
+        .unwrap()
+        .item_key
+        .clone();
+    let series_key = w
+        .candidates
+        .as_ref()
+        .unwrap()
+        .rows
+        .iter()
+        .find(|row| row.media_id == series.media_id)
+        .unwrap()
+        .item_key
+        .clone();
+    w.select(movie_key.clone(), true).unwrap();
+    let _ = update(&mut state, id, CandidateAction::StageSelected);
+    let w = collections_tab_mut(&mut state)
+        .workspaces
+        .get_mut(&id)
+        .unwrap();
+    w.select(series_key.clone(), true).unwrap();
+    w.update(C::Order(
+        collections::model::CollectionViewOrder::TitleDescending,
+    ))
+    .unwrap();
+    let old_generation = w.candidates.as_ref().unwrap().generation;
+    let task = collections::update_collections_ui(
+        &mut state,
+        M::Workspace {
+            collection_id: id,
+            command: C::CandidateMediaType(CandidateMediaType::Series),
+        },
+    )
+    .task;
+    complete(&mut state, task).await;
+    let request = api.global_search_requests().pop().unwrap();
+    assert_eq!(request.filters.media_type, Some(MediaTypeFilter::Series));
+    assert!(request.filters.library_ids.is_empty());
+    let w = collections_tab(&state)
+        .unwrap()
+        .workspaces
+        .get(&id)
+        .unwrap();
+    let c = w.candidates.as_ref().unwrap();
+    assert_eq!(c.query, "good place the");
+    assert_eq!(
+        c.order,
+        collections::model::CollectionViewOrder::TitleDescending
+    );
+    assert_eq!(
+        c.rows.len(),
+        1,
+        "server reply cannot widen the selected type"
+    );
+    assert!(
+        c.selected.contains(&series_key),
+        "still-admitted selection survives the type read"
+    );
+    assert!(!c.selected.contains(&movie_key));
+    assert_eq!(
+        w.draft.as_ref().unwrap().edits.len(),
+        1,
+        "already staged Movie remains staged"
+    );
+    let _ = loaded(
+        &mut state,
+        id,
+        old_generation,
+        "good place the".into(),
+        Ok(vec![]),
+    );
+    assert_eq!(
+        collections_tab(&state).unwrap().workspaces[&id]
+            .candidates
+            .as_ref()
+            .unwrap()
+            .rows
+            .len(),
+        1,
+        "pre-change reply cannot publish"
+    );
+    let _ = update(&mut state, id, CandidateAction::StageSelected);
+    let w = collections_tab(&state)
+        .unwrap()
+        .workspaces
+        .get(&id)
+        .unwrap();
+    let ids: Vec<_> = w
+        .draft
+        .as_ref()
+        .unwrap()
+        .edits
+        .iter()
+        .filter_map(|edit| match edit {
+            ferrex_player_api::collection_authoring::CollectionEdit::Add {
+                media_id,
+                ..
+            } => Some(*media_id),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(ids, vec![movie.media_id, series.media_id]);
+    assert_eq!(w.published(), Some(&original));
+    assert_eq!(
+        w.draft.as_ref().unwrap().definition.summary.media_scope,
+        CollectionMediaScope::All
+    );
+    let task = collections::update_collections_ui(
+        &mut state,
+        M::Workspace {
+            collection_id: id,
+            command: C::CandidateMediaType(CandidateMediaType::AllAllowed),
+        },
+    )
+    .task;
+    complete(&mut state, task).await;
+    assert_eq!(
+        api.global_search_requests()
+            .pop()
+            .unwrap()
+            .filters
+            .media_type,
+        None
+    );
+    let w = collections_tab(&state)
+        .unwrap()
+        .workspaces
+        .get(&id)
+        .unwrap();
+    assert!(
+        w.candidates
+            .as_ref()
+            .unwrap()
+            .selected
+            .contains(&series_key)
+    );
+    assert_eq!(w.draft.as_ref().unwrap().edits.len(), 2);
+
+    let (mut restricted, id, api) = fixture(CollectionMediaScope::Types {
+        media_types: vec![CollectionMediaKind::Series],
+    })
+    .await;
+    let _ = update(&mut restricted, id, CandidateAction::Open);
+    let _ = collections::update_collections_ui(
+        &mut restricted,
+        M::Workspace {
+            collection_id: id,
+            command: C::CandidateMediaType(CandidateMediaType::Movies),
+        },
+    );
+    let w = &collections_tab(&restricted).unwrap().workspaces[&id];
+    assert!(w.error.is_some());
+    assert_eq!(
+        w.candidates.as_ref().unwrap().media_type,
+        CandidateMediaType::AllAllowed
+    );
+    assert!(
+        api.global_search_requests().is_empty(),
+        "invalid choice dispatches no search"
+    );
+    collections::search_collection_picker_filtered(
+        Arc::new(ferrex_player_search::SearchService::new(
+            Some(api.clone()),
+            None,
+        )),
+        "title".into(),
+        w.draft
+            .as_ref()
+            .unwrap()
+            .definition
+            .summary
+            .media_scope
+            .clone(),
+        CandidateMediaType::AllAllowed,
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        api.global_search_requests()
+            .pop()
+            .unwrap()
+            .filters
+            .media_type,
+        Some(MediaTypeFilter::Series),
+        "All allowed keeps the saved Series-only restriction"
+    );
+}
+
+#[tokio::test]
+async fn candidate_media_type_cold_seed_filters_series_before_summary_bound_and_keeps_library()
+ {
+    let (mut state, id, _) = fixture(CollectionMediaScope::All).await;
+    let owner = state.content_access.as_ref().unwrap().permitted_library_ids[0];
+    let scope = CollectionMediaScope::Library {
+        library_id: owner,
+        media_types: vec![],
+    };
+    let w = collections_tab_mut(&mut state)
+        .workspaces
+        .get_mut(&id)
+        .unwrap();
+    w.cancel_edit();
+    let mut published = w.published().unwrap().clone();
+    published.detail.summary.media_scope = scope.clone();
+    w.observe(published).unwrap();
+    w.begin_edit().unwrap();
+    let original = w.clone();
+    let (url, server) = seed_http_fixture_scoped(
+        state.content_access.clone().unwrap(),
+        Some(MediaTypeFilter::Series),
+        Some(owner),
+    );
+    let client = Arc::new(ferrex_player_api::ApiClient::new(url.clone()));
+    client
+        .set_token(Some(ferrex_core::player_prelude::AuthToken {
+            access_token: "type-fixture".into(),
+            refresh_token: "fixture".into(),
+            expires_in: 900,
+            session_id: None,
+            device_session_id: None,
+            user_id: None,
+            scope: Default::default(),
+        }))
+        .await;
+    state.server_url = url;
+    state.api_service = Arc::new(
+        ferrex_player_api::adapters::api_client_adapter::ApiClientAdapter::new(
+            client,
+        ),
+    );
+    collections::sync_collection_account(&mut state);
+    let tab = collections_tab_mut(&mut state);
+    tab.summaries
+        .push(original.published().unwrap().detail.summary.clone());
+    tab.workspaces.insert(id, original.clone());
+    let _ = update(&mut state, id, CandidateAction::Open);
+    let task = collections::update_collections_ui(
+        &mut state,
+        M::Workspace {
+            collection_id: id,
+            command: C::CandidateMediaType(CandidateMediaType::Series),
+        },
+    )
+    .task;
+    complete(&mut state, task).await;
+    let w = &collections_tab(&state).unwrap().workspaces[&id];
+    assert!(
+        w.candidates.as_ref().unwrap().error.is_none(),
+        "{:?}",
+        w.candidates.as_ref().unwrap().error
+    );
+    let rows = w.library_input().unwrap().rows;
+    assert_eq!(rows.len(), 2);
+    assert!(
+        rows.iter()
+            .all(|row| matches!(row.media_id, MediaID::Series(_)))
+    );
+    assert_eq!(
+        w.draft.as_ref().unwrap().definition.summary.media_scope,
+        scope
+    );
+    assert_eq!(w.published(), original.published());
+    let journal = server.join().unwrap();
+    assert_eq!(journal.len(), 4);
+    assert!(
+        journal
+            .iter()
+            .all(|(path, _)| !path.contains("references:resolve"))
+    );
 }

@@ -137,6 +137,7 @@ impl CollectionWorkspace {
         if let Some(c) = &mut self.candidates {
             c.query.clear();
             c.order = Default::default();
+            c.media_type = Default::default();
         } else {
             self.view = CollectionViewState::default();
         }

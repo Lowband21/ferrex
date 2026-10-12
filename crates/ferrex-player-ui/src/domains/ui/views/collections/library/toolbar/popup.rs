@@ -57,6 +57,12 @@ pub(super) fn with_panel<'a>(
     let mode = library_surface::retained(state)
         .preferences
         .mode(SurfaceId::Collection(id));
+    let can_reset = !workspace.active_query().is_empty()
+        || workspace.active_order() != Default::default()
+        || workspace.candidates.as_ref().is_some_and(|c| {
+            c.media_type
+                != collections::candidates::CandidateMediaType::AllAllowed
+        });
     let mut body = column![].spacing(4.0 * s).width(Length::Fill);
     match panel {
         P::Query => {
@@ -82,13 +88,50 @@ pub(super) fn with_panel<'a>(
                 .push(menu_item(
                     "Reset view",
                     false,
-                    (!workspace.active_query().is_empty()
-                        || workspace.active_order() != Default::default())
-                    .then(|| intent(id, C::ResetView)),
+                    can_reset.then(|| intent(id, C::ResetView)),
                     paint,
                 ));
         }
         P::Filters => {
+            if let Some(c) = &workspace.candidates {
+                use collections::candidates::CandidateMediaType as T;
+                let scope = &workspace
+                    .draft
+                    .as_ref()
+                    .unwrap()
+                    .definition
+                    .summary
+                    .media_scope;
+                let enabled = workspace.require_mutable().is_ok()
+                    && c.authority.is_current(state);
+                body = body.push(text("Media type").size(16.0 * s));
+                for (value, label) in [
+                    (T::AllAllowed, "All allowed"),
+                    (T::Movies, "Movies"),
+                    (T::Series, "Series"),
+                ] {
+                    if value.allowed_in(scope) {
+                        body = body.push(menu_item(
+                            label,
+                            c.media_type == value,
+                            enabled.then(|| {
+                                intent(id, C::CandidateMediaType(value))
+                            }),
+                            paint,
+                        ));
+                    }
+                }
+                body = body.push(
+                    container(Space::new().height(s))
+                        .width(Length::Fill)
+                        .style(|_| iced::widget::container::Style {
+                            background: Some(
+                                iced::Color::from_rgb8(41, 60, 68).into(),
+                            ),
+                            ..Default::default()
+                        }),
+                );
+            }
             body = body
                 .push(menu_item(
                     "Clear title filter",
@@ -100,9 +143,7 @@ pub(super) fn with_panel<'a>(
                 .push(menu_item(
                     "Reset view",
                     false,
-                    (!workspace.active_query().is_empty()
-                        || workspace.active_order() != Default::default())
-                    .then(|| intent(id, C::ResetView)),
+                    can_reset.then(|| intent(id, C::ResetView)),
                     paint,
                 ));
         }

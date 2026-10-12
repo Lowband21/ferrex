@@ -13,6 +13,7 @@ pub enum CollectionWorkspaceCommand {
     ClearOverlay(ferrex_model::MediaID),
     CancelEdit,
     Query(String),
+    CandidateMediaType(super::candidates::CandidateMediaType),
     Order(CollectionViewOrder),
     ResetView,
     Select {
@@ -83,6 +84,27 @@ impl CollectionWorkspace {
                 } else {
                     self.view.order = order;
                 }
+                self.invalidate_projection();
+                Ok(())
+            }
+            CollectionWorkspaceCommand::CandidateMediaType(media_type) => {
+                let scope =
+                    &self.require_mutable()?.definition.summary.media_scope;
+                if !media_type.allowed_in(scope) {
+                    return Err(
+                        "Choose a media type allowed by this collection",
+                    );
+                }
+                let c =
+                    self.candidates.as_mut().ok_or("Open Add titles first")?;
+                c.media_type = media_type;
+                c.searching = true;
+                c.generation = uuid::Uuid::new_v4();
+                c.rows.retain(|row| media_type.allows(&row.media_id));
+                c.items.retain(|item| media_type.allows(&item.media_id));
+                let keys: std::collections::HashSet<_> =
+                    c.rows.iter().map(|row| row.item_key.clone()).collect();
+                c.selected.retain(|key| keys.contains(key));
                 self.invalidate_projection();
                 Ok(())
             }

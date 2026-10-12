@@ -541,14 +541,21 @@ pub(super) fn view_options<'a>(
     mode: ViewMode,
     paint: SourceControlPaint,
 ) -> iced::widget::Column<'a, UiMessage> {
-    body = body
-        .push(menu_item(
-            "Filter titles",
+    body = body.push(menu_item(
+        "Filter titles",
+        false,
+        Some(action(id, A::Open(P::Query))),
+        paint,
+    ));
+    if workspace.candidates.is_some() {
+        body = body.push(menu_item(
+            "Filters",
             false,
-            Some(action(id, A::Open(P::Query))),
+            Some(action(id, A::Open(P::Filters))),
             paint,
-        ))
-        .push(menu_item(
+        ));
+    }
+    body = body.push(menu_item(
             "Clear title filter",
             false,
             (!workspace.active_query().is_empty())
@@ -559,7 +566,11 @@ pub(super) fn view_options<'a>(
             "Reset view",
             false,
             (!workspace.active_query().is_empty()
-                || workspace.active_order() != Default::default())
+                || workspace.active_order() != Default::default()
+                || workspace.candidates.as_ref().is_some_and(|c| {
+                    c.media_type
+                        != collections::candidates::CandidateMediaType::AllAllowed
+                }))
             .then(|| intent(id, C::ResetView)),
             paint,
         ));

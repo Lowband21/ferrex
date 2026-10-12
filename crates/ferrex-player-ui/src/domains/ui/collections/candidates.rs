@@ -14,7 +14,7 @@ use crate::{
     state::State,
 };
 use ferrex_core::api::types::collections::{
-    CollectionId, CollectionMediaScope, CollectionMember,
+    CollectionId, CollectionMediaKind, CollectionMediaScope, CollectionMember,
     CollectionMemberAvailabilityStatus, CollectionMemberKey,
 };
 use iced::Task;
@@ -27,6 +27,7 @@ pub(crate) struct CandidateState {
     pub authority: ContentTaskAuthority,
     pub query: String,
     pub order: super::model::CollectionViewOrder,
+    pub media_type: CandidateMediaType,
     pub rows: Vec<CollectionMember>,
     pub items: Vec<CollectionPickerItem>,
     pub visit: Uuid,
@@ -37,6 +38,47 @@ pub(crate) struct CandidateState {
     pub staged: bool,
     pub restore_surface: SurfaceState,
     pub restore_mode: ViewMode,
+}
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub enum CandidateMediaType {
+    #[default]
+    AllAllowed,
+    Movies,
+    Series,
+}
+impl CandidateMediaType {
+    pub(crate) fn kind(self) -> Option<CollectionMediaKind> {
+        match self {
+            Self::AllAllowed => None,
+            Self::Movies => Some(CollectionMediaKind::Movie),
+            Self::Series => Some(CollectionMediaKind::Series),
+        }
+    }
+    pub(crate) fn allows(self, media: &ferrex_model::MediaID) -> bool {
+        self.kind().is_none_or(|kind| kind == media.into())
+    }
+    pub(crate) fn allowed_in(self, scope: &CollectionMediaScope) -> bool {
+        let Some(kind) = self.kind() else {
+            return true;
+        };
+        match scope {
+            CollectionMediaScope::All => true,
+            CollectionMediaScope::Types { media_types } => {
+                media_types.contains(&kind)
+            }
+            CollectionMediaScope::Library { media_types, .. } => {
+                media_types.is_empty() || media_types.contains(&kind)
+            }
+            CollectionMediaScope::ExplicitItems { item_keys } => {
+                let prefix = match self {
+                    Self::Movies => "movie:",
+                    Self::Series => "series:",
+                    Self::AllAllowed => unreachable!(),
+                };
+                item_keys.iter().any(|key| key.as_str().starts_with(prefix))
+            }
+        }
+    }
 }
 #[derive(Debug, Clone)]
 pub enum CandidateAction {
@@ -87,10 +129,15 @@ fn permitted(
         return vec![];
     };
     let mut seen = HashSet::new();
+    let media_type = workspace
+        .candidates
+        .as_ref()
+        .map_or(CandidateMediaType::AllAllowed, |c| c.media_type);
     items.into_iter().filter(|item|{
         item.library_id.is_some_and(|owner| grant.permitted_library_ids.contains(&owner))
             && item.media_kind == (&item.media_id).into()
             && !item.media_id.as_uuid().is_nil()
+            && media_type.allows(&item.media_id)
             && (!draft.is_live() || matches!(item.media_id,ferrex_model::MediaID::Movie(_)|ferrex_model::MediaID::Series(_)))
             && super::validate_media_scope_for_picker(&draft.definition.summary,item).is_ok()
             && (!matches!(&draft.definition.summary.media_scope,CollectionMediaScope::Library {library_id,..} if item.library_id!=Some(*library_id)))
@@ -142,6 +189,7 @@ pub(crate) fn update(
                 authority,
                 query: String::new(),
                 order: Default::default(),
+                media_type: Default::default(),
                 rows: Vec::new(),
                 items: Vec::new(),
                 visit: w.media_hydration.visit,
@@ -262,6 +310,19 @@ pub(crate) fn search(
     state: &mut State,
     id: CollectionId,
 ) -> Task<DomainMessage> {
+    search_with_selection(state, id, false)
+}
+pub(crate) fn search_preserving_selection(
+    state: &mut State,
+    id: CollectionId,
+) -> Task<DomainMessage> {
+    search_with_selection(state, id, true)
+}
+fn search_with_selection(
+    state: &mut State,
+    id: CollectionId,
+    preserve_selection: bool,
+) -> Task<DomainMessage> {
     if !matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == id)
     {
         return Task::none();
@@ -300,11 +361,16 @@ pub(crate) fn search(
     let query = c.query.trim().to_owned();
     c.generation = Uuid::new_v4();
     let generation = c.generation;
-    c.selected.clear();
+    if !preserve_selection {
+        c.selected.clear();
+    }
+    let media_type = c.media_type;
     c.error = None;
     c.searching = true;
-    c.rows.clear();
-    c.items.clear();
+    if !preserve_selection {
+        c.rows.clear();
+        c.items.clear();
+    }
     w.invalidate_projection();
     if query.is_empty() {
         return seed(state, id, generation);
@@ -313,10 +379,11 @@ pub(crate) fn search(
         state,
         CollectionOperation::Picker(id),
         Task::perform(
-            super::search_collection_picker_scoped(
+            super::search_collection_picker_filtered(
                 service,
                 query.clone(),
                 scope.unwrap_or(CollectionMediaScope::All),
+                media_type,
             ),
             move |result| {
                 DomainMessage::Ui(
@@ -370,9 +437,17 @@ pub(crate) fn loaded(
             Ok(items) => {
                 c.rows = rows(&items);
                 c.items = items;
+                let keys: HashSet<_> =
+                    c.rows.iter().map(|row| row.item_key.clone()).collect();
+                c.selected.retain(|key| keys.contains(key));
                 c.error = None;
             }
-            Err(error) => c.error = Some(error),
+            Err(error) => {
+                c.rows.clear();
+                c.items.clear();
+                c.selected.clear();
+                c.error = Some(error);
+            }
         }
         w.invalidate_projection();
     }
@@ -406,10 +481,10 @@ fn seed(
     let Some(grant) = authority.snapshot.clone() else {
         return Task::none();
     };
-    let Some(scope) = collections_tab(state)
+    let Some((scope, selected_type)) = collections_tab(state)
         .and_then(|t| t.workspaces.get(&id))
-        .and_then(|w| w.draft.as_ref())
-        .map(|d| d.definition.summary.media_scope.clone())
+        .and_then(|w| w.draft.as_ref().zip(w.candidates.as_ref()))
+        .map(|(d, c)| (d.definition.summary.media_scope.clone(), c.media_type))
     else {
         return Task::none();
     };
@@ -422,6 +497,7 @@ fn seed(
             media_types,
         } => (Some(library_id), media_types),
     };
+    let kinds = selected_type.kind().map_or(kinds, |kind| vec![kind]);
     let media_type = match kinds.as_slice() {
         [ferrex_core::api::types::collections::CollectionMediaKind::Movie] => {
             Some(MediaTypeFilter::Movie)
@@ -485,6 +561,7 @@ fn seed(
                     for partition in applied.index.groups() {
                         if let Some(key) = partition.get(i) {
                             if scope.allows_media(&key.media_id)
+                                && selected_type.allows(&key.media_id)
                                 && seen.insert(key.media_id)
                                 && !key.media_id.as_uuid().is_nil()
                             {

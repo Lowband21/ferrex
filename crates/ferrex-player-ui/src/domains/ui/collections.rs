@@ -648,6 +648,23 @@ async fn search_collection_picker_scoped(
     query: String,
     scope: CollectionMediaScope,
 ) -> Result<Vec<CollectionPickerItem>, String> {
+    search_collection_picker_filtered(
+        search_service,
+        query,
+        scope,
+        candidates::CandidateMediaType::AllAllowed,
+    )
+    .await
+}
+async fn search_collection_picker_filtered(
+    search_service: Arc<SearchService>,
+    query: String,
+    scope: CollectionMediaScope,
+    selected_type: candidates::CandidateMediaType,
+) -> Result<Vec<CollectionPickerItem>, String> {
+    if !selected_type.allowed_in(&scope) {
+        return Ok(Vec::new());
+    }
     let query = query.trim();
     if query.is_empty() {
         return Ok(Vec::new());
@@ -668,6 +685,8 @@ async fn search_collection_picker_scoped(
             media_types,
         } => (vec![library_id.0], media_types),
     };
+    let media_types =
+        selected_type.kind().map_or(media_types, |kind| vec![kind]);
     let media_type = match media_types.as_slice() {
         [CollectionMediaKind::Movie] => {
             Some(ferrex_core::query::types::MediaTypeFilter::Movie)
@@ -1236,6 +1255,9 @@ pub fn update_collections_ui(
                 commands::CollectionWorkspaceCommand::BeginEdit
                     | commands::CollectionWorkspaceCommand::Undo
                     | commands::CollectionWorkspaceCommand::Title(_)
+                    | commands::CollectionWorkspaceCommand::CandidateMediaType(
+                        _
+                    )
                     | commands::CollectionWorkspaceCommand::ClearOverlay(_)
                     | commands::CollectionWorkspaceCommand::Add(_)
                     | commands::CollectionWorkspaceCommand::Remove(_)
@@ -1275,18 +1297,28 @@ pub fn update_collections_ui(
                 &command,
                 commands::CollectionWorkspaceCommand::Query(_)
                     | commands::CollectionWorkspaceCommand::Order(_)
+                    | commands::CollectionWorkspaceCommand::CandidateMediaType(
+                        _
+                    )
                     | commands::CollectionWorkspaceCommand::ResetView
             );
             let candidate_query = matches!(
                 &command,
                 commands::CollectionWorkspaceCommand::Query(_)
                     | commands::CollectionWorkspaceCommand::ResetView
+                    | commands::CollectionWorkspaceCommand::CandidateMediaType(
+                        _
+                    )
             ) && collections_tab(state)
                 .and_then(|t| t.workspaces.get(&collection_id))
                 .is_some_and(|w| w.candidates.is_some());
             let cancel = matches!(
                 &command,
                 commands::CollectionWorkspaceCommand::CancelEdit
+            );
+            let preserve_candidate_selection = matches!(
+                &command,
+                commands::CollectionWorkspaceCommand::CandidateMediaType(_)
             );
             let candidate_return = if cancel {
                 candidates::update(
@@ -1311,8 +1343,19 @@ pub fn update_collections_ui(
             }
             let search = Task::batch([
                 candidate_return,
-                if candidate_query {
-                    candidates::search(state, collection_id)
+                if candidate_query
+                    && collections_tab(state)
+                        .and_then(|t| t.workspaces.get(&collection_id))
+                        .is_some_and(|w| w.error.is_none())
+                {
+                    if preserve_candidate_selection {
+                        candidates::search_preserving_selection(
+                            state,
+                            collection_id,
+                        )
+                    } else {
+                        candidates::search(state, collection_id)
+                    }
                 } else {
                     Task::none()
                 },
