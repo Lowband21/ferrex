@@ -378,7 +378,22 @@ fn popup(state: &State, menu: Menu) -> Element<'_, UiMessage> {
                 ))),
                 scale,
             ));
-            for (i, option) in SortOption::OPTIONS.iter().enumerate() {
+            let series = matches!(
+                state.tab_manager.active_tab(),
+                crate::domains::ui::tabs::TabState::Library(tab)
+                    if tab.library_type == ferrex_core::player_prelude::LibraryType::Series
+            );
+            let options = SortOption::OPTIONS.iter().filter(|option| {
+                // The Series index has no runtime, and its created_at is a
+                // series record timestamp rather than a file creation time.
+                !series
+                    || !matches!(
+                        option.value,
+                        ferrex_core::player_prelude::SortBy::Runtime
+                            | ferrex_core::player_prelude::SortBy::CreatedAt
+                    )
+            });
+            for (i, option) in options.enumerate() {
                 let selected = state.domains.ui.state.sort_by == option.value;
                 let label = row![
                     text(if selected { "✓" } else { " " }).size(14.0 * scale),

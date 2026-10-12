@@ -427,7 +427,7 @@ impl HttpFixture {
                                 .load(Ordering::SeqCst),
                             library_scoped_indices_v1: supports_cards
                                 .load(Ordering::SeqCst),
-                            supported_sorts: vec![SortBy::Title],
+                            supported_sorts: vec![SortBy::Title, SortBy::Rating],
                             supported_filter_modes: vec![],
                             max_members: 100_000,
                             home_row_windows_v1: supports_home
@@ -1423,6 +1423,69 @@ async fn cold_series_wide_reads_no_rich_data_until_clicked_series_details_prepar
     state.tab_manager.set_active_tab(TabId::Library(id));
     let message = output(scoped_indices::reconcile(&mut state)).await;
     drop(apply(&mut state, message));
+    // The normal Browse control reducer must keep a Series query bound to this
+    // library through sort/filter reads, without using the rich catalogue.
+    use crate::domains::ui::views::browse_controls::{
+        self, Message as Control,
+    };
+    use ferrex_core::player_prelude::{SortBy, SortOrder, UiGenre};
+    for action in [
+        LibraryUiMessage::SetSortBy(SortBy::Rating),
+        LibraryUiMessage::ToggleSortOrder,
+    ] {
+        let message = output(
+            browse_controls::update(
+                &mut state,
+                Control::Pick(Box::new(action)),
+            )
+            .task,
+        )
+        .await;
+        drop(apply(&mut state, message));
+        let TabState::Library(tab) = state.tab_manager.active_tab() else {
+            panic!("Series control owner")
+        };
+        assert!(
+            tab.query.error.is_none(),
+            "Series sort response: {:?}",
+            tab.query.error
+        );
+    }
+    drop(library_ui::update_library_ui(
+        &mut state,
+        LibraryUiMessage::ToggleFilterGenre(UiGenre::SciFiFantasy),
+    ));
+    let message = output(
+        library_ui::update_library_ui(
+            &mut state,
+            LibraryUiMessage::ApplyFilters,
+        )
+        .task,
+    )
+    .await;
+    drop(apply(&mut state, message));
+    let capture =
+        super::super::query_state::capture_browse_save(&state).unwrap();
+    let ferrex_player_api::collection_authoring::BrowseCollectionInput::Expression { query } = capture.input else { panic!("Series controls retain their accepted query") };
+    assert_eq!(query.filters.library_ids, vec![id.0]);
+    assert_eq!(
+        query.filters.media_type,
+        Some(ferrex_core::player_prelude::MediaTypeFilter::Series)
+    );
+    assert_eq!(query.filters.genres, vec!["sci-fi & fantasy"]);
+    assert_eq!(query.sort.primary, SortBy::Rating);
+    assert_eq!(query.sort.order, SortOrder::Descending);
+    let requests = server.calls.lock().unwrap();
+    let request = requests
+        .iter()
+        .rev()
+        .find(|(path, _)| path == "/api/v1/libraries/indices/all")
+        .unwrap();
+    let request: AllLibraryIndicesRequest =
+        serde_json::from_value(request.1.clone()).unwrap();
+    assert_eq!(request.library_id, Some(id));
+    assert_eq!(request.filters.genres, vec!["Sci-Fi & Fantasy"]);
+    drop(requests);
     let message = output(card_summaries::ensure_browse(&mut state)).await;
     drop(apply(&mut state, message));
     assert_no_rich(&server.calls);

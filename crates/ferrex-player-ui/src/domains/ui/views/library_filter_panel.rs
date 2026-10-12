@@ -27,7 +27,13 @@ pub fn library_filter_panel<'a>(state: &'a State) -> Element<'a, UiMessage> {
 
     let mut genre_groups = column![].spacing(8).width(Length::Fill);
 
-    for chunk in UiGenre::all().chunks(GENRES_PER_ROW) {
+    let genres = match state.tab_manager.active_tab() {
+        crate::domains::ui::tabs::TabState::Library(tab) => {
+            UiGenre::for_library_type(tab.library_type)
+        }
+        _ => UiGenre::all(),
+    };
+    for chunk in genres.chunks(GENRES_PER_ROW) {
         let mut chunk_row = row![].spacing(8).align_y(Alignment::Center);
 
         for genre in chunk {
