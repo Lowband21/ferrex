@@ -11,14 +11,20 @@ use ferrex_core::{
     api::types::{ApiResponse, MarkSystemCollectionsStaleRequest},
     domain::users::user::User,
     domain::watch::{
-        ContinueWatchingItem, UpdateProgressRequest, UserWatchState,
+        ContinueWatchingItem, UserWatchState, WatchProgressInput,
+        WatchProgressValidation,
     },
 };
 use ferrex_model::VideoMediaType;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::infra::app_state::AppState;
+use crate::{
+    handlers::watch_target::{
+        ResolvedWatchTarget, progress_write_error, resolve_watch_target,
+    },
+    infra::app_state::AppState,
+};
 
 #[derive(Debug, Deserialize)]
 pub struct ContinueWatchingQuery {
@@ -51,155 +57,6 @@ pub struct UpdateProgressBody {
     pub episode: Option<EpisodeKey>,
     #[serde(default)]
     pub last_media_uuid: Option<Uuid>,
-}
-
-#[derive(Debug, Clone, Copy)]
-struct ResolvedWatchTarget {
-    logical_media_id: Uuid,
-    media_type: VideoMediaType,
-    last_media_uuid: Option<Uuid>,
-}
-
-fn parse_media_type_label(label: &str) -> Option<VideoMediaType> {
-    match label.to_ascii_lowercase().as_str() {
-        "movie" => Some(VideoMediaType::Movie),
-        "series" => Some(VideoMediaType::Series),
-        "season" => Some(VideoMediaType::Season),
-        "episode" => Some(VideoMediaType::Episode),
-        _ => None,
-    }
-}
-
-async fn resolve_watch_target(
-    state: &AppState,
-    media_id: Uuid,
-    media_type: Option<VideoMediaType>,
-    last_media_uuid: Option<Uuid>,
-) -> Result<ResolvedWatchTarget, (StatusCode, String)> {
-    let postgres = state.postgres();
-    let pool = postgres.pool();
-
-    if let Some(row) = sqlx::query!(
-        r#"
-        SELECT media_id, media_type::text AS "media_type!"
-        FROM media_files
-        WHERE id = $1
-          AND is_available = TRUE
-        "#,
-        media_id
-    )
-    .fetch_optional(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to resolve playable media id: {e}"),
-        )
-    })? {
-        let logical_media_id = row.media_id;
-        let resolved_media_type = parse_media_type_label(&row.media_type)
-            .ok_or_else(|| {
-                (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    "Resolved media file had an unsupported media_type"
-                        .to_string(),
-                )
-            })?;
-
-        if let Some(requested) = media_type
-            && requested != resolved_media_type
-        {
-            return Err((
-                StatusCode::BAD_REQUEST,
-                format!(
-                    "media_type {:?} did not match resolved playback target {:?}",
-                    requested, resolved_media_type
-                ),
-            ));
-        }
-
-        return Ok(ResolvedWatchTarget {
-            logical_media_id,
-            media_type: resolved_media_type,
-            last_media_uuid: last_media_uuid.or(Some(media_id)),
-        });
-    }
-
-    if let Some(media_type) = media_type {
-        return Ok(ResolvedWatchTarget {
-            logical_media_id: media_id,
-            media_type,
-            last_media_uuid,
-        });
-    }
-
-    if sqlx::query_scalar!(
-        r#"SELECT EXISTS(SELECT 1 FROM movie_references WHERE id = $1) AS "exists!""#,
-        media_id
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to resolve movie watch target: {e}"),
-        )
-    })? {
-        return Ok(ResolvedWatchTarget {
-            logical_media_id: media_id,
-            media_type: VideoMediaType::Movie,
-            last_media_uuid,
-        });
-    }
-
-    if sqlx::query_scalar!(
-        r#"SELECT EXISTS(SELECT 1 FROM episode_references WHERE id = $1) AS "exists!""#,
-        media_id
-    )
-    .fetch_one(pool)
-    .await
-    .map_err(|e| {
-        (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("Failed to resolve episode watch target: {e}"),
-        )
-    })? {
-        return Ok(ResolvedWatchTarget {
-            logical_media_id: media_id,
-            media_type: VideoMediaType::Episode,
-            last_media_uuid,
-        });
-    }
-
-    Err((
-        StatusCode::BAD_REQUEST,
-        format!(
-            "Unable to resolve media {} to a logical movie/episode target",
-            media_id
-        ),
-    ))
-}
-
-async fn resolve_update_progress_request(
-    state: &AppState,
-    body: UpdateProgressBody,
-) -> Result<UpdateProgressRequest, (StatusCode, String)> {
-    let target = resolve_watch_target(
-        state,
-        body.media_id,
-        body.media_type,
-        body.last_media_uuid,
-    )
-    .await?;
-
-    Ok(UpdateProgressRequest {
-        media_id: target.logical_media_id,
-        media_type: target.media_type,
-        position: body.position,
-        duration: body.duration,
-        episode: body.episode,
-        last_media_uuid: target.last_media_uuid,
-    })
 }
 
 fn require_media_type(
@@ -312,49 +169,22 @@ pub async fn update_progress_handler(
     Extension(corpus): Extension<AuthorizedCorpus>,
     Json(body): Json<UpdateProgressBody>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    authorize_watch_id(&state, &corpus, body.media_id).await?;
-    if let Some(id) = body.last_media_uuid {
-        authorize_watch_id(&state, &corpus, id).await?;
-    }
-    let mut request = resolve_update_progress_request(&state, body).await?;
-    // Derive episode identity from the authorized canonical episode; a client
-    // cannot point watch-state writes at a different TMDB identity.
-    request.episode = if request.media_type == VideoMediaType::Episode {
-        Some(
-            resolve_episode_key_for_logical_media(&state, request.media_id)
-                .await?,
-        )
-    } else {
-        None
-    };
-
-    // Validate the request
-    if request.position < 0.0 || request.duration <= 0.0 {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "Invalid position or duration".to_string(),
-        ));
-    }
-
-    if request.position > request.duration {
-        return Err((
-            StatusCode::BAD_REQUEST,
-            "Position cannot exceed duration".to_string(),
-        ));
-    }
-
-    // Update progress in database
     state
         .unit_of_work()
         .watch_status
-        .update_watch_progress(user.id, &request)
+        .update_watch_progress_authorized(
+            &corpus,
+            &WatchProgressInput {
+                media_id: body.media_id,
+                media_type: body.media_type,
+                position: body.position,
+                duration: body.duration,
+                last_media_uuid: body.last_media_uuid,
+                validation: WatchProgressValidation::JsonBounds,
+            },
+        )
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to update progress: {}", e),
-            )
-        })?;
+        .map_err(progress_write_error)?;
     mark_system_discovery_watch_state_stale(&state, user.id).await?;
 
     Ok(StatusCode::NO_CONTENT)

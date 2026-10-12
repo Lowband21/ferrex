@@ -38,6 +38,16 @@ pub trait WatchStatusRepository: Send + Sync {
         ))
     }
 
+    async fn update_watch_progress_authorized(
+        &self,
+        _corpus: &crate::domain::content_access::AuthorizedCorpus,
+        _input: &crate::domain::watch::WatchProgressInput,
+    ) -> Result<()> {
+        Err(crate::error::MediaError::Internal(
+            "Authorized watch writes are not configured".into(),
+        ))
+    }
+
     async fn update_watch_progress(
         &self,
         user_id: Uuid,

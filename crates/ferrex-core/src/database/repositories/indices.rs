@@ -1,4 +1,5 @@
 pub mod catalog;
+pub mod home_rows;
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
 use sqlx::{PgConnection, PgPool, Postgres, pool::PoolConnection};

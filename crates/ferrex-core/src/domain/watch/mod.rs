@@ -417,6 +417,33 @@ pub struct UpdateProgressRequest {
     pub last_media_uuid: Option<Uuid>,
 }
 
+/// Maximum canonical-plus-alias UUIDs transported for one progress mutation.
+/// 4,096 UUIDs occupy 64 KiB of UUID payload (about 80 KiB in PostgreSQL's
+/// binary array format). Preparation probes at most one extra entry and refuses
+/// overflow before returning an array or changing watch state; it never truncates.
+pub const MAX_WATCH_PROGRESS_CLEANUP_UUIDS: usize = 4096;
+
+/// Internal write policy; this is not a client wire field.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchProgressValidation {
+    JsonBounds,
+    ExistingStreaming,
+}
+
+/// Raw target submitted to the repository's authorized progress boundary.
+/// Canonical identity, cleanup aliases and episode identity are prepared there,
+/// on one connection after authority and account locks. Client episode hints
+/// deliberately have no place in this input.
+#[derive(Debug, Clone)]
+pub struct WatchProgressInput {
+    pub media_id: Uuid,
+    pub media_type: Option<VideoMediaType>,
+    pub position: f32,
+    pub duration: f32,
+    pub last_media_uuid: Option<Uuid>,
+    pub validation: WatchProgressValidation,
+}
+
 /// Watch progress percentage
 #[derive(Debug, Clone, Copy)]
 pub struct WatchProgress(f32);

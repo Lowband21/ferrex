@@ -34,9 +34,12 @@ use ferrex_core::{
 };
 use std::{sync::Arc, time::Duration};
 
+mod rows;
+
 pub fn routes(catalog: Arc<HomeCatalog>) -> Router<AppState> {
     Router::new()
         .route(v1::home::ROOT, get(read))
+        .route(v1::home::READ_ROWS, post(rows::read))
         .route(v1::home::LAYOUT, put(layout))
         .route(v1::home::ATTACH, post(attach))
         .route(v1::home::DETACH, post(detach))

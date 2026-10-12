@@ -8,7 +8,10 @@ use chrono::Utc;
 use ferrex_core::api::types::ApiResponse;
 use ferrex_core::database::repository_ports::media_files::PlaybackMediaSource;
 use ferrex_core::domain::content_access::AuthorizedCorpus;
-use ferrex_core::domain::{users::user::User, watch::UpdateProgressRequest};
+use ferrex_core::domain::{
+    users::user::User,
+    watch::{WatchProgressInput, WatchProgressValidation},
+};
 use ferrex_model::VideoMediaType;
 use serde::Deserialize;
 use serde::Serialize;
@@ -18,7 +21,9 @@ use tokio_util::io::ReaderStream;
 use tracing::{debug, error, info, warn};
 use uuid::Uuid;
 
-use crate::infra::app_state::AppState;
+use crate::{
+    handlers::watch_target::progress_write_error, infra::app_state::AppState,
+};
 
 const MEDIA_ERROR_HEADER: HeaderName = HeaderName::from_static("x-media-error");
 const CACHE_CONTROL_PRIVATE_NO_STORE: HeaderValue =
@@ -378,50 +383,26 @@ pub async fn playback_ticket_handler(
 pub async fn report_progress_handler(
     State(state): State<AppState>,
     Extension(corpus): Extension<AuthorizedCorpus>,
-    Extension(user): Extension<User>,
+    Extension(_user): Extension<User>,
     Path((media_type, media_id)): Path<(VideoMediaType, Uuid)>,
     Json(progress): Json<ProgressReport>,
 ) -> Result<StatusCode, (StatusCode, String)> {
-    if !state
-        .unit_of_work()
-        .content_access
-        .ensure_media_access(
-            &corpus,
-            ferrex_model::MediaID::from((media_id, media_type)),
-        )
-        .await
-        .map_err(|_| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                "Content access unavailable".to_string(),
-            )
-        })?
-    {
-        return Err((StatusCode::NOT_FOUND, "Media not found".to_string()));
-    }
-
-    // Create update request
-    let request = UpdateProgressRequest {
-        media_id,
-        media_type,
-        position: progress.position,
-        duration: progress.duration,
-        episode: None,
-        last_media_uuid: Some(media_id),
-    };
-
-    // Update progress
     state
         .unit_of_work()
         .watch_status
-        .update_watch_progress(user.id, &request)
+        .update_watch_progress_authorized(
+            &corpus,
+            &WatchProgressInput {
+                media_id,
+                media_type: Some(media_type),
+                position: progress.position,
+                duration: progress.duration,
+                last_media_uuid: None,
+                validation: WatchProgressValidation::ExistingStreaming,
+            },
+        )
         .await
-        .map_err(|e| {
-            (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to update progress: {}", e),
-            )
-        })?;
+        .map_err(progress_write_error)?;
 
     Ok(StatusCode::NO_CONTENT)
 }
