@@ -124,18 +124,40 @@ pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
     {
         *policy_mut(state) = Policy::default();
     }
+    if policy(state).login.as_ref().is_some_and(|old| {
+        old.snapshot.is_none() && state.content_access.is_some()
+    }) {
+        // The outer router rejects callbacks captured before initial content
+        // verification. Restart their owners rather than retain pending flags
+        // for completions that can no longer reach these reducers.
+        let libraries = policy(state).libraries.clone();
+        *policy_mut(state) = Policy {
+            login: ContentTaskAuthority::capture(state),
+            libraries,
+            ..Default::default()
+        };
+        let surfaces = super::retained_mut(state);
+        if !surfaces.preferences_ready {
+            surfaces.preferences_requested = false;
+        }
+    }
+    let preferences = if policy(state).libraries.is_some() {
+        super::load_preferences(state)
+    } else {
+        Task::none()
+    };
     if policy(state).flight.is_some()
         || policy(state).error.is_some()
         || policy(state).libraries.is_none()
     {
-        return Task::none();
+        return preferences;
     }
     let rich = policy(state).metadata_ready;
     if rich && (rich_ready(state) || !needs_rich(state)) {
-        return Task::none();
+        return preferences;
     }
     let Some(authority) = ContentTaskAuthority::capture(state) else {
-        return Task::none();
+        return preferences;
     };
     let request = Uuid::new_v4();
     policy_mut(state).flight = Some(request);
@@ -143,7 +165,7 @@ pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
     let disk = state.disk_media_repo_cache.clone();
     let libraries = policy(state).libraries.clone().unwrap();
     let fence = card_summaries::session_fence(state);
-    Task::perform(
+    let bootstrap = Task::perform(
         async move {
             crate::domains::library::update_handlers::library_loaded::fetch_libraries_bootstrap_with_policy(api, disk, libraries, rich).await.map_err(|e| e.to_string())
         },
@@ -159,7 +181,8 @@ pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
                 .into(),
             )
         },
-    )
+    );
+    Task::batch([preferences, bootstrap])
 }
 pub(crate) fn update(
     state: &mut State,

@@ -263,11 +263,16 @@ pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
         .login
         .as_ref()
         .is_some_and(|a| same_login(a, state))
+        || cache(state).login.as_ref().is_some_and(|old| {
+            old.snapshot.is_none() && login.snapshot.is_some()
+        })
         || cache(state)
             .capability_fence
             .as_ref()
             .is_some_and(|f| !f.is_current())
     {
+        // Initial verification invalidates the outer scope of any pending
+        // capability callback. Give the verified session a fresh request id.
         *cache_mut(state) = Cache {
             login: Some(login.clone()),
             ..Default::default()

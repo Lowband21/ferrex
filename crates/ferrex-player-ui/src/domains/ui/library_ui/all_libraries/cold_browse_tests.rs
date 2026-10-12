@@ -874,6 +874,195 @@ async fn cold_individual_wide_uses_scoped_order_and_accepted_save_query_without_
     );
 }
 #[tokio::test]
+async fn initial_verification_between_bootstrap_callbacks_does_not_strand_posters()
+ {
+    use crate::common::messages::CrossDomainEvent;
+
+    fn inner(message: &DomainMessage) -> &DomainMessage {
+        match message {
+            DomainMessage::ContentScoped { message, .. } => inner(message),
+            message => message,
+        }
+    }
+    fn inner_mut(message: &mut DomainMessage) -> &mut DomainMessage {
+        match message {
+            DomainMessage::ContentScoped { message, .. } => inner_mut(message),
+            message => message,
+        }
+    }
+    fn change_authority(authority: &mut ContentTaskAuthority, mismatch: &str) {
+        match mismatch {
+            "account" => authority.account_id = Uuid::now_v7(),
+            "server" => authority.server_url.push_str("/different"),
+            "api" => authority.api_identity ^= 1,
+            _ => unreachable!(),
+        }
+    }
+    async fn outputs(task: iced::Task<DomainMessage>) -> Vec<DomainMessage> {
+        let mut stream = iced_runtime::task::into_stream(task).unwrap();
+        let mut outputs = Vec::new();
+        while let Some(action) = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            stream.next(),
+        )
+        .await
+        .expect("bounded startup callbacks")
+        {
+            if let iced_runtime::Action::Output(message) = action {
+                outputs.push(message);
+            }
+        }
+        outputs
+    }
+
+    fn startup_callbacks(
+        messages: Vec<DomainMessage>,
+    ) -> (DomainMessage, DomainMessage, DomainMessage) {
+        let (mut preferences, mut capabilities, mut metadata) =
+            (None, None, None);
+        for message in messages {
+            match inner(&message) {
+                DomainMessage::Ui(UiMessage::Library(
+                    LibraryUiMessage::ViewPreferencesLoaded(..),
+                )) => preferences = Some(message),
+                DomainMessage::Ui(UiMessage::Library(
+                    LibraryUiMessage::CardSummaries(
+                        card_summaries::Message::CapabilitiesLoaded(..),
+                    ),
+                )) => capabilities = Some(message),
+                DomainMessage::Ui(UiMessage::Library(
+                    LibraryUiMessage::CatalogueBootstrap(
+                        catalogue_bootstrap::Message::Loaded {
+                            rich: false,
+                            ..
+                        },
+                    ),
+                )) => metadata = Some(message),
+                _ => {}
+            }
+        }
+        (
+            preferences
+                .expect("pending preferences restart after verification"),
+            capabilities
+                .expect("pending capabilities restart after verification"),
+            metadata.expect("pending metadata restarts after verification"),
+        )
+    }
+
+    let (mut state, server, libraries) = fixture().await;
+    let grant = state.content_access.take().unwrap();
+    library_surface::retained_mut(&mut state).preferences_requested = false;
+    let initial = crate::update::update(
+        &mut state,
+        DomainMessage::Ui(
+            LibraryUiMessage::CatalogueBootstrap(
+                catalogue_bootstrap::Message::Requested(libraries),
+            )
+            .into(),
+        ),
+    );
+    let (old_preferences, old_capabilities, old_metadata) =
+        startup_callbacks(outputs(initial).await);
+
+    // Initial verification can arrive after these callbacks were queued. The
+    // strict outer gate still rejects them; their owners must schedule fresh work.
+    let verified = crate::update::update(
+        &mut state,
+        DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
+            account_id: grant.account_id,
+            server_url: server.url.clone(),
+            snapshot: Some(grant),
+            unreachable: false,
+        }),
+    );
+    let (preferences, capabilities, mut metadata) =
+        startup_callbacks(outputs(verified).await);
+    for stale in [old_preferences, old_capabilities, old_metadata] {
+        drop(crate::update::update(&mut state, stale));
+    }
+    assert!(!library_surface::retained(&state).preferences_ready);
+    assert_eq!(card_summaries::support(&state), None);
+    for mismatch in ["account", "server", "api"] {
+        // Event-launched callbacks have their own owner fences, without a
+        // global ContentScoped wrapper. Exercise those production checks too.
+        let mut stale = capabilities.clone();
+        let DomainMessage::Ui(UiMessage::Library(
+            LibraryUiMessage::CardSummaries(
+                card_summaries::Message::CapabilitiesLoaded(_, authority, _),
+            ),
+        )) = inner_mut(&mut stale)
+        else {
+            panic!("capability callback")
+        };
+        change_authority(authority, mismatch);
+        drop(crate::update::update(&mut state, stale));
+        assert!(!library_surface::retained(&state).preferences_ready);
+        assert_eq!(card_summaries::support(&state), None);
+    }
+    drop(crate::update::update(&mut state, preferences));
+    assert!(
+        library_surface::retained(&state).preferences_ready,
+        "initial verification must not lose the pending preference completion"
+    );
+    library_surface::retained_mut(&mut state).preferences.browse =
+        ViewMode::Posters;
+    drop(crate::update::update(&mut state, capabilities));
+    assert_eq!(card_summaries::support(&state), Some(true));
+    assert!(card_summaries::pending_capabilities(&state).is_none());
+    for mismatch in ["account", "server", "api"] {
+        let mut stale = metadata.clone();
+        let DomainMessage::Ui(UiMessage::Library(
+            LibraryUiMessage::CatalogueBootstrap(
+                catalogue_bootstrap::Message::Loaded { authority, .. },
+            ),
+        )) = inner_mut(&mut stale)
+        else {
+            panic!("metadata callback")
+        };
+        change_authority(authority, mismatch);
+        let retry = crate::update::update(&mut state, stale);
+        assert!(!catalogue_bootstrap::poster_ready(&state));
+        metadata = outputs(retry)
+            .await
+            .into_iter()
+            .find(|m| {
+                matches!(
+                    inner(m),
+                    DomainMessage::Ui(UiMessage::Library(
+                        LibraryUiMessage::CatalogueBootstrap(
+                            catalogue_bootstrap::Message::Loaded {
+                                rich: false,
+                                ..
+                            }
+                        )
+                    ))
+                )
+            })
+            .expect("rejected metadata restarts under current authority");
+    }
+    server.rich.store(true, Ordering::SeqCst);
+    let pending = crate::update::update(&mut state, metadata);
+    let rich = outputs(pending)
+        .await
+        .into_iter()
+        .find(|m| {
+            matches!(
+                inner(m),
+                DomainMessage::Ui(UiMessage::Library(
+                    LibraryUiMessage::CatalogueBootstrap(
+                        catalogue_bootstrap::Message::Loaded { rich: true, .. }
+                    )
+                ))
+            )
+        })
+        .expect("metadata completion starts the pending poster preparation");
+    drop(crate::update::update(&mut state, rich));
+    assert!(catalogue_bootstrap::poster_ready(&state));
+    assert!(library_surface::retained(&state).bootstrap.error.is_none());
+}
+
+#[tokio::test]
 async fn explicit_poster_mode_starts_rich_preparation_and_failed_payloads_do_not_claim_readiness()
  {
     let (mut state, server, libraries) = fixture().await;
