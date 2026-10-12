@@ -95,6 +95,8 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
             };
 
         if !is_collections_scope
+            && !(state.domains.ui.state.scope == Scope::Home
+                && super::super::home_rows::runtime::managed(state))
             && !state.domains.ui.state.repo_accessor.is_initialized()
         {
             // Empty state
@@ -132,7 +134,10 @@ pub fn view_library(state: &State) -> Element<'_, UiMessage> {
             let library_content = match state.domains.ui.state.scope {
                 Scope::BrowseAll => browse_all(state),
                 Scope::Home => {
-                    if library_surface::catalogue_bootstrap::poster_ready(state)
+                    if super::super::home_rows::runtime::managed(state)
+                        || library_surface::catalogue_bootstrap::poster_ready(
+                            state,
+                        )
                     {
                         view_home_content(state)
                     } else {

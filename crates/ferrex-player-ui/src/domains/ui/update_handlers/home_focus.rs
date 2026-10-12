@@ -51,6 +51,11 @@ pub fn handle_home_scrolled(
 pub fn handle_home_focus_next(state: &mut State) -> Task<UiMessage> {
     // Build ordered keys without holding a mutable borrow
     let ordered = tabs::ordered_keys_for_home(state);
+    let main_h = if super::super::home_rows::runtime::managed(state) {
+        super::super::home_rows::runtime::section_height(state)
+    } else {
+        vcl::HEADER_HEIGHT_EST + vcl::HEADER_SCROLL_SPACING + vcl::SCROLL_HEIGHT
+    };
 
     if let Some(TabState::Home(home_state)) =
         state.tab_manager.get_tab_mut(TabId::Home)
@@ -67,9 +72,6 @@ pub fn handle_home_focus_next(state: &mut State) -> Task<UiMessage> {
         let edge_eps = 2.0_f32;
         let vt = home_state.focus.scroll_y;
         let vb = vt + home_state.focus.viewport_height;
-        let main_h = vcl::HEADER_HEIGHT_EST
-            + vcl::HEADER_SCROLL_SPACING
-            + vcl::SCROLL_HEIGHT;
 
         let cur_key = match &home_state.focus.active_carousel {
             Some(k) => k.clone(),
@@ -83,7 +85,8 @@ pub fn handle_home_focus_next(state: &mut State) -> Task<UiMessage> {
         };
 
         let cur_top = home_state.focus.section_top_y(&cur_key).unwrap_or(0.0);
-        let cur_bottom = cur_top + main_h;
+        let cur_bottom = cur_top
+            + home_state.focus.section_height(&cur_key).unwrap_or(main_h);
         let at_bottom_edge = cur_bottom >= vb - edge_eps;
 
         if let Some(next) = home_state.focus.next_key() {
@@ -101,7 +104,8 @@ pub fn handle_home_focus_next(state: &mut State) -> Task<UiMessage> {
                 // Compute minimal push scroll so next is fully in view
                 let next_top =
                     home_state.focus.section_top_y(&next).unwrap_or(cur_top);
-                let next_bottom = next_top + main_h;
+                let next_bottom = next_top
+                    + home_state.focus.section_height(&next).unwrap_or(main_h);
                 let overshoot = next_bottom - vb;
                 if overshoot > edge_eps {
                     let target_y = vt + overshoot;
@@ -136,9 +140,6 @@ pub fn handle_home_focus_prev(state: &mut State) -> Task<UiMessage> {
 
         let edge_eps = 2.0_f32;
         let vt = home_state.focus.scroll_y;
-        let _main_h = vcl::HEADER_HEIGHT_EST
-            + vcl::HEADER_SCROLL_SPACING
-            + vcl::SCROLL_HEIGHT;
 
         let cur_key = match &home_state.focus.active_carousel {
             Some(k) => k.clone(),

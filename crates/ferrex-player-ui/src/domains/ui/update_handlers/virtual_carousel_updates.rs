@@ -1624,6 +1624,12 @@ pub(crate) fn maybe_send_snapshot_for_key(
     key: &CarouselKey,
     force: bool,
 ) {
+    if super::super::home_rows::runtime::active(state)
+        && matches!(key, CarouselKey::LibraryMovies(_) | CarouselKey::LibrarySeries(_) | CarouselKey::Custom("ContinueWatching" | "RecentlyAddedMovies" | "RecentlyAddedSeries" | "RecentlyReleasedMovies" | "RecentlyReleasedSeries"))
+    {
+        super::super::home_rows::runtime::prefetch(state);
+        return;
+    }
     if state.domains.metadata.state.planner_handle.is_none() {
         return;
     }

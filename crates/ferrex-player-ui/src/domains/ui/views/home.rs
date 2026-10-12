@@ -44,6 +44,9 @@ use std::time::Instant;
     profiling::function
 )]
 pub fn view_home_content<'a>(state: &'a State) -> Element<'a, UiMessage> {
+    if super::super::home_rows::runtime::managed(state) {
+        return super::super::home_rows::view::content(state);
+    }
     let fonts = &state.domains.ui.state.size_provider.font;
     let scaled_layout = &state.domains.ui.state.scaled_layout;
 

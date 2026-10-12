@@ -117,6 +117,7 @@ pub fn draft_spec(state: &State) -> FilterIndicesRequest {
     all.draft.all_spec(all.sort, all.order)
 }
 pub(crate) fn invalidate(state: &mut State) {
+    crate::domains::ui::home_rows::runtime::invalidate(state);
     super::scoped_indices::invalidate(state);
     let all = retained_mut(state);
     all.dirty = true;
@@ -472,7 +473,7 @@ fn canonical_query(mut query: CollectionBrowseQuery) -> CollectionBrowseQuery {
     });
     query
 }
-fn expected_query(
+pub(crate) fn expected_query(
     filters: &FilterIndicesRequest,
     libraries: &[ferrex_core::player_prelude::LibraryId],
 ) -> CollectionBrowseQuery {

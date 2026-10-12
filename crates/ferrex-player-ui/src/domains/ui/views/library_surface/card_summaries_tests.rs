@@ -92,6 +92,7 @@ fn capability(state: &mut State, supported: bool) {
                 supported,
                 library_scoped_indices: true,
                 session_fence: None,
+                home_row_windows: false,
             }),
         ),
     ));
@@ -115,6 +116,9 @@ fn response(flight: &Flight) -> CardSummaryResponse {
                         synopsis: Some("Distinct Unicode synopsis 界".into()),
                         poster_iid: Some(Uuid::from_u128(80)),
                         backdrop_iid: Some(Uuid::from_u128(81)),
+                        theme_color: None,
+                        available_seasons: None,
+                        number_of_seasons: None,
                     }),
                 })
                 .collect(),
@@ -362,6 +366,7 @@ async fn collection_capability_completion_and_retry_admit_summaries_without_scro
                 supported: true,
                 library_scoped_indices: true,
                 session_fence: None,
+                home_row_windows: false,
             }),
         )),
     ));
@@ -414,6 +419,9 @@ async fn collection_capability_completion_and_retry_admit_summaries_without_scro
                         synopsis: Some("Visible summary".into()),
                         poster_iid: Some(Uuid::from_u128(80)),
                         backdrop_iid: Some(Uuid::from_u128(81)),
+                        theme_color: None,
+                        available_seasons: None,
+                        number_of_seasons: None,
                     }),
                 })
                 .collect(),
@@ -442,5 +450,208 @@ async fn collection_capability_completion_and_retry_admit_summaries_without_scro
             .flight
             .is_none(),
         "shared presentation never starts full hydration"
+    );
+}
+
+#[tokio::test]
+async fn new_poster_strings_cannot_bypass_the_shared_summary_byte_bound() {
+    let mut state = fixture(12).await;
+    capability(&mut state, true);
+    let disclosed = all_libraries::applied(&state)
+        .unwrap()
+        .index
+        .movies
+        .iter()
+        .map(|item| item.media_id)
+        .collect::<Vec<_>>();
+    for id in &disclosed {
+        drop(ensure(&mut state, vec![*id]));
+        let flight = cache(&state).flight.clone().unwrap();
+        let mut reply = response(&flight);
+        // A single response remains below the transport ceiling, but retaining
+        // every permitted response would exceed 2 MiB through this new field.
+        reply.wire.items[0].summary.as_mut().unwrap().theme_color =
+            Some("x".repeat(200_000));
+        flight.request.validate_response(&reply).unwrap();
+        drop(update(&mut state, Message::Loaded(flight, Ok(reply))));
+        assert!(cache(&state).bytes <= MAX_BYTES);
+        assert!(cache(&state).entries.len() <= MAX_ENTRIES);
+    }
+    assert!(
+        cache(&state).entries.len() < disclosed.len(),
+        "byte pressure must evict before reaching the entry limit"
+    );
+    assert!(state.media_repo.read().is_none());
+}
+fn home_response(
+    stamp: &AllLibraryIndexStamp,
+    library: LibraryId,
+    ids: &[MediaID],
+    start: usize,
+    theme_bytes: usize,
+) -> ferrex_player_api::home_rows::HomeRowsResponse {
+    use ferrex_core::api::types::home_rows::*;
+    let members = ids
+        .iter()
+        .skip(start)
+        .take(if theme_bytes == 0 { 50 } else { 3 })
+        .enumerate()
+        .map(|(offset, id)| HomeRowMember {
+            media_id: *id,
+            library_id: library,
+            summary: (theme_bytes != 0 || (start + offset) % 17 != 0).then(
+                || MediaCardSummary {
+                    title: format!("Home {id}"),
+                    year: None,
+                    synopsis: None,
+                    poster_iid: None,
+                    backdrop_iid: None,
+                    theme_color: (theme_bytes != 0)
+                        .then(|| "x".repeat(theme_bytes)),
+                    available_seasons: None,
+                    number_of_seasons: None,
+                },
+            ),
+            watch: None,
+            playback: None,
+        })
+        .collect();
+    let response = ferrex_player_api::home_rows::HomeRowsResponse {
+        session_fence: None,
+        wire: ReadHomeRowsResponse {
+            schema_version: HOME_ROWS_VERSION,
+            request_id: Uuid::new_v4(),
+            stamp: stamp.clone(),
+            windows: vec![HomeRowWindowResponse {
+                row_key: HomeRowKey::Library {
+                    library_id: library,
+                    media_kind: HomeLibraryMediaKind::Movie,
+                },
+                normalized_query: None,
+                query_hash: "home-capacity-fixture".into(),
+                ordering_profile: HomeRowOrderingProfile::LibraryQuery,
+                order_revision: HOME_ROWS_ORDER_REVISION,
+                total: Some(ids.len() as u32),
+                start: start as u32,
+                state: HomeRowWindowState::Ready,
+                members,
+                error: None,
+            }],
+        },
+    };
+    assert!(
+        serde_json::to_vec(&response.wire).unwrap().len()
+            <= HOME_ROWS_MAX_RESPONSE_BYTES
+    );
+    response
+}
+
+#[tokio::test]
+async fn home_capacity_protects_more_than_256_typed_and_negative_summaries_then_contracts()
+ {
+    let mut state = fixture(340).await;
+    let applied = all_libraries::applied(&state).unwrap();
+    let stamp = applied.stamp.clone();
+    let library =
+        state.content_access.as_ref().unwrap().permitted_library_ids[0];
+    let ids = applied
+        .index
+        .movies
+        .iter()
+        .map(|m| m.media_id)
+        .filter(|id| matches!(id, MediaID::Movie(_)))
+        .take(320)
+        .collect::<Vec<_>>();
+    assert_eq!(ids.len(), 320);
+    state.domains.ui.state.scope = Scope::Home;
+    state
+        .domains
+        .ui
+        .state
+        .home_rows
+        .rows
+        .bind(Uuid::new_v4(), state.content_access.clone().unwrap());
+    let protected = ids.iter().copied().collect::<HashSet<_>>();
+    protect_home(&mut state, &protected);
+    for start in (0..ids.len()).step_by(50) {
+        let response = home_response(&stamp, library, &ids, start, 0);
+        assert!(home_fits(&state, &response, &protected));
+        install_home(&mut state, &response, &protected);
+    }
+    assert_eq!(cache(&state).entries.len(), 320);
+    assert!(cache(&state).bytes <= MAX_BYTES);
+    assert!(
+        ids.iter()
+            .all(|id| has_presentation(&state, *id, library, &stamp))
+    );
+    assert!(cache(&state).entries[&ids[0]].card.summary.is_none());
+    let keep = ids.iter().take(20).copied().collect::<HashSet<_>>();
+    protect_home(&mut state, &keep);
+    assert!(cache(&state).entries.len() <= 20 + MAX_ENTRIES);
+    assert!(keep.iter().all(|id| cache(&state).entries.contains_key(id)));
+    let capacity = cache(&state).entries.capacity();
+    protect_home(&mut state, &keep);
+    assert_eq!(
+        cache(&state).entries.capacity(),
+        capacity,
+        "unchanged demand does not shrink every frame"
+    );
+    release_home(&mut state);
+    assert!(cache(&state).entries.len() <= MAX_ENTRIES);
+    assert!(cache(&state).home_protection.is_none());
+}
+
+#[tokio::test]
+async fn home_capacity_byte_refusal_preserves_prior_entries_atomically() {
+    let mut state = fixture(40).await;
+    let applied = all_libraries::applied(&state).unwrap();
+    let stamp = applied.stamp.clone();
+    let library =
+        state.content_access.as_ref().unwrap().permitted_library_ids[0];
+    let ids = applied
+        .index
+        .movies
+        .iter()
+        .map(|m| m.media_id)
+        .filter(|id| matches!(id, MediaID::Movie(_)))
+        .collect::<Vec<_>>();
+    state.domains.ui.state.scope = Scope::Home;
+    state
+        .domains
+        .ui
+        .state
+        .home_rows
+        .rows
+        .bind(Uuid::new_v4(), state.content_access.clone().unwrap());
+    let protected = ids.iter().copied().collect::<HashSet<_>>();
+    protect_home(&mut state, &protected);
+    for start in (0..24).step_by(3) {
+        let response = home_response(&stamp, library, &ids, start, 80_000);
+        assert!(home_fits(&state, &response, &protected));
+        install_home(&mut state, &response, &protected);
+    }
+    assert_eq!(cache(&state).entries.len(), 24);
+    let bytes = cache(&state).bytes;
+    let prior = cache(&state)
+        .entries
+        .iter()
+        .map(|(id, e)| (*id, e.card.clone()))
+        .collect::<HashMap<_, _>>();
+    let response = home_response(&stamp, library, &ids, 24, 80_000);
+    for _ in 0..16 {
+        assert!(!home_fits(&state, &response, &protected));
+    }
+    assert_eq!(cache(&state).bytes, bytes);
+    assert!(bytes <= MAX_BYTES);
+    assert_eq!(cache(&state).entries.len(), prior.len());
+    assert!(
+        prior
+            .iter()
+            .all(|(id, card)| cache(&state).entries[id].card == *card)
+    );
+    assert!(
+        ids.iter()
+            .skip(24)
+            .all(|id| !cache(&state).entries.contains_key(id))
     );
 }

@@ -647,6 +647,9 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                     text_zone_height,
                     image.title.as_deref(),
                     image.meta.as_deref(),
+                    image.on_play.clone(),
+                    image.on_click.clone(),
+                    image.progress,
                 );
             };
 
@@ -807,6 +810,9 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                         text_zone_height,
                         image.title.as_deref(),
                         image.meta.as_deref(),
+                        image.on_play.clone(),
+                        image.on_click.clone(),
+                        image.progress,
                     )
                 }
             }
@@ -826,6 +832,9 @@ impl<'a> From<ImageFor> for Element<'a, UiMessage> {
                 text_zone_height,
                 image.title.as_deref(),
                 image.meta.as_deref(),
+                image.on_play.clone(),
+                image.on_click.clone(),
+                image.progress,
             )
         }
     }
@@ -954,6 +963,9 @@ fn create_loading_placeholder<'a>(
     text_zone_height: f32,
     title: Option<&str>,
     meta: Option<&str>,
+    on_play: Option<UiMessage>,
+    on_click: Option<UiMessage>,
+    progress: Option<f32>,
 ) -> Element<'a, UiMessage> {
     // Create a placeholder handle - we'll use a 1x1 transparent pixel
     // The shader will render the theme color on the backface
@@ -994,6 +1006,15 @@ fn create_loading_placeholder<'a>(
         poster = poster.meta(meta.to_string());
     }
 
+    if let Some(message) = on_play {
+        poster = poster.on_play(message);
+    }
+    if let Some(message) = on_click {
+        poster = poster.on_click(message);
+    }
+    if let Some(progress) = progress {
+        poster = poster.progress(progress).progress_color(accent());
+    }
     poster.into()
 }
 

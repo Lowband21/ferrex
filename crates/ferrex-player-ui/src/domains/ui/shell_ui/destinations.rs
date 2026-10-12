@@ -167,6 +167,9 @@ pub(super) fn select(
         return DomainUpdateResult::task(Task::none());
     }
 
+    if scope == Scope::Home && super::super::home_rows::runtime::managed(state) {
+        super::super::home_rows::runtime::start_visit(state);
+    }
     crate::domains::ui::library_ui::query_state::capture(state);
     state.domains.ui.state.scope = scope;
     state.domains.ui.state.current_library_id = scope.lib_id();

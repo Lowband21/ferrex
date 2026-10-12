@@ -260,6 +260,12 @@ fn compute_curated_lists(state: &State) -> CuratedLists {
 
 /// Recompute curated lists and ensure corresponding carousels are initialized
 pub fn recompute_and_init_curated_carousels(state: &mut State) {
+    if super::super::home_rows::runtime::managed(state) {
+        // Auth watch-state replacement (including completed/unmarked titles)
+        // invalidates server rows instead of rebuilding canonical UUID lists.
+        super::super::home_rows::runtime::invalidate(state);
+        return;
+    }
     // Ensure repository is initialized and libraries are known before first compute
     if !state.domains.ui.state.repo_accessor.is_initialized()
         || state.tab_manager.library_info().is_empty()

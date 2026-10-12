@@ -497,6 +497,9 @@ impl ApiService for ApiClientAdapter {
     fn resolve_media_cards(&self, request: crate::media_cards::CardSummaryRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::media_cards::CardSummaryResponse>> + Send + 'static>> {
         Box::pin(self.client.resolve_media_cards(request))
     }
+    fn read_home_rows(&self, request: crate::home_rows::HomeRowsRequest) -> std::pin::Pin<Box<dyn std::future::Future<Output = RepositoryResult<crate::home_rows::HomeRowsResponse>> + Send + 'static>> {
+        Box::pin(self.client.read_home_rows(request))
+    }
 
     async fn fetch_libraries(&self) -> RepositoryResult<Vec<Library>> {
         let bytes = self

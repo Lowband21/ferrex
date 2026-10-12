@@ -259,6 +259,7 @@ mod tests {
                             supported_sorts: vec![SortBy::Title],
                             supported_filter_modes: vec![],
                             max_members: 100000,
+                            home_row_windows_v1: false,
                         },
                     ))
                     .unwrap()

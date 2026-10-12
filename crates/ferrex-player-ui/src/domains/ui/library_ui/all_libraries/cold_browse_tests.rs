@@ -4,7 +4,7 @@ use crate::domains::ui::{
     library_ui::{self, browse_actions, scoped_indices},
     messages::UiMessage,
     shell_ui::Scope,
-    tabs::TabId,
+    tabs::{TabId, TabState},
     types::ViewState,
     views::library_surface::{
         self, ViewMode, card_summaries, catalogue_bootstrap,
@@ -24,7 +24,7 @@ use ferrex_core::{
     domain::content_access::ContentAccessSnapshot,
     player_prelude::{
         AuthToken, EpisodeID, EpisodeReference, Library, LibraryType, Media,
-        MediaOps, MovieBatchId, SeasonID, SeasonReference, Series,
+        MediaIDLike, MediaOps, MovieBatchId, SeasonID, SeasonReference, Series,
         SeriesBundleResponse, SeriesID,
     },
 };
@@ -45,7 +45,7 @@ use std::{
     net::TcpListener,
     sync::{
         Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering},
     },
 };
 
@@ -101,6 +101,83 @@ fn series_bundle(series: &Series) -> SeriesBundleResponse {
 }
 
 type Calls = Arc<Mutex<Vec<(String, serde_json::Value)>>>;
+
+/// Mirror Core Home normalization for the valid simple queries in this fixture.
+/// A missing library request query still returns its canonical owner/kind query;
+/// the production client keeps validating every response unchanged.
+fn normalized_home_fixture_query(
+    key: ferrex_core::api::types::home_rows::HomeRowKey,
+    query: Option<
+        ferrex_core::api::types::collection_authoring::CollectionBrowseQuery,
+    >,
+) -> Option<ferrex_core::api::types::collection_authoring::CollectionBrowseQuery>
+{
+    use ferrex_core::{
+        api::types::{
+            collection_authoring::CollectionBrowseQuery,
+            home_rows::{HomeLibraryMediaKind, HomeRowKey},
+        },
+        query::types::{
+            MediaFilters, MediaTypeFilter, SearchField, SortCriteria,
+        },
+    };
+    let HomeRowKey::Library {
+        library_id,
+        media_kind,
+    } = key
+    else {
+        assert!(query.is_none(), "curated fixture requests have no query");
+        return None;
+    };
+    let kind = match media_kind {
+        HomeLibraryMediaKind::Movie => MediaTypeFilter::Movie,
+        HomeLibraryMediaKind::Series => MediaTypeFilter::Series,
+    };
+    let mut query = query.unwrap_or_else(|| CollectionBrowseQuery {
+        filters: MediaFilters::default(),
+        search: None,
+        expression: None,
+        sort: SortCriteria::default(),
+    });
+    query.filters.library_ids.sort();
+    query.filters.library_ids.dedup();
+    if query.filters.library_ids.is_empty() {
+        query.filters.library_ids.push(library_id.0);
+    }
+    assert_eq!(query.filters.library_ids, [library_id.0]);
+    assert!(query.filters.media_type.is_none_or(|value| value == kind));
+    query.filters.media_type = Some(kind);
+    for genre in &mut query.filters.genres {
+        *genre = genre.trim().to_lowercase();
+    }
+    query.filters.genres.sort();
+    query.filters.genres.dedup();
+    let mut unsupported = query.expression.is_some()
+        || query.sort.secondary.is_some()
+        || query.filters.genres.iter().any(|value| !value.is_ascii());
+    if let Some(search) = &mut query.search {
+        search.text = search.text.trim().to_owned();
+        search.fields.sort_by_key(|field| match field {
+            SearchField::Title => 0,
+            SearchField::Overview => 1,
+            SearchField::Cast => 2,
+            SearchField::Crew => 3,
+            SearchField::Genre => 4,
+            SearchField::All => 5,
+        });
+        search.fields.dedup();
+        unsupported |= search.fuzzy
+            || !search.text.is_ascii()
+            || search.fields.iter().any(|field| {
+                !matches!(field, SearchField::Title | SearchField::Overview)
+            });
+    }
+    if !unsupported && query.search.as_ref().is_some_and(|s| s.text.is_empty())
+    {
+        query.search = None;
+    }
+    Some(query)
+}
 struct HttpFixture {
     url: String,
     calls: Calls,
@@ -108,6 +185,12 @@ struct HttpFixture {
     preparing: Arc<AtomicBool>,
     rich: Arc<AtomicBool>,
     supported: Arc<AtomicBool>,
+    home_supported: Arc<AtomicBool>,
+    empty_curated: Arc<AtomicBool>,
+    missing_home_summaries: Arc<AtomicBool>,
+    home_theme_bytes: Arc<AtomicU64>,
+    catalog_sequence: Arc<AtomicI64>,
+    watch_sequence: Arc<AtomicI64>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 impl Drop for HttpFixture {
@@ -131,6 +214,18 @@ impl HttpFixture {
         let rich_enabled = rich.clone();
         let supported = Arc::new(AtomicBool::new(true));
         let supports_cards = supported.clone();
+        let home_supported = Arc::new(AtomicBool::new(false));
+        let supports_home = home_supported.clone();
+        let empty_curated = Arc::new(AtomicBool::new(false));
+        let hide_curated = empty_curated.clone();
+        let missing_home_summaries = Arc::new(AtomicBool::new(false));
+        let omit_home_summaries = missing_home_summaries.clone();
+        let home_theme_bytes = Arc::new(AtomicU64::new(0));
+        let theme_bytes = home_theme_bytes.clone();
+        let catalog_sequence = Arc::new(AtomicI64::new(7));
+        let catalog_revision = catalog_sequence.clone();
+        let watch_sequence = Arc::new(AtomicI64::new(8));
+        let watch_revision = watch_sequence.clone();
         let thread = std::thread::spawn(move || {
             while !done.load(Ordering::SeqCst) {
                 let (mut socket, _) = match listener.accept() {
@@ -295,8 +390,8 @@ impl HttpFixture {
                     server_id: grant.server_id,
                     policy_revision: grant.policy_revision,
                     corpus_revision: grant.corpus_revision,
-                    catalog_sequence: 7,
-                    watch_sequence: 8,
+                    catalog_sequence: catalog_revision.load(Ordering::SeqCst),
+                    watch_sequence: watch_revision.load(Ordering::SeqCst),
                 };
                 let response = match path.as_str() {
                     "/api/v1/users/me/content-access" => {
@@ -313,9 +408,53 @@ impl HttpFixture {
                             supported_sorts: vec![SortBy::Title],
                             supported_filter_modes: vec![],
                             max_members: 100_000,
+                            home_row_windows_v1: supports_home.load(Ordering::SeqCst),
                         })
                         .unwrap(),
                     ),
+                    "/api/v1/home/rows:read" => {
+                        use ferrex_core::api::types::home_rows::*;
+                        let request: ReadHomeRowsRequest = serde_json::from_value(body).unwrap();
+                        let windows = request.windows.into_iter().map(|mut window| {
+                            window.query = normalized_home_fixture_query(window.row_key, window.query);
+                            let curated = !matches!(window.row_key, HomeRowKey::Library { .. });
+                            let selected = movies.iter().filter(|media| (!curated || !hide_curated.load(Ordering::SeqCst)) && match window.row_key {
+                                HomeRowKey::ContinueWatching => false,
+                                HomeRowKey::RecentlyAddedMovies | HomeRowKey::RecentlyReleasedMovies => matches!(media, Media::Movie(_)),
+                                HomeRowKey::RecentlyAddedSeries | HomeRowKey::RecentlyReleasedSeries => matches!(media, Media::Series(_)),
+                                HomeRowKey::Library { library_id, media_kind } => owner(media) == library_id && matches!((media_kind, media), (HomeLibraryMediaKind::Movie, Media::Movie(_)) | (HomeLibraryMediaKind::Series, Media::Series(_))),
+                            }).take(if curated { 50 } else { usize::MAX }).collect::<Vec<_>>();
+                            HomeRowWindowResponse {
+                                row_key: window.row_key, normalized_query: window.query,
+                                query_hash: format!("fixture-{:?}", window.row_key),
+                                ordering_profile: match window.row_key {
+                                    HomeRowKey::ContinueWatching => HomeRowOrderingProfile::ContinueActivity,
+                                    HomeRowKey::Library { .. } => HomeRowOrderingProfile::LibraryQuery,
+                                    _ => HomeRowOrderingProfile::RecentNewestKnown,
+                                }, order_revision: HOME_ROWS_ORDER_REVISION,
+                                total: Some(selected.len() as u32), start: window.start,
+                                state: if selected.is_empty() { HomeRowWindowState::Empty } else { HomeRowWindowState::Ready },
+                                members: selected.into_iter().skip(window.start as usize).take(window.limit as usize).map(|media| HomeRowMember {
+                                    media_id: media.media_id(), library_id: owner(media),
+                                    summary: (!omit_home_summaries.load(Ordering::SeqCst)).then(|| MediaCardSummary {
+                                        title: match media {
+                                            Media::Movie(movie) => movie.title.as_str(),
+                                            Media::Series(series) => series.title.as_str(),
+                                            _ => unreachable!(),
+                                        }.to_owned(), year: None, synopsis: None,
+                                        poster_iid: Some(Uuid::from_u128(900)), backdrop_iid: None,
+                                        theme_color: Some(if theme_bytes.load(Ordering::SeqCst) == 0 { "#314159".into() } else { "x".repeat(theme_bytes.load(Ordering::SeqCst) as usize) }), available_seasons: None, number_of_seasons: None,
+                                    }), watch: None, playback: None,
+                                }).collect(), error: None,
+                            }
+                        }).collect();
+                        let response = ReadHomeRowsResponse {
+                            schema_version: HOME_ROWS_VERSION, request_id: request.request_id,
+                            stamp, windows,
+                        };
+                        assert!(serde_json::to_vec(&response).unwrap().len() <= HOME_ROWS_MAX_RESPONSE_BYTES);
+                        Some(serde_json::to_value(response).unwrap())
+                    }
                     "/api/v1/libraries/indices/all" => {
                         let req: AllLibraryIndicesRequest =
                             serde_json::from_value(body).unwrap();
@@ -412,7 +551,7 @@ impl HttpFixture {
                     "/api/v1/media/cards:resolve" => {
                         let req: ResolveMediaCardsRequest =
                             serde_json::from_value(body).unwrap();
-                        let items = req.media_ids.into_iter().map(|id| { let media = movies.iter().find(|m| m.media_id() == id).unwrap(); ResolvedMediaCard { media_id: id, library_id: Some(owner(media)), summary: Some(MediaCardSummary { title: format!("Distinct summary {id}"), year: Some(2026), synopsis: Some(format!("Unique synopsis for {id}: 東京 and Unicode retain native shaping.")), poster_iid: Some(Uuid::from_u128(80)), backdrop_iid: Some(Uuid::from_u128(81)) }) } }).collect();
+                        let items = req.media_ids.into_iter().map(|id| { let media = movies.iter().find(|m| m.media_id() == id).unwrap(); ResolvedMediaCard { media_id: id, library_id: Some(owner(media)), summary: Some(MediaCardSummary { title: format!("Distinct summary {id}"), year: Some(2026), synopsis: Some(format!("Unique synopsis for {id}: 東京 and Unicode retain native shaping.")), poster_iid: Some(Uuid::from_u128(80)), backdrop_iid: Some(Uuid::from_u128(81)), theme_color: None, available_seasons: None, number_of_seasons: None, }) } }).collect();
                         Some(
                             serde_json::to_value(ResolveMediaCardsResponse {
                                 schema_version: 1,
@@ -478,6 +617,12 @@ impl HttpFixture {
             preparing,
             rich,
             supported,
+            home_supported,
+            empty_curated,
+            missing_home_summaries,
+            home_theme_bytes,
+            catalog_sequence,
+            watch_sequence,
         }
     }
 }
@@ -501,13 +646,25 @@ fn apply(
     library_ui::update_library_ui(state, message)
 }
 async fn fixture() -> (State, HttpFixture, Vec<Library>) {
+    fixture_with_movies(80).await
+}
+async fn fixture_with_movies(
+    movie_count: u64,
+) -> (State, HttpFixture, Vec<Library>) {
+    fixture_with_libraries(movie_count, 2).await
+}
+async fn fixture_with_libraries(
+    movie_count: u64,
+    movie_library_count: usize,
+) -> (State, HttpFixture, Vec<Library>) {
     let stub = TestApiService::new("fixture");
     let user = stub.fetch_current_user().await.unwrap();
-    let libraries = vec![
-        Library::new("One".into(), LibraryType::Movies, vec![]),
-        Library::new("Two".into(), LibraryType::Movies, vec![]),
-        Library::new("Shows".into(), LibraryType::Series, vec![]),
-    ];
+    let mut libraries = (0..movie_library_count)
+        .map(|i| {
+            Library::new(format!("Movies {i}"), LibraryType::Movies, vec![])
+        })
+        .collect::<Vec<_>>();
+    libraries.push(Library::new("Shows".into(), LibraryType::Series, vec![]));
     let now = chrono::Utc::now();
     let grant = ContentAccessSnapshot {
         account_id: user.id,
@@ -518,18 +675,18 @@ async fn fixture() -> (State, HttpFixture, Vec<Library>) {
         verified_at: now,
         expires_at: now + chrono::Duration::hours(1),
     };
-    let mut movies: Vec<Media> = (1..=80)
+    let mut movies: Vec<Media> = (1..=movie_count)
         .map(|i| {
             Media::Movie(Box::new(movie_reference(
-                libraries[i as usize % 2].id,
+                libraries[i as usize % movie_library_count].id,
                 MovieBatchId::new(1).unwrap(),
                 i,
             )))
         })
         .collect();
-    movies.extend(
-        (1..=40).map(|i| Media::Series(Box::new(series(libraries[2].id, i)))),
-    );
+    movies.extend((1..=40).map(|i| {
+        Media::Series(Box::new(series(libraries[movie_library_count].id, i)))
+    }));
     let server = HttpFixture::new(grant.clone(), movies);
     let client = ApiClient::new(server.url.clone());
     client
@@ -565,6 +722,7 @@ async fn fixture() -> (State, HttpFixture, Vec<Library>) {
     surfaces.preferences.browse = ViewMode::Wide;
     (state, server, libraries)
 }
+
 async fn metadata(state: &mut State, libraries: Vec<Library>) {
     drop(catalogue_bootstrap::update(
         state,
@@ -877,7 +1035,6 @@ async fn cold_series_wide_reads_no_rich_data_until_clicked_series_details_prepar
 async fn canonical_consumers_and_explicit_unsupported_compatibility_prepare_complete_overlays()
  {
     for consumer in [
-        "home",
         "channels",
         "all-posters",
         "library-posters",
@@ -893,7 +1050,6 @@ async fn canonical_consumers_and_explicit_unsupported_compatibility_prepare_comp
         assert_no_rich(&server.calls);
         server.rich.store(true, Ordering::SeqCst);
         match consumer {
-            "home" => state.domains.ui.state.scope = Scope::Home,
             "channels" => state.domains.ui.state.view = ViewState::Channels,
             "all-posters" => {
                 library_surface::retained_mut(&mut state).preferences.browse =
@@ -1005,4 +1161,1766 @@ async fn queued_browse_action_cannot_navigate_or_install_after_mode_change() {
             .count(),
         1
     );
+}
+
+#[tokio::test]
+async fn cold_desktop_home_unknown_and_unsupported_never_prepare_rich_fallback()
+{
+    use crate::domains::ui::home_rows::runtime;
+    for supported in [false, true] {
+        let (mut state, server, libraries) = fixture().await;
+        server.supported.store(supported, Ordering::SeqCst);
+        metadata(&mut state, libraries).await;
+        state.domains.ui.state.scope = Scope::Home;
+        state.tab_manager.set_active_tab(TabId::Home);
+        assert!(runtime::managed(&state));
+        assert!(
+            iced_runtime::task::into_stream(catalogue_bootstrap::reconcile(
+                &mut state
+            ))
+            .is_none()
+        );
+        assert!(
+            iced_runtime::task::into_stream(runtime::reconcile(&mut state))
+                .is_none()
+        );
+        capabilities(&mut state).await;
+        assert_eq!(card_summaries::home_support(&state), Some(false));
+        server.rich.store(true, Ordering::SeqCst);
+        assert!(
+            iced_runtime::task::into_stream(catalogue_bootstrap::reconcile(
+                &mut state
+            ))
+            .is_none()
+        );
+        assert!(
+            iced_runtime::task::into_stream(runtime::reconcile(&mut state))
+                .is_none()
+        );
+        assert_no_rich(&server.calls);
+        assert!(!catalogue_bootstrap::rich_ready(&state));
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .local_catalogue_snapshot(
+                    state.content_access.as_ref().unwrap(),
+                    None,
+                )
+                .unwrap()
+                .records
+                .is_empty()
+        );
+    }
+}
+#[tokio::test]
+async fn cold_desktop_home_reads_counts_then_bounded_members_without_canonical_install()
+ {
+    use crate::domains::ui::home_rows::runtime;
+    let (mut state, server, libraries) = fixture().await;
+    server.home_supported.store(true, Ordering::SeqCst);
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    state.domains.ui.state.scope = Scope::Home;
+    state.tab_manager.set_active_tab(TabId::Home);
+    let completion = output(runtime::reconcile(&mut state)).await;
+    drop(apply(&mut state, completion));
+    let initial = server
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(p, _)| p.ends_with("home/rows:read"))
+        .map(|(_, body)| body.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(initial.len(), 1);
+    assert!(
+        initial[0]["windows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|w| w["limit"] == 0)
+    );
+    let completion = output(runtime::reconcile(&mut state)).await;
+    drop(apply(&mut state, completion));
+    let calls = server.calls.lock().unwrap();
+    let home = calls
+        .iter()
+        .filter(|(p, _)| p.ends_with("home/rows:read"))
+        .collect::<Vec<_>>();
+    assert_eq!(home.len(), 2);
+    let windows = home[1].1["windows"].as_array().unwrap();
+    assert!(!windows.is_empty() && windows.len() <= 8);
+    assert!(
+        windows
+            .iter()
+            .map(|w| w["limit"].as_u64().unwrap())
+            .sum::<u64>()
+            <= 50
+    );
+    assert!(windows.iter().any(|w| w["limit"].as_u64().unwrap() > 0));
+    assert!(!calls.iter().any(|(path, _)| path.contains("indices/all")));
+    drop(calls);
+    assert_no_rich(&server.calls);
+    assert!(!catalogue_bootstrap::rich_ready(&state));
+    assert!(runtime::controller(&state).rows.retained_members() > 0);
+    assert!(runtime::controller(&state).rows.retained_members() <= 256);
+    let spec = runtime::specs(&state)
+        .into_iter()
+        .find(|s| runtime::controller(&state).rows.loaded(&s.key).is_some())
+        .unwrap();
+    let loaded = runtime::controller(&state).rows.loaded(&spec.key).unwrap();
+    for member in &loaded.members {
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .get(&member.card.media_id)
+                .is_err()
+        );
+        let summary = card_summaries::lookup(
+            &state,
+            member.card.media_id,
+            Some(member.card.library_id),
+        )
+        .unwrap()
+        .summary
+        .unwrap();
+        assert_eq!(summary.theme_color.as_deref(), Some("#314159"));
+    }
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .local_catalogue_snapshot(
+                state.content_access.as_ref().unwrap(),
+                None,
+            )
+            .unwrap()
+            .records
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn delayed_home_counts_cannot_publish_after_departure_or_authority_change()
+ {
+    use crate::domains::ui::home_rows::{demand::CountState, runtime};
+    fn assert_unpublished(state: &State) {
+        let home = runtime::controller(state);
+        assert!(home.rows.has_no_published_data(), "raw Home publication");
+        assert_eq!(home.rows.retained_members(), 0);
+        assert!(home.rows.stamp().is_none());
+        assert!(!home.actions.has_pending_read(), "stale action ownership");
+        assert!(
+            card_summaries::has_no_published_data(state),
+            "raw summaries"
+        );
+        assert!(!catalogue_bootstrap::rich_ready(state));
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .local_catalogue_snapshot(
+                    state.content_access.as_ref().unwrap(),
+                    None,
+                )
+                .unwrap()
+                .records
+                .is_empty()
+        );
+    }
+    for changed_authority in [false, true] {
+        let (mut state, server, libraries) = fixture().await;
+        server.home_supported.store(true, Ordering::SeqCst);
+        metadata(&mut state, libraries).await;
+        capabilities(&mut state).await;
+        state.domains.ui.state.scope = Scope::Home;
+        state.tab_manager.set_active_tab(TabId::Home);
+        let queued = runtime::reconcile(&mut state);
+        let old = runtime::controller(&state)
+            .rows
+            .pending_flight()
+            .unwrap()
+            .clone();
+        assert!(!old.windows.is_empty(), "a real count read must be queued");
+        assert!(old.windows.iter().all(|window| window.range.is_empty()));
+        assert!(
+            runtime::controller(&state).rows.retained_rows() > 0,
+            "Unknown placeholders must preexist the response"
+        );
+        for window in &old.windows {
+            assert_eq!(
+                runtime::controller(&state).rows.count(&window.row),
+                CountState::Unknown
+            );
+        }
+        assert!(runtime::controller(&state).rows.current(&old));
+        assert_unpublished(&state);
+        if changed_authority {
+            state.content_access.as_mut().unwrap().policy_revision += 1;
+        } else {
+            state.domains.ui.state.scope = Scope::BrowseAll;
+            drop(runtime::reconcile(&mut state));
+            assert!(!runtime::controller(&state).rows.current(&old));
+            assert!(
+                runtime::controller(&state).rows.pending_flight().is_none()
+            );
+        }
+        assert_unpublished(&state);
+        let completion = output(queued).await;
+        // Exercise the actual child rejection AND the app's post-dispatch
+        // reconciliation. Fresh current-authority work need not be empty.
+        drop(crate::update::update(&mut state, completion));
+        assert_unpublished(&state);
+        assert!(!runtime::controller(&state).rows.current(&old));
+        assert_no_rich(&server.calls);
+        if changed_authority {
+            assert!(runtime::has_current_authority(&state));
+            let fresh =
+                runtime::controller(&state).rows.pending_flight().unwrap();
+            assert_ne!(fresh.request, old.request);
+            assert_ne!(fresh.visit, old.visit);
+            assert!(runtime::controller(&state).rows.current(fresh));
+        } else {
+            assert!(
+                runtime::controller(&state).rows.pending_flight().is_none()
+            );
+        }
+    }
+}
+
+/// Reach a loaded viewport, so invalidation checks cannot pass merely because
+/// the initial count/member sequence had not finished.
+async fn settle_home(state: &mut State) {
+    use crate::domains::ui::home_rows::runtime;
+    for _ in 0..32 {
+        let Some(mut stream) =
+            iced_runtime::task::into_stream(runtime::reconcile(state))
+        else {
+            return;
+        };
+        let mut completed = false;
+        while let Some(action) = stream.next().await {
+            if let iced_runtime::Action::Output(message) = action {
+                drop(apply(state, message));
+                completed = true;
+                break;
+            }
+        }
+        assert!(completed, "queued Home read must yield a completion");
+    }
+    panic!("Home must reach a stable bounded viewport");
+}
+fn home_requests(server: &HttpFixture) -> Vec<serde_json::Value> {
+    server
+        .calls
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(path, _)| path.ends_with("home/rows:read"))
+        .map(|(_, body)| body.clone())
+        .collect()
+}
+
+#[tokio::test]
+async fn corrected_home_exact_return_recovers_summaries_after_real_browse_eviction()
+ {
+    use crate::domains::ui::{
+        home_rows::runtime, shell_ui::return_point::NavigationReturnPoint,
+        tabs::TabState,
+    };
+    let (mut state, server, libraries) = fixture_with_movies(400).await;
+    server.home_supported.store(true, Ordering::SeqCst);
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    state.domains.ui.state.scope = Scope::Home;
+    state.tab_manager.set_active_tab(TabId::Home);
+    settle_home(&mut state).await;
+    let spec = runtime::specs(&state)
+        .into_iter()
+        .find(|s| runtime::controller(&state).rows.loaded(&s.key).is_some())
+        .unwrap();
+    let retained = runtime::controller(&state)
+        .rows
+        .loaded(&spec.key)
+        .unwrap()
+        .clone();
+    let target = retained.members[0].card.clone();
+    let visit = runtime::controller(&state).rows.visit();
+    let stamp = runtime::controller(&state).rows.stamp().cloned().unwrap();
+    if let Some(TabState::Home(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Home)
+    {
+        tab.focus.scroll_y = 37.;
+        tab.focus.active_carousel = Some(spec.key.carousel.clone());
+    }
+    let origin = NavigationReturnPoint::capture(
+        &state.domains.ui.state,
+        &state.tab_manager,
+    );
+    state.domains.ui.state.scope = Scope::BrowseAll;
+    drop(runtime::reconcile(&mut state));
+    let message = output(reconcile(&mut state)).await;
+    drop(apply(&mut state, message));
+    let geometry = crate::domains::ui::views::library::geometry(
+        &state,
+        ViewMode::Wide,
+        state.window_size.width,
+    );
+    let mut disclosed = std::collections::HashSet::new();
+    for start in (0..360).step_by(40) {
+        let surface = library_surface::retained_mut(&mut state)
+            .surface_mut(library_surface::SurfaceId::BrowseAll);
+        surface.viewport_height = 100_000.;
+        surface.scroll_y =
+            (start / geometry.columns) as f32 * geometry.row_height;
+        let message = output(card_summaries::ensure_browse(&mut state)).await;
+        drop(apply(&mut state, message));
+        for (_, body) in server
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| path.ends_with("cards:resolve"))
+        {
+            for id in body["media_ids"].as_array().unwrap() {
+                disclosed.insert(id.to_string());
+            }
+        }
+    }
+    assert!(
+        disclosed.len() > 256,
+        "exercise actual response-driven shared-cache eviction"
+    );
+    origin.restore(&mut state.domains.ui.state, &mut state.tab_manager);
+    assert!(
+        card_summaries::lookup(
+            &state,
+            target.media_id,
+            Some(target.library_id)
+        )
+        .is_none()
+    );
+    assert_eq!(
+        runtime::controller(&state)
+            .rows
+            .loaded(&spec.key)
+            .map(|w| (&w.window, w.total, &w.members)),
+        Some((&retained.window, retained.total, &retained.members))
+    );
+    let before = home_requests(&server).len();
+    let task = runtime::reconcile(&mut state);
+    assert!(
+        iced_runtime::task::into_stream(runtime::reconcile(&mut state))
+            .is_none(),
+        "only one summary recovery flight"
+    );
+    drop(apply(&mut state, output(task).await));
+    settle_home(&mut state).await;
+    let requests = home_requests(&server);
+    assert!(requests.len() > before);
+    for request in &requests[before..] {
+        assert_eq!(request["expected"], serde_json::to_value(&stamp).unwrap());
+        let windows = request["windows"].as_array().unwrap();
+        assert!(windows.len() <= 8);
+        assert!(
+            windows.iter().all(|w| w["limit"].as_u64().unwrap() > 0),
+            "retained counts must not bootstrap again"
+        );
+        assert!(
+            windows
+                .iter()
+                .map(|w| w["limit"].as_u64().unwrap())
+                .sum::<u64>()
+                <= 50
+        );
+    }
+    assert!(
+        card_summaries::lookup(
+            &state,
+            target.media_id,
+            Some(target.library_id)
+        )
+        .unwrap()
+        .summary
+        .is_some()
+    );
+    assert_eq!(runtime::controller(&state).rows.visit(), visit);
+    assert_eq!(
+        runtime::controller(&state)
+            .rows
+            .loaded(&spec.key)
+            .map(|w| (&w.window, w.total, &w.members)),
+        Some((&retained.window, retained.total, &retained.members))
+    );
+    let Some(TabState::Home(tab)) = state.tab_manager.get_tab(TabId::Home)
+    else {
+        panic!()
+    };
+    assert_eq!(tab.focus.scroll_y, 37.);
+    assert_eq!(tab.focus.active_carousel.as_ref(), Some(&spec.key.carousel));
+    assert!(
+        state
+            .domains
+            .ui
+            .state
+            .repo_accessor
+            .get(&target.media_id)
+            .is_err()
+    );
+    assert_no_rich(&server.calls);
+}
+
+#[tokio::test]
+async fn corrected_home_empty_curated_rows_leave_no_geometry_or_focus_gaps() {
+    use crate::domains::ui::{
+        home_rows::runtime, tabs::TabState,
+        views::virtual_carousel::CarouselKey,
+    };
+    let (mut state, server, libraries) = fixture().await;
+    server.home_supported.store(true, Ordering::SeqCst);
+    server.empty_curated.store(true, Ordering::SeqCst);
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    state.domains.ui.state.scope = Scope::Home;
+    state.tab_manager.set_active_tab(TabId::Home);
+    state
+        .domains
+        .ui
+        .state
+        .carousel_focus
+        .set_keyboard_active(Some(CarouselKey::Custom("ContinueWatching")));
+    settle_home(&mut state).await;
+    let specs = runtime::specs(&state);
+    assert_eq!(specs.len(), 3);
+    assert!(
+        specs
+            .iter()
+            .all(|s| !matches!(s.key.carousel, CarouselKey::Custom(_)))
+    );
+    let Some(TabState::Home(tab)) = state.tab_manager.get_tab(TabId::Home)
+    else {
+        panic!()
+    };
+    assert_eq!(
+        tab.focus.ordered_keys,
+        specs
+            .iter()
+            .map(|s| s.key.carousel.clone())
+            .collect::<Vec<_>>()
+    );
+    assert_eq!(tab.focus.section_geometry.len(), specs.len());
+    for (index, spec) in specs.iter().enumerate() {
+        assert_eq!(
+            tab.focus.section_top_y(&spec.key.carousel),
+            Some(20. * state.domains.ui.state.scaled_layout.scale
+                + index as f32 * (runtime::section_height(&state)
+                    + 30. * state.domains.ui.state.scaled_layout.scale))
+        );
+        assert_eq!(
+            tab.focus.section_height(&spec.key.carousel),
+            Some(runtime::section_height(&state))
+        );
+    }
+    assert_eq!(
+        tab.focus.active_carousel.as_ref(),
+        Some(&specs[0].key.carousel)
+    );
+    assert_eq!(
+        state
+            .domains
+            .ui
+            .state
+            .carousel_focus
+            .keyboard_active_key
+            .as_ref(),
+        Some(&specs[0].key.carousel)
+    );
+    let requests = home_requests(&server);
+    let curated = requests
+        .iter()
+        .flat_map(|r| r["windows"].as_array().unwrap())
+        .filter(|w| w["row_key"]["kind"] != "library")
+        .count();
+    assert_eq!(curated, 5, "each hidden Empty fact is requested once");
+    assert_eq!(runtime::controller(&state).rows.hidden_empty_rows(), 5);
+    assert!(runtime::controller(&state).rows.retained_rows() <= 8);
+    assert_no_rich(&server.calls);
+}
+
+#[tokio::test]
+async fn corrected_home_unsubmitted_library_draft_and_global_search_do_not_change_query()
+ {
+    use crate::domains::ui::{home_rows::runtime, tabs::TabState};
+    use ferrex_core::player_prelude::UiGenre;
+    let (mut state, server, libraries) = fixture().await;
+    let id = libraries[0].id;
+    let other = libraries[1].id;
+    metadata(&mut state, libraries).await;
+    // Metadata registers libraries; tabs are created lazily through this owner.
+    // Establish both retained queries before capturing the unsubmitted baseline.
+    for library in [id, other] {
+        assert!(matches!(
+            state.tab_manager.get_or_create_tab(TabId::Library(library)),
+            TabState::Library(_)
+        ));
+    }
+    let query_for = |state: &State, id| {
+        runtime::specs(state).into_iter().find(|s| matches!(s.wire, ferrex_core::api::types::home_rows::HomeRowKey::Library { library_id, .. } if library_id == id)).unwrap()
+    };
+    let baseline = query_for(&state, id);
+    let other_baseline = query_for(&state, other);
+    if let Some(TabState::Library(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Library(id))
+    {
+        assert!(tab.query.submitted.is_none());
+        tab.query.draft.genres = vec![UiGenre::Action];
+    } else {
+        panic!()
+    }
+    state.domains.search.state.query = "unsubmitted global search".into();
+    assert_eq!(
+        serde_json::to_value(query_for(&state, id).query).unwrap(),
+        serde_json::to_value(&baseline.query).unwrap()
+    );
+    assert_eq!(query_for(&state, id).key, baseline.key);
+    state.domains.ui.state.scope = Scope::Library(id);
+    state.tab_manager.set_active_tab(TabId::Library(id));
+    state.domains.ui.state.selected_genres = vec![UiGenre::Action];
+    drop(library_ui::update_library_ui(
+        &mut state,
+        LibraryUiMessage::ApplyFilters,
+    ));
+    let applied = query_for(&state, id);
+    assert_ne!(applied.key, baseline.key);
+    assert_eq!(
+        applied.query.as_ref().unwrap().filters.genres,
+        vec!["action"]
+    );
+    assert!(applied.query.as_ref().unwrap().search.is_none());
+    assert_eq!(query_for(&state, other).key, other_baseline.key);
+    // Search is supported on accepted/imported library filters, but it is never
+    // borrowed from the independent global Search editor.
+    if let Some(TabState::Library(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Library(id))
+    {
+        tab.query.submitted.as_mut().unwrap().search =
+            Some("accepted library search".into());
+        tab.query.draft.genres.clear();
+    }
+    state.domains.search.state.query = "another unsubmitted search".into();
+    assert_eq!(
+        query_for(&state, id).query.unwrap().search.map(|q| q.text),
+        Some("accepted library search".into())
+    );
+    assert_no_rich(&server.calls);
+}
+
+#[tokio::test]
+async fn corrected_home_observed_watch_and_catalog_events_reobserve_and_reject_delayed_work()
+ {
+    use crate::common::messages::{CrossDomainEvent, cross_domain};
+    use crate::domains::ui::{
+        home_rows::{actions, runtime},
+        tabs::TabState,
+    };
+    use crate::domains::{auth, library};
+    use ferrex_core::player_prelude::UserWatchState;
+    for event in 0..7 {
+        let (mut state, server, libraries) = fixture().await;
+        let owner = libraries[1].id;
+        server.home_supported.store(true, Ordering::SeqCst);
+        metadata(&mut state, libraries).await;
+        capabilities(&mut state).await;
+        state.domains.ui.state.scope = Scope::Home;
+        state.tab_manager.set_active_tab(TabId::Home);
+        settle_home(&mut state).await;
+        let spec = runtime::specs(&state)
+            .into_iter()
+            .find(|s| runtime::controller(&state).rows.loaded(&s.key).is_some())
+            .unwrap();
+        let member = runtime::controller(&state)
+            .rows
+            .loaded(&spec.key)
+            .unwrap()
+            .members[0]
+            .clone();
+        let visit = runtime::controller(&state).rows.visit();
+        let generation = runtime::controller(&state).rows.generation();
+        if let Some(TabState::Home(tab)) =
+            state.tab_manager.get_tab_mut(TabId::Home)
+        {
+            tab.focus.scroll_y = 37.;
+        }
+        let poster = member.poster_key(
+            visit,
+            spec.key.carousel.clone(),
+            &spec.key.query,
+        );
+        let action = actions::update(
+            &mut state,
+            actions::Message::Start(poster, actions::Action::Details),
+        )
+        .task;
+        assert!(runtime::controller(&state).actions.has_pending_read());
+        let delayed_action = output(action).await;
+        let loaded_range = runtime::controller(&state)
+            .rows
+            .loaded(&spec.key)
+            .unwrap()
+            .window
+            .range
+            .clone();
+        let target_index = loaded_range.end;
+        let vc = state
+            .domains
+            .ui
+            .state
+            .carousel_registry
+            .get_mut(&spec.key.carousel)
+            .unwrap();
+        assert!(
+            target_index <= vc.max_start_index(),
+            "event {event}: fixture needs an uncached page after {loaded_range:?}"
+        );
+        // The controller keeps scroll/index/visible metrics coherent. A raw
+        // scroll_x write is discarded when initialize reapplies configuration.
+        vc.set_index_position(target_index as f32);
+        runtime::initialize(&mut state);
+        let demands = runtime::demand(&state, &runtime::specs(&state));
+        let moved = demands
+            .iter()
+            .find(|demand| demand.retained.row == spec.key)
+            .unwrap();
+        assert!(!moved.visible.is_empty());
+        assert!(moved.visible.start >= loaded_range.end);
+        let delayed_read = runtime::reconcile(&mut state);
+        let pending = runtime::controller(&state)
+            .rows
+            .pending_flight()
+            .unwrap_or_else(|| {
+                panic!("event {event}: uncached demand must queue a real read")
+            })
+            .clone();
+        assert!(runtime::controller(&state).rows.current(&pending));
+        assert_eq!(pending.visit, visit);
+        assert_eq!(pending.generation, generation);
+        assert!(pending.windows.iter().any(|window| {
+            window.row == spec.key
+                && !window.range.is_empty()
+                && window.range.start >= loaded_range.end
+        }));
+        eprintln!(
+            "event {event}: loaded={loaded_range:?}, target_index={target_index}, pending={:?}",
+            pending.windows
+        );
+        match event {
+            0 | 1 => {
+                let mut watched = UserWatchState::new();
+                watched.completed.insert(member.card.media_id.to_uuid());
+                if event == 1 {
+                    state.domains.media.state.user_watch_state = Some(watched);
+                    watched = UserWatchState::new();
+                }
+                server.watch_sequence.store(9 + event, Ordering::SeqCst);
+                drop(auth::update::update_auth(
+                    &mut state,
+                    auth::messages::AuthMessage::WatchStatusLoaded(Ok(watched)),
+                ));
+                assert_eq!(
+                    state
+                        .domains
+                        .media
+                        .state
+                        .user_watch_state
+                        .as_ref()
+                        .unwrap()
+                        .completed
+                        .contains(member.card.media_id.as_uuid()),
+                    event == 0
+                );
+            }
+            2 => {
+                server.catalog_sequence.store(9, Ordering::SeqCst);
+                let media = Media::Movie(Box::new(movie_reference(
+                    owner,
+                    MovieBatchId::new(1).unwrap(),
+                    99,
+                )));
+                drop(library::update::update_library(
+                    &mut state,
+                    library::messages::LibraryMessage::MediaDiscovered(vec![
+                        media,
+                    ]),
+                ));
+            }
+            3 => {
+                server.catalog_sequence.store(10, Ordering::SeqCst);
+                let media = Media::Movie(Box::new(movie_reference(
+                    owner,
+                    MovieBatchId::new(1).unwrap(),
+                    99,
+                )));
+                drop(library::update::update_library(
+                    &mut state,
+                    library::messages::LibraryMessage::MediaUpdated(media),
+                ));
+            }
+            4 => {
+                server.catalog_sequence.store(11, Ordering::SeqCst);
+                drop(library::update::update_library(
+                    &mut state,
+                    library::messages::LibraryMessage::MediaDeleted(
+                        member.card.media_id,
+                    ),
+                ));
+            }
+            5 => {
+                server.catalog_sequence.store(12, Ordering::SeqCst);
+                drop(cross_domain::handle_event(
+                    &mut state,
+                    CrossDomainEvent::LibraryUpdated,
+                ));
+            }
+            6 => {
+                server.catalog_sequence.store(13, Ordering::SeqCst);
+                drop(cross_domain::handle_event(
+                    &mut state,
+                    CrossDomainEvent::MediaListChanged,
+                ));
+            }
+            _ => unreachable!(),
+        }
+        assert_eq!(runtime::controller(&state).rows.visit(), visit);
+        assert!(runtime::controller(&state).rows.generation() > generation);
+        assert!(runtime::controller(&state).rows.stamp().is_none());
+        assert!(
+            !runtime::controller(&state).rows.current(&pending),
+            "event {event}: invalidation must revoke the captured pending read"
+        );
+        drop(apply(&mut state, delayed_action));
+        let message = output(delayed_read).await;
+        drop(apply(&mut state, message));
+        assert!(
+            runtime::controller(&state).rows.stamp().is_none(),
+            "delayed read cannot republish pre-event rows"
+        );
+        assert!(
+            matches!(state.domains.ui.state.view, ViewState::Library),
+            "delayed action cannot navigate"
+        );
+        assert!(
+            state
+                .domains
+                .ui
+                .state
+                .repo_accessor
+                .get(&member.card.media_id)
+                .is_err(),
+            "delayed action cannot install its reference"
+        );
+        let before = home_requests(&server).len();
+        settle_home(&mut state).await;
+        let requests = home_requests(&server);
+        assert!(requests.len() > before);
+        assert!(requests[before]["expected"].is_null());
+        let stamp = runtime::controller(&state).rows.stamp().unwrap();
+        assert_eq!(
+            stamp.watch_sequence,
+            server.watch_sequence.load(Ordering::SeqCst)
+        );
+        assert_eq!(
+            stamp.catalog_sequence,
+            server.catalog_sequence.load(Ordering::SeqCst)
+        );
+        let Some(TabState::Home(tab)) = state.tab_manager.get_tab(TabId::Home)
+        else {
+            panic!()
+        };
+        assert_eq!(tab.focus.scroll_y, 37.);
+        let rich = server
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(path, _)| path.contains("references:resolve"))
+            .count();
+        assert_eq!(
+            rich, 1,
+            "only the explicit, now-rejected Details action may hydrate"
+        );
+    }
+}
+
+#[tokio::test]
+async fn corrected_home_successful_progress_event_reobserves_a_saturated_viewport()
+ {
+    use crate::domains::media::messages::MediaMessage;
+    use crate::domains::ui::{home_rows::runtime, tabs::TabState};
+    let (mut state, server, libraries) = fixture().await;
+    server.home_supported.store(true, Ordering::SeqCst);
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    state.domains.ui.state.scope = Scope::Home;
+    state.tab_manager.set_active_tab(TabId::Home);
+    settle_home(&mut state).await;
+    let spec = runtime::specs(&state)
+        .into_iter()
+        .find(|s| runtime::controller(&state).rows.loaded(&s.key).is_some())
+        .unwrap();
+    let member = runtime::controller(&state)
+        .rows
+        .loaded(&spec.key)
+        .unwrap()
+        .members[0]
+        .clone();
+    let visit = runtime::controller(&state).rows.visit();
+    let generation = runtime::controller(&state).rows.generation();
+    if let Some(TabState::Home(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Home)
+    {
+        tab.focus.scroll_y = 37.;
+    }
+    server.watch_sequence.store(9, Ordering::SeqCst);
+    let task = crate::update::update(
+        &mut state,
+        DomainMessage::Media(MediaMessage::ProgressUpdateSent(
+            member.card.media_id,
+            50.,
+            100.,
+        )),
+    );
+    assert!(runtime::controller(&state).rows.generation() > generation);
+    assert_eq!(runtime::controller(&state).rows.visit(), visit);
+    let mut stream = iced_runtime::task::into_stream(task).unwrap();
+    let mut completed = false;
+    while let Some(action) = stream.next().await {
+        if let iced_runtime::Action::Output(mut message) = action {
+            let message = loop {
+                match message {
+                    DomainMessage::ContentScoped {
+                        authority,
+                        message: inner,
+                    } => {
+                        assert!(authority.is_current(&state));
+                        message = *inner;
+                    }
+                    other => break other,
+                }
+            };
+            if matches!(
+                message,
+                DomainMessage::Ui(UiMessage::Library(
+                    LibraryUiMessage::HomeRows(_)
+                ))
+            ) {
+                drop(apply(&mut state, message));
+                completed = true;
+                break;
+            }
+        }
+    }
+    assert!(
+        completed,
+        "actual root progress dispatch must queue fresh Home observation"
+    );
+    settle_home(&mut state).await;
+    assert_eq!(
+        runtime::controller(&state)
+            .rows
+            .stamp()
+            .unwrap()
+            .watch_sequence,
+        9
+    );
+    assert!(
+        state
+            .domains
+            .media
+            .state
+            .user_watch_state
+            .as_ref()
+            .unwrap()
+            .in_progress
+            .contains_key(member.card.media_id.as_uuid())
+    );
+    let Some(TabState::Home(tab)) = state.tab_manager.get_tab(TabId::Home)
+    else {
+        panic!()
+    };
+    assert_eq!(tab.focus.scroll_y, 37.);
+    assert_no_rich(&server.calls);
+}
+
+#[tokio::test]
+async fn corrected_home_exact_return_observes_newer_browse_revision() {
+    use crate::domains::ui::{
+        home_rows::runtime, shell_ui::return_point::NavigationReturnPoint,
+        tabs::TabState,
+    };
+    let (mut state, server, libraries) = fixture().await;
+    server.home_supported.store(true, Ordering::SeqCst);
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    state.domains.ui.state.scope = Scope::Home;
+    state.tab_manager.set_active_tab(TabId::Home);
+    settle_home(&mut state).await;
+    let visit = runtime::controller(&state).rows.visit();
+    if let Some(TabState::Home(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Home)
+    {
+        tab.focus.scroll_y = 37.;
+    }
+    let origin = NavigationReturnPoint::capture(
+        &state.domains.ui.state,
+        &state.tab_manager,
+    );
+    state.domains.ui.state.scope = Scope::BrowseAll;
+    drop(runtime::reconcile(&mut state));
+    server.catalog_sequence.store(9, Ordering::SeqCst);
+    let message = output(reconcile(&mut state)).await;
+    drop(apply(&mut state, message));
+    drop(card_summaries::reconcile(&mut state));
+    let message = output(card_summaries::ensure_browse(&mut state)).await;
+    drop(apply(&mut state, message));
+    assert_eq!(
+        card_summaries::observed_stamp(&state)
+            .unwrap()
+            .catalog_sequence,
+        9
+    );
+    origin.restore(&mut state.domains.ui.state, &mut state.tab_manager);
+    let generation = runtime::controller(&state).rows.generation();
+    let before = home_requests(&server).len();
+    settle_home(&mut state).await;
+    assert!(runtime::controller(&state).rows.generation() > generation);
+    assert_eq!(runtime::controller(&state).rows.visit(), visit);
+    assert_eq!(
+        runtime::controller(&state)
+            .rows
+            .stamp()
+            .unwrap()
+            .catalog_sequence,
+        9
+    );
+    assert!(home_requests(&server)[before]["expected"].is_null());
+    let Some(TabState::Home(tab)) = state.tab_manager.get_tab(TabId::Home)
+    else {
+        panic!()
+    };
+    assert_eq!(tab.focus.scroll_y, 37.);
+    assert_no_rich(&server.calls);
+}
+
+#[tokio::test]
+async fn corrected_home_verified_missing_summaries_do_not_create_recovery_loops()
+ {
+    use crate::domains::ui::home_rows::runtime;
+    let (mut state, server, libraries) = fixture().await;
+    server.home_supported.store(true, Ordering::SeqCst);
+    server.missing_home_summaries.store(true, Ordering::SeqCst);
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    state.domains.ui.state.scope = Scope::Home;
+    state.tab_manager.set_active_tab(TabId::Home);
+    settle_home(&mut state).await;
+    let spec = runtime::specs(&state)
+        .into_iter()
+        .find(|s| runtime::controller(&state).rows.loaded(&s.key).is_some())
+        .unwrap();
+    let loaded = runtime::controller(&state).rows.loaded(&spec.key).unwrap();
+    assert!(!loaded.members.is_empty());
+    for member in &loaded.members {
+        assert!(
+            card_summaries::lookup(
+                &state,
+                member.card.media_id,
+                Some(member.card.library_id)
+            )
+            .unwrap()
+            .summary
+            .is_none()
+        );
+    }
+    let before = home_requests(&server).len();
+    for _ in 0..16 {
+        assert!(
+            iced_runtime::task::into_stream(runtime::reconcile(&mut state))
+                .is_none()
+        );
+    }
+    assert_eq!(home_requests(&server).len(), before);
+    assert_no_rich(&server.calls);
+}
+#[tokio::test]
+async fn corrected_home_two_row_summary_recovery_finishes_visible_tails_overscan_and_negative_hits()
+ {
+    use crate::domains::ui::{
+        home_rows::runtime, shell_ui::return_point::NavigationReturnPoint,
+    };
+    let (mut state, server, libraries) = fixture_with_movies(400).await;
+    server.home_supported.store(true, Ordering::SeqCst);
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    state.domains.ui.state.scope = Scope::Home;
+    state.tab_manager.set_active_tab(TabId::Home);
+    runtime::initialize(&mut state);
+    let first = runtime::specs(&state)[0].key.carousel.clone();
+    let vc = state
+        .domains
+        .ui
+        .state
+        .carousel_registry
+        .get(&first)
+        .unwrap();
+    state.window_size.width = (vc.item_width + vc.item_spacing) * 30.;
+    settle_home(&mut state).await;
+    let demands = runtime::demand(&state, &runtime::specs(&state));
+    assert_eq!(demands.len(), 2);
+    assert!(
+        demands
+            .iter()
+            .all(|d| d.visible == (0..30) && d.retained.range == (0..32))
+    );
+    let retained = demands
+        .iter()
+        .map(|d| {
+            runtime::controller(&state)
+                .rows
+                .loaded(&d.retained.row)
+                .unwrap()
+                .clone()
+        })
+        .collect::<Vec<_>>();
+    let visit = runtime::controller(&state).rows.visit();
+    let stamp = runtime::controller(&state).rows.stamp().cloned().unwrap();
+    let origin = NavigationReturnPoint::capture(
+        &state.domains.ui.state,
+        &state.tab_manager,
+    );
+    state.domains.ui.state.scope = Scope::BrowseAll;
+    let home_width = state.window_size.width;
+    state.window_size.width = 1280.;
+    drop(runtime::reconcile(&mut state));
+    let message = output(reconcile(&mut state)).await;
+    drop(apply(&mut state, message));
+    let geometry = crate::domains::ui::views::library::geometry(
+        &state,
+        ViewMode::Wide,
+        state.window_size.width,
+    );
+    for start in (0..360).step_by(40) {
+        let surface = library_surface::retained_mut(&mut state)
+            .surface_mut(library_surface::SurfaceId::BrowseAll);
+        surface.viewport_height = 100_000.;
+        surface.scroll_y =
+            (start / geometry.columns) as f32 * geometry.row_height;
+        let message = output(card_summaries::ensure_browse(&mut state)).await;
+        drop(apply(&mut state, message));
+    }
+    origin.restore(&mut state.domains.ui.state, &mut state.tab_manager);
+    state.window_size.width = home_width;
+    for old in &retained {
+        assert!(old.members.iter().all(|member| {
+            !card_summaries::has_presentation(
+                &state,
+                member.card.media_id,
+                member.card.library_id,
+                &stamp,
+            )
+        }));
+    }
+    // Real successful Home replies install verified negative summary results.
+    // Those entries must cover their positions on the next bounded flight.
+    server.missing_home_summaries.store(true, Ordering::SeqCst);
+    let before = home_requests(&server).len();
+    settle_home(&mut state).await;
+    let requests = home_requests(&server);
+    let recovered = &requests[before..];
+    assert_eq!(
+        recovered.len(),
+        2,
+        "A30+B20, then B10 and both overscan tails; no repeating prefix"
+    );
+    let windows = recovered[0]["windows"].as_array().unwrap();
+    assert_eq!(windows.len(), 2);
+    assert_eq!(
+        (windows[0]["start"].as_u64(), windows[0]["limit"].as_u64()),
+        (Some(0), Some(30))
+    );
+    assert_eq!(
+        (windows[1]["start"].as_u64(), windows[1]["limit"].as_u64()),
+        (Some(0), Some(20))
+    );
+    let second = recovered[1]["windows"].as_array().unwrap();
+    assert!(
+        second
+            .iter()
+            .any(|w| w["row_key"] == windows[1]["row_key"] && w["start"] == 20)
+    );
+    for request in recovered {
+        assert_eq!(request["expected"], serde_json::to_value(&stamp).unwrap());
+        let windows = request["windows"].as_array().unwrap();
+        assert!(windows.len() <= 8);
+        assert!(
+            windows
+                .iter()
+                .map(|w| w["limit"].as_u64().unwrap())
+                .sum::<u64>()
+                <= 50
+        );
+    }
+    for old in retained {
+        let now = runtime::controller(&state)
+            .rows
+            .loaded(&old.window.row)
+            .unwrap();
+        assert_eq!(
+            (&now.window, now.total, &now.members),
+            (&old.window, old.total, &old.members)
+        );
+        for member in &now.members {
+            let card = card_summaries::lookup(
+                &state,
+                member.card.media_id,
+                Some(member.card.library_id),
+            )
+            .unwrap();
+            assert!(card.summary.is_none());
+            assert!(
+                state
+                    .domains
+                    .ui
+                    .state
+                    .repo_accessor
+                    .get(&member.card.media_id)
+                    .is_err()
+            );
+        }
+    }
+    assert_eq!(runtime::controller(&state).rows.visit(), visit);
+    for _ in 0..16 {
+        assert!(
+            iced_runtime::task::into_stream(runtime::reconcile(&mut state))
+                .is_none()
+        );
+    }
+    assert_eq!(home_requests(&server).len(), requests.len());
+    assert!(runtime::controller(&state).rows.retained_rows() <= 8);
+    assert!(runtime::controller(&state).rows.retained_members() <= 256);
+    assert_no_rich(&server.calls);
+}
+
+#[tokio::test]
+async fn corrected_home_five_empty_facts_do_not_starve_four_or_more_than_eight_libraries()
+ {
+    use crate::domains::ui::{
+        home_rows::{demand::CountState, runtime},
+        tabs::TabState,
+    };
+    for movie_libraries in [4, 10] {
+        let (mut state, server, libraries) =
+            fixture_with_libraries(400, movie_libraries).await;
+        let library_count = libraries.len();
+        server.home_supported.store(true, Ordering::SeqCst);
+        server.empty_curated.store(true, Ordering::SeqCst);
+        metadata(&mut state, libraries).await;
+        capabilities(&mut state).await;
+        state.domains.ui.state.scope = Scope::Home;
+        state.tab_manager.set_active_tab(TabId::Home);
+        let height = (runtime::section_height(&state)
+            + 30. * state.domains.ui.state.scaled_layout.scale)
+            * (library_count + 6) as f32;
+        state.window_size.height = height;
+        if let Some(TabState::Home(tab)) =
+            state.tab_manager.get_tab_mut(TabId::Home)
+        {
+            tab.focus.viewport_height = height;
+        }
+        settle_home(&mut state).await;
+        let specs = runtime::specs(&state);
+        let demands = runtime::demand(&state, &specs);
+        assert_eq!(runtime::controller(&state).rows.hidden_empty_rows(), 5);
+        assert_eq!(specs.len(), library_count);
+        assert_eq!(demands.len(), library_count);
+        assert_eq!(
+            runtime::controller(&state).rows.retained_rows(),
+            library_count
+        );
+        let stamp = runtime::controller(&state).rows.stamp().unwrap();
+        for demand in &demands {
+            assert!(matches!(
+                runtime::controller(&state).rows.count(&demand.retained.row),
+                CountState::Populated(_)
+            ));
+            let loaded = runtime::controller(&state)
+                .rows
+                .loaded(&demand.retained.row)
+                .unwrap();
+            assert_eq!(loaded.window, demand.retained);
+            assert!(loaded.members.iter().all(|member| {
+                card_summaries::has_presentation(
+                    &state,
+                    member.card.media_id,
+                    member.card.library_id,
+                    stamp,
+                )
+            }));
+        }
+        let before = home_requests(&server).len();
+        for _ in 0..16 {
+            settle_home(&mut state).await;
+        }
+        assert_eq!(home_requests(&server).len(), before);
+        for request in home_requests(&server) {
+            let windows = request["windows"].as_array().unwrap();
+            assert!(windows.len() <= 8);
+            assert!(
+                windows
+                    .iter()
+                    .map(|w| w["limit"].as_u64().unwrap())
+                    .sum::<u64>()
+                    <= 50
+            );
+        }
+        assert_no_rich(&server.calls);
+    }
+}
+
+#[tokio::test]
+async fn corrected_home_active_summaries_over_256_converge_without_rereading_finished_rows()
+ {
+    use crate::domains::ui::{home_rows::runtime, tabs::TabState};
+    let (mut state, server, libraries) = fixture_with_movies(600).await;
+    server.home_supported.store(true, Ordering::SeqCst);
+    server.empty_curated.store(true, Ordering::SeqCst);
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    state.domains.ui.state.scope = Scope::Home;
+    state.tab_manager.set_active_tab(TabId::Home);
+    state.window_size.height = 10_000.;
+    if let Some(TabState::Home(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Home)
+    {
+        tab.focus.viewport_height = 10_000.;
+    }
+    runtime::initialize(&mut state);
+    let carousel = runtime::specs(&state)[0].key.carousel.clone();
+    let vc = state
+        .domains
+        .ui
+        .state
+        .carousel_registry
+        .get(&carousel)
+        .unwrap();
+    state.window_size.width = (vc.item_width + vc.item_spacing) * 320.;
+    settle_home(&mut state).await;
+    let demands = runtime::demand(&state, &runtime::specs(&state));
+    let stamp = runtime::controller(&state).rows.stamp().unwrap();
+    let mut ids = std::collections::HashSet::new();
+    for demand in &demands {
+        let loaded = runtime::controller(&state)
+            .rows
+            .loaded(&demand.retained.row)
+            .unwrap();
+        assert_eq!(loaded.window, demand.retained);
+        for member in &loaded.members {
+            ids.insert(member.card.media_id);
+            assert!(card_summaries::has_presentation(
+                &state,
+                member.card.media_id,
+                member.card.library_id,
+                stamp
+            ));
+        }
+    }
+    assert_eq!(ids.len(), 640);
+    assert_eq!(runtime::controller(&state).rows.retained_members(), 640);
+    let before = home_requests(&server).len();
+    for _ in 0..16 {
+        settle_home(&mut state).await;
+    }
+    assert_eq!(home_requests(&server).len(), before);
+    assert_no_rich(&server.calls);
+}
+
+#[tokio::test]
+async fn corrected_home_active_byte_refusal_is_atomic_stable_and_recovers_on_contraction()
+ {
+    use crate::domains::ui::{
+        home_rows::{demand::Failure, runtime},
+        tabs::TabState,
+    };
+    let (mut state, server, libraries) = fixture_with_movies(600).await;
+    server.home_supported.store(true, Ordering::SeqCst);
+    server.empty_curated.store(true, Ordering::SeqCst);
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    state.domains.ui.state.scope = Scope::Home;
+    state.tab_manager.set_active_tab(TabId::Home);
+    state.window_size.height = 10_000.;
+    if let Some(TabState::Home(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Home)
+    {
+        tab.focus.viewport_height = 10_000.;
+    }
+    settle_home(&mut state).await;
+    let original = runtime::demand(&state, &runtime::specs(&state))
+        .iter()
+        .flat_map(|d| {
+            runtime::controller(&state)
+                .rows
+                .loaded(&d.retained.row)
+                .unwrap()
+                .members
+                .iter()
+        })
+        .map(|m| {
+            (
+                m.card.clone(),
+                card_summaries::lookup(
+                    &state,
+                    m.card.media_id,
+                    Some(m.card.library_id),
+                )
+                .unwrap(),
+            )
+        })
+        .collect::<Vec<_>>();
+    let visit = runtime::controller(&state).rows.visit();
+    let stamp = runtime::controller(&state).rows.stamp().cloned().unwrap();
+    let carousel = runtime::specs(&state)[0].key.carousel.clone();
+    let vc = state
+        .domains
+        .ui
+        .state
+        .carousel_registry
+        .get(&carousel)
+        .unwrap();
+    state.window_size.width = (vc.item_width + vc.item_spacing) * 320.;
+    // Fifty such summaries plus JSON overhead remain below the 256 KiB wire
+    // ceiling; enough successive active entries exceed the retained 2 MiB cap.
+    server.home_theme_bytes.store(4_500, Ordering::SeqCst);
+    loop {
+        let demands = runtime::demand(&state, &runtime::specs(&state));
+        if demands.iter().any(|d| {
+            runtime::controller(&state).rows.failure(&d.retained.row)
+                == Some(&Failure::PresentationCapacity)
+        }) {
+            break;
+        }
+        let prior = demands
+            .iter()
+            .filter_map(|d| {
+                runtime::controller(&state)
+                    .rows
+                    .loaded(&d.retained.row)
+                    .cloned()
+            })
+            .collect::<Vec<_>>();
+        let completion = output(runtime::reconcile(&mut state)).await;
+        drop(apply(&mut state, completion));
+        if demands.iter().any(|d| {
+            runtime::controller(&state).rows.failure(&d.retained.row)
+                == Some(&Failure::PresentationCapacity)
+        }) {
+            for old in prior {
+                let loaded = runtime::controller(&state)
+                    .rows
+                    .loaded(&old.window.row)
+                    .unwrap();
+                assert_eq!(
+                    (&loaded.window, loaded.total, &loaded.members),
+                    (&old.window, old.total, &old.members)
+                );
+            }
+            break;
+        }
+        assert!(
+            home_requests(&server).len() < 32,
+            "fixture must reach a retained-byte refusal"
+        );
+    }
+    assert_eq!(runtime::controller(&state).rows.visit(), visit);
+    assert_eq!(runtime::controller(&state).rows.stamp(), Some(&stamp));
+    for (key, card) in original {
+        assert_eq!(
+            card_summaries::lookup(&state, key.media_id, Some(key.library_id)),
+            Some(card)
+        );
+    }
+    let before = home_requests(&server).len();
+    for _ in 0..16 {
+        settle_home(&mut state).await;
+    }
+    assert_eq!(
+        home_requests(&server).len(),
+        before,
+        "stationary refusal must not retry automatically"
+    );
+    state.window_size.width = 1280.;
+    settle_home(&mut state).await;
+    let demands = runtime::demand(&state, &runtime::specs(&state));
+    assert!(demands.iter().all(|d| {
+        runtime::controller(&state)
+            .rows
+            .failure(&d.retained.row)
+            .is_none()
+    }));
+    let before = home_requests(&server).len();
+    for _ in 0..16 {
+        settle_home(&mut state).await;
+    }
+    assert_eq!(home_requests(&server).len(), before);
+    assert_no_rich(&server.calls);
+}
+
+/// These are controlled widget-layout reports, not a native fit measurement.
+#[tokio::test]
+async fn natural_home_geometry_keeps_far_focus_and_demand_and_rejects_old_visits()
+ {
+    use crate::domains::ui::home_rows::{
+        geometry::{self, MeasuredRow, Report},
+        runtime,
+    };
+    let (mut state, server, libraries) = fixture_with_libraries(80, 1000).await;
+    server.home_supported.store(true, Ordering::SeqCst);
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    state.domains.ui.state.scope = Scope::Home;
+    state.tab_manager.set_active_tab(TabId::Home);
+    drop(runtime::reconcile(&mut state));
+    let specs = runtime::specs(&state);
+    let width = state.window_size.width;
+    let old = geometry::sections(&state, &specs, width);
+    let far = old.last().unwrap().descriptor.key.carousel.clone();
+    if let Some(TabState::Home(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Home)
+    {
+        tab.focus.active_carousel = Some(far.clone());
+        tab.focus.scroll_y = old.last().unwrap().top + 5.;
+        tab.focus.viewport_height = 400.;
+    }
+    let report = Report {
+        visit: runtime::controller(&state).rows.visit(),
+        generation: runtime::controller(&state).rows.generation(),
+        width,
+        content_width: width - 8.,
+        scale: state.domains.ui.state.scaled_layout.scale,
+        title_size: state.domains.ui.state.size_provider.font.title,
+        subtitle_size: state.domains.ui.state.size_provider.font.subtitle,
+        row_height: state.domains.ui.state.scaled_layout.row_height,
+        font: iced::Font::with_name("Inter"),
+        font_version: geometry::font_version(),
+        text_size: iced::Pixels(16.),
+        rows: geometry::constructed_sections(&old, &runtime::vertical(&state))
+            .into_iter()
+            .map(|index| MeasuredRow {
+                descriptor: old[index].descriptor.clone(),
+                height: 63.,
+            })
+            .collect(),
+    };
+    drop(crate::update::update(
+        &mut state,
+        runtime::message(runtime::Message::Measured(report.clone())),
+    ));
+    let measured = geometry::sections(&state, &specs, width);
+    assert!(measured.iter().all(|section| section.measured));
+    assert_eq!(measured.last().unwrap().height, 63.);
+    let Some(TabState::Home(tab)) = state.tab_manager.get_tab(TabId::Home)
+    else {
+        panic!()
+    };
+    assert_eq!(
+        tab.focus.section_top_y(&far),
+        Some(measured.last().unwrap().top)
+    );
+    assert_eq!(measured.last().unwrap().top - tab.focus.scroll_y, -5.);
+    let demanded = runtime::demand(&state, &specs);
+    assert!(demanded.iter().any(|d| d.retained.row.carousel == far));
+    for demand in demanded {
+        assert!(
+            measured
+                .iter()
+                .find(|section| section.descriptor.key == demand.retained.row)
+                .unwrap()
+                .intersects(&runtime::vertical(&state))
+        );
+    }
+    let before = measured.clone();
+    let mut stale = report.clone();
+    stale.generation = stale.generation.wrapping_add(1);
+    for row in &mut stale.rows {
+        row.height = 999.;
+    }
+    drop(crate::update::update(
+        &mut state,
+        runtime::message(runtime::Message::Measured(stale)),
+    ));
+    assert_eq!(geometry::sections(&state, &specs, width), before);
+    runtime::start_visit(&mut state);
+    drop(runtime::reconcile(&mut state));
+    assert_ne!(runtime::controller(&state).rows.visit(), report.visit);
+    drop(crate::update::update(
+        &mut state,
+        runtime::message(runtime::Message::Measured(report)),
+    ));
+    assert!(
+        geometry::sections(&state, &runtime::specs(&state), width)
+            .iter()
+            .all(|section| !section.measured)
+    );
+    assert_no_rich(&server.calls);
+}
+
+/// Controlled native extents expose duplicate-title active rail differences;
+/// these heights are fixture inputs, not a measured native capture.
+#[tokio::test]
+async fn natural_home_geometry_duplicate_titles_keep_active_extents_and_anchor()
+{
+    use crate::domains::ui::{
+        home_rows::{
+            geometry::{self, Kind, MeasuredRow, Report},
+            runtime,
+        },
+        views::virtual_carousel::focus::FocusSource,
+    };
+    fn report(state: &State) -> Report {
+        let specs = runtime::specs(state);
+        Report {
+            visit: runtime::controller(state).rows.visit(),
+            generation: runtime::controller(state).rows.generation(),
+            width: state.window_size.width,
+            content_width: state.window_size.width - 8.,
+            scale: state.domains.ui.state.scaled_layout.scale,
+            title_size: state.domains.ui.state.size_provider.font.title,
+            subtitle_size: state.domains.ui.state.size_provider.font.subtitle,
+            row_height: state.domains.ui.state.scaled_layout.row_height,
+            font: iced::Font::with_name("Inter"),
+            font_version: geometry::font_version(),
+            text_size: iced::Pixels(16.),
+            rows: specs
+                .iter()
+                .map(|spec| {
+                    let descriptor = geometry::descriptor(state, spec);
+                    let height = match descriptor.kind {
+                        Kind::Carousel { active: true } => 650.,
+                        Kind::Carousel { active: false } => 645.,
+                        Kind::Status { .. } => {
+                            panic!("fixture must have ready carousels")
+                        }
+                    };
+                    MeasuredRow { descriptor, height }
+                })
+                .collect(),
+        }
+    }
+    let (mut state, server, libraries) = fixture().await;
+    server.home_supported.store(true, Ordering::SeqCst);
+    server.empty_curated.store(true, Ordering::SeqCst);
+    state.window_size.height = 10_000.;
+    state.domains.ui.state.scaled_layout =
+        crate::infra::constants::calculations::ScaledLayout::new(1.5, 20.);
+    state.domains.ui.state.size_provider =
+        crate::infra::design_tokens::SizeProvider::new(
+            crate::infra::design_tokens::ScalingContext::new()
+                .with_user_scale(1.5),
+        );
+    // Metadata installation initializes retained Home geometry. Establish the
+    // intended scale before that initial layout, not as a later scale change.
+    metadata(&mut state, libraries).await;
+    capabilities(&mut state).await;
+    state.domains.ui.state.scope = Scope::Home;
+    state.tab_manager.set_active_tab(TabId::Home);
+    let Some(TabState::Home(tab)) = state.tab_manager.get_tab_mut(TabId::Home)
+    else {
+        panic!("fixture must retain the Home tab")
+    };
+    // Home demand uses the retained viewport when it is positive. Set both
+    // owners before normal reads; window height alone is not that contract.
+    tab.focus.viewport_height = state.window_size.height;
+    tab.focus.scroll_y = 0.;
+    settle_home(&mut state).await;
+    let specs = runtime::specs(&state);
+    let movies = specs
+        .iter()
+        .filter(|spec| spec.title == "Movies")
+        .collect::<Vec<_>>();
+    assert_eq!(movies.len(), 2);
+    let viewport = runtime::vertical(&state);
+    let demands = runtime::demand(&state, &specs);
+    let row_states = specs
+        .iter()
+        .map(|spec| {
+            let rows = &runtime::controller(&state).rows;
+            format!(
+                "{:?}: count={:?}, failure={:?}, loaded={:?}, kind={:?}",
+                spec.key.carousel,
+                rows.count(&spec.key),
+                rows.failure(&spec.key),
+                rows.loaded(&spec.key).map(|loaded| (
+                    loaded.window.range.clone(),
+                    loaded.members.len()
+                )),
+                geometry::descriptor(&state, spec).kind
+            )
+        })
+        .collect::<Vec<_>>();
+    eprintln!(
+        "controlled geometry fixture: window_height={}, Home viewport={viewport:?}, demand={demands:?}, rows={row_states:?}",
+        state.window_size.height
+    );
+    assert_eq!(viewport, 0.0..10_000.0);
+    assert_eq!(
+        runtime::controller(&state).rows.hidden_empty_rows(),
+        5,
+        "curated rows must be omitted only after real Empty admission: {row_states:?}"
+    );
+    assert_eq!(specs.len(), 3, "only the fixture libraries remain");
+    for spec in &movies {
+        let rows = &runtime::controller(&state).rows;
+        assert_eq!(
+            rows.count(&spec.key).total(),
+            Some(40),
+            "both Movies counts must come through admission: {row_states:?}"
+        );
+        assert!(rows.failure(&spec.key).is_none(), "{row_states:?}");
+        let loaded = rows.loaded(&spec.key).unwrap_or_else(|| {
+            panic!("both Movies rows need admitted members: {row_states:?}")
+        });
+        assert!(!loaded.members.is_empty(), "{row_states:?}");
+        assert!(
+            loaded.members.iter().all(|member| spec.key.accepts(member)),
+            "typed members must belong to their Movies row"
+        );
+        assert!(
+            demands.iter().any(|d| d.retained.row == spec.key
+                && !d.visible.is_empty()
+                && d.visible
+                    .clone()
+                    .all(|index| runtime::member(&state, &spec.key, index)
+                        .is_some())),
+            "both ready Movies rows must cover actual demand: {row_states:?}"
+        );
+        assert!(
+            matches!(
+                geometry::descriptor(&state, spec).kind,
+                Kind::Carousel { .. }
+            ),
+            "geometry must see both normally admitted carousels: {row_states:?}"
+        );
+    }
+    assert!(runtime::controller(&state).rows.stamp().is_some());
+    assert_no_rich(&server.calls);
+    let first = movies[0].key.clone();
+    let second = movies[1].key.clone();
+    state.domains.ui.state.carousel_focus.clear_all();
+    state
+        .domains
+        .ui
+        .state
+        .carousel_focus
+        .set_keyboard_active(Some(second.carousel.clone()));
+    runtime::initialize(&mut state);
+    let old_report = report(&state);
+    assert!(geometry::valid(&state, &old_report));
+    drop(crate::update::update(
+        &mut state,
+        runtime::message(runtime::Message::Measured(old_report.clone())),
+    ));
+    let old = geometry::sections(&state, &specs, state.window_size.width);
+    let a = old.iter().find(|row| row.descriptor.key == first).unwrap();
+    let b = old.iter().find(|row| row.descriptor.key == second).unwrap();
+    assert_eq!(a.height, 645.);
+    assert_eq!(b.height, 650.);
+    assert_eq!(a.descriptor.kind, Kind::Carousel { active: false });
+    assert_eq!(b.descriptor.kind, Kind::Carousel { active: true });
+    let old_top = b.top;
+    let members = runtime::controller(&state)
+        .rows
+        .loaded(&second)
+        .unwrap()
+        .members
+        .clone();
+    if let Some(TabState::Home(tab)) =
+        state.tab_manager.get_tab_mut(TabId::Home)
+    {
+        tab.focus.active_carousel = Some(second.carousel.clone());
+        tab.focus.scroll_y = old_top + 10.;
+        tab.focus.viewport_height = 700.;
+    }
+    state
+        .domains
+        .ui
+        .state
+        .carousel_focus
+        .set_keyboard_active(Some(first.carousel.clone()));
+    assert!(
+        !geometry::valid(&state, &old_report),
+        "obsolete active layout report must be rejected"
+    );
+    runtime::initialize(&mut state);
+    let now = geometry::sections(&state, &specs, state.window_size.width);
+    let a = now.iter().find(|row| row.descriptor.key == first).unwrap();
+    let b = now.iter().find(|row| row.descriptor.key == second).unwrap();
+    assert_eq!(a.height, 650.);
+    assert_eq!(b.height, 645.);
+    assert_eq!(
+        b.top - old_top,
+        5.,
+        "first row's active rail changes the following offset"
+    );
+    let Some(TabState::Home(tab)) = state.tab_manager.get_tab(TabId::Home)
+    else {
+        panic!()
+    };
+    assert_eq!(
+        b.top - tab.focus.scroll_y,
+        -10.,
+        "same ready body remains anchored as active variants change"
+    );
+    assert_eq!(tab.focus.section_top_y(&second.carousel), Some(b.top));
+    assert_eq!(tab.focus.section_height(&second.carousel), Some(645.));
+    assert_eq!(
+        runtime::controller(&state)
+            .rows
+            .loaded(&second)
+            .unwrap()
+            .members,
+        members
+    );
+    // Preserve the renderer's union: mouse-hover and keyboard rows can both
+    // have rails, rather than changing composition to force one active row.
+    state
+        .domains
+        .ui
+        .state
+        .carousel_focus
+        .set_hovered(Some(second.carousel.clone()));
+    state.domains.ui.state.carousel_focus.last_source = FocusSource::Mouse;
+    assert!(geometry::carousel_active(
+        &state,
+        &first.carousel,
+        std::time::Instant::now()
+    ));
+    assert!(geometry::carousel_active(
+        &state,
+        &second.carousel,
+        std::time::Instant::now()
+    ));
+    assert_eq!(
+        geometry::descriptor(&state, movies[1]).kind,
+        Kind::Carousel { active: true }
+    );
+    assert_no_rich(&server.calls);
 }

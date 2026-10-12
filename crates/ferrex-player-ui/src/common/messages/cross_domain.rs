@@ -358,11 +358,13 @@ pub fn handle_event(
                 ))
         }
         CrossDomainEvent::LibraryUpdated => {
+            crate::domains::ui::home_rows::runtime::invalidate(state);
             log::info!("[CrossDomain] Library updated");
             Task::none()
         }
         // Media events
         CrossDomainEvent::MediaListChanged => {
+            crate::domains::ui::home_rows::runtime::invalidate(state);
             log::info!("[CrossDomain] Media list changed");
             // UI ViewModels notified via MediaStoreNotifier pattern
             Task::none()

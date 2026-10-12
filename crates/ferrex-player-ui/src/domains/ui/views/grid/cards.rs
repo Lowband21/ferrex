@@ -795,7 +795,7 @@ pub fn season_reference_card_with_state<'a, Season: MaybeYoked>(
 */
 
 // Take str instead?
-fn truncate(text: &mut String) -> String {
+pub(crate) fn truncate(text: &mut String) -> String {
     const LIMIT: usize = 28;
 
     let text_len = text.len();

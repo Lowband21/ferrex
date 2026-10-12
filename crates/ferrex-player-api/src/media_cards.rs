@@ -32,6 +32,7 @@ impl CardSessionFence {
 pub struct CardCapabilities {
     pub supported: bool,
     pub library_scoped_indices: bool,
+    pub home_row_windows: bool,
     pub session_fence: Option<CardSessionFence>,
 }
 impl CardCapabilities {
@@ -182,6 +183,7 @@ impl ApiClient {
             Ok(CardCapabilities {
                 supported: caps.card_summaries_v1,
                 library_scoped_indices: caps.library_scoped_indices_v1,
+                home_row_windows: caps.home_row_windows_v1,
                 session_fence: Some(CardSessionFence { client, lineage }),
             })
         }
@@ -285,6 +287,9 @@ mod tests {
                             synopsis: Some("界".repeat(200)),
                             poster_iid: Some(Uuid::from_u128(9)),
                             backdrop_iid: None,
+                            theme_color: None,
+                            available_seasons: None,
+                            number_of_seasons: None,
                         }),
                     })
                     .collect(),

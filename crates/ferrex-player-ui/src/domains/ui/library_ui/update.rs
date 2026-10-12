@@ -25,6 +25,8 @@ pub fn update_library_ui(
 ) -> DomainUpdateResult {
     let result = match message {
         LibraryUiMessage::IndexRetry(retry) => DomainUpdateResult::task(super::index_retry::ready(state, retry)),
+        LibraryUiMessage::HomeRows(value) => DomainUpdateResult::task(super::super::home_rows::runtime::update(state, value)),
+        LibraryUiMessage::HomeAction(value) => return super::super::home_rows::actions::update(state, value),
         LibraryUiMessage::BrowseAction(value) => return super::browse_actions::update(state, value),
         LibraryUiMessage::CatalogueBootstrap(value) => DomainUpdateResult::task(crate::domains::ui::views::library_surface::catalogue_bootstrap::update(state, value)),
         LibraryUiMessage::ScopedIndexLoaded(id, request, authority, result) => DomainUpdateResult::task(super::scoped_indices::loaded(state, id, request, authority, result)),

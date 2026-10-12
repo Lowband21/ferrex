@@ -44,5 +44,7 @@ pub mod collection_authoring;
 pub mod catalog_indices;
 
 pub mod media_cards;
+/// Captured bounded Home row windows, independent of full catalogue readiness.
+pub mod home_rows;
 /// Bounded current-authority reference hydration.
 pub mod media_references;

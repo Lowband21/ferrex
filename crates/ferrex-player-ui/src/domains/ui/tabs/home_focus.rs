@@ -16,6 +16,8 @@ pub struct HomeFocusState {
     pub vertical_animator: SnapAnimator,
     pub viewport_height: f32,
     pub scroll_y: f32,
+    /// Current native Home row geometry; retained with the exact return.
+    pub section_geometry: Vec<crate::domains::ui::home_rows::geometry::Section>,
 }
 
 impl Default for HomeFocusState {
@@ -27,6 +29,7 @@ impl Default for HomeFocusState {
             vertical_animator: SnapAnimator::new(),
             viewport_height: 0.0,
             scroll_y: 0.0,
+            section_geometry: Vec::new(),
         }
     }
 }
@@ -112,10 +115,23 @@ impl HomeFocusState {
         }
     }
 
-    /// Compute the approximate top Y position (in px) of the section for the given
-    /// key within the Home view's scrollable content, based on known layout constants
-    /// and the section index in `ordered_keys`.
+    /// Current measured section height, including compact native statuses.
+    pub fn section_height(&self, key: &CarouselKey) -> Option<f32> {
+        self.section_geometry
+            .iter()
+            .find(|s| &s.descriptor.key.carousel == key)
+            .map(|s| s.height)
+    }
+
+    /// Shared section offset; legacy Home retains its constant-step fallback.
     pub fn section_top_y(&self, key: &CarouselKey) -> Option<f32> {
+        if let Some(section) = self
+            .section_geometry
+            .iter()
+            .find(|s| &s.descriptor.key.carousel == key)
+        {
+            return Some(section.top);
+        }
         let idx = self.ordered_keys.iter().position(|k| k == key)? as f32;
         let padding_top = 20.0; // view_all_content uses .padding(20)
         let section_height = vcl::HEADER_HEIGHT_EST
@@ -130,6 +146,12 @@ impl HomeFocusState {
 /// borrowing the Home tab mutably. This avoids borrow checker conflicts when
 /// assigning into `HomeFocusState` later.
 pub fn ordered_keys_for_home(state: &State) -> Vec<CarouselKey> {
+    if super::super::home_rows::runtime::managed(state) {
+        return super::super::home_rows::runtime::specs(state)
+            .into_iter()
+            .map(|spec| spec.key.carousel)
+            .collect();
+    }
     let mut keys: Vec<CarouselKey> = Vec::new();
 
     if let Some(TabState::Home(all)) = state.tab_manager.get_tab(TabId::Home) {

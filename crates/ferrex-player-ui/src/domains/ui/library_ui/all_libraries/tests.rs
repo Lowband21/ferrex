@@ -48,6 +48,7 @@ pub(super) async fn state() -> State {
                 supported: false,
                 library_scoped_indices: false,
                 session_fence: None,
+                home_row_windows: false,
             }),
         ),
     ));

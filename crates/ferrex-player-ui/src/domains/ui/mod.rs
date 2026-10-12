@@ -10,6 +10,7 @@ pub mod components;
 pub mod exploration;
 pub mod feedback_ui;
 pub mod header_ui;
+pub mod home_rows;
 pub mod interaction_ui;
 pub mod library_ui;
 pub mod menu;
@@ -85,6 +86,7 @@ pub enum LibraryMaintenanceAction {
 /// UI domain state
 #[derive(Debug)]
 pub struct UIDomainState {
+    pub home_rows: home_rows::runtime::Controller,
     pub library_surfaces: views::library_surface::LibrarySurfaces,
     pub(crate) collection_return:
         Option<shell_ui::return_point::CollectionReturn>,

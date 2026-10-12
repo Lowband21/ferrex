@@ -388,6 +388,7 @@ pub fn update(
         ),
     );
     tasks.push(crate::domains::ui::views::library_surface::catalogue_bootstrap::reconcile(state));
+    tasks.push(crate::domains::ui::home_rows::runtime::reconcile(state));
     crate::domains::ui::views::library_surface::wide_images::prefetch(
         state,
         std::time::Instant::now(),

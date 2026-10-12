@@ -95,6 +95,12 @@ fn handle_button_click(
     ui_state.poster_anim_active_until =
         Some(now + std::time::Duration::from_millis(MENU_KEEPALIVE_MS));
 
+    if instance_key.item_identity.as_deref().is_some_and(|id| id.starts_with("home:")) {
+        if let Some(message) = super::super::home_rows::actions::menu_message(instance_key, button) {
+            return crate::domains::ui::update::update_ui(state, message);
+        }
+        return DomainUpdateResult::task(Task::none());
+    }
     let media = resolve_poster_target(instance_key.media_id, |probe| {
         ui_state
             .repo_accessor

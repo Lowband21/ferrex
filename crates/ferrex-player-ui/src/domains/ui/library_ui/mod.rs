@@ -15,6 +15,8 @@ use ferrex_core::player_prelude::{
 
 #[derive(Clone)]
 pub enum LibraryUiMessage {
+    HomeRows(super::home_rows::runtime::Message),
+    HomeAction(super::home_rows::actions::Message),
     IndexRetry(index_retry::Retry),
     BrowseAction(browse_actions::Message),
     CatalogueBootstrap(
@@ -90,6 +92,8 @@ impl From<LibraryUiMessage> for UiMessage {
 impl LibraryUiMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::HomeRows(..) => "UI::HomeRows",
+            Self::HomeAction(..) => "UI::HomeAction",
             Self::ScopedIndexLoaded(..) => "UI::ScopedIndexLoaded",
             Self::CatalogueBootstrap(..) => "UI::CatalogueBootstrap",
             Self::BrowseAction(..) => "UI::BrowseAction",
@@ -132,6 +136,8 @@ impl LibraryUiMessage {
 impl std::fmt::Debug for LibraryUiMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::HomeRows(..) => f.write_str("UI::HomeRows"),
+            Self::HomeAction(..) => f.write_str("UI::HomeAction"),
             Self::ScopedIndexLoaded(..) => f.write_str("ScopedIndexLoaded"),
             Self::CatalogueBootstrap(..) => f.write_str("CatalogueBootstrap"),
             Self::BrowseAction(..) => f.write_str("BrowseAction"),
