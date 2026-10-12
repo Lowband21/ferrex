@@ -28,6 +28,7 @@ android {
         create("mobile") {
             dimension = "device"
             isDefault = true
+            testInstrumentationRunner = "com.ferrex.android.qa.PosterSeedMeasurementInstrumentation"
         }
         create("tv") {
             dimension = "device"
