@@ -36,6 +36,7 @@ import com.ferrex.android.core.collections.*
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
+import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.mediaart.MediaArtObject
 import com.ferrex.android.core.mediaart.MediaArtRequest
 import com.ferrex.android.core.mediaart.MediaArtTargetIdentity
@@ -101,6 +102,7 @@ fun PhoneCollectionsScreen(
     onLayout: (CollectionViewMode) -> Unit = {},
     presentationFor: (LibraryMediaCard) -> BrowseMediaPresentation? = { null },
     playable: (CollectionMember) -> Boolean = { true },
+    imageScope: ServerCacheScope? = null,
 ) {
     val inspection = state.inspection
     val members = inspection?.snapshot?.members.orEmpty()
@@ -198,6 +200,8 @@ fun PhoneCollectionsScreen(
                                     onPlay = playMember,
                                     availability = when { !available -> member.availability.status; card == null -> "Details not loaded"; playMember == null -> "Open Details to choose playback"; else -> null },
                                     testTag = "collection-member-${member.itemKey}",
+                                    imageScope = imageScope,
+                                    backdropKnown = card != null && available,
                                 )
                             } else {
                                 FerrexMobileMediaCard(member.title, member.subtitle ?: card?.subtitle,

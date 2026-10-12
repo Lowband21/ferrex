@@ -848,7 +848,7 @@ internal fun PhoneHomeScreen(
                         cardForMember = cachedBrowse::cardForMember, onMemberIdentity = { resolveCollectionMember(it, false) }, onPlayMember = { resolveCollectionMember(it, true) },
                         modifier = Modifier.padding(contentPadding), layout = collectionMode,
                         onLayout = ::changeCollectionLayout,
-                        presentationFor = cachedBrowse::presentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") })
+                        presentationFor = cachedBrowse::presentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") }, imageScope = scope)
                 } else when (selectedDestination) {
                     PhoneShellDestination.Home -> HomeDestinationContent(
                         listState = homeListState,
@@ -939,7 +939,7 @@ internal fun PhoneHomeScreen(
                             cardForMember = cachedBrowse::cardForMember, onMemberIdentity = { resolveCollectionMember(it, false) }, onPlayMember = { resolveCollectionMember(it, true) },
                             modifier = Modifier.padding(contentPadding), layout = collectionMode,
                             onLayout = ::changeCollectionLayout,
-                            presentationFor = cachedBrowse::presentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") })
+                            presentationFor = cachedBrowse::presentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") }, imageScope = scope)
                     } else { Text("Collections unavailable", modifier = Modifier.padding(contentPadding)) }
                     PhoneShellDestination.AccountServer -> AccountServerDestinationContent(
                         contentPadding = contentPadding,

@@ -12,6 +12,13 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -29,8 +36,11 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil.ImageLoader
 import coil.compose.AsyncImage
+import coil.compose.AsyncImagePainter
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageResolution
+import com.ferrex.android.core.image.MediaArtImageBinding
+import com.ferrex.android.core.image.MediaArtImageState
 import com.ferrex.android.core.mediaart.MediaArtFallback
 import com.ferrex.android.core.mediaart.MediaArtFitPolicy
 import com.ferrex.android.core.mediaart.MediaArtGrounding
@@ -54,6 +64,7 @@ fun FerrexAsyncImage(
     fallback: FerrexImageFallback? = null,
     shape: Shape = FerrexDesignTokens.Shapes.PosterImage,
     placeholderRole: MediaArtPlaceholderRole = MediaArtPlaceholderRole.Default,
+    imageState: MediaArtImageState? = null,
 ) {
     FerrexMediaArt(
         art = MediaArtObject.forCategory(
@@ -68,6 +79,7 @@ fun FerrexAsyncImage(
         fallback = fallback,
         shape = shape,
         placeholderRole = placeholderRole,
+        imageState = imageState,
     )
 }
 
@@ -81,8 +93,21 @@ fun FerrexMediaArt(
     fallback: MediaArtFallback? = null,
     shape: Shape = FerrexDesignTokens.Shapes.PosterImage,
     placeholderRole: MediaArtPlaceholderRole = MediaArtPlaceholderRole.Default,
+    imageState: MediaArtImageState? = null,
 ) {
     val visualState = MediaArtVisualState.from(art, resolution, fallback)
+    val loaded = visualState as? MediaArtVisualState.Loaded
+    val imageBinding = if (imageState == null) null else remember(art.requestKey, resolution, loaded?.url, loaded?.quality, art.treatment.category) {
+        MediaArtImageBinding(art.requestKey, resolution, loaded?.url, loaded?.quality?.name, art.treatment.category)
+    }
+    val displayToken = if (imageBinding == null) null else remember(imageState, imageLoader, imageBinding.identity) { Any() }
+    if (imageState != null && imageBinding != null && displayToken != null) {
+        DisposableEffect(imageState, imageLoader, displayToken) {
+            imageState.begin(imageBinding, imageLoader, displayToken)
+            onDispose { imageState.end(displayToken) }
+        }
+        SideEffect { imageState.begin(imageBinding, imageLoader, displayToken) }
+    }
     val compactMissing = placeholderRole == MediaArtPlaceholderRole.CompactMissingPoster &&
         art.treatment.category == BrowseImageCategory.Poster && art.requestKey == null && resolution == null && fallback == null
     val actualShape = if (compactMissing) RoundedCornerShape(2.dp) else shape
@@ -116,6 +141,9 @@ fun FerrexMediaArt(
             contentScale = art.treatment.fitPolicy.contentScale(),
             alignment = art.treatment.cropPolicy?.focalPoint?.toAlignment() ?: Alignment.Center,
             badges = visualState.screenshotLabels,
+            imageBinding = imageBinding,
+            imageState = imageState,
+            displayToken = displayToken,
         )
         is MediaArtVisualState.Placeholder -> if (compactMissing) FerrexCompactMissingPoster(baseModifier) else {
             ImageStatePlaceholder(label = visualState.label, badges = visualState.screenshotLabels, modifier = baseModifier)
@@ -203,7 +231,19 @@ private fun ResolvedMediaArt(
     contentScale: ContentScale,
     alignment: Alignment,
     badges: List<String>,
+    imageBinding: MediaArtImageBinding?,
+    imageState: MediaArtImageState?,
+    displayToken: Any?,
 ) {
+    val observer: ((AsyncImagePainter.State) -> Unit)? = if (imageState == null || imageBinding == null || displayToken == null) null else {
+        var decoded by remember(imageLoader, imageBinding.identity) { mutableStateOf<AsyncImagePainter.State?>(null) }
+        LaunchedEffect(imageState, imageBinding, displayToken, decoded) { imageState.bind(imageBinding, decoded, imageLoader, displayToken) }
+        val callback: (AsyncImagePainter.State) -> Unit = { state ->
+            decoded = state
+            imageState.bind(imageBinding, state, imageLoader, displayToken)
+        }
+        callback
+    }
     Box(modifier = modifier) {
         AsyncImage(
             model = url,
@@ -212,6 +252,7 @@ private fun ResolvedMediaArt(
             contentScale = contentScale,
             alignment = alignment,
             modifier = Modifier.fillMaxSize(),
+            onState = observer,
         )
         MediaArtBadges(badges = badges)
     }

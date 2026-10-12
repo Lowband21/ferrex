@@ -163,7 +163,7 @@ internal fun LibraryDestinationContent(
                                 card.imageKey?.let(imageResolutions::get), card.backdropKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
                                 onDetails = { onSelect(card) }, onPlay = onPlay?.let { play -> { play(card) } },
                                 availability = if (onPlay == null) "Open Details to choose playback" else null,
-                                testTag = "browse-member-${card.stableKey}")
+                                testTag = "browse-member-${card.stableKey}", imageScope = scope)
                         } else {
                             FerrexMobileMediaCard(card.title, card.subtitle, null,
                                 mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),

@@ -48,6 +48,8 @@ import com.ferrex.android.core.home.ContinueDetailsAvailability
 import com.ferrex.android.core.home.HomeContinueCaption
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageResolution
+import com.ferrex.android.core.image.MediaArtImageState
+import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.mediaart.*
 import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
 import com.ferrex.android.ui.theme.FerrexDesignTokens
@@ -335,6 +337,8 @@ fun FerrexMobileWideMediaCard(
     modifier: Modifier = Modifier,
     availability: String? = null,
     testTag: String? = null,
+    imageScope: ServerCacheScope? = null,
+    backdropKnown: Boolean = true,
 ) {
     val posterFallback = remember(poster, posterResolution, serverUrl) {
         if (posterResolution is ImageResolution.Pending || posterResolution is ImageResolution.Failed) poster.runtimeFallback(serverUrl) else null
@@ -342,6 +346,14 @@ fun FerrexMobileWideMediaCard(
     val metadata = presentation?.identityLine() ?: subtitle
     val genres = presentation?.genres?.asSequence()?.filter(String::isNotBlank)?.take(2)?.joinToString(" · ")
     val resolvedBackdrop = MediaArtVisualState.from(backdrop, backdropResolution)
+    val backdropAbsent = phoneWideBackdropIsAbsent(backdrop, backdropResolution, backdropKnown)
+    val posterImageState = imageScope?.let { scope ->
+        rememberMediaArtImageState(scope, imageLoader, enabled = backdropAbsent)
+    }
+    // Resolve exactly the URL selected by FerrexMediaArt, including its permitted fallback.
+    // The parent may paint before that child rebinds, so all current inputs fence the seed.
+    val displayedPosterUrl = (MediaArtVisualState.from(poster, posterResolution, posterFallback) as? MediaArtVisualState.Loaded)?.url
+    val posterSeedArgb = phoneWidePosterSeedArgb(poster, posterResolution, displayedPosterUrl, posterImageState?.snapshot)
     Surface(
         modifier = modifier.fillMaxWidth().then(if (testTag == null) Modifier else Modifier.testTag(testTag)),
         color = Color(0xFF111B23), contentColor = PhoneMediaColors.Primary,
@@ -352,10 +364,14 @@ fun FerrexMobileWideMediaCard(
                 // The source crops within the 148dp window itself. A forced 16:9 backing zooms
                 // wider artwork before the window clips it; match the actual measured window.
                 val windowAspectRatio = constraints.maxWidth.toFloat() / constraints.maxHeight
-                MobileMediaArtwork(
-                    backdrop.copy(displaySize = MediaArtDisplaySize(windowAspectRatio, 148f, 148f)),
-                    backdropResolution, imageLoader, null, "$title backdrop", Modifier.fillMaxSize(), cornerRadius = 0.dp,
-                )
+                if (backdropAbsent) {
+                    PhoneWideMissingBackdrop(title, posterSeedArgb, Modifier.fillMaxSize())
+                } else {
+                    MobileMediaArtwork(
+                        backdrop.copy(displaySize = MediaArtDisplaySize(windowAspectRatio, 148f, 148f)),
+                        backdropResolution, imageLoader, null, "$title backdrop", Modifier.fillMaxSize(), cornerRadius = 0.dp,
+                    )
+                }
             }
             Box {
                 // Reuse the exact already-resolved backdrop and scoped Coil cache; no image API work.
@@ -375,7 +391,8 @@ fun FerrexMobileWideMediaCard(
                             MobileMediaArtwork(poster, posterResolution, imageLoader, posterFallback, "$title poster",
                                 Modifier.width(56.dp).wrapContentHeight(Alignment.Top, unbounded = true)
                                     .height(84.dp).offset(y = (-20).dp), cornerRadius = 2.dp,
-                                placeholderRole = MediaArtPlaceholderRole.CompactMissingPoster)
+                                placeholderRole = MediaArtPlaceholderRole.CompactMissingPoster,
+                                imageState = posterImageState)
                         }
                         Column(modifier = Modifier.weight(1f).padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             Text(title, style = MaterialTheme.typography.titleMedium.copy(fontSize = 17.sp, lineHeight = 21.sp),
@@ -507,12 +524,13 @@ private fun MobileMediaArtwork(
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 4.dp,
     placeholderRole: MediaArtPlaceholderRole = MediaArtPlaceholderRole.Default,
+    imageState: MediaArtImageState? = null,
 ) {
     val shape = RoundedCornerShape(cornerRadius)
     val clipped = modifier.clip(shape)
     if (imageLoader != null) {
         FerrexMediaArt(art, resolution, imageLoader, contentDescription, clipped, fallback,
-            shape = shape, placeholderRole = placeholderRole)
+            shape = shape, placeholderRole = placeholderRole, imageState = imageState)
     } else {
         val sized = clipped.fillMaxWidth().aspectRatio(art.displaySize.aspectRatio)
             .heightIn(min = art.displaySize.minHeightDp?.dp ?: 0.dp, max = art.displaySize.maxHeightDp?.dp ?: Dp.Infinity)

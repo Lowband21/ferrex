@@ -25,31 +25,36 @@ class FerrexImagePipeline(
     private val loaderInvalidations: ScopedImageLoaderInvalidations = ScopedImageLoaderInvalidations(),
 ) : ScopedImageLoaderClearer {
     private val loaders = ConcurrentHashMap<String, ImageLoader>()
+    private val loaderLifetime = Any()
     val imageLoaderGenerations: StateFlow<Map<String, Long>> = loaderInvalidations.generations
 
-    fun imageLoader(scope: ServerCacheScope): ImageLoader {
+    fun imageLoader(scope: ServerCacheScope): ImageLoader = synchronized(loaderLifetime) {
         check(ContentAccessAuthority.isCurrent(scope)) { "Content access verification required" }
-        return loaders.getOrPut(scope.directoryName) {
-        ImageLoader.Builder(context.applicationContext)
-            .okHttpClient(authenticatedHttpClient)
-            .memoryCache {
-                MemoryCache.Builder(context.applicationContext)
-                    .maxSizePercent(0.25)
-                    .build()
-            }
-            .diskCache {
-                DiskCache.Builder()
-                    .directory(imageDiskCache.coilDiskCacheDir(scope))
-                    .maxSizeBytes(MAX_DISK_CACHE_BYTES)
-                    .build()
-            }
-            .crossfade(true)
-            .build()
+        loaders.getOrPut(scope.directoryName) {
+            val seedCache = PosterSeedMemoryCache(MemoryCache.Builder(context.applicationContext)
+                .maxSizePercent(0.25).build(), scope, loaderInvalidations.generationFor(scope)) {
+                    loaderInvalidations.generationFor(scope)
+                }
+            ImageLoader.Builder(context.applicationContext)
+                .okHttpClient(authenticatedHttpClient)
+                .memoryCache(seedCache)
+                .eventListenerFactory { seedCache.eventListener() }
+                .diskCache {
+                    DiskCache.Builder()
+                        .directory(imageDiskCache.coilDiskCacheDir(scope))
+                        .maxSizeBytes(MAX_DISK_CACHE_BYTES)
+                        .build()
+                }
+                .crossfade(true)
+                .build()
         }
     }
 
-    override fun clearImageLoaderState(scope: ServerCacheScope) {
-        loaders.remove(scope.directoryName)?.shutdown()
+    override fun clearImageLoaderState(scope: ServerCacheScope) = synchronized(loaderLifetime) {
+        loaders.remove(scope.directoryName)?.let { loader ->
+            (loader.memoryCache as? PosterSeedMemoryCache)?.close()
+            loader.shutdown()
+        }
         imageDiskCache.clearCoilDiskCache(scope)
         loaderInvalidations.invalidate(scope)
     }
