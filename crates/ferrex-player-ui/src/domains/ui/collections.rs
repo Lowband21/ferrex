@@ -84,7 +84,7 @@ use ferrex_core::{
 use ferrex_model::{Media, MediaID};
 use ferrex_player_api::services::api::ApiService;
 use ferrex_player_auth::AuthenticationFlow;
-use ferrex_player_search::{SearchResponse, SearchService, SearchStrategy};
+use ferrex_player_search::{SearchResponse, SearchService};
 use iced::{Task, widget::scrollable::AbsoluteOffset};
 
 #[derive(Debug, Clone)]
@@ -249,6 +249,7 @@ pub enum CollectionsMessage {
         action: state::CollectionToolbarAction,
     },
     Candidates {collection_id:CollectionId,action:candidates::CandidateAction},
+    CandidateSeedLoaded { collection_id: CollectionId, generation: Uuid, result: Result<candidates::CandidateSeed, String> },
     CandidatesLoaded {collection_id:CollectionId,generation:Uuid,query:String,result:Result<Vec<CollectionPickerItem>,String>},
     QualifiedEditSnapshotLoaded {collection_id:CollectionId,generation:Uuid,result:Result<(ferrex_player_api::collection_authoring::CollectionAuthoringSession,ferrex_player_api::collection_authoring::QualifiedCollectionEditSnapshot,Option<ferrex_player_api::collection_authoring::StoredAuthoringWrite>),String>},
     EditsReadbackLoaded {collection_id:CollectionId,generation:Uuid,operation:Uuid,result:Result<readback::Readback,String>},
@@ -370,9 +371,9 @@ impl From<CollectionsMessage> for UiMessage {
 impl CollectionsMessage {
     pub fn name(&self) -> &'static str {
         match self {
-            Self::Candidates { .. } | Self::CandidatesLoaded { .. } => {
-                "UI::CollectionCandidates"
-            }
+            Self::Candidates { .. }
+            | Self::CandidatesLoaded { .. }
+            | Self::CandidateSeedLoaded { .. } => "UI::CollectionCandidates",
             Self::QualifiedEditSnapshotLoaded { .. } => {
                 "UI::CollectionQualifiedEditSnapshot"
             }
@@ -634,22 +635,71 @@ pub async fn search_collection_picker(
     search_service: Arc<SearchService>,
     query: String,
 ) -> Result<Vec<CollectionPickerItem>, String> {
-    let query = query.trim().to_string();
+    search_collection_picker_scoped(
+        search_service,
+        query,
+        CollectionMediaScope::All,
+    )
+    .await
+}
+
+async fn search_collection_picker_scoped(
+    search_service: Arc<SearchService>,
+    query: String,
+    scope: CollectionMediaScope,
+) -> Result<Vec<CollectionPickerItem>, String> {
+    let query = query.trim();
     if query.is_empty() {
         return Ok(Vec::new());
     }
-
+    let (library_ids, media_types) = match scope {
+        CollectionMediaScope::All => (Vec::new(), Vec::new()),
+        CollectionMediaScope::ExplicitItems { item_keys } => {
+            if item_keys.is_empty() {
+                return Ok(Vec::new());
+            }
+            (Vec::new(), Vec::new())
+        }
+        CollectionMediaScope::Types { media_types } => {
+            (Vec::new(), media_types)
+        }
+        CollectionMediaScope::Library {
+            library_id,
+            media_types,
+        } => (vec![library_id.0], media_types),
+    };
+    let media_type = match media_types.as_slice() {
+        [CollectionMediaKind::Movie] => {
+            Some(ferrex_core::query::types::MediaTypeFilter::Movie)
+        }
+        [CollectionMediaKind::Series] => {
+            Some(ferrex_core::query::types::MediaTypeFilter::Series)
+        }
+        [CollectionMediaKind::Season] => {
+            Some(ferrex_core::query::types::MediaTypeFilter::Season)
+        }
+        [CollectionMediaKind::Episode] => {
+            Some(ferrex_core::query::types::MediaTypeFilter::Episode)
+        }
+        _ => None,
+    };
     search_service
-        .search(
-            &query,
+        .search_page_with_filters(
+            query,
             &[SearchField::Title],
-            SearchStrategy::Server,
             None,
+            ferrex_core::query::types::MediaFilters {
+                media_type,
+                library_ids,
+                ..Default::default()
+            },
             true,
+            50,
+            None,
         )
         .await
-        .map(|results| {
-            results
+        .map(|page| {
+            page.results
                 .into_iter()
                 .filter_map(collection_picker_item_from_search)
                 .collect()
@@ -789,6 +839,11 @@ pub fn update_collections_ui(
             collection_id,
             action,
         } => candidates::update(state, collection_id, action),
+        CollectionsMessage::CandidateSeedLoaded {
+            collection_id,
+            generation,
+            result,
+        } => candidates::seed_loaded(state, collection_id, generation, result),
         CollectionsMessage::CandidatesLoaded {
             collection_id,
             generation,
@@ -1222,10 +1277,13 @@ pub fn update_collections_ui(
                     | commands::CollectionWorkspaceCommand::Order(_)
                     | commands::CollectionWorkspaceCommand::ResetView
             );
-            let candidate_query = reset
-                && collections_tab(state)
-                    .and_then(|t| t.workspaces.get(&collection_id))
-                    .is_some_and(|w| w.candidates.is_some());
+            let candidate_query = matches!(
+                &command,
+                commands::CollectionWorkspaceCommand::Query(_)
+                    | commands::CollectionWorkspaceCommand::ResetView
+            ) && collections_tab(state)
+                .and_then(|t| t.workspaces.get(&collection_id))
+                .is_some_and(|w| w.candidates.is_some());
             let cancel = matches!(
                 &command,
                 commands::CollectionWorkspaceCommand::CancelEdit
@@ -1923,13 +1981,18 @@ fn submit_picker_search(
         picker.conflict = false;
         query
     };
-    let search_service = state.domains.search.service.clone();
+    let search_service =
+        Arc::new(SearchService::new(Some(state.api_service.clone()), None));
+    let scope = collections_tab(state)
+        .and_then(|tab| collection_summary_for(tab, collection_id))
+        .map(|summary| summary.media_scope.clone())
+        .unwrap_or(CollectionMediaScope::All);
 
     DomainUpdateResult::task(guarded_collection_task(
         state,
         CollectionOperation::Picker(collection_id),
         Task::perform(
-            search_collection_picker(search_service, query),
+            search_collection_picker_scoped(search_service, query, scope),
             move |result| {
                 DomainMessage::Ui(
                     CollectionsMessage::PickerSearchLoaded {
@@ -2789,7 +2852,17 @@ fn is_version_conflict(message: &str) -> bool {
 fn collection_picker_item_from_search(
     response: SearchResponse,
 ) -> Option<CollectionPickerItem> {
-    let media_id = media_id_from_media(response.media_ref.as_ref()?);
+    let media = response.media_ref.as_ref()?;
+    let actual_library = match media {
+        Media::Movie(m) => m.library_id,
+        Media::Series(m) => m.library_id,
+        Media::Season(m) => m.library_id,
+        Media::Episode(m) => m.library_id,
+    };
+    if response.library_id != Some(actual_library) {
+        return None;
+    }
+    let media_id = media_id_from_media(media);
     Some(CollectionPickerItem {
         media_id,
         title: response.title,

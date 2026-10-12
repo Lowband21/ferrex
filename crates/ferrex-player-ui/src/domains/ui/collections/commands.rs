@@ -68,6 +68,9 @@ impl CollectionWorkspace {
             CollectionWorkspaceCommand::Query(query) => {
                 if let Some(c) = &mut self.candidates {
                     c.query = query;
+                    c.rows.clear();
+                    c.items.clear();
+                    c.selected.clear();
                 } else {
                     self.view.title_query = query;
                 }

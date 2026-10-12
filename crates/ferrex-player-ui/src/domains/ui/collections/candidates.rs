@@ -18,7 +18,7 @@ use ferrex_core::api::types::collections::{
     CollectionMemberAvailabilityStatus, CollectionMemberKey,
 };
 use iced::Task;
-use std::collections::HashSet;
+use std::{collections::HashSet, sync::Arc};
 use uuid::Uuid;
 
 #[derive(Debug, Clone)]
@@ -29,7 +29,8 @@ pub(crate) struct CandidateState {
     pub order: super::model::CollectionViewOrder,
     pub rows: Vec<CollectionMember>,
     pub items: Vec<CollectionPickerItem>,
-    pub seed_items: Vec<CollectionPickerItem>,
+    pub visit: Uuid,
+    pub revision: u64,
     pub selected: HashSet<CollectionMemberKey>,
     pub searching: bool,
     pub error: Option<String>,
@@ -78,9 +79,19 @@ fn permitted(
     let Some(draft) = workspace.draft.as_ref() else {
         return vec![];
     };
+    let Some(grant) = state
+        .content_access
+        .as_ref()
+        .filter(|grant| grant.is_current_at(chrono::Utc::now()))
+    else {
+        return vec![];
+    };
     let mut seen = HashSet::new();
     items.into_iter().filter(|item|{
-        (!draft.is_live() || matches!(item.media_id,ferrex_model::MediaID::Movie(_)|ferrex_model::MediaID::Episode(_)))
+        item.library_id.is_some_and(|owner| grant.permitted_library_ids.contains(&owner))
+            && item.media_kind == (&item.media_id).into()
+            && !item.media_id.as_uuid().is_nil()
+            && (!draft.is_live() || matches!(item.media_id,ferrex_model::MediaID::Movie(_)|ferrex_model::MediaID::Episode(_)))
             && super::validate_media_scope_for_picker(&draft.definition.summary,item).is_ok()
             && (!matches!(&draft.definition.summary.media_scope,CollectionMediaScope::Library {library_id,..} if item.library_id!=Some(*library_id)))
             && seen.insert(item.media_id)
@@ -92,12 +103,13 @@ pub(crate) fn update(
     action: CandidateAction,
 ) -> DomainUpdateResult {
     if !matches!(action, CandidateAction::Back)
-        && !collections_tab(state)
-            .and_then(|t| t.workspaces.get(&id))
-            .and_then(|w| w.published.as_ref())
-            .is_some_and(|p| {
-                super::can_edit_collection(state, &p.detail.summary)
-            })
+        && (!matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == id)
+            || !collections_tab(state)
+                .and_then(|t| t.workspaces.get(&id))
+                .and_then(|w| w.published.as_ref())
+                .is_some_and(|p| {
+                    super::can_edit_collection(state, &p.detail.summary)
+                }))
     {
         return DomainUpdateResult::task(Task::none());
     }
@@ -116,21 +128,6 @@ pub(crate) fn update(
             {
                 return DomainUpdateResult::task(Task::none());
             }
-            let items =
-                crate::domains::ui::views::library::catalogue_cards(state)
-                    .unwrap_or_default()
-                    .into_iter()
-                    .filter_map(|card| {
-                        card.media.map(|m| CollectionPickerItem {
-                            media_id: m.media_id,
-                            title: card.title,
-                            subtitle: Some(card.metadata),
-                            media_kind: (&m.media_id).into(),
-                            library_id: Some(m.library_id),
-                        })
-                    })
-                    .collect();
-            let items = permitted(state, id, items);
             let surface_id = SurfaceId::Collection(id);
             let mode = library_surface::retained(state)
                 .preferences
@@ -145,11 +142,19 @@ pub(crate) fn update(
                 authority,
                 query: String::new(),
                 order: Default::default(),
-                rows: rows(&items),
-                seed_items: items.clone(),
-                items,
+                rows: Vec::new(),
+                items: Vec::new(),
+                visit: w.media_hydration.visit,
+                revision: w
+                    .draft
+                    .as_ref()
+                    .unwrap()
+                    .definition
+                    .summary
+                    .version
+                    .revision,
                 selected: HashSet::new(),
-                searching: false,
+                searching: true,
                 error: None,
                 staged: false,
                 restore_surface: surface,
@@ -163,7 +168,9 @@ pub(crate) fn update(
             surface.scroll_y = 0.;
             surface.anchor = None;
             surface.focused = None;
+            let seed = search(state, id);
             Task::batch([
+                seed,
                 iced::widget::operation::scroll_to(
                     scroll_id,
                     iced::widget::scrollable::AbsoluteOffset { x: 0., y: 0. },
@@ -212,22 +219,29 @@ pub(crate) fn update(
         CandidateAction::StageSelected => {
             let valid = collections_tab(state)
                 .and_then(|t| t.workspaces.get(&id))
-                .and_then(|w| w.candidates.as_ref())
-                .is_some_and(|c| c.authority.is_current(state) && !c.searching);
+                .is_some_and(|w| {
+                    w.require_mutable().is_ok()
+                        && w.candidates.as_ref().is_some_and(|c| {
+                            c.authority.is_current(state)
+                                && c.visit == w.media_hydration.visit
+                                && w.draft.as_ref().is_some_and(|d| {
+                                    c.revision
+                                        == d.definition.summary.version.revision
+                                })
+                                && !c.searching
+                        })
+                });
             if !valid {
                 return DomainUpdateResult::task(Task::none());
             }
             let w = collections_tab_mut(state).workspaces.get_mut(&id).unwrap();
             let c = w.candidates.as_ref().unwrap();
-            let members = c
+            let members = w
+                .library_input()
+                .unwrap()
                 .rows
                 .iter()
-                .filter(|m| {
-                    c.selected.contains(&m.item_key)
-                        && m.title
-                            .to_lowercase()
-                            .contains(&c.query.trim().to_lowercase())
-                })
+                .filter(|m| c.selected.contains(&m.item_key))
                 .map(|m| {
                     let mut member = m.clone();
                     member.item_key =
@@ -248,10 +262,38 @@ pub(crate) fn search(
     state: &mut State,
     id: CollectionId,
 ) -> Task<DomainMessage> {
-    let service = state.domains.search.service.clone();
+    if !matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == id)
+    {
+        return Task::none();
+    }
+    if !collections_tab(state)
+        .and_then(|t| t.workspaces.get(&id))
+        .is_some_and(|w| {
+            w.require_mutable().is_ok()
+                && w.candidates.as_ref().is_some_and(|c| {
+                    c.authority.is_current(state)
+                        && c.visit == w.media_hydration.visit
+                        && w.draft.as_ref().is_some_and(|d| {
+                            c.revision == d.definition.summary.version.revision
+                        })
+                })
+        })
+    {
+        return Task::none();
+    }
+    // Use this collection session's API, independent of visible Browse scope or
+    // the search route's retained service/cache.
+    let service = Arc::new(ferrex_player_search::SearchService::new(
+        Some(state.api_service.clone()),
+        None,
+    ));
     let Some(w) = collections_tab_mut(state).workspaces.get_mut(&id) else {
         return Task::none();
     };
+    let scope = w
+        .draft
+        .as_ref()
+        .map(|d| d.definition.summary.media_scope.clone());
     let Some(c) = w.candidates.as_mut() else {
         return Task::none();
     };
@@ -260,20 +302,22 @@ pub(crate) fn search(
     let generation = c.generation;
     c.selected.clear();
     c.error = None;
-    if query.is_empty() {
-        c.searching = false;
-        c.items = c.seed_items.clone();
-        c.rows = rows(&c.items);
-        w.invalidate_projection();
-        return Task::none();
-    }
     c.searching = true;
-    w.invalidate_selection();
+    c.rows.clear();
+    c.items.clear();
+    w.invalidate_projection();
+    if query.is_empty() {
+        return seed(state, id, generation);
+    }
     guarded_collection_task(
         state,
         CollectionOperation::Picker(id),
         Task::perform(
-            super::search_collection_picker(service, query.clone()),
+            super::search_collection_picker_scoped(
+                service,
+                query.clone(),
+                scope.unwrap_or(CollectionMediaScope::All),
+            ),
             move |result| {
                 DomainMessage::Ui(
                     M::CandidatesLoaded {
@@ -295,14 +339,28 @@ pub(crate) fn loaded(
     query: String,
     result: Result<Vec<CollectionPickerItem>, String>,
 ) -> DomainUpdateResult {
-    let current = collections_tab(state)
-        .and_then(|t| t.workspaces.get(&id))
-        .and_then(|w| w.candidates.as_ref())
-        .is_some_and(|c| {
-            c.generation == generation
-                && c.query.trim() == query
-                && c.authority.is_current(state)
-        });
+    let current = matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::CollectionDetail { collection_id } if collection_id == id)
+        && collections_tab(state)
+            .and_then(|t| t.workspaces.get(&id))
+            .filter(|w| w.require_mutable().is_ok())
+            .and_then(|w| {
+                w.candidates.as_ref().filter(|c| {
+                    c.visit == w.media_hydration.visit
+                        && c.revision
+                            == w.draft
+                                .as_ref()
+                                .unwrap()
+                                .definition
+                                .summary
+                                .version
+                                .revision
+                })
+            })
+            .is_some_and(|c| {
+                c.generation == generation
+                    && c.query.trim() == query
+                    && c.authority.is_current(state)
+            });
     if current {
         let result = result.map(|items| permitted(state, id, items));
         let w = collections_tab_mut(state).workspaces.get_mut(&id).unwrap();
@@ -320,3 +378,209 @@ pub(crate) fn loaded(
     }
     DomainUpdateResult::task(Task::none())
 }
+
+/// Only scalar title/owner rows are retained; card art remains in the shared cache.
+#[derive(Debug, Clone)]
+pub struct CandidateSeed {
+    items: Vec<CollectionPickerItem>,
+    fence: Option<ferrex_player_api::media_cards::CardSessionFence>,
+}
+fn seed(
+    state: &mut State,
+    id: CollectionId,
+    generation: Uuid,
+) -> Task<DomainMessage> {
+    use crate::domains::ui::library_ui::all_libraries;
+    use ferrex_core::{
+        api::types::{
+            FilterIndicesRequest, catalog_indices::*, media_cards::*,
+        },
+        query::types::{MediaTypeFilter, SortBy, SortOrder},
+    };
+    use ferrex_player_api::media_cards::CardSummaryRequest;
+    let Some(authority) =
+        ContentTaskAuthority::capture(state).filter(|a| a.is_current(state))
+    else {
+        return Task::none();
+    };
+    let Some(grant) = authority.snapshot.clone() else {
+        return Task::none();
+    };
+    let Some(scope) = collections_tab(state)
+        .and_then(|t| t.workspaces.get(&id))
+        .and_then(|w| w.draft.as_ref())
+        .map(|d| d.definition.summary.media_scope.clone())
+    else {
+        return Task::none();
+    };
+    let (library_id, kinds) = match scope.clone() {
+        CollectionMediaScope::All => (None, Vec::new()),
+        CollectionMediaScope::ExplicitItems { .. } => (None, Vec::new()),
+        CollectionMediaScope::Types { media_types } => (None, media_types),
+        CollectionMediaScope::Library {
+            library_id,
+            media_types,
+        } => (Some(library_id), media_types),
+    };
+    let media_type = match kinds.as_slice() {
+        [ferrex_core::api::types::collections::CollectionMediaKind::Movie] => {
+            Some(MediaTypeFilter::Movie)
+        }
+        [ferrex_core::api::types::collections::CollectionMediaKind::Series] => {
+            Some(MediaTypeFilter::Series)
+        }
+        _ => None,
+    };
+    let filters = FilterIndicesRequest {
+        media_type,
+        genres: Vec::new(),
+        year_range: None,
+        rating_range: None,
+        resolution_range: None,
+        watch_status: None,
+        search: None,
+        sort: Some(SortBy::Title),
+        order: Some(SortOrder::Ascending),
+    };
+    let request = AllLibraryIndicesRequest {
+        schema_version: ALL_LIBRARY_INDEX_VERSION,
+        request_id: Uuid::new_v4(),
+        library_id,
+        filters: filters.clone(),
+        expected: None,
+    };
+    let api = state.api_service.clone();
+    // Both futures capture native login before queueing. Keep that capability
+    // fence across the second summary read and its publication.
+    let caps = api.card_capabilities();
+    let read = api.catalog_index(request.clone());
+    guarded_collection_task(
+        state,
+        CollectionOperation::Picker(id),
+        Task::perform(
+            async move {
+                let caps = caps.await.map_err(|e| e.to_string())?;
+                if !caps.supported || !caps.is_current() {
+                    return Err(
+                        "Search for a title to add it on this server.".into()
+                    );
+                }
+                let response = read.await.map_err(|e| e.to_string())?;
+                if response.request_id != request.request_id
+                    || !caps.is_current()
+                {
+                    return Err("Library titles changed. Search again.".into());
+                }
+                let applied = all_libraries::validate(
+                    response, &authority, &filters, library_id,
+                )?;
+                // Interleave partition prefixes for Mixed; never hide Series behind a
+                // first-page run of Movies or present this bounded prefix as complete.
+                let mut keys = Vec::new();
+                let mut seen = HashSet::new();
+                let partitions = applied.index.groups();
+                let prefix_len =
+                    partitions.iter().map(|p| p.len()).max().unwrap_or(0);
+                for i in 0..prefix_len {
+                    for partition in applied.index.groups() {
+                        if let Some(key) = partition.get(i) {
+                            if scope.allows_media(&key.media_id)
+                                && seen.insert(key.media_id)
+                                && !key.media_id.as_uuid().is_nil()
+                            {
+                                keys.push(*key);
+                                if keys.len() == MEDIA_CARDS_LIMIT {
+                                    break;
+                                }
+                            }
+                        }
+                    }
+                    if keys.len() == MEDIA_CARDS_LIMIT {
+                        break;
+                    }
+                }
+                if keys.is_empty() {
+                    return Ok(CandidateSeed {
+                        items: Vec::new(),
+                        fence: caps.session_fence,
+                    });
+                }
+                if !caps.is_current() {
+                    return Err("Your session changed. Search again.".into());
+                }
+                let summary = CardSummaryRequest {
+                    authority: grant,
+                    wire: ResolveMediaCardsRequest {
+                        schema_version: MEDIA_CARDS_VERSION,
+                        request_id: Uuid::new_v4(),
+                        media_ids: keys
+                            .iter()
+                            .map(|key| key.media_id)
+                            .collect(),
+                        expected: Some(applied.stamp),
+                    },
+                };
+                let response = api
+                    .resolve_media_cards(summary.clone())
+                    .await
+                    .map_err(|e| e.to_string())?;
+                summary
+                    .validate_response(&response)
+                    .map_err(|e| e.to_string())?;
+                if !caps.is_current() {
+                    return Err("Your session changed. Search again.".into());
+                }
+                let items = response
+                    .wire
+                    .items
+                    .into_iter()
+                    .zip(keys)
+                    .filter_map(|(card, key)| {
+                        let title = card.summary?.title;
+                        (card.library_id == Some(key.library_id)
+                            && card.media_id == key.media_id)
+                            .then(|| CollectionPickerItem {
+                                media_id: key.media_id,
+                                library_id: Some(key.library_id),
+                                media_kind: (&key.media_id).into(),
+                                title,
+                                subtitle: None,
+                            })
+                    })
+                    .collect();
+                Ok(CandidateSeed {
+                    items,
+                    fence: response.session_fence.or(caps.session_fence),
+                })
+            },
+            move |result| {
+                DomainMessage::Ui(
+                    M::CandidateSeedLoaded {
+                        collection_id: id,
+                        generation,
+                        result,
+                    }
+                    .into(),
+                )
+            },
+        ),
+    )
+}
+pub(crate) fn seed_loaded(
+    state: &mut State,
+    id: CollectionId,
+    generation: Uuid,
+    result: Result<CandidateSeed, String>,
+) -> DomainUpdateResult {
+    let result = result.and_then(|seed| {
+        if seed.fence.as_ref().is_some_and(|f| !f.is_current()) {
+            return Err("Your session changed. Search again.".into());
+        }
+        Ok(seed.items)
+    });
+    loaded(state, id, generation, String::new(), result)
+}
+
+#[cfg(test)]
+#[path = "candidates_tests.rs"]
+mod tests;

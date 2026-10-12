@@ -10,7 +10,8 @@ impl CollectionWorkspace {
         };
         let (members, query, order) = self.candidates.as_ref().map_or(
             (members, self.view.title_query.as_str(), self.view.order),
-            |c| (&c.rows, c.query.as_str(), c.order),
+            // Candidate rows are admitted server matches, including fuzzy/token matches.
+            |c| (&c.rows, "", c.order),
         );
         let rows = self.projected_rows(members, query, order);
         Some(CollectionLibraryInput {
@@ -50,7 +51,7 @@ impl CollectionWorkspace {
         }
         if let Some(c) = &self.candidates {
             return Some(format!(
-                "{}Choose a title",
+                "{}Choose a title · Search for more titles",
                 if c.staged {
                     if self.draft.as_ref().is_some_and(|d| d.is_live()) {
                         "Pin staged · "
