@@ -81,7 +81,7 @@ async fn fixture(count: usize) -> State {
     state
 }
 fn capability(state: &mut State, supported: bool) {
-    let request = cache(state).capability_request.unwrap();
+    let request = pending_capabilities(state).unwrap();
     let login = cache(state).login.clone().unwrap();
     drop(update(
         state,
@@ -142,7 +142,7 @@ async fn unknown_failed_and_explicit_legacy_capabilities_stay_distinct() {
     assert_eq!(support(&state), None);
     drop(ensure(&mut state, ids.clone()));
     assert!(cache(&state).flight.is_none());
-    let request = cache(&state).capability_request.unwrap();
+    let request = pending_capabilities(&state).unwrap();
     let login = cache(&state).login.clone().unwrap();
     drop(update(
         &mut state,
@@ -355,7 +355,7 @@ async fn collection_capability_completion_and_retry_admit_summaries_without_scro
     *cache_mut(&mut state) = Cache::default();
     drop(reconcile(&mut state));
     assert!(cache(&state).flight.is_none());
-    let request = cache(&state).capability_request.unwrap();
+    let request = pending_capabilities(&state).unwrap();
     let login = cache(&state).login.clone().unwrap();
     drop(update_library_ui(
         &mut state,

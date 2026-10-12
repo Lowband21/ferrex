@@ -21,6 +21,30 @@ use ferrex_player_library::{
 use iced::Task;
 use uuid::Uuid;
 
+/// UI session identity, distinct from renewable content authority.
+/// AuthenticationComplete changes the epoch even for the same account/API.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct SessionScope {
+    pub account_id: Uuid,
+    pub server_url: String,
+    api_identity: usize,
+    epoch: Uuid,
+}
+impl SessionScope {
+    pub fn capture(state: &State) -> Option<Self> {
+        let login = ContentTaskAuthority::capture(state)?;
+        Some(Self {
+            account_id: login.account_id,
+            server_url: login.server_url,
+            api_identity: login.api_identity,
+            epoch: controller(state).epoch,
+        })
+    }
+    pub fn is_current(&self, state: &State) -> bool {
+        Self::capture(state).as_ref() == Some(self)
+    }
+}
+
 #[derive(Debug, Default)]
 enum Phase {
     #[default]
@@ -41,6 +65,7 @@ enum Rich {
 }
 #[derive(Debug, Default)]
 pub struct LibraryStartup {
+    epoch: Uuid,
     login: Option<ContentTaskAuthority>,
     authority: Option<ContentTaskAuthority>,
     phase: Phase,
@@ -85,7 +110,9 @@ fn same_login(
 }
 pub(crate) fn invalidate(state: &mut State) {
     let login = controller(state).login.clone();
+    let epoch = controller(state).epoch;
     *controller_mut(state) = LibraryStartup {
+        epoch,
         login,
         ..Default::default()
     };
@@ -129,7 +156,7 @@ fn needs_rich(state: &State) -> bool {
     {
         return false;
     }
-    if !library_surface::retained(state).preferences_ready
+    if !library_surface::retained(state).preferences_ready()
         || card_summaries::support(state).is_none()
     {
         return false;
@@ -172,19 +199,22 @@ pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
     if replaced {
         state.content_access = None;
         crate::common::messages::cross_domain::clear_cached_content(state);
-        *controller_mut(state) = LibraryStartup::default();
+        *controller_mut(state) = LibraryStartup {
+            epoch: Uuid::new_v4(),
+            ..Default::default()
+        };
     }
     controller_mut(state).login = login.clone();
+    let preferences = library_surface::load_preferences(state);
     let Some(_) = login else {
         invalidate(state);
-        return Task::none();
+        return preferences;
     };
     let Some(authority) = verified(state) else {
         invalidate(state);
         controller_mut(state).phase = Phase::VerifyingAccess;
-        return Task::none();
+        return preferences;
     };
-    let preferences = library_surface::load_preferences(state);
     if controller(state)
         .authority
         .as_ref()
@@ -258,7 +288,34 @@ pub(crate) fn update(
     message: Message,
 ) -> Task<DomainMessage> {
     match message {
-        Message::Authenticated | Message::AccessChanged | Message::Ensure => {}
+        Message::Authenticated => {
+            // One successful login publication owns the session epoch. Token
+            // refresh and same-authority grant renewal do not emit this event.
+            let replacing = controller(state).login.is_some()
+                || state.domains.library.state.repo_accessor.is_initialized();
+            state.content_access = None;
+            if replacing {
+                crate::common::messages::cross_domain::clear_cached_content(
+                    state,
+                );
+            } else {
+                invalidate(state);
+            }
+            let login = ContentTaskAuthority::capture(state);
+            *controller_mut(state) = LibraryStartup {
+                epoch: Uuid::new_v4(),
+                login,
+                ..Default::default()
+            };
+        }
+        Message::AccessChanged => {}
+        Message::Ensure => {
+            // This is the existing deliberate library refresh command, not
+            // passive reconciliation. Failed reads remain stopped otherwise.
+            if matches!(controller(state).phase, Phase::Failed(_)) {
+                controller_mut(state).phase = Phase::VerifyingAccess;
+            }
+        }
         Message::LibrariesLoaded {
             request,
             authority,
@@ -331,6 +388,15 @@ pub(crate) fn update(
             }
         }
         Message::Retry => {
+            let surfaces = library_surface::retained_mut(state);
+            if matches!(
+                surfaces.preference_load,
+                library_surface::PreferenceLoadState::Failed(_)
+            ) {
+                surfaces.preference_load =
+                    library_surface::PreferenceLoadState::Idle;
+                surfaces.preference_error = None;
+            }
             if matches!(controller(state).phase, Phase::Failed(_)) {
                 controller_mut(state).phase = Phase::VerifyingAccess;
             }

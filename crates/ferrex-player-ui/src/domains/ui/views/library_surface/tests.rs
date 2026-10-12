@@ -42,12 +42,8 @@ async fn signed_in() -> crate::state::State {
         user,
         mode: AuthenticationMode::Online,
     };
-    state
-        .domains
-        .ui
-        .state
-        .library_surfaces
-        .preferences_requested = true;
+    state.domains.ui.state.library_surfaces.preference_load =
+        PreferenceLoadState::Ready;
     state
 }
 
@@ -140,9 +136,16 @@ async fn late_preference_load_does_not_override_new_view_choice() {
         .library_surfaces
         .preference_generation = 1;
     state.domains.ui.state.library_surfaces.preferences.browse = ViewMode::Wide;
+    let request = uuid::Uuid::new_v4();
+    state.domains.ui.state.library_surfaces.preference_load =
+        PreferenceLoadState::Pending {
+            request,
+            generation: 0,
+        };
     drop(update_library_ui(
         &mut state,
         LibraryUiMessage::ViewPreferencesLoaded(
+            request,
             0,
             Ok(ViewPreferences::default()),
         ),

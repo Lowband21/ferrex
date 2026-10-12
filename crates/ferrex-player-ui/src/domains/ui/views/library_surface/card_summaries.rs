@@ -2,6 +2,7 @@
 use super::{SurfaceId, SurfaceState};
 use crate::{
     common::messages::{ContentTaskAuthority, DomainMessage},
+    domains::library::startup::SessionScope,
     domains::ui::{
         collections,
         library_ui::{LibraryUiMessage, all_libraries, scoped_indices},
@@ -84,15 +85,18 @@ struct HomeProtection {
     keys: HashSet<MediaID>,
 }
 #[derive(Debug, Default)]
+enum CapabilityState {
+    #[default]
+    Idle,
+    Pending(Uuid),
+    Ready(CardCapabilities),
+    Failed(String),
+}
+#[derive(Debug, Default)]
 pub struct Cache {
-    login: Option<ContentTaskAuthority>,
+    login: Option<SessionScope>,
     authority: Option<ContentTaskAuthority>,
-    capability: Option<bool>,
-    scoped_capability: Option<bool>,
-    home_capability: Option<bool>,
-    capability_request: Option<Uuid>,
-    capability_fence: Option<CardSessionFence>,
-    capability_error: Option<String>,
+    capabilities: CapabilityState,
     receipt_fence: Option<CardSessionFence>,
     stamp: Option<AllLibraryIndexStamp>,
     entries: HashMap<MediaID, Entry>,
@@ -105,11 +109,7 @@ pub struct Cache {
 }
 #[derive(Debug, Clone)]
 pub enum Message {
-    CapabilitiesLoaded(
-        Uuid,
-        ContentTaskAuthority,
-        Result<CardCapabilities, String>,
-    ),
+    CapabilitiesLoaded(Uuid, SessionScope, Result<CardCapabilities, String>),
     Loaded(Flight, Result<CardSummaryResponse, String>),
     Retry,
 }
@@ -129,13 +129,6 @@ pub(crate) fn has_no_published_data(state: &State) -> bool {
 }
 fn cache_mut(state: &mut State) -> &mut Cache {
     &mut super::retained_mut(state).card_summaries
-}
-fn same_login(captured: &ContentTaskAuthority, state: &State) -> bool {
-    ContentTaskAuthority::capture(state).is_some_and(|a| {
-        a.account_id == captured.account_id
-            && a.server_url == captured.server_url
-            && a.api_identity == captured.api_identity
-    })
 }
 fn message(value: Message) -> DomainMessage {
     DomainMessage::Ui(LibraryUiMessage::CardSummaries(value).into())
@@ -183,22 +176,28 @@ impl Cache {
 }
 
 /// None is pending, unknown, or failed; only explicit Some(false) allows legacy.
-pub fn support(state: &State) -> Option<bool> {
+fn capabilities(state: &State) -> Option<&CardCapabilities> {
     let c = cache(state);
-    (c.login.as_ref().is_some_and(|a| same_login(a, state))
-        && c.capability_fence
-            .as_ref()
-            .is_none_or(CardSessionFence::is_current))
-    .then_some(c.capability)
-    .flatten()
+    if !c
+        .login
+        .as_ref()
+        .is_some_and(|scope| scope.is_current(state))
+    {
+        return None;
+    }
+    match &c.capabilities {
+        CapabilityState::Ready(caps) if caps.is_current() => Some(caps),
+        _ => None,
+    }
+}
+pub fn support(state: &State) -> Option<bool> {
+    capabilities(state).map(|caps| caps.supported)
 }
 pub fn scoped_support(state: &State) -> Option<bool> {
-    support(state)?;
-    cache(state).scoped_capability
+    capabilities(state).map(|caps| caps.library_scoped_indices)
 }
 pub fn home_support(state: &State) -> Option<bool> {
-    support(state)?;
-    cache(state).home_capability
+    capabilities(state).map(|caps| caps.home_row_windows)
 }
 /// Last observed authority-matching catalogue/watch revision, including a
 /// newer Browse/Collection observation while Home was suspended.
@@ -226,21 +225,26 @@ pub(crate) fn has_presentation(
         })
 }
 pub(crate) fn retry_home_capability(state: &mut State) -> Task<DomainMessage> {
-    let c = cache_mut(state);
-    c.capability = None;
-    c.scoped_capability = None;
-    c.home_capability = None;
-    c.capability_error = None;
+    cache_mut(state).capabilities = CapabilityState::Idle;
     Task::none()
 }
 pub(crate) fn session_fence(state: &State) -> Option<CardSessionFence> {
-    cache(state).capability_fence.clone()
+    capabilities(state).and_then(|caps| caps.session_fence.clone())
 }
 pub fn pending_capabilities(state: &State) -> Option<Uuid> {
-    cache(state).capability_request
+    match cache(state).capabilities {
+        CapabilityState::Pending(id) => Some(id),
+        _ => None,
+    }
 }
 pub fn capability_error(state: &State) -> Option<&str> {
-    cache(state).capability_error.as_deref()
+    match &cache(state).capabilities {
+        CapabilityState::Failed(error) => Some(error),
+        _ => None,
+    }
+}
+pub(crate) fn invalidate_content(state: &mut State) {
+    cache_mut(state).clear_cards();
 }
 pub fn error(state: &State) -> Option<&str> {
     cache(state).error.as_deref()
@@ -253,26 +257,15 @@ pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
     }) {
         release_home(state);
     }
-    let Some(login) = ContentTaskAuthority::capture(state) else {
+    let Some(login) = SessionScope::capture(state) else {
         if cache(state).login.is_some() {
             *cache_mut(state) = Cache::default();
         }
         return Task::none();
     };
-    if !cache(state)
-        .login
-        .as_ref()
-        .is_some_and(|a| same_login(a, state))
-        || cache(state).login.as_ref().is_some_and(|old| {
-            old.snapshot.is_none() && login.snapshot.is_some()
-        })
-        || cache(state)
-            .capability_fence
-            .as_ref()
-            .is_some_and(|f| !f.is_current())
+    if cache(state).login.as_ref() != Some(&login)
+        || matches!(&cache(state).capabilities, CapabilityState::Ready(caps) if !caps.is_current())
     {
-        // Initial verification invalidates the outer scope of any pending
-        // capability callback. Give the verified session a fresh request id.
         *cache_mut(state) = Cache {
             login: Some(login.clone()),
             ..Default::default()
@@ -285,21 +278,18 @@ pub(crate) fn reconcile(state: &mut State) -> Task<DomainMessage> {
     {
         cache_mut(state).clear_cards();
     }
-    cache_mut(state).authority = Some(login.clone());
+    cache_mut(state).authority = ContentTaskAuthority::capture(state);
     if let Some(stamp) = active_stamp(state).cloned()
         && cache(state).stamp.as_ref().is_some_and(|old| old != &stamp)
     {
         cache_mut(state).clear_cards();
         cache_mut(state).stamp = Some(stamp);
     }
-    if cache(state).capability.is_some()
-        || cache(state).capability_request.is_some()
-        || cache(state).capability_error.is_some()
-    {
+    if !matches!(cache(state).capabilities, CapabilityState::Idle) {
         return Task::none();
     }
     let request = Uuid::new_v4();
-    cache_mut(state).capability_request = Some(request);
+    cache_mut(state).capabilities = CapabilityState::Pending(request);
     let read = state.api_service.card_capabilities();
     Task::perform(
         async move { read.await.map_err(|e| e.to_string()) },
@@ -334,7 +324,16 @@ fn from_full(
         .records
         .pop()
         .flatten()?;
-    let (title, year, synopsis, poster_iid, backdrop_iid, theme_color, available_seasons, number_of_seasons) = match record.media {
+    let (
+        title,
+        year,
+        synopsis,
+        poster_iid,
+        backdrop_iid,
+        theme_color,
+        available_seasons,
+        number_of_seasons,
+    ) = match record.media {
         QualifiedMedia::Movie(y) => {
             let m = y.get();
             let d = &m.details;
@@ -841,17 +840,18 @@ pub(crate) fn ensure_browse(state: &mut State) -> Task<DomainMessage> {
 pub(crate) fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
     match value {
         Message::CapabilitiesLoaded(request, login, result) => {
-            if cache(state).capability_request != Some(request)
-                || !same_login(&login, state)
+            if !matches!(cache(state).capabilities, CapabilityState::Pending(id) if id == request)
             {
                 return Task::none();
             }
-            let c = cache_mut(state);
-            c.capability_request = None;
-            match result {
-                Ok(caps) if caps.is_current() => { c.capability = Some(caps.supported); c.scoped_capability = Some(caps.library_scoped_indices); c.home_capability = Some(caps.home_row_windows); c.capability_fence = caps.session_fence; c.capability_error = None; }
-                _ => c.capability_error = Some("Server capabilities could not be checked. Retry loading titles.".into()),
+            cache_mut(state).capabilities = CapabilityState::Idle;
+            if !login.is_current(state) {
+                return Task::none();
             }
+            cache_mut(state).capabilities = match result {
+                Ok(caps) if caps.is_current() => CapabilityState::Ready(caps),
+                _ => CapabilityState::Failed("Server capabilities could not be checked. Retry loading titles.".into()),
+            };
         }
         Message::Loaded(flight, result) => {
             if cache(state)
@@ -933,7 +933,9 @@ pub(crate) fn update(state: &mut State, value: Message) -> Task<DomainMessage> {
         }
         Message::Retry => {
             let c = cache_mut(state);
-            c.capability_error = None;
+            if matches!(c.capabilities, CapabilityState::Failed(_)) {
+                c.capabilities = CapabilityState::Idle;
+            }
             c.failed.clear();
             c.error = None;
         }

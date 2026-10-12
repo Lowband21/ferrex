@@ -1517,14 +1517,16 @@ mod tests {
             initial.receipts[&library.id].authority.as_ref(),
             Some(&bootstrap_grant)
         );
+        let session =
+            crate::domains::library::startup::SessionScope::capture(&state)
+                .unwrap();
         let mut renewed = original.clone();
         renewed.verified_at = now;
         renewed.expires_at = now + chrono::Duration::hours(1);
         let _ = crate::update::update(
             &mut state,
             DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-                account_id: renewed.account_id,
-                server_url: "http://127.0.0.1:9".into(),
+                session: session.clone(),
                 snapshot: Some(renewed.clone()),
                 unreachable: false,
             }),
@@ -1551,8 +1553,7 @@ mod tests {
         let _ = crate::update::update(
             &mut state,
             DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-                account_id: revised.account_id,
-                server_url: "http://127.0.0.1:9".into(),
+                session: session.clone(),
                 snapshot: Some(revised.clone()),
                 unreachable: false,
             }),
@@ -1574,8 +1575,7 @@ mod tests {
         let _ = crate::update::update(
             &mut state,
             DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-                account_id: revised.account_id,
-                server_url: "http://127.0.0.1:9".into(),
+                session: session.clone(),
                 snapshot: None,
                 unreachable: false,
             }),

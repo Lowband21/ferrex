@@ -3021,13 +3021,12 @@ mod tests {
                 CrossDomainEvent::ContentAccessChecked {
                     snapshot,
                     unreachable,
-                    account_id,
-                    ..
+                    session,
                 },
             ) = &renewal
             {
                 assert!(!unreachable);
-                assert_eq!(*account_id, grant.account_id);
+                assert_eq!(session.account_id, grant.account_id);
                 assert_eq!(snapshot.as_ref(), Some(&grant));
             }
             let _ = crate::update::update(&mut state, renewal);

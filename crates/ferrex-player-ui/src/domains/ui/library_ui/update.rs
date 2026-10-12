@@ -67,14 +67,20 @@ pub fn update_library_ui(
             return crate::domains::ui::collections::update_collections_ui(state,
                 crate::domains::ui::collections::CollectionsMessage::BeginBrowseSave(capture.input));
         }
-        LibraryUiMessage::ViewPreferencesLoaded(generation, result) => {
-            let surfaces =
-                crate::domains::ui::views::library_surface::retained_mut(state);
-            surfaces.preferences_ready = true;
+        LibraryUiMessage::ViewPreferencesLoaded(request, generation, result) => {
+            use crate::domains::ui::views::library_surface::PreferenceLoadState;
+            let surfaces = crate::domains::ui::views::library_surface::retained_mut(state);
+            if !matches!(surfaces.preference_load, PreferenceLoadState::Pending { request: pending, generation: captured } if pending == request && captured == generation) {
+                return DomainUpdateResult::task(Task::none());
+            }
+            surfaces.preference_load = PreferenceLoadState::Ready;
             if generation == surfaces.preference_generation {
                 match result {
                     Ok(preferences) => surfaces.preferences = preferences,
-                    Err(error) => surfaces.preference_error = Some(error),
+                    Err(error) => {
+                        surfaces.preference_error = Some(error.clone());
+                        surfaces.preference_load = PreferenceLoadState::Failed(error);
+                    }
                 }
             }
             DomainUpdateResult::task(Task::none())
@@ -96,6 +102,7 @@ pub fn update_library_ui(
                 crate::domains::ui::views::library_surface::retained_mut(state);
             surfaces.preferences.set(id, mode);
             surfaces.surface_mut(id);
+            surfaces.preference_load = crate::domains::ui::views::library_surface::PreferenceLoadState::Ready;
             surfaces.preference_generation += 1;
             let generation = surfaces.preference_generation;
             let preferences = surfaces.preferences.clone();

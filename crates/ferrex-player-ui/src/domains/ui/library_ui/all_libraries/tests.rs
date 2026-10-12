@@ -38,7 +38,9 @@ pub(super) async fn state() -> State {
     drop(library_surface::card_summaries::reconcile(&mut state));
     let request =
         library_surface::card_summaries::pending_capabilities(&state).unwrap();
-    let authority = ContentTaskAuthority::capture(&state).unwrap();
+    let authority =
+        crate::domains::library::startup::SessionScope::capture(&state)
+            .unwrap();
     drop(library_surface::card_summaries::update(
         &mut state,
         library_surface::card_summaries::Message::CapabilitiesLoaded(

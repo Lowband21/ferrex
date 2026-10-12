@@ -56,14 +56,12 @@ fn session_subscription(state: &State) -> Subscription<DomainMessage> {
 
 #[derive(Clone)]
 struct ContentAuthority {
-    account_id: uuid::Uuid,
-    server_url: String,
+    session: crate::domains::library::startup::SessionScope,
     api: Arc<dyn ferrex_player_api::services::api::ApiService>,
 }
 impl Hash for ContentAuthority {
     fn hash<H: Hasher>(&self, state: &mut H) {
-        self.account_id.hash(state);
-        self.server_url.hash(state);
+        self.session.hash(state);
     }
 }
 
@@ -73,16 +71,13 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
         return Subscription::none();
     }
     let session = session_subscription(state);
-    let ferrex_player_auth::types::AuthenticationFlow::Authenticated {
-        user,
-        ..
-    } = &state.domains.auth.state.auth_flow
+    let Some(scope) =
+        crate::domains::library::startup::SessionScope::capture(state)
     else {
         return session;
     };
     let data = ContentAuthority {
-        account_id: user.id,
-        server_url: state.server_url.clone(),
+        session: scope,
         api: state.api_service.clone(),
     };
     let verification = Subscription::run_with(data, |data| {
@@ -106,8 +101,7 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
                 Some((
                     DomainMessage::Event(
                         CrossDomainEvent::ContentAccessChecked {
-                            account_id: data.account_id,
-                            server_url: data.server_url.clone(),
+                            session: data.session.clone(),
                             snapshot,
                             unreachable,
                         },

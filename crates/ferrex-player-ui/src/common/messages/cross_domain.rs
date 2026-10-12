@@ -34,20 +34,14 @@ pub fn handle_event(
 
     match event {
         CrossDomainEvent::ContentAccessChecked {
-            account_id,
-            server_url,
+            session,
             snapshot,
             unreachable,
         } => {
-            let active = match &state.domains.auth.state.auth_flow {
-                ferrex_player_auth::types::AuthenticationFlow::Authenticated { user, .. } => Some(user.id), _ => None,
-            };
-            if !state.is_authenticated
-                || active != Some(account_id)
-                || state.server_url != server_url
-            {
+            if !session.is_current(state) {
                 return Task::none();
             }
+            let account_id = session.account_id;
             let Some(snapshot) = snapshot.filter(|s| {
                 s.account_id == account_id
                     && s.is_current_at(chrono::Utc::now())
@@ -99,15 +93,21 @@ pub fn handle_event(
                     .map(DomainMessage::Library);
                 return Task::batch([
                     scan,
-                    Task::done(DomainMessage::Player(player::messages::PlayerMessage::Stop)),
+                    Task::done(DomainMessage::Player(
+                        player::messages::PlayerMessage::Stop,
+                    )),
                     library::startup::update(
                         state, library::startup::Message::AccessChanged,
                     ),
                 ]);
             }
             Task::batch([
-                library::startup::update(state, library::startup::Message::AccessChanged),
-                library::update_handlers::scan_monitor::fetch(state).map(DomainMessage::Library),
+                library::startup::update(
+                    state,
+                    library::startup::Message::AccessChanged,
+                ),
+                library::update_handlers::scan_monitor::fetch(state)
+                    .map(DomainMessage::Library),
             ])
         }
         CrossDomainEvent::ContentAccessExpiryCheck => {
@@ -126,9 +126,10 @@ pub fn handle_event(
             Task::none()
         }
         // Authentication flow completion
-        CrossDomainEvent::AuthenticationComplete => {
-            library::startup::update(state, library::startup::Message::Authenticated)
-        }
+        CrossDomainEvent::AuthenticationComplete => library::startup::update(
+            state,
+            library::startup::Message::Authenticated,
+        ),
 
         // Auth command execution requested
         CrossDomainEvent::AuthCommandRequested(command) => {
@@ -711,6 +712,7 @@ pub fn emit_event(event: CrossDomainEvent) -> Task<DomainMessage> {
 /// Drop every resident catalog projection synchronously when authority is lost.
 pub(crate) fn clear_cached_content(state: &mut State) {
     library::startup::invalidate(state);
+    crate::domains::ui::views::library_surface::card_summaries::invalidate_content(state);
     state.scan_monitor = Default::default();
     crate::domains::ui::search_sessions::clear(state);
     crate::domains::ui::exploration::clear(state);

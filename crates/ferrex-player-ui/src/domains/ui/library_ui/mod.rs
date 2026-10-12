@@ -53,6 +53,7 @@ pub enum LibraryUiMessage {
         >,
     ),
     ViewPreferencesLoaded(
+        uuid::Uuid,
         u64,
         Result<super::views::library_surface::ViewPreferences, String>,
     ),

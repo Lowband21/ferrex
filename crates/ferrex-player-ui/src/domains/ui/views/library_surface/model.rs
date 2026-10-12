@@ -93,6 +93,17 @@ impl ViewPreferences {
     }
 }
 #[derive(Debug, Default)]
+pub enum PreferenceLoadState {
+    #[default]
+    Idle,
+    Pending {
+        request: uuid::Uuid,
+        generation: u64,
+    },
+    Ready,
+    Failed(String),
+}
+#[derive(Debug, Default)]
 pub struct LibrarySurfaces {
     pub browse_actions:
         crate::domains::ui::library_ui::browse_actions::StateData,
@@ -113,12 +124,20 @@ pub struct LibrarySurfaces {
         crate::domains::ui::library_ui::all_libraries::BrowseAllState,
     pub preferences: ViewPreferences,
     pub surfaces: HashMap<SurfaceId, SurfaceState>,
-    pub preferences_requested: bool,
-    pub preferences_ready: bool,
+    pub preference_load: PreferenceLoadState,
     pub preference_generation: u64,
     pub preference_error: Option<String>,
 }
 impl LibrarySurfaces {
+    pub fn preferences_ready(&self) -> bool {
+        // A failed local read retains the existing default presentation and
+        // its error; it never masquerades as a successful file read.
+        matches!(
+            self.preference_load,
+            PreferenceLoadState::Ready | PreferenceLoadState::Failed(_)
+        )
+    }
+
     pub fn surface_mut(&mut self, id: SurfaceId) -> &mut SurfaceState {
         self.surfaces.entry(id).or_default()
     }

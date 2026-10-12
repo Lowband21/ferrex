@@ -217,6 +217,27 @@ impl From<FocusMessage> for DomainMessage {
 }
 
 impl DomainMessage {
+    /// These reducers own request settlement and validate payload authority.
+    /// Their lifetimes must not be inherited from the message that queued them.
+    pub(crate) fn owns_completion_scope(&self) -> bool {
+        use crate::domains::ui::{
+            library_ui::LibraryUiMessage, messages::UiMessage,
+            views::library_surface::card_summaries,
+        };
+        matches!(
+            self,
+            Self::LibraryStartup(_)
+                | Self::Ui(UiMessage::Library(
+                    LibraryUiMessage::ViewPreferencesLoaded(..)
+                        | LibraryUiMessage::ViewPreferencesSaved(..)
+                        | LibraryUiMessage::CardSummaries(
+                            card_summaries::Message::CapabilitiesLoaded(..)
+                                | card_summaries::Message::Loaded(..)
+                        )
+                ))
+        )
+    }
+
     pub fn name(&self) -> &'static str {
         match self {
             Self::DesignPreview(_) => "DomainMessage::DesignPreview",
@@ -295,8 +316,7 @@ pub enum CrossDomainEvent {
     UserAuthenticated(User, UserPermissions),
     UserLoggedOut,
     ContentAccessChecked {
-        account_id: uuid::Uuid,
-        server_url: String,
+        session: crate::domains::library::startup::SessionScope,
         snapshot:
             Option<ferrex_core::domain::content_access::ContentAccessSnapshot>,
         unreachable: bool,

@@ -47,14 +47,21 @@ pub(crate) fn load_preferences(
         domains::ui::library_ui::LibraryUiMessage,
     };
     let retained = retained_mut(state);
-    if retained.preferences_requested {
+    if !matches!(retained.preference_load, PreferenceLoadState::Idle) {
         return iced::Task::none();
     }
-    retained.preferences_requested = true;
     let generation = retained.preference_generation;
+    let request = uuid::Uuid::new_v4();
+    retained.preference_load = PreferenceLoadState::Pending {
+        request,
+        generation,
+    };
     iced::Task::perform(preferences::load(), move |result| {
         DomainMessage::Ui(
-            LibraryUiMessage::ViewPreferencesLoaded(generation, result).into(),
+            LibraryUiMessage::ViewPreferencesLoaded(
+                request, generation, result,
+            )
+            .into(),
         )
     })
 }

@@ -182,6 +182,8 @@ struct HttpFixture {
     url: String,
     calls: Calls,
     stop: Arc<AtomicBool>,
+    list_available: Arc<AtomicBool>,
+    access_available: Arc<AtomicBool>,
     preparing: Arc<AtomicBool>,
     rich: Arc<AtomicBool>,
     supported: Arc<AtomicBool>,
@@ -212,6 +214,10 @@ impl HttpFixture {
         let ledger = calls.clone();
         let stop = Arc::new(AtomicBool::new(false));
         let done = stop.clone();
+        let list_available = Arc::new(AtomicBool::new(true));
+        let serve_list = list_available.clone();
+        let access_available = Arc::new(AtomicBool::new(true));
+        let serve_access = access_available.clone();
         let preparing = Arc::new(AtomicBool::new(false));
         let prepare_once = preparing.clone();
         let rich = Arc::new(AtomicBool::new(false));
@@ -389,8 +395,12 @@ impl HttpFixture {
                     socket.write_all(&body).unwrap();
                     continue;
                 }
-                if path == "/api/v1/libraries" {
-                    let body = rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap();
+                if path == "/api/v1/libraries"
+                    && serve_list.load(Ordering::SeqCst)
+                {
+                    let body =
+                        rkyv::to_bytes::<rkyv::rancor::Error>(&libraries)
+                            .unwrap();
                     write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
                     let _ = socket.write_all(&body);
                     continue;
@@ -404,7 +414,9 @@ impl HttpFixture {
                     watch_sequence: watch_revision.load(Ordering::SeqCst),
                 };
                 let response = match path.as_str() {
-                    "/api/v1/users/me/content-access" => {
+                    "/api/v1/users/me/content-access"
+                        if serve_access.load(Ordering::SeqCst) =>
+                    {
                         Some(serde_json::to_value(&grant).unwrap())
                     }
                     "/api/v1/libraries/indices/capabilities" => Some(
@@ -630,6 +642,8 @@ impl HttpFixture {
             url,
             calls,
             stop,
+            list_available,
+            access_available,
             thread: Some(thread),
             preparing,
             rich,
@@ -742,7 +756,7 @@ async fn fixture_with_libraries(
     state.window_size = iced::Size::new(1280., 900.);
     state.domains.ui.state.scope = Scope::BrowseAll;
     let surfaces = library_surface::retained_mut(&mut state);
-    surfaces.preferences_requested = true;
+    surfaces.preference_load = library_surface::PreferenceLoadState::Ready;
     surfaces.preferences.browse = ViewMode::Wide;
     (state, server, libraries)
 }
@@ -757,7 +771,8 @@ async fn metadata(state: &mut State, libraries: Vec<Library>) {
     assert!(!catalogue_bootstrap::rich_ready(state));
 }
 async fn capabilities(state: &mut State) {
-    library_surface::retained_mut(state).preferences_ready = true;
+    library_surface::retained_mut(state).preference_load =
+        library_surface::PreferenceLoadState::Ready;
     let message = output(card_summaries::reconcile(state)).await;
     drop(apply(state, message));
     assert!(card_summaries::support(state).is_some());
@@ -785,7 +800,8 @@ async fn cold_all_wide_has_only_metadata_index_and_bounded_summary_reads_before_
         ))
         .is_none()
     );
-    library_surface::retained_mut(&mut state).preferences_ready = true;
+    library_surface::retained_mut(&mut state).preference_load =
+        library_surface::PreferenceLoadState::Ready;
     assert!(
         iced_runtime::task::into_stream(catalogue_bootstrap::reconcile(
             &mut state
@@ -927,7 +943,8 @@ async fn initial_verification_between_bootstrap_callbacks_does_not_strand_poster
     };
     let (mut state, server, _) = fixture().await;
     let grant = state.content_access.take().unwrap();
-    library_surface::retained_mut(&mut state).preferences_requested = false;
+    library_surface::retained_mut(&mut state).preference_load =
+        library_surface::PreferenceLoadState::Idle;
     let initial = crate::update::update(
         &mut state,
         DomainMessage::Library(
@@ -951,19 +968,30 @@ async fn initial_verification_between_bootstrap_callbacks_does_not_strand_poster
             .all(|(path, _)| path != "/api/v1/libraries"
                 && !path.contains("/content-access"))
     );
+    let capability_request = card_summaries::pending_capabilities(&state).unwrap();
+    let session = startup::SessionScope::capture(&state).unwrap();
     let verified = crate::update::update(
         &mut state,
         DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
-            account_id: grant.account_id,
-            server_url: server.url.clone(),
+            session,
             snapshot: Some(grant),
             unreachable: false,
         }),
     );
     let mut pending = startup_outputs(verified).await;
+    assert_eq!(card_summaries::pending_capabilities(&state), Some(capability_request), "the initial grant did not replace the pending capability request");
+    assert!(
+        initial.iter().all(|message| !matches!(
+            message,
+            DomainMessage::ContentScoped { .. }
+        )),
+        "preference/capability completion scopes do not depend on their UI trigger"
+    );
     for old in initial {
         drop(crate::update::update(&mut state, old));
     }
+    assert!(library_surface::retained(&state).preferences_ready());
+    assert_eq!(card_summaries::support(&state), Some(true));
     // Completions are deliberately applied in reverse order through the production router.
     // Metadata must follow the verified list; local preferences/capabilities may finish later.
     server.rich.store(true, Ordering::SeqCst);
@@ -977,7 +1005,7 @@ async fn initial_verification_between_bootstrap_callbacks_does_not_strand_poster
                 startup_outputs(crate::update::update(&mut state, message))
                     .await,
             );
-            if library_surface::retained(&state).preferences_ready {
+            if library_surface::retained(&state).preferences_ready() {
                 library_surface::retained_mut(&mut state).preferences.browse =
                     ViewMode::Posters;
             }
@@ -985,7 +1013,7 @@ async fn initial_verification_between_bootstrap_callbacks_does_not_strand_poster
         pending = next;
     }
     assert!(
-        library_surface::retained(&state).preferences_ready,
+        library_surface::retained(&state).preferences_ready(),
         "initial verification must not lose the pending preference completion"
     );
     assert_eq!(card_summaries::support(&state), Some(true));
@@ -999,6 +1027,300 @@ async fn initial_verification_between_bootstrap_callbacks_does_not_strand_poster
             .count(),
         1
     );
+}
+
+async fn startup_reply(task: Task<DomainMessage>) -> DomainMessage {
+    startup_outputs(task)
+        .await
+        .into_iter()
+        .find(|message| matches!(message, DomainMessage::LibraryStartup(_)))
+        .expect("identified startup completion")
+}
+async fn replacement_client(state: &State) -> ApiClient {
+    let client = ApiClient::new(state.server_url.clone());
+    client
+        .set_token(Some(AuthToken {
+            access_token: "isolated-fixture".into(),
+            refresh_token: "fixture".into(),
+            expires_in: 900,
+            session_id: None,
+            device_session_id: None,
+            user_id: Some(
+                ContentTaskAuthority::capture(state).unwrap().account_id,
+            ),
+            scope: Default::default(),
+        }))
+        .await;
+    client
+}
+#[tokio::test]
+async fn startup_session_replacement_and_logout_reject_queued_work() {
+    use crate::{
+        common::messages::CrossDomainEvent,
+        domains::library::{messages::LibraryMessage, startup},
+    };
+    for metadata_pending in [false, true] {
+        let (mut state, _server, _) = fixture().await;
+        let grant = state.content_access.clone().unwrap();
+        let old_session = startup::SessionScope::capture(&state).unwrap();
+        let mut old = startup_reply(crate::update::update(
+            &mut state,
+            DomainMessage::Library(LibraryMessage::LoadLibraries),
+        ))
+        .await;
+        if metadata_pending {
+            old = startup_reply(crate::update::update(&mut state, old)).await;
+        }
+        let client = replacement_client(&state).await;
+        state.api_service = Arc::new(ApiClientAdapter::new(Arc::new(client)));
+        drop(crate::update::update(&mut state, DomainMessage::NoOp));
+        assert!(state.content_access.is_none());
+        drop(crate::update::update(
+            &mut state,
+            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
+                session: old_session.clone(),
+                snapshot: Some(grant.clone()),
+                unreachable: false,
+            }),
+        ));
+        assert!(
+            state.content_access.is_none(),
+            "old API's verification cannot release startup"
+        );
+        let current = startup::SessionScope::capture(&state).unwrap();
+        let fresh = startup_reply(crate::update::update(
+            &mut state,
+            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
+                session: current,
+                snapshot: Some(grant.clone()),
+                unreachable: false,
+            }),
+        ))
+        .await;
+        drop(crate::update::update(&mut state, old));
+        assert!(!state.domains.library.state.repo_accessor.is_initialized());
+        // An obsolete result did not clear the fresh list request.
+        let fresh_metadata =
+            startup_reply(crate::update::update(&mut state, fresh)).await;
+        drop(crate::update::update(&mut state, fresh_metadata));
+        assert!(state.domains.library.state.repo_accessor.is_initialized());
+        drop(crate::update::update(
+            &mut state,
+            DomainMessage::Event(CrossDomainEvent::UserLoggedOut),
+        ));
+        assert!(!state.domains.library.state.repo_accessor.is_initialized());
+        assert!(card_summaries::pending_capabilities(&state).is_none());
+        assert!(card_summaries::has_no_published_data(&state));
+        drop(crate::update::update(
+            &mut state,
+            DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
+                session: old_session,
+                snapshot: Some(grant),
+                unreachable: false,
+            }),
+        ));
+        assert!(state.content_access.is_none());
+    }
+    // A second login on the same account and API also changes the session fence.
+    let (mut state, _server, _) = fixture().await;
+    let grant = state.content_access.clone().unwrap();
+    let old_session = startup::SessionScope::capture(&state).unwrap();
+    drop(crate::update::update(
+        &mut state,
+        DomainMessage::Event(CrossDomainEvent::AuthenticationComplete),
+    ));
+    assert_ne!(
+        startup::SessionScope::capture(&state),
+        Some(old_session.clone())
+    );
+    assert!(state.content_access.is_none());
+    drop(crate::update::update(
+        &mut state,
+        DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
+            session: old_session,
+            snapshot: Some(grant),
+            unreachable: false,
+        }),
+    ));
+    assert!(state.content_access.is_none());
+}
+#[tokio::test]
+async fn startup_renewal_preserves_pending_but_revocation_and_expiry_cancel_it()
+{
+    use crate::{
+        common::messages::CrossDomainEvent,
+        domains::library::{messages::LibraryMessage, startup},
+    };
+    let (mut state, _server, _) = fixture().await;
+    let list = startup_reply(crate::update::update(
+        &mut state,
+        DomainMessage::Library(LibraryMessage::LoadLibraries),
+    ))
+    .await;
+    let session = startup::SessionScope::capture(&state).unwrap();
+    let mut renewed = state.content_access.clone().unwrap();
+    renewed.verified_at = chrono::Utc::now();
+    renewed.expires_at += chrono::Duration::minutes(1);
+    let outputs = startup_outputs(crate::update::update(
+        &mut state,
+        DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
+            session: session.clone(),
+            snapshot: Some(renewed.clone()),
+            unreachable: false,
+        }),
+    ))
+    .await;
+    assert!(
+        outputs.iter().all(|message| !matches!(
+            message,
+            DomainMessage::LibraryStartup(_)
+        )),
+        "renewal preserves the pending list"
+    );
+    let old_metadata =
+        startup_reply(crate::update::update(&mut state, list)).await;
+    let mut revoked = renewed;
+    revoked.policy_revision += 1;
+    revoked.permitted_library_ids.clear();
+    let fresh_list = startup_reply(crate::update::update(
+        &mut state,
+        DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
+            session,
+            snapshot: Some(revoked),
+            unreachable: false,
+        }),
+    ))
+    .await;
+    drop(crate::update::update(&mut state, old_metadata));
+    assert!(!state.domains.library.state.repo_accessor.is_initialized());
+    assert!(card_summaries::has_no_published_data(&state));
+    let fresh_metadata =
+        startup_reply(crate::update::update(&mut state, fresh_list)).await;
+    // The fixture still returns the original grant: strict installation rejects it.
+    drop(crate::update::update(&mut state, fresh_metadata));
+    assert!(!state.domains.library.state.repo_accessor.is_initialized());
+    assert!(catalogue_bootstrap::error(&state).is_some());
+    state.content_access.as_mut().unwrap().expires_at =
+        chrono::Utc::now() - chrono::Duration::seconds(1);
+    drop(crate::update::update(
+        &mut state,
+        DomainMessage::Event(CrossDomainEvent::ContentAccessExpiryCheck),
+    ));
+    assert!(state.content_access.is_none());
+    assert!(card_summaries::has_no_published_data(&state));
+}
+#[tokio::test]
+async fn startup_explicit_refresh_retries_failed_list_and_metadata_without_automatic_retry()
+ {
+    use crate::{
+        common::messages::CrossDomainEvent,
+        domains::library::messages::LibraryMessage,
+    };
+    for list_failure in [true, false] {
+        let (mut state, server, _) = fixture().await;
+        if list_failure {
+            server.list_available.store(false, Ordering::SeqCst);
+        } else {
+            server.access_available.store(false, Ordering::SeqCst);
+        }
+        let mut reply = startup_reply(crate::update::update(
+            &mut state,
+            DomainMessage::Library(LibraryMessage::LoadLibraries),
+        ))
+        .await;
+        if !list_failure {
+            reply =
+                startup_reply(crate::update::update(&mut state, reply)).await;
+        }
+        drop(crate::update::update(&mut state, reply));
+        assert!(catalogue_bootstrap::error(&state).is_some());
+        assert!(matches!(
+            state.domains.library.state.load_state,
+            crate::domains::library::LibrariesLoadState::Failed { .. }
+        ));
+        server.list_available.store(true, Ordering::SeqCst);
+        server.access_available.store(true, Ordering::SeqCst);
+        let passive = startup_outputs(crate::update::update(
+            &mut state,
+            DomainMessage::NoOp,
+        ))
+        .await;
+        assert!(passive.iter().all(|message| !matches!(
+            message,
+            DomainMessage::LibraryStartup(_)
+        )));
+        // Exercise the existing RequestLibraryRefresh → LoadLibraries route.
+        let refresh = startup_outputs(crate::update::update(
+            &mut state,
+            DomainMessage::Event(CrossDomainEvent::RequestLibraryRefresh),
+        ))
+        .await
+        .into_iter()
+        .find(|message| {
+            matches!(
+                message,
+                DomainMessage::Library(LibraryMessage::LoadLibraries)
+            )
+        })
+        .expect("ordinary explicit refresh command");
+        let list =
+            startup_reply(crate::update::update(&mut state, refresh)).await;
+        let metadata =
+            startup_reply(crate::update::update(&mut state, list)).await;
+        drop(crate::update::update(&mut state, metadata));
+        assert!(catalogue_bootstrap::error(&state).is_none());
+        assert!(state.domains.library.state.repo_accessor.is_initialized());
+        assert_eq!(
+            server
+                .calls
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|(path, _)| path == "/api/v1/libraries")
+                .count(),
+            2
+        );
+    }
+}
+#[tokio::test]
+async fn startup_capability_completion_rejects_native_session_replacement_and_retries()
+ {
+    let (mut state, _server, _) = fixture().await;
+    let client = replacement_client(&state).await;
+    state.api_service =
+        Arc::new(ApiClientAdapter::new(Arc::new(client.clone())));
+    let reply = output(card_summaries::reconcile(&mut state)).await;
+    client.set_token(None).await;
+    drop(crate::update::update(&mut state, reply));
+    assert_eq!(card_summaries::support(&state), None);
+    assert!(card_summaries::capability_error(&state).is_some());
+    let replacement = replacement_client(&state).await;
+    state.api_service = Arc::new(ApiClientAdapter::new(Arc::new(replacement)));
+    let retried = startup_outputs(crate::update::update(
+        &mut state,
+        DomainMessage::Ui(
+            LibraryUiMessage::CatalogueBootstrap(
+                catalogue_bootstrap::Message::Retry,
+            )
+            .into(),
+        ),
+    ))
+    .await;
+    let capabilities = retried
+        .into_iter()
+        .find(|message| {
+            matches!(
+                message,
+                DomainMessage::Ui(UiMessage::Library(
+                    LibraryUiMessage::CardSummaries(
+                        card_summaries::Message::CapabilitiesLoaded(..)
+                    )
+                ))
+            )
+        })
+        .expect("capability retry under replacement session");
+    drop(crate::update::update(&mut state, capabilities));
+    assert_eq!(card_summaries::support(&state), Some(true));
 }
 
 #[tokio::test]

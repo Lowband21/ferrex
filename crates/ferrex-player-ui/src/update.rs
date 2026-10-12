@@ -439,7 +439,7 @@ pub fn update(
         && let Some(authority) = ContentTaskAuthority::capture(state)
     {
         tasks.map(move |message| {
-            if matches!(message, DomainMessage::LibraryStartup(_)) {
+            if message.owns_completion_scope() {
                 message
             } else {
                 DomainMessage::ContentScoped {
