@@ -151,8 +151,10 @@ sealed interface LibraryFreshness {
         val itemCount: Int,
         val classification: RetryClassification,
         val failedBundleCount: Int = 0,
+        val syncInProgress: Boolean = false,
+        val paused: Boolean = false,
     ) : LibraryFreshness {
-        override val label: String = "series-cache-incomplete"
+        override val label: String = when { syncInProgress -> "series-cache-syncing"; paused -> "series-cache-paused"; else -> "series-cache-incomplete" }
     }
 
     data class CorruptRebuilding(

@@ -5,7 +5,7 @@ import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.contentaccess.ContentAccessState
 import com.ferrex.android.core.image.BackdropImageSize
 import com.ferrex.android.core.library.CachedMovieLibrary
-import com.ferrex.android.core.library.CachedSeriesLibrary
+import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.library.toUuidString
 import com.ferrex.android.navigation.RouteRestoreBinding
@@ -134,30 +134,11 @@ internal data class ResolvedLibraryMovieOrder(
     val cards: List<LibraryMediaCard>, val generation: Long = 0,
 )
 
-internal data class ResolvedLibrarySeriesOrder(
-    val binding: LibraryIndexBinding, val library: CachedSeriesLibrary,
+internal data class ResolvedLibrarySeriesIndex(
+    val binding: LibraryIndexBinding, val library: LibraryInfo,
     val sort: SeriesSortMode, val filter: SeriesFilterMode, val stamp: LibraryIndexStamp,
-    val cards: List<LibraryMediaCard>, val generation: Long = 0,
+    val items: List<LibraryCatalogEntry>, val generation: Long = 0,
 )
-
-internal fun resolveLibrarySeriesOrder(
-    response: LibraryCatalogResponse, binding: LibraryIndexBinding, library: CachedSeriesLibrary,
-    sort: SeriesSortMode, filter: SeriesFilterMode, backdropSize: BackdropImageSize?,
-): LibraryIndexResult<ResolvedLibrarySeriesOrder> {
-    if (library.accessor.distinctSeriesIdentityCount != library.accessor.seriesReferenceCount)
-        return LibraryIndexResult.Failure("Cached series identities are ambiguous")
-    val cards = ArrayList<LibraryMediaCard>(response.items.size)
-    var missing = 0
-    for (entry in response.items) {
-        val series = library.accessor.seriesById(entry.media_id.id)
-        if (series == null) missing++ else {
-            if (series.libraryId.toUuidString() != entry.library_id) return LibraryIndexResult.Failure("Cached series belongs to a different library")
-            cards += LibraryBrowseModels.seriesCard(library.library, series, backdropSize)
-        }
-    }
-    if (missing != 0) return LibraryIndexResult.Incomplete(response.items.size, cards.size, missing)
-    return LibraryIndexResult.Success(ResolvedLibrarySeriesOrder(binding, library, sort, filter, response.stamp, cards))
-}
 
 /** One identity lookup/map per response/cache generation; no sorting or mapping in a render loop. */
 internal fun resolveLibraryMovieOrder(

@@ -214,7 +214,8 @@ internal fun PhoneHomeScreen(
     onOpenDiagnostics: () -> Unit = {},
     onCollectionNavigationObserved: (String) -> Unit = {},
 ) {
-    val scope = remember(state.serverUrl, state.user.id) { ServerCacheScope.from(state.serverUrl, state.user.id) }
+    val indexAuthority by com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.collectAsState()
+    val scope = remember(state.serverUrl, state.user.id, indexAuthority.snapshot?.cacheKey, indexAuthority.epoch) { ServerCacheScope.from(state.serverUrl, state.user.id) }
     val emptyRepositoryState = remember { mutableStateOf<LibraryRepositoryState?>(null) }
     val repositoryState by libraryRepository?.state?.collectAsState() ?: emptyRepositoryState
     val browseBackdropSize = BackdropImageSize.forWidth((LocalConfiguration.current.screenWidthDp - 32).coerceAtLeast(1) * LocalDensity.current.density)
@@ -330,7 +331,6 @@ internal fun PhoneHomeScreen(
     }
     val collectionVisibleKeys by remember(collectionGridState) { derivedStateOf { collectionGridState.layoutInfo.visibleItemsInfo.map { it.key.toString() } } }
     var pendingMovieIndexState by remember { mutableStateOf<MovieIndexUiState>(MovieIndexUiState.Idle) }
-    val indexAuthority by com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.collectAsState()
     val indexBinding = com.ferrex.android.core.browse.LibraryIndexBinding.current(state, indexAuthority)
     val indexCacheCurrent = indexBinding?.matchesCache(repositoryState?.scope) == true
     val indexController = remember(libraryIndexTransport, state.sessionKey) {
@@ -351,7 +351,7 @@ internal fun PhoneHomeScreen(
     val recoveryRefreshGate = remember(scope.directoryName) { ConnectionRecoveryRefreshGate(state.connectionHealth) }
 
     LaunchedEffect(libraryRepository, scope) {
-        libraryRepository?.refreshLibraries(scope)
+        libraryRepository?.refreshLibraries(scope, syncSeriesSelected = false)
     }
     val homeVisible = selectedDestination == PhoneShellDestination.Home && selectedDetailRoute == null && activePlaybackContract == null
     LaunchedEffect(homeController, state.sessionKey, homeVisible, homeFeature.status == HomeStatus.Unbound) {
@@ -394,7 +394,7 @@ internal fun PhoneHomeScreen(
         if (selectedDestination != PhoneShellDestination.Libraries) return@LaunchedEffect
         when (selectedTab) {
             HomeLibraryTab.Movies -> selectedMovieInfo?.let { libraryRepository?.syncMovieLibrary(scope, it, browseLibraries) }
-            HomeLibraryTab.Series -> selectedSeriesInfo?.let { libraryRepository?.syncSeriesLibrary(scope, it, browseLibraries) }
+            HomeLibraryTab.Series -> Unit // Series Browse reads scalar identities and viewport summaries below.
         }
     }
 
@@ -440,74 +440,71 @@ internal fun PhoneHomeScreen(
     val cachedSeriesCards = remember(selectedSeriesLibrary, browseBackdropSize) {
         selectedSeriesLibrary?.let { LibraryBrowseModels.seriesGridCards(it, browseBackdropSize) }.orEmpty()
     }
-    var seriesIndexState by remember { mutableStateOf<SeriesIndexUiState>(SeriesIndexUiState.Idle) }
-    val seriesIndexController = remember(libraryIndexTransport, state.sessionKey) {
-        libraryIndexTransport?.let { com.ferrex.android.core.browse.LibraryIndexController(it) }
+    var seriesBrowseRetry by remember { mutableStateOf(0) }
+    val seriesBrowse = remember(libraryIndexTransport, collectionOccurrenceResolver, state.sessionKey) {
+        if (libraryIndexTransport != null && collectionOccurrenceResolver != null)
+            com.ferrex.android.core.browse.SeriesBrowseFeature(libraryIndexTransport, collectionOccurrenceResolver) else null
     }
-    androidx.compose.runtime.DisposableEffect(seriesIndexController) { onDispose { seriesIndexController?.close() } }
-    LaunchedEffect(selectedDestination, selectedTab, selectedSeriesLibrary, seriesSort, seriesFilter, seriesIndexController, indexBinding, indexCacheCurrent, state.connectionHealth, browseBackdropSize) {
-        seriesIndexController?.invalidate()
-        if (selectedDestination != PhoneShellDestination.Libraries || selectedTab != HomeLibraryTab.Series || selectedSeriesLibrary == null) {
-            seriesIndexState = SeriesIndexUiState.Idle
-            return@LaunchedEffect
-        }
-        if (state.connectionHealth != AuthConnectionHealth.Online || indexBinding == null || !indexCacheCurrent) {
-            seriesIndexState = SeriesIndexUiState.Unavailable("Series sorting and filters need a current connection and grant. Showing cached order.")
-            return@LaunchedEffect
-        }
-        if (seriesIndexController == null) {
-            seriesIndexState = SeriesIndexUiState.Unavailable("Series sorting and filters are unavailable in this build. Showing cached order.")
-            return@LaunchedEffect
-        }
-        seriesIndexState = SeriesIndexUiState.Loading
-        val result = seriesIndexController.load(indexBinding, selectedSeriesLibrary, seriesSort, seriesFilter, browseBackdropSize)
-        if (result != null) seriesIndexState = when (result) {
-            is LibraryIndexResult.Success -> SeriesIndexUiState.Applied(result.value)
-            is LibraryIndexResult.Unsupported -> SeriesIndexUiState.Unavailable(result.message)
-            is LibraryIndexResult.Failure -> SeriesIndexUiState.Unavailable(result.message)
-            is LibraryIndexResult.Preparing -> SeriesIndexUiState.Unavailable("Ferrex is preparing titles. Requested series controls are pending; showing cached order. Retry the selected library.")
-            is LibraryIndexResult.Incomplete -> SeriesIndexUiState.Unavailable("Series cache incomplete: ${result.resolved} of ${result.matched} matches resolved. Requested controls are not applied; showing cached order. Retry the selected library.")
-        }
+    androidx.compose.runtime.DisposableEffect(seriesBrowse) { onDispose { seriesBrowse?.close() } }
+    val emptySeriesBrowse = remember { mutableStateOf(com.ferrex.android.core.browse.SeriesBrowseState()) }
+    val observedSeriesBrowse by seriesBrowse?.state?.collectAsState() ?: emptySeriesBrowse
+    val emptySeriesSummaries = remember { mutableStateOf(com.ferrex.android.core.collections.MediaCardState()) }
+    val observedSeriesSummaries by seriesBrowse?.summaries?.state?.collectAsState() ?: emptySeriesSummaries
+    LaunchedEffect(selectedDestination, selectedTab, selectedSeriesInfo, seriesSort, seriesFilter, seriesBrowse, indexBinding, state.connectionHealth, seriesBrowseRetry) {
+        seriesBrowse?.invalidate()
+        if (selectedDestination == PhoneShellDestination.Libraries && selectedTab == HomeLibraryTab.Series && selectedSeriesInfo != null &&
+            indexBinding != null && state.connectionHealth == AuthConnectionHealth.Online)
+            seriesBrowse?.load(indexBinding, selectedSeriesInfo, seriesSort, seriesFilter)
     }
-    val admittedSeriesIndex = seriesIndexState.let { value ->
-        if (value is SeriesIndexUiState.Applied && (state.connectionHealth != AuthConnectionHealth.Online || !indexCacheCurrent || value.order.binding != indexBinding ||
-            value.order.library.accessor !== selectedSeriesLibrary?.accessor || value.order.library.library.id != selectedSeriesLibrary?.library?.id ||
-            value.order.sort != seriesSort || value.order.filter != seriesFilter || seriesIndexController?.admitted(value.order) != true))
-            SeriesIndexUiState.Unavailable("Series controls are pending a current library response; showing cached order.")
-        else value
+    val currentSeriesOrder = observedSeriesBrowse.order?.takeIf { order ->
+        selectedTab == HomeLibraryTab.Series && order.library.id == selectedSeriesInfo?.id && order.sort == seriesSort && order.filter == seriesFilter &&
+            order.binding == indexBinding && state.connectionHealth == AuthConnectionHealth.Online && seriesBrowse?.admitted(order) == true
     }
-    val selectedSeriesCards = (admittedSeriesIndex as? SeriesIndexUiState.Applied)?.order?.cards ?: cachedSeriesCards
+    val seriesSummaryState = currentSeriesOrder?.let { seriesBrowse?.currentSummaries(it) } ?: com.ferrex.android.core.collections.MediaCardState()
+    val admittedSeriesIndex = when {
+        currentSeriesOrder != null -> SeriesIndexUiState.Applied(currentSeriesOrder)
+        observedSeriesBrowse.loading -> SeriesIndexUiState.Loading
+        observedSeriesBrowse.message != null -> SeriesIndexUiState.Unavailable(observedSeriesBrowse.message!!)
+        else -> SeriesIndexUiState.Unavailable("Series sorting and filters need a current connection and grant. Showing cached order.")
+    }
+    val selectedSeriesCards = remember(currentSeriesOrder, observedSeriesSummaries, selectedSeriesLibrary, browseBackdropSize) {
+        currentSeriesOrder?.let { com.ferrex.android.core.browse.seriesIndexCards(it, seriesSummaryState.cards, selectedSeriesLibrary, browseBackdropSize) } ?: cachedSeriesCards
+    }
     val cachedBrowse = remember(repositoryState, browseBackdropSize) { CachedBrowseProjection(repositoryState, browseBackdropSize) }
     val collectionDemandIndex = remember(collectionState.inspection?.snapshot) { BrowseViewportIndex(collectionState.inspection?.snapshot?.members.orEmpty()) { it.itemKey } }
-    val collectionSummaries = remember(routePersistenceScope, collectionState.authority, collectionState.inspection?.collectionId, collectionState.inspection?.snapshot?.revision) {
-        androidx.compose.runtime.mutableStateMapOf<CollectionMediaId, com.ferrex.android.core.collections.CollectionCardSummary>()
+    val collectionCardBinding = collectionState.inspection?.snapshot?.let { snapshot ->
+        collectionState.authority?.let { com.ferrex.android.core.collections.MediaCardBinding(it, snapshot.collectionId, snapshot.revision) }
     }
+    val collectionCardController = remember(collectionOccurrenceResolver, collectionSaveController, state.sessionKey) {
+        collectionOccurrenceResolver?.let { resolver -> com.ferrex.android.core.collections.MediaCardSummaryController(resolver) { captured ->
+            val live = collectionSaveController?.state?.value
+            live?.authority == captured.authority && live.inspection?.snapshot?.let { it.collectionId == captured.surfaceKey && it.revision == captured.revision } == true &&
+                CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) == captured.authority
+        } }
+    }
+    androidx.compose.runtime.DisposableEffect(collectionCardController) { onDispose { collectionCardController?.close() } }
+    val emptyMediaCardState = remember { mutableStateOf(com.ferrex.android.core.collections.MediaCardState()) }
+    val observedCollectionCards by collectionCardController?.state?.collectAsState() ?: emptyMediaCardState
+    val collectionCardState = observedCollectionCards.takeIf { it.binding == collectionCardBinding } ?: com.ferrex.android.core.collections.MediaCardState()
+    val collectionSummaries = collectionCardState.cards
     val summaryDemand = remember(collectionDemandIndex, collectionVisibleKeys) {
         collectionDemandIndex.window(collectionVisibleKeys).sortedBy { if (it.itemKey in collectionVisibleKeys) 0 else 1 }.map { it.mediaId }.filter { it.kind in setOf("movie", "series") }.distinct().take(50)
     }
-    LaunchedEffect(collectionOccurrenceResolver, collectionState.authority, collectionState.inspection?.snapshot, collectionState.inspection?.loading, selectedDetailRoute, activePlaybackContract, summaryDemand) {
-        val authority = collectionState.authority ?: return@LaunchedEffect
-        val inspection = collectionState.inspection ?: return@LaunchedEffect
-        if (inspection.loading || selectedDetailRoute != null || activePlaybackContract != null || collectionOccurrenceResolver == null) return@LaunchedEffect
-        val missing = summaryDemand.filter { it !in collectionSummaries }
-        if (missing.isEmpty()) return@LaunchedEffect
-        val result = collectionOccurrenceResolver.resolveCards(authority, missing)
-        if (collectionSaveController?.state?.value?.authority != authority ||
-            collectionSaveController?.state?.value?.inspection?.snapshot != inspection.snapshot) return@LaunchedEffect
-        if (result is com.ferrex.android.core.api.ApiResult.Success) {
-            result.data.forEach { collectionSummaries[it.media_id] = it }
-            while (collectionSummaries.size > 256) collectionSummaries.remove(collectionSummaries.keys.first())
-        }
+    LaunchedEffect(collectionCardController, collectionCardBinding, collectionState.inspection?.id, collectionState.inspection?.loading, selectedDetailRoute, activePlaybackContract, summaryDemand) {
+        collectionCardController?.bind(collectionCardBinding)
+        if (collectionCardBinding != null && collectionState.inspection?.loading == false && selectedDetailRoute == null && activePlaybackContract == null)
+            collectionCardController?.load(collectionCardBinding, summaryDemand)
     }
     fun collectionCard(member: CollectionMember) = cachedBrowse.cardForMember(member)
         ?: collectionSummaries[member.mediaId]?.card(browseBackdropSize)
     fun cardPresentation(card: LibraryMediaCard) = cachedBrowse.presentation(card)
-        ?: runCatching { CollectionMediaId(card.route.mediaType.routeValue, card.route.mediaId) }.getOrNull()?.let { collectionSummaries[it]?.presentation() }
+        ?: runCatching { CollectionMediaId(card.route.mediaType.routeValue, card.route.mediaId) }.getOrNull()?.let { collectionSummaries[it]?.presentation() ?: seriesSummaryState.cards[it]?.presentation() }
     val collectionCards = collectionDemandIndex.window(collectionVisibleKeys).mapNotNull(::collectionCard)
     val imageLoader = rememberScopedImageLoader(imagePipeline, scope)
     val gridCards = if (selectedTab == HomeLibraryTab.Movies) indexedMovieCards.cards else selectedSeriesCards
-    val libraryItemKeys = remember(selectedTab, gridCards) {
-        listOf("browse-section:${selectedTab.name}") + gridCards.map { it.stableKey }
+    val libraryItemKeys = remember(selectedTab, gridCards, currentSeriesOrder) {
+        if (selectedTab == HomeLibraryTab.Series && currentSeriesOrder == null) emptyList()
+        else listOf("browse-section:${selectedTab.name}") + gridCards.map { it.stableKey }
     }
     val activeLibraryId = if (selectedTab == HomeLibraryTab.Movies) selectedMovieLibraryId else selectedSeriesLibraryId
     val activeSort = if (selectedTab == HomeLibraryTab.Movies) movieSort.name else seriesSort.name
@@ -520,11 +517,26 @@ internal fun PhoneHomeScreen(
     val libraryGridVisibleKeys by remember(libraryGridState) {
         derivedStateOf { libraryGridState.layoutInfo.visibleItemsInfo.map { it.key.toString() } }
     }
+    LaunchedEffect(seriesBrowse, currentSeriesOrder, libraryGridVisibleKeys, selectedDetailRoute, activePlaybackContract, seriesBrowseRetry) {
+        if (selectedDestination == PhoneShellDestination.Libraries && selectedTab == HomeLibraryTab.Series && selectedDetailRoute == null && activePlaybackContract == null)
+            currentSeriesOrder?.let { seriesBrowse?.loadVisible(it, libraryGridVisibleKeys) }
+    }
     // Observe scroll in composition; reading it only inside SideEffect misses physical scroll updates.
     val collectionNavigationObservation = "${selectedDestination.name}|${selectedDetailRoute?.stableKey ?: "browse"}|${movieFilter.name}|${movieSort.name}|${libraryGridState.firstVisibleItemIndex},${libraryGridState.firstVisibleItemScrollOffset}|${collectionGridState.firstVisibleItemIndex},${collectionGridState.firstVisibleItemScrollOffset}|${selectedTab.name}|${selectedMovieLibraryId}|${selectedSeriesLibraryId}"
     SideEffect { onCollectionNavigationObserved(collectionNavigationObservation) }
     val detailResult = remember(repositoryState, selectedDetailRoute, hydratedDetail) {
         selectedDetailRoute?.let { route -> hydratedDetail?.takeIf { it.route == route } ?: DetailCache.resolve(repositoryState, route) }
+    }
+    LaunchedEffect(selectedDetailRoute, collectionOccurrenceResolver, scope) {
+        val route = selectedDetailRoute ?: return@LaunchedEffect
+        if (route.mediaType !in setOf(BrowseMediaType.Series, BrowseMediaType.Season, BrowseMediaType.Episode) ||
+            hydratedDetail?.route == route || DetailCache.resolve(repositoryState, route) !is DetailLoadResult.Missing) return@LaunchedEffect
+        val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return@LaunchedEffect
+        hydratedDetail = DetailLoadResult.Missing(route, "Loading details…", "Loading this media's canonical reference and series bundle.", route.libraryId)
+        val result = collectionOccurrenceResolver?.resolve(authority, CollectionMediaId(route.mediaType.routeValue, route.mediaId))
+        if (routes.selectedDetailRoute != route || CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) != authority) return@LaunchedEffect
+        hydratedDetail = if (result is com.ferrex.android.core.api.ApiResult.Success) result.data.withSourceSurface(route.sourceSurface)
+            else DetailLoadResult.Missing(route, "Details unavailable", "Couldn't load this media. Retry details or check the connection.", route.libraryId)
     }
     LaunchedEffect(detailResult, watchRepository) {
         when (val detail = detailResult) {
@@ -575,10 +587,11 @@ internal fun PhoneHomeScreen(
                 }
                 com.ferrex.android.core.browse.BrowseMediaType.Series,
                 com.ferrex.android.core.browse.BrowseMediaType.Season,
-                com.ferrex.android.core.browse.BrowseMediaType.Episode -> if (library != null) {
-                    libraryRepository?.syncSeriesLibrary(scope, library, repositoryState?.libraries.orEmpty())
-                } else {
-                    libraryRepository?.refreshLibraries(scope, libraryId)
+                com.ferrex.android.core.browse.BrowseMediaType.Episode -> {
+                    val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return@launch
+                    val result = collectionOccurrenceResolver?.resolve(authority, CollectionMediaId(route.mediaType.routeValue, route.mediaId))
+                    if (routes.selectedDetailRoute == route && CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) == authority &&
+                        result is com.ferrex.android.core.api.ApiResult.Success) hydratedDetail = result.data.withSourceSurface(route.sourceSurface)
                 }
                 com.ferrex.android.core.browse.BrowseMediaType.Unknown,
                 null -> libraryRepository?.refreshLibraries(scope, libraryId)
@@ -668,6 +681,42 @@ internal fun PhoneHomeScreen(
         coroutineScope.launch {
             refreshVisibleWatchState(detail)
             if (routes.selectedDetailRoute == card.route) playResolved(detail)
+        }
+    }
+    fun openBrowseCard(card: LibraryMediaCard, play: Boolean) {
+        if (card.route.mediaType != BrowseMediaType.Series) {
+            if (play) playCard(card) else routes.selectDetail(card.route)
+            return
+        }
+        val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return
+        val requestId = java.util.UUID.randomUUID().toString()
+        collectionActionId = requestId; collectionActionBusy = true; collectionActionError = null
+        collectionActionRetry = { openBrowseCard(card, play) }
+        fun current(): Boolean {
+            val order = seriesBrowse?.state?.value?.order ?: return false
+            return collectionActionId == requestId && routes.selectedDestination == PhoneShellDestination.Libraries && routes.selectedTab == HomeLibraryTab.Series &&
+                routes.selectedSeriesLibraryId == card.route.libraryId && routes.selectedDetailRoute == null && routes.activePlaybackContract == null &&
+                CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) == authority && seriesBrowse.admitted(order) &&
+                order.items.any { it.media_id.id == card.route.mediaId && it.media_id.kind == "series" && it.library_id == card.route.libraryId }
+        }
+        coroutineScope.launch {
+            val cached = DetailCache.resolve(libraryRepository?.state?.value, card.route)
+            val result = if (cached !is DetailLoadResult.Missing) com.ferrex.android.core.api.ApiResult.Success(cached)
+                else collectionOccurrenceResolver?.resolve(authority, CollectionMediaId("series", card.route.mediaId))
+                    ?: com.ferrex.android.core.api.ApiResult.NetworkError("Series metadata is unavailable. Check the connection and Retry.")
+            if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
+            if (result is com.ferrex.android.core.api.ApiResult.Success && result.data !is DetailLoadResult.Missing) {
+                val detail = result.data
+                if (play) refreshVisibleWatchState(detail)
+                if (!current()) { if (collectionActionId == requestId) { collectionActionId = null; collectionActionBusy = false }; return@launch }
+                hydratedDetail = detail
+                collectionActionId = null; collectionActionBusy = false; collectionActionRetry = null
+                routes.selectDetail(detail.route)
+                if (play && routes.selectedDetailRoute == detail.route) playResolved(detail)
+            } else {
+                collectionActionBusy = false
+                collectionActionError = "Couldn't load series. Check the connection and Retry."
+            }
         }
     }
     fun homeActionAllowed(): Boolean {
@@ -967,6 +1016,7 @@ internal fun PhoneHomeScreen(
                         cardForMember = ::collectionCard, onMemberIdentity = { resolveCollectionMember(it, false) }, onPlayMember = { resolveCollectionMember(it, true) },
                         modifier = Modifier.padding(contentPadding), layout = collectionMode,
                         onLayout = ::changeCollectionLayout,
+                        metadataLoading = collectionCardState.loading, metadataError = collectionCardState.error,
                         presentationFor = ::cardPresentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") }, imageScope = scope)
                 } else when (selectedDestination) {
                     PhoneShellDestination.Home -> HomeDestinationContent(
@@ -1024,8 +1074,10 @@ internal fun PhoneHomeScreen(
                             HomeLibraryTab.Series -> selectedSeriesFreshness
                         },
                         selectedLibraryId = selectedBrowseLibraryId,
-                        onSelect = { routes.selectDetail(it.route) },
-                        onSyncSelected = { syncSelectedLibrary() },
+                        onSelect = { openBrowseCard(it, false) },
+                        onSyncSelected = { if (selectedTab == HomeLibraryTab.Series) seriesBrowseRetry++ else syncSelectedLibrary() },
+                        onRepairSeriesCache = { syncSelectedLibrary() },
+                        seriesMetadataLoading = seriesSummaryState.loading, seriesMetadataError = seriesSummaryState.error,
                         onClearSelected = { clearSelectedLibraryCache() },
                         onChangeServer = onChangeServer,
                         onResetConnection = onResetConnection,
@@ -1037,8 +1089,8 @@ internal fun PhoneHomeScreen(
                                 { if (shell == null) routes.selectBrowseLayout(next.name); fallbackBrowseMode = next.name }
                         },
                         libraryChooserRequested = libraryChooserRequested, onLibraryChooserDismiss = { libraryChooserRequested = false },
-                        presentationFor = cachedBrowse::presentation,
-                        onPlay = ::playCard,
+                        presentationFor = ::cardPresentation,
+                        onPlay = { openBrowseCard(it, true) },
                     )
                     PhoneShellDestination.Search -> SearchDestinationContent(
                         contentPadding = contentPadding,
@@ -1064,7 +1116,8 @@ internal fun PhoneHomeScreen(
                             cardForMember = ::collectionCard, onMemberIdentity = { resolveCollectionMember(it, false) }, onPlayMember = { resolveCollectionMember(it, true) },
                             modifier = Modifier.padding(contentPadding), layout = collectionMode,
                             onLayout = ::changeCollectionLayout,
-                            presentationFor = ::cardPresentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") }, imageScope = scope)
+                            metadataLoading = collectionCardState.loading, metadataError = collectionCardState.error,
+                        presentationFor = ::cardPresentation, playable = { it.mediaId.kind in setOf("movie", "series", "season", "episode") }, imageScope = scope)
                     } else { Text("Collections unavailable", modifier = Modifier.padding(contentPadding)) }
                     PhoneShellDestination.AccountServer -> AccountServerDestinationContent(
                         contentPadding = contentPadding,
@@ -1118,7 +1171,7 @@ internal sealed interface MovieIndexUiState {
 internal sealed interface SeriesIndexUiState {
     data object Idle : SeriesIndexUiState
     data object Loading : SeriesIndexUiState
-    data class Applied(val order: com.ferrex.android.core.browse.ResolvedLibrarySeriesOrder) : SeriesIndexUiState
+    data class Applied(val order: com.ferrex.android.core.browse.ResolvedLibrarySeriesIndex) : SeriesIndexUiState
     data class Unavailable(val message: String) : SeriesIndexUiState
 }
 

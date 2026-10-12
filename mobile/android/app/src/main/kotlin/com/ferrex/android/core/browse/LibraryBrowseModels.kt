@@ -323,9 +323,9 @@ object LibraryBrowseModels {
             isStale = true,
         )
         is LibraryFreshness.SeriesCacheIncomplete -> LibraryStatusCopy(
-            title = "Series cache is incomplete",
-            detail = "${freshness.cacheHealthSummary()} Retry continues the selected series library repair without clearing app data. Reason: ${freshness.message}",
-            isStale = true,
+            title = when { freshness.syncInProgress -> "Loading series cache"; freshness.paused -> "Series sync paused"; else -> "Series cache is incomplete" },
+            detail = "${freshness.cacheHealthSummary()} " + if (freshness.syncInProgress) freshness.message else "Retry continues the selected series library repair without clearing app data. Reason: ${freshness.message}",
+            isStale = !freshness.syncInProgress && !freshness.paused,
         )
         is LibraryFreshness.CorruptRebuilding -> LibraryStatusCopy(
             title = "Corrupt cache needs rebuild",

@@ -839,9 +839,9 @@ object DetailPageMapper {
             message = "${cacheHealthSummary()} Reason: $message",
         )
         is LibraryFreshness.SeriesCacheIncomplete -> DetailFreshnessNotice(
-            kind = DetailFreshnessKind.StaleOffline,
-            title = "Series cache is incomplete",
-            message = "${cacheHealthSummary()} Retry continues this series cache repair. Reason: $message",
+            kind = if (syncInProgress || paused) DetailFreshnessKind.Syncing else DetailFreshnessKind.StaleOffline,
+            title = when { syncInProgress -> "Loading series cache"; paused -> "Series sync paused"; else -> "Series cache is incomplete" },
+            message = "${cacheHealthSummary()} " + if (syncInProgress) message else "Retry continues this series cache repair. Reason: $message",
         )
         is LibraryFreshness.CorruptRebuilding -> DetailFreshnessNotice(
             kind = DetailFreshnessKind.RecoverableError,

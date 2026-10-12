@@ -361,8 +361,9 @@ internal fun homeStageSeedColor(
     connectionStatus.health != AuthConnectionHealth.Online -> TheaterPlateColor.rgb(51, 65, 85)
     freshness is LibraryFreshness.ErrorRetryable -> TheaterPlateColor.rgb(127, 29, 29)
     freshness is LibraryFreshness.CorruptRebuilding -> TheaterPlateColor.rgb(49, 46, 129)
+    freshness is LibraryFreshness.SeriesCacheIncomplete && freshness.syncInProgress -> TheaterPlateColor.rgb(56, 189, 248)
     freshness is LibraryFreshness.StaleOffline ||
-        freshness is LibraryFreshness.SeriesCacheIncomplete -> TheaterPlateColor.rgb(71, 85, 105)
+        freshness is LibraryFreshness.SeriesCacheIncomplete && !freshness.paused -> TheaterPlateColor.rgb(71, 85, 105)
     freshness is LibraryFreshness.Fresh -> TheaterPlateColor.rgb(22, 78, 99)
     freshness is LibraryFreshness.Syncing -> TheaterPlateColor.rgb(56, 189, 248)
     LibraryFreshness.Empty == freshness -> TheaterPlateColor.rgb(30, 41, 59)
@@ -378,8 +379,8 @@ internal fun homeStageHasCacheRecoveryState(freshness: LibraryFreshness): Boolea
     LibraryFreshness.Empty,
     LibraryFreshness.Syncing,
     is LibraryFreshness.Fresh -> false
+    is LibraryFreshness.SeriesCacheIncomplete -> !freshness.syncInProgress && !freshness.paused
     is LibraryFreshness.StaleOffline,
-    is LibraryFreshness.SeriesCacheIncomplete,
     is LibraryFreshness.CorruptRebuilding,
     is LibraryFreshness.ErrorRetryable -> true
 }

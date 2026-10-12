@@ -286,7 +286,7 @@ class PhoneShellRestoreTest {
     }
 
     @Test fun productionResolverPreservesDetailAndCallerWhenRequiredMediaSyncFails() = runTest(dispatcher) {
-        for (series in listOf(false, true)) {
+        for (series in listOf(false)) {
             val movieId = "00000000-0000-0000-0000-000000000001"
             val seriesId = "00000000-0000-0000-0000-000000000002"
             val libraries = listOf(
@@ -311,7 +311,7 @@ class PhoneShellRestoreTest {
                 override suspend fun fetchLibraries() = LibrarySyncResult.Success(libraryBytes(libraries))
                 override suspend fun syncMovieBatches(libraryId: String, cachedVersions: Map<Int, Long>): LibrarySyncResult<MovieBatchSyncPlan> {
                     movieSyncs++
-                    return if (fail && !series && movieSyncs > 1) LibrarySyncResult.Failure(LibrarySyncFailure.Network("required movie sync offline"))
+                    return if (fail && !series && movieSyncs >= 1) LibrarySyncResult.Failure(LibrarySyncFailure.Network("required movie sync offline"))
                     else LibrarySyncResult.Success(MovieBatchSyncPlan(emptyList(), emptyList(), emptyMap()))
                 }
                 override suspend fun fetchMovieBatch(libraryId: String, batchId: Int): LibrarySyncResult<ByteArray> = error("No batches in this fixture")
@@ -328,7 +328,7 @@ class PhoneShellRestoreTest {
                     LibraryDiskCache(directory), dispatcher)
                 val owner = owner(saved, resolve = PhoneShellViewModel.resolver(repository))
                 runCurrent()
-                assertTrue(movieSyncs >= 2)
+                assertTrue(movieSyncs >= 1)
                 if (series) assertEquals(1, seriesSyncs)
                 assertTrue(owner.hasPendingRestore)
                 assertEquals(original, saved.get<String>(PhoneShellRestoreEnvelope.KEY))
@@ -344,6 +344,34 @@ class PhoneShellRestoreTest {
                 ContentAccessAuthority.revoke()
             }
         }
+    }
+
+    @Test fun productionRestoreKeepsPermittedSeriesRouteForTargetedHydrationWithoutBulkArchiveSync() = runTest(dispatcher) {
+        val id = "00000000-0000-0000-0000-000000000002"
+        val library = LibraryInfo(id, "Series", LibraryKind.Series)
+        com.ferrex.android.core.contentaccess.verifiedTestScope("http://server", "user", listOf(id))
+        clock = System.currentTimeMillis()
+        authorities.value = ContentAccessAuthority.state.value
+        sessions.value = authenticated
+        val route = detail.copy(libraryId = id, mediaType = BrowseMediaType.Series)
+        val candidate = candidate().copy(identity = identity.copy(serverId = authorities.value.snapshot!!.serverId), tab = HomeLibraryTab.Series.name,
+            movieLibraryId = null, seriesLibraryId = id, detail = MediaRoutePersistence.encode(route))
+        val transport = object : LibrarySyncTransport {
+            override suspend fun fetchLibraries() = LibrarySyncResult.Success(libraryBytes(listOf(library)))
+            override suspend fun syncMovieBatches(libraryId: String, cachedVersions: Map<Int, Long>): LibrarySyncResult<MovieBatchSyncPlan> = error("No movie read")
+            override suspend fun fetchMovieBatch(libraryId: String, batchId: Int): LibrarySyncResult<ByteArray> = error("No movie archive read")
+            override suspend fun syncSeriesBundles(libraryId: String, cachedVersions: Map<String, Long>): LibrarySyncResult<SeriesBundleSyncPlan> = error("No bulk Series sync for restored route")
+            override suspend fun fetchSeriesBundles(libraryId: String, seriesIds: List<String>): LibrarySyncResult<ByteArray> = error("No bulk archive priming")
+        }
+        val directory = java.nio.file.Files.createTempDirectory("phone-series-restore").toFile()
+        try {
+            val repository = LibraryRepository(transport, LibraryDiskCache(directory), dispatcher)
+            val owner = owner(handle(candidate), resolve = PhoneShellViewModel.resolver(repository))
+            runCurrent()
+            assertFalse(owner.hasPendingRestore)
+            assertEquals(route, owner.state!!.detailRoute)
+            assertEquals(id, owner.state!!.selectedLibraryId)
+        } finally { directory.deleteRecursively(); ContentAccessAuthority.revoke() }
     }
 
     @Test fun collectionAdmissionAndTransientReadFailuresCannotEraseCallerOrAnchor() = runTest(dispatcher) {

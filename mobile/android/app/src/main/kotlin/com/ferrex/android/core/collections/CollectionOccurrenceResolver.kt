@@ -43,7 +43,7 @@ class OkHttpCollectionOccurrenceResolver(
         val grant = ContentAccessAuthority.snapshot(authority.serverUrl, authority.userId)
             ?.takeIf { it.cacheKey == authority.contentAccessKey && ContentAccessAuthority.state.value.epoch == authority.contentAccessEpoch }
             ?: return@withContext ApiResult.HttpError(403, "Content access changed")
-        fun current() = credentials()?.authority == authority && ContentAccessAuthority.snapshot(authority.serverUrl, authority.userId) == grant &&
+        fun current() = credentials()?.authority == authority && ContentAccessAuthority.snapshot(authority.serverUrl, authority.userId)?.cacheKey == grant.cacheKey &&
             ContentAccessAuthority.state.value.epoch == authority.contentAccessEpoch
         val expected = buildJsonObject {
             put("account_id", grant.accountId); put("server_id", grant.serverId)

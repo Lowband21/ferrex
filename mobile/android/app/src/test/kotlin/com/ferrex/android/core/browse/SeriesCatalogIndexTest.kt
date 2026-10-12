@@ -51,8 +51,7 @@ class SeriesCatalogIndexTest {
             counts = LibraryPartitionCounts(LibraryPartitionCount(0, 0), LibraryPartitionCount(total, ids.size)),
             normalized_query = JsonObject(query + ("filters" to JsonObject(query.getValue("filters").jsonObject + ("media_type" to JsonPrimitive("series"))))))
     }
-    private fun library(ids: List<Int> = listOf(3, 4, 5)) = CachedSeriesLibrary(LibraryInfo(INDEX039_LIBRARY, "Series", LibraryKind.Series),
-        SeriesLibraryAccessor(LibraryFlatBuffers.parseSeriesPayload(ByteBuffer.wrap(seriesFixtureBundle(INDEX039_LIBRARY, ids.map(::indexMovie)))).getOrThrow()))
+    private fun library() = LibraryInfo(INDEX039_LIBRARY, "Series", LibraryKind.Series)
 
     @Test fun seriesControlsUseTheSelectedScopeAndServerIdentityOrderForEverySupportedSort() = runTest {
         val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
@@ -60,7 +59,7 @@ class SeriesCatalogIndexTest {
         val controller = LibraryIndexController(transport, StandardTestDispatcher(testScheduler))
         for (sort in SeriesSortMode.entries) {
             val result = controller.load(binding, library(), sort, SeriesFilterMode.All, null) as LibraryIndexResult.Success
-            assertEquals(listOf(5, 3, 4).map(::indexMovie), result.value.cards.map { it.route.mediaId })
+            assertEquals(listOf(5, 3, 4).map(::indexMovie), result.value.items.map { it.media_id.id })
             assertEquals("series", transport.requests.last().filters.media_type)
             assertEquals(sort.endpointSort, transport.requests.last().filters.sort)
             assertEquals(sort.endpointOrder, transport.requests.last().filters.order)
@@ -69,18 +68,20 @@ class SeriesCatalogIndexTest {
         transport.read = { b, request -> LibraryIndexResult.Success(response(b, request, listOf(4), 3)) }
         val filtered = controller.load(binding, library(), SeriesSortMode.RatingDesc, SeriesFilterMode.HighRated, null) as LibraryIndexResult.Success
         assertEquals(ScalarRange(70, 100), transport.requests.last().filters.rating_range)
-        assertEquals(listOf(indexMovie(4)), filtered.value.cards.map { it.route.mediaId })
+        assertEquals(listOf(indexMovie(4)), filtered.value.items.map { it.media_id.id })
     }
-    @Test fun missingAndForeignSeriesCannotBecomeAnAppliedPartialResult() = runTest {
+    @Test fun coldIndexDoesNotRequireArchiveCoverageAndRejectsForeignOrWrongKindEntries() = runTest {
         val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
         val controller = LibraryIndexController(transport, StandardTestDispatcher(testScheduler))
         transport.read = { b, request -> LibraryIndexResult.Success(response(b, request, listOf(3, 6, 4))) }
-        assertEquals(LibraryIndexResult.Incomplete(3, 2, 1), controller.load(binding, library(), SeriesSortMode.TitleAsc, SeriesFilterMode.All, null))
+        val cold = controller.load(binding, library(), SeriesSortMode.TitleAsc, SeriesFilterMode.All, null) as LibraryIndexResult.Success
+        assertEquals(listOf(3, 6, 4).map(::indexMovie), cold.value.items.map { it.media_id.id })
         transport.read = { b, request -> LibraryIndexResult.Success(indexResponse(b, request)) }
         assertTrue(controller.load(binding, library(), SeriesSortMode.TitleAsc, SeriesFilterMode.All, null) is LibraryIndexResult.Failure)
-        transport.read = { b, request -> LibraryIndexResult.Success(response(b, request, listOf(3, 4, 5))) }
-        val foreign = CachedSeriesLibrary(LibraryInfo(INDEX039_LIBRARY, "Series", LibraryKind.Series),
-            SeriesLibraryAccessor(LibraryFlatBuffers.parseSeriesPayload(ByteBuffer.wrap(seriesFixtureBundle(INDEX_SERVER, listOf(3, 4, 5).map(::indexMovie)))).getOrThrow()))
-        assertTrue(controller.load(binding, foreign, SeriesSortMode.TitleAsc, SeriesFilterMode.All, null) is LibraryIndexResult.Failure)
+        transport.read = { b, request ->
+            val wire = response(b, request, listOf(3, 4, 5))
+            LibraryIndexResult.Success(wire.copy(items = wire.items.map { it.copy(library_id = INDEX_SERVER) }))
+        }
+        assertTrue(controller.load(binding, library(), SeriesSortMode.TitleAsc, SeriesFilterMode.All, null) is LibraryIndexResult.Failure)
     }
 }

@@ -78,6 +78,22 @@ class CollectionCardSummariesTest {
             assertTrue(paths.last().endsWith("series-bundles:fetch"))
         }
     }
+    @Test fun sameAuthorityLeaseRenewalDuringSummaryReadKeepsTheResponseAdmissible() = runBlocking {
+        MockWebServer().use { server ->
+            server.start(); val authority = admit(server)
+            val before = ContentAccessAuthority.snapshot(authority.serverUrl, account)!!
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.method == "GET") return MockResponse().setBody("""{"data":{"schema_version":1,"card_summaries_v1":true}}""")
+                assertTrue(ContentAccessAuthority.observe(authority.serverUrl, account, before.copy(
+                    verifiedAt = Instant.now().toString(), expiresAt = Instant.now().plusSeconds(600).toString())))
+                assertEquals(authority.contentAccessEpoch, ContentAccessAuthority.state.value.epoch)
+                return cards(request)
+            } }
+            val resolver = OkHttpCollectionOccurrenceResolver(OkHttpClient(), { CollectionCredentials(authority, "test-only") })
+            assertTrue(resolver.resolveCards(authority, listOf(goodPlace)) is ApiResult.Success)
+            assertNotEquals(before, ContentAccessAuthority.snapshot(authority.serverUrl, account))
+        }
+    }
     @Test fun replacementSessionDuringSummaryReadRejectsTheLateCards() = runBlocking {
         MockWebServer().use { server ->
             server.start(); val authority = admit(server)

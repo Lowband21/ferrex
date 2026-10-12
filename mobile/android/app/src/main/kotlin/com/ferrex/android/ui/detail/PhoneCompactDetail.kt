@@ -108,7 +108,7 @@ internal fun PhoneCompactDetail(
                 page.recovery.freshness?.takeIf { it.kind != DetailFreshnessKind.Fresh }?.let { freshness ->
                     val retry = page.recovery.actions.firstOrNull { it.kind == DetailPageActionKind.RetryCache }
                     CompactRecovery(PhoneDetailRecovery(when (freshness.kind) {
-                        DetailFreshnessKind.Syncing -> "Updating details…"
+                        DetailFreshnessKind.Syncing -> freshness.title
                         DetailFreshnessKind.Empty -> "Details unavailable"
                         DetailFreshnessKind.StaleOffline -> "Offline details"
                         else -> "Couldn't update details"

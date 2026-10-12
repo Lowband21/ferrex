@@ -62,7 +62,7 @@ internal class CollectionCardSummaryReader(
         val grant = ContentAccessAuthority.snapshot(authority.serverUrl, authority.userId)
             ?.takeIf { it.cacheKey == authority.contentAccessKey && ContentAccessAuthority.state.value.epoch == authority.contentAccessEpoch }
             ?: return@withContext ApiResult.HttpError(403, "Content access changed")
-        fun current() = credentials()?.authority == authority && ContentAccessAuthority.snapshot(authority.serverUrl, authority.userId) == grant &&
+        fun current() = credentials()?.authority == authority && ContentAccessAuthority.snapshot(authority.serverUrl, authority.userId)?.cacheKey == grant.cacheKey &&
             ContentAccessAuthority.state.value.epoch == authority.contentAccessEpoch
         fun read(path: String, body: String?, maximum: Int): String {
             check(current())

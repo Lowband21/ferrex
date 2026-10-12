@@ -21,6 +21,7 @@ import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.runCurrent
@@ -192,6 +193,8 @@ class LibraryRepositoryTest {
         assertEquals(firstChunk.size, incomplete.completedBundles)
         assertEquals(sortedIds.size, incomplete.expectedBundles)
         assertEquals(secondChunk, incomplete.remainingBundleIds)
+        assertFalse(incomplete.syncInProgress)
+        assertFalse(incomplete.paused)
         assertEquals(RetryClassification.InvalidResponse, incomplete.classification)
         assertEquals(secondChunk.size, incomplete.failedBundleCount)
         assertEquals(firstChunk.toSet(), fixture.cache.cachedSeriesBundleVersions(fixture.scope, library.id).keys)
@@ -207,6 +210,74 @@ class LibraryRepositoryTest {
         assertEquals(listOf(secondChunk), fixture.transport.requestedSeriesBundleChunks)
         assertEquals(sortedIds, resumedState.seriesAccessor?.seriesIds)
         assertTrue(resumedState.freshness is LibraryFreshness.Fresh)
+    }
+
+    @Test
+    fun phoneMetadataRefreshDoesNotStartFullSeriesArchiveSyncWhenSeriesIsTheFirstLibrary() = runTest {
+        val fixture = Fixture(StandardTestDispatcher(testScheduler))
+        val library = seriesLibrary()
+        fixture.transport.libraries = LibrarySyncResult.Success(libraryListBytes(library))
+        fixture.transport.seriesSync = { error("Phone metadata admission must not fetch all series archives") }
+        val state = fixture.repository.refreshLibraries(fixture.scope, syncSeriesSelected = false)
+        assertEquals(listOf(library), state.libraries)
+        assertTrue(fixture.transport.requestedSeriesBundleChunks.isEmpty())
+    }
+
+    @Test
+    fun completedSeriesVersionsSurviveRepositoryRecreationAndSameAuthorityRenewalWithoutRefetch() = runTest {
+        val fixture = Fixture(StandardTestDispatcher(testScheduler))
+        val library = seriesLibrary()
+        val seriesId = uuid(250).toString()
+        fixture.transport.seriesSync = { cached ->
+            LibrarySyncResult.Success(SeriesBundleSyncPlan(if (cached[seriesId] == 7L) emptyList() else listOf(seriesId), emptyList(), mapOf(seriesId to 7L)))
+        }
+        fixture.transport.seriesFetches[seriesId] = LibrarySyncResult.Success(seriesBundleFetchResponse(seriesId, 7L, 1))
+        assertTrue(fixture.repository.syncSeriesLibrary(fixture.scope, library).freshness is LibraryFreshness.Fresh)
+        val grant = com.ferrex.android.core.contentaccess.ContentAccessAuthority.snapshot(fixture.scope)!!
+        assertTrue(com.ferrex.android.core.contentaccess.ContentAccessAuthority.observe(fixture.scope.canonicalServerUrl, fixture.scope.userId!!,
+            grant.copy(verifiedAt = java.time.Instant.now().toString(), expiresAt = java.time.Instant.now().plusSeconds(600).toString())))
+        val renewed = ServerCacheScope.from(fixture.scope.canonicalServerUrl, fixture.scope.userId)
+        assertEquals(fixture.scope, renewed)
+        fixture.transport.requestedSeriesBundleChunks.clear()
+        val recreated = LibraryRepository(fixture.transport, LibraryDiskCache(fixture.cacheRoot), StandardTestDispatcher(testScheduler))
+        assertTrue(recreated.syncSeriesLibrary(renewed, library).freshness is LibraryFreshness.Fresh)
+        assertTrue(fixture.transport.requestedSeriesBundleChunks.isEmpty())
+        assertEquals(mapOf(seriesId to 7L), fixture.cache.cachedSeriesBundleVersions(renewed, library.id))
+        assertTrue(com.ferrex.android.core.contentaccess.ContentAccessAuthority.observe(renewed.canonicalServerUrl, renewed.userId!!,
+            grant.copy(corpusRevision = grant.corpusRevision + 1, verifiedAt = java.time.Instant.now().toString(), expiresAt = java.time.Instant.now().plusSeconds(600).toString())))
+        val newCorpus = ServerCacheScope.from(renewed.canonicalServerUrl, renewed.userId)
+        assertFalse(newCorpus.directoryName == renewed.directoryName)
+        assertTrue(fixture.cache.cachedSeriesBundleVersions(newCorpus, library.id).isEmpty())
+    }
+
+    @Test
+    fun cancelledViewAfterTwoChunksRetains32Of414BundlesWithoutReportingFailureOrCapacity() = runTest {
+        val fixture = Fixture(StandardTestDispatcher(testScheduler))
+        val library = seriesLibrary()
+        val ids = (0 until 414).map { uuid(300 + it).toString() }.sorted()
+        val versions = ids.associateWith { 1L }
+        fixture.transport.seriesSync = { LibrarySyncResult.Success(SeriesBundleSyncPlan(ids, emptyList(), versions)) }
+        val thirdChunk = CompletableDeferred<Unit>()
+        fixture.transport.seriesChunkFetch = { requested ->
+            if (fixture.transport.requestedSeriesBundleChunks.size == 3) thirdChunk.await()
+            LibrarySyncResult.Success(seriesBundleFetchResponse(requested.map { SeriesBundleSpec(it, 1L, 1) }))
+        }
+        val job = async { fixture.repository.syncSeriesLibrary(fixture.scope, library) }
+        runCurrent()
+        val progress = fixture.repository.state.value.freshness as LibraryFreshness.SeriesCacheIncomplete
+        assertEquals(32, progress.completedBundles)
+        assertEquals(414, progress.expectedBundles)
+        assertEquals(382, progress.remainingBundleIds.size)
+        assertEquals(0, progress.failedBundleCount)
+        assertTrue(progress.syncInProgress)
+        assertFalse(com.ferrex.android.core.browse.LibraryBrowseModels.libraryStatusCopy(progress).isStale)
+        job.cancelAndJoin()
+        val paused = fixture.repository.state.value.freshness as LibraryFreshness.SeriesCacheIncomplete
+        assertTrue(paused.paused)
+        assertFalse(paused.syncInProgress)
+        assertEquals(32, fixture.cache.cachedSeriesBundleVersions(fixture.scope, library.id).size)
+        assertEquals(0, paused.failedBundleCount)
+        assertFalse(com.ferrex.android.core.browse.LibraryBrowseModels.libraryStatusCopy(paused).isStale)
     }
 
     @Test
@@ -446,7 +517,8 @@ class LibraryRepositoryTest {
     }
 
     private inner class Fixture(ioDispatcher: CoroutineDispatcher = Dispatchers.IO) {
-        val cache = LibraryDiskCache(temporaryFolder.newFolder("cache-${System.nanoTime()}"))
+        val cacheRoot = temporaryFolder.newFolder("cache-${System.nanoTime()}")
+        val cache = LibraryDiskCache(cacheRoot)
         val scope = verifiedTestScope("http://ferrex.local/", "user-1", listOf(movieLibrary().id, seriesLibrary().id))
         val transport = FakeLibrarySyncTransport()
         val repository = LibraryRepository(transport, cache, ioDispatcher)
@@ -465,6 +537,7 @@ class LibraryRepositoryTest {
         var movieSync: (Map<Int, Long>) -> LibrarySyncResult<MovieBatchSyncPlan> = {
             LibrarySyncResult.Failure(LibrarySyncFailure.Network("not configured"))
         }
+        var seriesChunkFetch: (suspend (List<String>) -> LibrarySyncResult<ByteArray>)? = null
         var seriesSync: suspend (Map<String, Long>) -> LibrarySyncResult<SeriesBundleSyncPlan> = {
             LibrarySyncResult.Failure(LibrarySyncFailure.Network("not configured"))
         }
@@ -485,6 +558,7 @@ class LibraryRepositoryTest {
         override suspend fun fetchSeriesBundles(libraryId: String, seriesIds: List<String>): LibrarySyncResult<ByteArray> {
             requestedSeriesBundleChunks += seriesIds
             requestedSeriesBundles += seriesIds
+            seriesChunkFetch?.let { return it(seriesIds) }
             seriesChunkFetches[seriesIds]?.let { return it }
             if (seriesIds.size == 1) {
                 return seriesFetches[seriesIds.single()] ?: LibrarySyncResult.Failure(LibrarySyncFailure.Network("missing bundle"))

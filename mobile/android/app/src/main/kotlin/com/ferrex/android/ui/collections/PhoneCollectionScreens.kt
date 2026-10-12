@@ -103,6 +103,8 @@ fun PhoneCollectionsScreen(
     presentationFor: (LibraryMediaCard) -> BrowseMediaPresentation? = { null },
     playable: (CollectionMember) -> Boolean = { true },
     imageScope: ServerCacheScope? = null,
+    metadataLoading: Boolean = false,
+    metadataError: String? = null,
 ) {
     val inspection = state.inspection
     val members = inspection?.snapshot?.members.orEmpty()
@@ -170,8 +172,8 @@ fun PhoneCollectionsScreen(
                     }
                 }
             } else {
-                if (inspection.loading) item("collection-loading", span = { GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                inspection.error?.let { error -> item("collection-error", span = { GridItemSpan(maxLineSpan) }) { Text(error, color = MaterialTheme.colorScheme.error) } }
+                if (inspection.loading || metadataLoading) item("collection-loading", span = { GridItemSpan(maxLineSpan) }) { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                (inspection.error ?: metadataError)?.let { error -> item("collection-error", span = { GridItemSpan(maxLineSpan) }) { Text(error, color = MaterialTheme.colorScheme.error) } }
                 if (!inspection.loading && members.isEmpty() && inspection.error == null) item("collection-empty", span = { GridItemSpan(maxLineSpan) }) { Text("No members", modifier = Modifier.padding(vertical = 16.dp)) }
                 // Section order follows043; member order within each section remains server-owned.
                 listOf("movie" to "Movies", "series" to "Series", "season" to "Seasons", "episode" to "Episodes").forEach { (kind, title) ->

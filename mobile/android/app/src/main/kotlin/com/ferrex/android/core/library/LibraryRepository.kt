@@ -4,6 +4,7 @@ import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 
 import com.ferrex.android.core.image.ImageCacheClearer
 import com.ferrex.android.core.image.ImageRequestKey
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Deferred
@@ -22,8 +23,8 @@ import kotlinx.coroutines.withContext
  * per-batch `/movie-batches:fetch` requests. Series libraries use
  * `/api/v1/libraries/{id}/series-bundles:sync` followed by bounded multi-ID
  * `/series-bundles:fetch` chunks. The current server only exposes complete
- * series bundles, not a compact series-list endpoint, so series sync is heavier
- * by design until that endpoint exists.
+ * series bundles for explicit full-cache repair. Phone Series Browse uses the
+ * scoped scalar catalog index and bounded card summaries independently of these archives.
  */
 class LibraryRepository(
     private val transport: LibrarySyncTransport,
@@ -83,7 +84,7 @@ class LibraryRepository(
         )
     }
 
-    suspend fun refreshLibraries(scope: ServerCacheScope, selectedLibraryId: String? = null): LibraryRepositoryState =
+    suspend fun refreshLibraries(scope: ServerCacheScope, selectedLibraryId: String? = null, syncSelected: Boolean = true, syncSeriesSelected: Boolean = true): LibraryRepositoryState =
         withContext(ioDispatcher) {
             if (!ContentAccessAuthority.isCurrent(scope)) return@withContext LibraryRepositoryState()
             publish(
@@ -146,6 +147,8 @@ class LibraryRepository(
                 ?: libraries.firstOrNull { it.id == _state.value.selectedLibraryId }
                 ?: libraries.first()
 
+            if (!syncSelected || selected.kind == LibraryKind.Series && !syncSeriesSelected) return@withContext publish(_state.value.copy(scope = scope, libraries = libraries, selectedLibraryId = selected.id,
+                movieAccessor = null, seriesAccessor = null, freshness = LibraryFreshness.Empty))
             when (selected.kind) {
                 LibraryKind.Movies -> syncMovieLibrary(scope, selected, libraries)
                 LibraryKind.Series -> syncSeriesLibrary(scope, selected, libraries)
@@ -309,8 +312,9 @@ class LibraryRepository(
                             knownLibraries = knownLibraries,
                             expectedIds = expectedIds,
                             remainingIds = remainingIds,
-                            message = "Series cache sync is incomplete.",
+                            message = "Loading remaining series bundles.",
                             classification = RetryClassification.Retryable,
+                            syncInProgress = true,
                         ),
                     )
                 }
@@ -364,8 +368,9 @@ class LibraryRepository(
                                 knownLibraries = knownLibraries,
                                 expectedIds = expectedIds,
                                 remainingIds = remainingIds,
-                                message = "Series cache sync is incomplete.",
+                                message = "Loading remaining series bundles.",
                                 classification = RetryClassification.Retryable,
+                                syncInProgress = true,
                             ),
                         )
                     }
@@ -563,6 +568,7 @@ class LibraryRepository(
         message: String,
         classification: RetryClassification,
         failedBundleCount: Int = 0,
+        syncInProgress: Boolean = false,
     ): LibraryRepositoryState {
         val load = loadCachedSeriesAccessor(scope, library.id)
         val accessor = when (load) {
@@ -586,6 +592,7 @@ class LibraryRepository(
                 itemCount = accessor?.itemCount ?: 0,
                 classification = classification,
                 failedBundleCount = failedBundleCount.coerceIn(0, remaining.size),
+                syncInProgress = syncInProgress,
             ),
         )
     }
@@ -846,7 +853,15 @@ class LibraryRepository(
         var shouldStart = false
         val deferred = synchronized(libraryJobLock) {
             activeLibraryJobs[key]?.takeUnless { it.isCompleted } ?: async(start = CoroutineStart.LAZY) {
-                block()
+                try { block() } catch (cancelled: CancellationException) {
+                    val last = _state.value
+                    val progress = last.freshness as? LibraryFreshness.SeriesCacheIncomplete
+                    if (key.kind == LibraryKind.Series && last.scope?.directoryName == key.scopeDirectoryName && last.selectedLibraryId == key.libraryId &&
+                        progress?.syncInProgress == true && last.scope?.let(ContentAccessAuthority::isCurrent) == true)
+                        _state.compareAndSet(last, last.copy(freshness = progress.copy(syncInProgress = false, paused = true,
+                            message = "Series sync paused when its view closed. Cached bundles are retained; Retry resumes the remaining bundles.")))
+                    throw cancelled
+                }
             }.also { job ->
                 shouldStart = true
                 activeLibraryJobs[key] = job

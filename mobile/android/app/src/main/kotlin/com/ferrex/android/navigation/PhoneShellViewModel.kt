@@ -274,7 +274,7 @@ class PhoneShellViewModel internal constructor(
         fun resolver(repository: LibraryRepository): suspend (RouteRestoreBinding, PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope? = resolve@{ binding, candidate ->
             val scope = ServerCacheScope.from(binding.identity.serverUrl, binding.identity.accountId)
             if (scope.authorizationKey != binding.grantKey || scope.authorizationEpoch != binding.epoch) null else {
-                val loaded = repository.refreshLibraries(scope, candidate.selectedLibraryId)
+                val loaded = repository.refreshLibraries(scope, candidate.selectedLibraryId, syncSelected = false)
                 val failed = loaded.freshness is LibraryFreshness.ErrorRetryable ||
                     loaded.freshness is LibraryFreshness.CorruptRebuilding || loaded.freshness is LibraryFreshness.Syncing
                 if (failed) null else {
@@ -283,19 +283,19 @@ class PhoneShellViewModel internal constructor(
                     val series = candidate.seriesLibraryId?.takeIf { id -> allowed.any { it.id == id && it.kind == LibraryKind.Series } }
                     val detail = candidate.detailRoute?.takeIf { it.libraryId in binding.permittedLibraries }
                     val callers = candidate.collections.mapNotNull { it.callerDetail?.let(MediaRoutePersistence::decode) }
-                    val required = setOfNotNull(if (candidate.selectedTab == HomeLibraryTab.Movies) movie else series, detail?.libraryId) + callers.mapNotNull { it.libraryId }
+                    val required = setOfNotNull(if (candidate.selectedTab == HomeLibraryTab.Movies) movie else null, detail?.libraryId) + callers.mapNotNull { it.libraryId }
                     if (required.any { it in binding.permittedLibraries && allowed.none { library -> library.id == it } }) return@resolve null
                     for (library in allowed.filter { it.id in required }) {
                         val synced = when (library.kind) {
                             LibraryKind.Movies -> repository.syncMovieLibrary(scope, library, allowed)
-                            LibraryKind.Series -> repository.syncSeriesLibrary(scope, library, allowed)
+                            LibraryKind.Series -> continue // Restore the permitted route; its visible detail hydrates only that series bundle.
                             LibraryKind.Unknown -> return@resolve null
                         }
                         // An empty/partial offline cache cannot prove deletion. Only complete fresh media can.
                         if (synced.scope != scope || synced.selectedLibraryId != library.id ||
                             synced.freshness !is LibraryFreshness.Fresh && synced.freshness !is LibraryFreshness.Empty) return@resolve null
                     }
-                    val resolved = detail?.takeIf { DetailCache.resolve(repository.state.value, it) !is DetailLoadResult.Missing }
+                    val resolved = detail?.takeIf { it.mediaType != BrowseMediaType.Movie || DetailCache.resolve(repository.state.value, it) !is DetailLoadResult.Missing }
                     candidate.copy(
                         movieLibraryId = movie,
                         seriesLibraryId = series,
@@ -303,7 +303,7 @@ class PhoneShellViewModel internal constructor(
                         collections = candidate.collections.map { frame ->
                             val caller = frame.callerDetail?.let(MediaRoutePersistence::decode)
                             frame.copy(callerDetail = caller?.takeIf {
-                                it.libraryId in binding.permittedLibraries && DetailCache.resolve(repository.state.value, it) !is DetailLoadResult.Missing
+                                it.libraryId in binding.permittedLibraries && (it.mediaType != BrowseMediaType.Movie || DetailCache.resolve(repository.state.value, it) !is DetailLoadResult.Missing)
                             }?.let(MediaRoutePersistence::encode))
                         },
                         libraries = candidate.libraries.filter { entry -> allowed.any { it.id == entry.libraryId } },

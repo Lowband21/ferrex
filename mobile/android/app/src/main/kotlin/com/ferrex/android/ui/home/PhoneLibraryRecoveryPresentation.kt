@@ -51,7 +51,7 @@ internal fun LibraryStatusDialog(
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm)) {
                 Text("Library: ${selectedLibraryName ?: "None selected"}")
-                Text("Grid: $activeCardCount visible of $fullCachedCount cached ${selectedTab.label.lowercase()} item(s).")
+                Text(if (selectedTab == HomeLibraryTab.Series) "Grid: $activeCardCount series from the current index or retained cache." else "Grid: $activeCardCount visible of $fullCachedCount cached movies.")
                 Text("Cache: ${cacheStatus.title}")
                 Text(statusSummary.detail)
             }
@@ -88,6 +88,7 @@ internal fun LibraryRecoveryDialog(
     onChangeServer: () -> Unit,
     onResetConnection: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    onRepairSeriesCache: (() -> Unit)? = null,
 ) {
     val status = LibraryBrowseModels.libraryStatusCopy(freshness)
     val actions = LibraryBrowseModels.recoveryActionVisibility(selectedLibraryId)
@@ -113,6 +114,11 @@ internal fun LibraryRecoveryDialog(
                         modifier = Modifier.fillMaxWidth(),
                         testTag = FerrexQaTags.Phone.libraryAction("retry"),
                     )
+                }
+                onRepairSeriesCache?.let { repair ->
+                    FerrexActionButton(label = "Repair full series cache", role = FerrexActionRole.Cache,
+                        onClick = { runAndDismiss(repair) }, modifier = Modifier.fillMaxWidth(),
+                        testTag = FerrexQaTags.Phone.libraryAction("repair-series-cache"))
                 }
                 if (actions.clearSelectedCache) {
                     FerrexActionButton(
@@ -249,7 +255,7 @@ internal fun libraryGridStatusSummary(
     return LibraryGridStatusSummary(
         label = label,
         title = "${selectedTab.label} library status",
-        detail = "$libraryCopy • $gridCount visible cached item(s). ${cacheStatus.detail} $indexCopy$movieControlsCopy",
+        detail = "$libraryCopy • $gridCount ${if (selectedTab == HomeLibraryTab.Series) "series in the current grid" else "visible cached item(s)"}. ${cacheStatus.detail} $indexCopy$movieControlsCopy",
         tone = tone,
     )
 }
@@ -398,8 +404,8 @@ internal fun LibraryFreshness.statusTone(): FerrexStatusTone = when (this) {
     LibraryFreshness.Empty,
     LibraryFreshness.Syncing,
     is LibraryFreshness.Fresh -> FerrexStatusTone.Secondary
-    is LibraryFreshness.StaleOffline,
-    is LibraryFreshness.SeriesCacheIncomplete -> FerrexStatusTone.StaleOffline
+    is LibraryFreshness.StaleOffline -> FerrexStatusTone.StaleOffline
+    is LibraryFreshness.SeriesCacheIncomplete -> when { syncInProgress -> FerrexStatusTone.Retry; paused -> FerrexStatusTone.Secondary; else -> FerrexStatusTone.StaleOffline }
     is LibraryFreshness.CorruptRebuilding -> FerrexStatusTone.Cache
     is LibraryFreshness.ErrorRetryable -> FerrexStatusTone.Error
 }

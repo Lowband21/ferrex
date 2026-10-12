@@ -120,6 +120,9 @@ internal fun LibraryDestinationContent(
     onLibraryChooserDismiss: () -> Unit = {},
     presentationFor: (LibraryMediaCard) -> BrowseMediaPresentation? = { null },
     onPlay: ((LibraryMediaCard) -> Unit)? = null,
+    onRepairSeriesCache: (() -> Unit)? = null,
+    seriesMetadataLoading: Boolean = false,
+    seriesMetadataError: String? = null,
 ) {
     var showStatus by remember { mutableStateOf(false) }
     var showRecovery by remember { mutableStateOf(false) }
@@ -129,7 +132,8 @@ internal fun LibraryDestinationContent(
     val activeInfo = if (selectedTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
     val fullCount = if (selectedTab == HomeLibraryTab.Movies) {
         movieLibraries.firstOrNull { it.library.id == selectedMovieLibraryId }?.accessor?.movieCount ?: activeCards.size
-    } else seriesLibraries.firstOrNull { it.library.id == selectedSeriesLibraryId }?.accessor?.seriesReferenceCount ?: activeCards.size
+    } else (seriesIndexState as? SeriesIndexUiState.Applied)?.order?.items?.size
+        ?: seriesLibraries.firstOrNull { it.library.id == selectedSeriesLibraryId }?.accessor?.seriesReferenceCount ?: activeCards.size
     val summary = libraryGridStatusSummary(selectedTab, activeInfo?.name, activeCards.size, fullCount, freshness,
         movieIndexState, movieSort, movieFilter, indexedMovieCards.invalidIndexCount, indexedMovieCards.appendedMissingCount,
         seriesIndexState, seriesSort, seriesFilter)
@@ -144,7 +148,19 @@ internal fun LibraryDestinationContent(
             PhoneToolbarAction("Library recovery", "⋯", FerrexQaTags.Phone.LibraryRecovery) { showRecovery = true }
         }
         androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
-        if (activeCards.isEmpty()) {
+        if (selectedTab == HomeLibraryTab.Series && (seriesMetadataLoading || seriesMetadataError != null)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text(seriesMetadataError ?: "Loading series artwork and summaries…", style = MaterialTheme.typography.bodySmall,
+                    color = PhoneMediaColors.Secondary, modifier = Modifier.weight(1f))
+                if (seriesMetadataError != null) TextButton(onClick = onSyncSelected) { Text("Retry") }
+            }
+        }
+        if (activeCards.isEmpty() && (movieIndexState is MovieIndexUiState.Applied && selectedTab == HomeLibraryTab.Movies || seriesIndexState is SeriesIndexUiState.Applied && selectedTab == HomeLibraryTab.Series)) {
+            val filter = if (selectedTab == HomeLibraryTab.Movies) movieFilter.label else seriesFilter.label
+            Box(Modifier.fillMaxWidth().weight(1f), contentAlignment = Alignment.Center) {
+                Text("No ${selectedTab.label.lowercase()} match $filter in ${activeInfo?.name.orEmpty()}.", color = PhoneMediaColors.Secondary)
+            }
+        } else if (activeCards.isEmpty()) {
             LibraryEmptyStatePanel(selectedTab, activeInfo?.name, freshness, selectedLibraryId, summary,
                 FerrexStageDensityFamily.Compact, Modifier.weight(1f), onSyncSelected, onClearSelected,
                 onChangeServer, onResetConnection, onOpenDiagnostics)
@@ -217,7 +233,7 @@ internal fun LibraryDestinationContent(
         }
     }, confirmButton = { TextButton(onClick = { showSortFilter = false }) { Text("Done") } })
     if (showStatus) LibraryStatusDialog(summary, freshness, activeInfo?.name, activeCards.size, fullCount, selectedTab, { showStatus = false }, onSyncSelected, onOpenDiagnostics)
-    if (showRecovery) LibraryRecoveryDialog(freshness, selectedLibraryId, { showRecovery = false }, onSyncSelected, onClearSelected, onChangeServer, onResetConnection, onOpenDiagnostics)
+    if (showRecovery) LibraryRecoveryDialog(freshness, selectedLibraryId, { showRecovery = false }, onSyncSelected, onClearSelected, onChangeServer, onResetConnection, onOpenDiagnostics, onRepairSeriesCache.takeIf { selectedTab == HomeLibraryTab.Series })
 }
 
 @Composable
