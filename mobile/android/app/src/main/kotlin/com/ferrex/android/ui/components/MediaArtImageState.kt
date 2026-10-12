@@ -11,7 +11,7 @@ import coil.ImageLoader
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.image.MediaArtImageState
 import com.ferrex.android.core.library.ServerCacheScope
-import java.time.Instant
+import com.ferrex.android.core.contentaccess.remainingValidityMillis
 import kotlinx.coroutines.delay
 
 /** One optional state per displayed poster occurrence; observing it never starts an image load. */
@@ -28,9 +28,10 @@ fun rememberMediaArtImageState(
     LaunchedEffect(owner, authority) {
         val grant = ContentAccessAuthority.snapshot(scope)
         if (grant == null) owner.invalidateAuthority() else {
-            val remaining = (Instant.parse(grant.expiresAt).toEpochMilli() - System.currentTimeMillis()).coerceAtLeast(0L)
-            delay(remaining)
-            if (!ContentAccessAuthority.isCurrent(scope)) owner.invalidateAuthority()
+            while (ContentAccessAuthority.isCurrent(scope)) {
+                delay(ContentAccessAuthority.state.value.remainingValidityMillis().coerceAtLeast(1L))
+            }
+            owner.invalidateAuthority()
         }
     }
     return owner

@@ -61,12 +61,37 @@ class ContentAccessAuthorityTest {
         cache.writeLibraryList(scope, "private previous-session list".toByteArray())
         val epoch = interceptor.sessionEpoch
         assertTrue(interceptor.setRefreshedAccessToken("rotated-token", epoch))
-        assertNotNull(cache.readLibraryList(scope))
+        assertNull(cache.readLibraryList(scope)) // Bearer replacement closes the old credential-bound grant.
         interceptor.clearAccessToken()
         interceptor.setAccessToken("rotated-token")
         assertFalse(interceptor.setRefreshedAccessToken("late-refresh", epoch))
         assertNull(cache.readLibraryList(scope))
         assertEquals("rotated-token", interceptor.accessToken)
+    }
+
+    @Test fun v2LeaseClosesRealCachedBytesAndRouteAtOneElapsedDeadlineWithWrongWall() {
+        val user = UUID.randomUUID().toString()
+        val url = "https://lease-cache.test"
+        val clock = LeaseTestClock()
+        val snapshot = leaseTestSnapshot(user)
+        val state = leaseTestState(clock, snapshot, server = url)
+        ContentAccessAuthority.beginSession(url, user, "session", "login")
+        try {
+            assertTrue(ContentAccessAuthority.observeVerified(url, user, state.verification!!, ContentAccessAuthority.state.value.epoch))
+            val scope = ServerCacheScope.from(url, user)
+            val cache = LibraryDiskCache(directory.newFolder("lease-deadline"))
+            cache.writeLibraryList(scope, "authorized bytes".toByteArray())
+            val session = com.ferrex.android.core.auth.SessionState.Authenticated(url,
+                com.ferrex.android.core.api.CurrentUser(user, "Fixture"), false, sessionKey = "session", loginGeneration = "login")
+            assertNotNull(cache.readLibraryList(scope))
+            assertNotNull(com.ferrex.android.navigation.RouteRestoreBinding.current(session, ContentAccessAuthority.state.value, Long.MIN_VALUE))
+            clock.elapsed += 20_000_000_000L
+            assertNull(cache.readLibraryList(scope))
+            assertNull(com.ferrex.android.navigation.RouteRestoreBinding.current(session, ContentAccessAuthority.state.value, Long.MIN_VALUE))
+            assertTrue(ContentAccessAuthority.expire())
+            assertTrue(ContentAccessAuthority.state.value.v2Established)
+            assertFalse(ContentAccessAuthority.observe(url, user, snapshot))
+        } finally { ContentAccessAuthority.beginSession(null, null) }
     }
 
     @Test fun verificationExpiresAt24HoursAndServerPathIdentityRemainsDistinct() {

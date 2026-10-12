@@ -1,6 +1,9 @@
 package com.ferrex.android.core.api
 
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import okhttp3.Interceptor
 import okhttp3.Response
 
@@ -8,6 +11,14 @@ class AuthInterceptor : Interceptor {
     @Volatile
     var accessToken: String? = null
         private set
+
+    private val _credentialRevision = MutableStateFlow(0L)
+    val credentialRevision: StateFlow<Long> = _credentialRevision.asStateFlow()
+
+    private fun replaceCredential() {
+        _credentialRevision.value += 1
+        ContentAccessAuthority.revoke()
+    }
 
     private val epoch = java.util.concurrent.atomic.AtomicLong()
     val sessionEpoch: Long get() = epoch.get()
@@ -34,11 +45,14 @@ class AuthInterceptor : Interceptor {
         binding.generation == generation && binding.epoch == sessionEpoch && binding.baseUrl == origin
 
     @Synchronized
+    internal fun contentAccessCredential() = ContentAccessCredential(accessToken, sessionEpoch, _credentialRevision.value)
+
+    @Synchronized
     fun setAccessToken(token: String?) {
         val next = token?.takeIf { it.isNotBlank() }
         if (next != accessToken) {
             epoch.incrementAndGet()
-            ContentAccessAuthority.revoke()
+            replaceCredential()
         }
         accessToken = next
     }
@@ -46,15 +60,18 @@ class AuthInterceptor : Interceptor {
     @Synchronized
     fun setRefreshedAccessToken(token: String, expectedEpoch: Long): Boolean {
         if (sessionEpoch != expectedEpoch || accessToken == null) return false
-        accessToken = token
+        if (accessToken != token) {
+            replaceCredential()
+            accessToken = token
+        }
         return true
     }
 
     @Synchronized
     fun clearAccessToken() {
         epoch.incrementAndGet()
+        replaceCredential()
         accessToken = null
-        ContentAccessAuthority.revoke()
     }
 
     override fun intercept(chain: Interceptor.Chain): Response {
@@ -94,3 +111,7 @@ class AuthInterceptor : Interceptor {
 }
 
 internal data class AuthRequestEpoch(val value: Long)
+
+internal data class ContentAccessCredential(val bearer: String?, val epoch: Long, val revision: Long) {
+    override fun toString() = "ContentAccessCredential(redacted)"
+}

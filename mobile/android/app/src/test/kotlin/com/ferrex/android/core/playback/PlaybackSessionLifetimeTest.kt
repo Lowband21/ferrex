@@ -3,6 +3,8 @@ package com.ferrex.android.core.playback
 import androidx.lifecycle.ViewModelStore
 import com.ferrex.android.core.api.*
 import com.ferrex.android.core.browse.BrowseMediaType
+import com.ferrex.android.core.contentaccess.*
+import java.time.Instant
 import com.ferrex.android.ui.player.*
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -16,6 +18,8 @@ class PlaybackSessionLifetimeTest {
     private val store = ViewModelStore()
     private val changes = MutableStateFlow(0)
     private var current = true
+    private var leaseState: ContentAccessState? = null
+    private fun authorized() = current && (leaseState?.currentGrant() != null || leaseState == null)
     private var tickets = 0
     private var progress = 0
     private var terminals = 0
@@ -27,7 +31,7 @@ class PlaybackSessionLifetimeTest {
     private fun owner(): PlaybackSessionViewModel {
         val config = ServerConfig().apply { setUrl("https://example.test") }
         return PlaybackSessionViewModel({
-            if (!current) null else BoundPlaybackSession(
+            if (!authorized()) null else BoundPlaybackSession(
                 object : PlaybackTicketTransport {
                     override suspend fun fetchTicket(mediaId: String): ApiResult<PlaybackTicket> {
                         tickets++
@@ -39,7 +43,8 @@ class PlaybackSessionLifetimeTest {
                     override suspend fun reportProgress(route: PlaybackRouteContract, positionSeconds: Double, durationSeconds: Double): ApiResult<Unit> {
                         progress++; return ApiResult.Success(Unit)
                     }
-                }, { current }, {}, {}, { position, _ -> terminals++; terminalPosition = position },
+                }, { authorized() }, {}, {}, { position, _ -> terminals++; terminalPosition = position },
+                expiresInMillis = { leaseState?.remainingValidityMillis() ?: 60_000L },
             )
         }, changes, { FakePlayer().also(players::add) }).also { store.put("owner", it) }
     }
@@ -192,6 +197,30 @@ class PlaybackSessionLifetimeTest {
         store.clear()
         assertEquals(2, terminals)
         assertEquals(1, players.last().releases)
+    }
+
+    @Test fun elapsedLeaseDeadlineStopsActivePlayerDespiteWrongWallWithoutTerminalWrite() = runTest(dispatcher) {
+        val clock = LeaseTestClock()
+        leaseState = leaseTestState(clock)
+        val owner = owner()
+        assertTrue(owner.launch(route))
+        runCurrent()
+        val player = players.single()
+        assertEquals(1, player.preparations)
+        val attachment = owner.attach(owner.launchId)!!
+        clock.wall = Instant.MAX
+        assertTrue(owner.attached(attachment))
+        val remaining = leaseState!!.remainingValidityMillis()
+        clock.elapsed += (remaining - 1) * 1_000_000L
+        advanceTimeBy(remaining - 1)
+        runCurrent()
+        assertNotNull(owner.activeRoute)
+        clock.elapsed += 2_000_000L
+        advanceTimeBy(2)
+        runCurrent()
+        assertNull(owner.activeRoute)
+        assertEquals(1, player.releases)
+        assertEquals(0, terminals)
     }
 
     private class FakePlayer : SessionPlayer {

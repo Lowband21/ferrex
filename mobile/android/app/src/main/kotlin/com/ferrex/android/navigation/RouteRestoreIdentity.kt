@@ -2,6 +2,7 @@ package com.ferrex.android.navigation
 
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.contentaccess.ContentAccessState
+import com.ferrex.android.core.contentaccess.currentGrant
 import com.ferrex.android.core.library.ServerCacheScope
 import kotlinx.serialization.Serializable
 
@@ -33,9 +34,9 @@ internal data class RouteRestoreBinding(
             val authenticated = session as? SessionState.Authenticated ?: return null
             val generation = authenticated.loginGeneration?.takeIf { it.isNotBlank() } ?: return null
             val url = ServerCacheScope.canonicalizeServerUrl(authenticated.serverUrl)
-            val grant = authority.snapshot ?: return null
+            val grant = authority.currentGrant(now) ?: return null
             if (authority.serverUrl != url || authority.userId != authenticated.user.id ||
-                grant.accountId != authenticated.user.id || !grant.currentAt(now)) return null
+                grant.accountId != authenticated.user.id) return null
             val identity = RouteRestoreIdentity(url, authenticated.user.id, generation, grant.serverId)
             if (!identity.valid()) return null
             return RouteRestoreBinding(identity, authenticated.sessionKey, grant.cacheKey, authority.epoch,

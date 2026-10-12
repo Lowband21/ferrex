@@ -1,5 +1,8 @@
 package com.ferrex.android.core.di
 
+import android.app.Activity
+import android.app.Application
+import android.os.Bundle
 import android.content.Context
 import android.net.ConnectivityManager
 import android.net.Network
@@ -53,7 +56,7 @@ import com.ferrex.android.core.home.*
 import com.ferrex.android.navigation.RouteRestoreBinding
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collectLatest
-import java.time.Instant
+import com.ferrex.android.core.contentaccess.remainingValidityMillis
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
 import okhttp3.OkHttpClient
@@ -259,6 +262,26 @@ internal class AndroidAuthDependencies(
         }
     }
 
+    private val contentAccessMonitor = ContentAccessSessionMonitor(authManager, authInterceptor, httpClient) { scope ->
+        libraryRepository.clearResidentAuthority()
+        continueWatchingRepository.clearResidentAuthority()
+        watchRepository.clearResidentAuthority()
+        if (scope != null) {
+            libraryCache.clearAllForScope(scope)
+            scopedImageCacheClearer.clearAllImages(scope)
+        }
+    }
+
+    private val leaseLifecycle = object : Application.ActivityLifecycleCallbacks {
+        override fun onActivityResumed(activity: Activity) { contentAccessMonitor.onForeground() }
+        override fun onActivityCreated(activity: Activity, savedInstanceState: Bundle?) = Unit
+        override fun onActivityStarted(activity: Activity) = Unit
+        override fun onActivityPaused(activity: Activity) = Unit
+        override fun onActivityStopped(activity: Activity) = Unit
+        override fun onActivitySaveInstanceState(activity: Activity, outState: Bundle) = Unit
+        override fun onActivityDestroyed(activity: Activity) = Unit
+    }
+
     private var started = false
     private var closed = false
     private var networkCallbackRegistered = false
@@ -270,24 +293,19 @@ internal class AndroidAuthDependencies(
         connectivityManager?.registerDefaultNetworkCallback(reconnectNetworkCallback)
         networkCallbackRegistered = connectivityManager != null
         started = true
-        ContentAccessSessionMonitor(authManager, authInterceptor, httpClient) { scope ->
-            libraryRepository.clearResidentAuthority()
-            continueWatchingRepository.clearResidentAuthority()
-            watchRepository.clearResidentAuthority()
-            if (scope != null) {
-                libraryCache.clearAllForScope(scope)
-                scopedImageCacheClearer.clearAllImages(scope)
-            }
-        }.start(authScope)
+        (context as? Application)?.registerActivityLifecycleCallbacks(leaseLifecycle)
+        contentAccessMonitor.start(authScope)
         authScope.launch {
             combine(authManager.sessionState, ContentAccessAuthority.state) { _, _ -> homeBinding() }
                 .distinctUntilChanged().collectLatest { binding ->
                     layoutPreferences.bind(binding?.route)
                     homeController.bind(binding)
                     if (binding != null) {
-                        val expires = ContentAccessAuthority.state.value.snapshot?.expiresAt
-                        val remaining = expires?.let { Instant.parse(it).toEpochMilli() - System.currentTimeMillis() } ?: 0L
-                        delay(remaining.coerceAtLeast(0))
+                        while (homeBinding() == binding) {
+                            val remaining = ContentAccessAuthority.state.value.remainingValidityMillis()
+                            if (remaining <= 0L) break
+                            delay(remaining)
+                        }
                         layoutPreferences.bind(homeBinding()?.route)
                         homeController.bind(homeBinding())
                     }
@@ -309,6 +327,7 @@ internal class AndroidAuthDependencies(
         if (closed) return
         closed = true
         try {
+            (context as? Application)?.unregisterActivityLifecycleCallbacks(leaseLifecycle)
             if (networkCallbackRegistered) {
                 networkCallbackRegistered = false
                 connectivityManager?.unregisterNetworkCallback(reconnectNetworkCallback)

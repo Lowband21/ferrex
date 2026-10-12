@@ -23,7 +23,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrl
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import java.time.Instant
+import com.ferrex.android.core.contentaccess.remainingValidityMillis
 
 /** Process-owned dispatch/flush lifetime; no Activity, view callback, or mutable shared HTTP auth. */
 internal class PlaybackSessionDependencies(
@@ -169,7 +169,7 @@ internal class PlaybackSessionDependencies(
             onProgress = { if (current()) onProgress(route) },
             sessionKey = binding.sessionKey,
             expiresInMillis = {
-                authorities.value.snapshot?.let { Instant.parse(it.expiresAt).toEpochMilli() - now() } ?: 0
+                authorities.value.remainingValidityMillis(now())
             },
             flush = { position, duration ->
                 if (duration > 0) {

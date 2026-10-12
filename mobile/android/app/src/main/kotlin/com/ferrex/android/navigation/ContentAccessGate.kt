@@ -7,6 +7,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.contentaccess.ContentAccessState
+import com.ferrex.android.core.contentaccess.currentGrant
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.diagnostics.BootstrapDiagnostics
 import kotlinx.coroutines.flow.StateFlow
@@ -27,11 +28,11 @@ internal fun ContentAccessGate(
         (current == authorities.value).also { diagnostic?.emissionCurrent = BootstrapDiagnostics.flag(it) } &&
             (current.serverUrl == ServerCacheScope.canonicalizeServerUrl(serverUrl)).also { diagnostic?.serverMatches = BootstrapDiagnostics.flag(it) } &&
             (current.userId == userId).also { diagnostic?.userMatches = BootstrapDiagnostics.flag(it) } &&
-            (it.accountId == userId).also { diagnostic?.accountMatches = BootstrapDiagnostics.flag(it) } && run {
-                val now = System.currentTimeMillis()
-                it.currentAt(now).also { admitted ->
-                    if (diagnostic != null) diagnostic.clock = BootstrapDiagnostics.clock(it, now, admitted)
-                }
+            (it.accountId == userId).also { diagnostic?.accountMatches = BootstrapDiagnostics.flag(it) } &&
+            (current.currentGrant() == it).also { admitted ->
+                diagnostic?.verification = BootstrapDiagnostics.gateVerification(current, admitted)
+                if (current.verification?.isV2 != true && diagnostic != null)
+                    diagnostic.clock = BootstrapDiagnostics.clock(it, System.currentTimeMillis(), admitted)
             }
     }
     SideEffect { diagnostic?.emit(grant != null) }

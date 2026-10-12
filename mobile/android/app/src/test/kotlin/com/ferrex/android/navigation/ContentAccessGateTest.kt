@@ -14,6 +14,9 @@ import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.contentaccess.ContentAccessAuthority
 import com.ferrex.android.core.contentaccess.ContentAccessSnapshot
 import com.ferrex.android.core.contentaccess.ContentAccessState
+import com.ferrex.android.core.contentaccess.LeaseTestClock
+import com.ferrex.android.core.contentaccess.leaseTestSnapshot
+import com.ferrex.android.core.contentaccess.leaseTestState
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -123,6 +126,25 @@ class ContentAccessGateTest {
             assertEquals(setOf(3), gate.activeHomes)
             assertEquals(listOf(1, 2), gate.disposedHomes)
         }
+    }
+
+    @Test fun v2GrantUsesElapsedValidityAndActualExpiryEmissionDisposesHome() = runTest {
+        val clock = LeaseTestClock()
+        val grant = leaseTestSnapshot(user)
+        val verified = leaseTestState(clock, grant, server, authenticated.sessionKey, authenticated.loginGeneration)
+        assertFalse(grant.currentAt(clock.wall.toEpochMilli()))
+        ContentAccessAuthority.beginSession(server, user, authenticated.sessionKey, authenticated.loginGeneration)
+        try {
+            assertTrue(ContentAccessAuthority.observeVerified(server, user, verified.verification!!, ContentAccessAuthority.state.value.epoch))
+            GateComposition(this, authenticated, ContentAccessAuthority.state).use { gate ->
+                assertEquals("home", gate.screen)
+                clock.elapsed += 20_000_000_000L
+                assertTrue(ContentAccessAuthority.expire())
+                gate.drain()
+                assertEquals("reconnect", gate.screen)
+                assertEquals(listOf(1), gate.disposedHomes)
+            }
+        } finally { ContentAccessAuthority.beginSession(null, null) }
     }
 
     private class GateComposition(
