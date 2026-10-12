@@ -5,6 +5,7 @@ import com.ferrex.android.core.collections.CollectionMediaId
 import com.ferrex.android.core.contentaccess.ContentAccessState
 import com.ferrex.android.core.image.BackdropImageSize
 import com.ferrex.android.core.library.CachedMovieLibrary
+import com.ferrex.android.core.library.CachedSeriesLibrary
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.library.toUuidString
 import com.ferrex.android.navigation.RouteRestoreBinding
@@ -39,10 +40,14 @@ internal class LibraryIndexCredentials(val bearer: String, val stillCurrent: () 
     val max_members: Int = 0,
 ) {
     fun supports(sort: MovieSortMode, filter: MovieFilterMode): Boolean =
+        supports(sort.endpointSort, filter == MovieFilterMode.HighRated)
+    fun supports(sort: SeriesSortMode, filter: SeriesFilterMode): Boolean =
+        supports(sort.endpointSort, filter == SeriesFilterMode.HighRated)
+    private fun supports(sort: String, rating: Boolean): Boolean =
         schema_version == 1 && all_libraries_v1 && library_scoped_indices_v1 && max_members > 0 &&
             supported_sorts.size <= 32 && supported_filter_modes.size <= 32 &&
-            sort.endpointSort in supported_sorts && "media_type" in supported_filter_modes &&
-            (filter == MovieFilterMode.All || "rating_range" in supported_filter_modes)
+            sort in supported_sorts && "media_type" in supported_filter_modes &&
+            (!rating || "rating_range" in supported_filter_modes)
 }
 
 @Serializable internal data class MovieFilterIndicesRequest(
@@ -62,6 +67,11 @@ internal class LibraryIndexCredentials(val bearer: String, val stillCurrent: () 
             filters = MovieFilterIndicesRequest(sort = sort.endpointSort,
                 order = if (sort.endpointOrder == "desc") "descending" else "ascending",
                 rating_range = if (filter == MovieFilterMode.HighRated) ScalarRange(70, 100) else null),
+        )
+        fun create(library: String, sort: SeriesSortMode, filter: SeriesFilterMode) = LibraryCatalogRequest(
+            request_id = UUID.randomUUID().toString(), library_id = library,
+            filters = MovieFilterIndicesRequest(media_type = "series", sort = sort.endpointSort, order = sort.endpointOrder,
+                rating_range = if (filter == SeriesFilterMode.HighRated) ScalarRange(70, 100) else null),
         )
     }
 }
@@ -87,18 +97,23 @@ internal class LibraryIndexCredentials(val bearer: String, val stillCurrent: () 
             stamp.policy_revision == binding.policy && stamp.corpus_revision == binding.corpus &&
             stamp.catalog_sequence >= 0 && stamp.watch_sequence >= 0)
         require(items.size <= minOf(maximum, LIBRARY_INDEX_MAX_MEMBERS) && items.map { it.media_id }.toSet().size == items.size)
-        require(items.all { it.library_id == request.library_id && it.media_id.kind == "movie" && UUID.fromString(it.media_id.id) != UUID(0, 0) })
+        val kind = request.filters.media_type
+        require(kind in setOf("movie", "series"))
+        require(items.all { it.library_id == request.library_id && it.media_id.kind == kind && UUID.fromString(it.media_id.id) != UUID(0, 0) })
         // These positions belong only to this response's identity vector, never to the batch accessor.
-        require(movies.size == items.size && movies.withIndex().all { (index, value) -> index == value } && series.isEmpty())
-        require(counts.movies.matched == items.size && counts.movies.total >= counts.movies.matched &&
-            counts.series.total == 0 && counts.series.matched == 0)
-        if (request.filters.rating_range == null) require(counts.movies.total == items.size)
+        val positions = if (kind == "movie") movies else series
+        val otherPositions = if (kind == "movie") series else movies
+        val count = if (kind == "movie") counts.movies else counts.series
+        val otherCount = if (kind == "movie") counts.series else counts.movies
+        require(positions.size == items.size && positions.withIndex().all { (index, value) -> index == value } && otherPositions.isEmpty())
+        require(count.matched == items.size && count.total >= count.matched && otherCount.total == 0 && otherCount.matched == 0)
+        if (request.filters.rating_range == null) require(count.total == items.size)
         // A scoped response always includes its normalized controls, including for an empty library.
         requireNotNull(normalized_query).let { query ->
             val filters = query.getValue("filters").jsonObject
             val sort = query.getValue("sort").jsonObject
             require(filters.getValue("library_ids").jsonArray.map { it.jsonPrimitive.content } == listOf(request.library_id))
-            require(filters.getValue("media_type").jsonPrimitive.content == "movie")
+            require(filters.getValue("media_type").jsonPrimitive.content == kind)
             require(filters.getValue("genres").jsonArray.isEmpty())
             require(listOf("year_range", "resolution_range", "watch_status").all { filters[it] == null || filters[it] is JsonNull })
             val rating = filters["rating_range"]?.takeUnless { it is JsonNull }?.jsonObject
@@ -118,6 +133,31 @@ internal data class ResolvedLibraryMovieOrder(
     val sort: MovieSortMode, val filter: MovieFilterMode, val stamp: LibraryIndexStamp,
     val cards: List<LibraryMediaCard>, val generation: Long = 0,
 )
+
+internal data class ResolvedLibrarySeriesOrder(
+    val binding: LibraryIndexBinding, val library: CachedSeriesLibrary,
+    val sort: SeriesSortMode, val filter: SeriesFilterMode, val stamp: LibraryIndexStamp,
+    val cards: List<LibraryMediaCard>, val generation: Long = 0,
+)
+
+internal fun resolveLibrarySeriesOrder(
+    response: LibraryCatalogResponse, binding: LibraryIndexBinding, library: CachedSeriesLibrary,
+    sort: SeriesSortMode, filter: SeriesFilterMode, backdropSize: BackdropImageSize?,
+): LibraryIndexResult<ResolvedLibrarySeriesOrder> {
+    if (library.accessor.distinctSeriesIdentityCount != library.accessor.seriesReferenceCount)
+        return LibraryIndexResult.Failure("Cached series identities are ambiguous")
+    val cards = ArrayList<LibraryMediaCard>(response.items.size)
+    var missing = 0
+    for (entry in response.items) {
+        val series = library.accessor.seriesById(entry.media_id.id)
+        if (series == null) missing++ else {
+            if (series.libraryId.toUuidString() != entry.library_id) return LibraryIndexResult.Failure("Cached series belongs to a different library")
+            cards += LibraryBrowseModels.seriesCard(library.library, series, backdropSize)
+        }
+    }
+    if (missing != 0) return LibraryIndexResult.Incomplete(response.items.size, cards.size, missing)
+    return LibraryIndexResult.Success(ResolvedLibrarySeriesOrder(binding, library, sort, filter, response.stamp, cards))
+}
 
 /** One identity lookup/map per response/cache generation; no sorting or mapping in a render loop. */
 internal fun resolveLibraryMovieOrder(

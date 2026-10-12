@@ -684,3 +684,12 @@ private fun EnhancedSeriesDetails.genreNames(): List<String> = buildList {
 }
 
 private fun String?.cleanOrNull(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
+
+/** Preserve the captured caller surface when a targeted resolver returns canonical owned details. */
+internal fun DetailLoadResult.withSourceSurface(source: com.ferrex.android.core.browse.BrowseSourceSurface): DetailLoadResult = when (this) {
+    is DetailLoadResult.Movie -> copy(route = route.copy(sourceSurface = source))
+    is DetailLoadResult.Series -> copy(route = route.copy(sourceSurface = source))
+    is DetailLoadResult.Season -> copy(route = route.copy(sourceSurface = source))
+    is DetailLoadResult.Episode -> copy(route = route.copy(sourceSurface = source))
+    is DetailLoadResult.Missing -> copy(route = route.copy(sourceSurface = source))
+}

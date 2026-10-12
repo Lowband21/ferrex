@@ -150,6 +150,7 @@ class PhoneShellViewModel internal constructor(
     }
 
     internal fun layoutMode(view: LayoutView, key: String): LayoutChoice {
+        if (view == LayoutView.Browse) state?.selectedView?.layout?.let { return LayoutChoice.valueOf(it) }
         state?.layoutVisits?.lastOrNull { it.view == view && it.key == key }?.let { return it.mode }
         val choices = layoutState.takeIf { it.binding == actionBinding() && it.binding != null }?.choices
         return choices?.mode(view) ?: LayoutChoices().mode(view)
@@ -175,7 +176,7 @@ class PhoneShellViewModel internal constructor(
             browseLayout = if (view == LayoutView.Browse) mode.name else old.browseLayout,
             collectionLayout = if (view == LayoutView.Collections) mode.name else old.collectionLayout,
             layoutVisits = old.layoutVisits.filterNot { it.view == view && it.key == key } + PhoneLayoutVisit(key, view, mode),
-        ) }
+        ).let { if (view == LayoutView.Browse) it.updateLibraryView(it.selectedTab) { library -> library.copy(layout = mode.name) } else it } }
         return true
     }
 
@@ -187,7 +188,7 @@ class PhoneShellViewModel internal constructor(
 
     internal fun selectLibrary(id: String?, tab: HomeLibraryTab) {
         if (id != null && (id.length !in 1..2048 || id !in (binding?.permittedLibraries ?: emptySet()))) return
-        change { if (tab == HomeLibraryTab.Movies) it.copy(movieLibraryId = id) else it.copy(seriesLibraryId = id) }
+        change { if (tab == HomeLibraryTab.Movies) it.copy(movieLibraryId = id, tab = tab.name) else it.copy(seriesLibraryId = id, tab = tab.name) }
     }
 
     internal fun recordCollections(frames: List<PhoneCollectionFrame>) {
@@ -273,7 +274,7 @@ class PhoneShellViewModel internal constructor(
         fun resolver(repository: LibraryRepository): suspend (RouteRestoreBinding, PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope? = resolve@{ binding, candidate ->
             val scope = ServerCacheScope.from(binding.identity.serverUrl, binding.identity.accountId)
             if (scope.authorizationKey != binding.grantKey || scope.authorizationEpoch != binding.epoch) null else {
-                val loaded = repository.refreshLibraries(scope, candidate.movieLibraryId ?: candidate.seriesLibraryId)
+                val loaded = repository.refreshLibraries(scope, candidate.selectedLibraryId)
                 val failed = loaded.freshness is LibraryFreshness.ErrorRetryable ||
                     loaded.freshness is LibraryFreshness.CorruptRebuilding || loaded.freshness is LibraryFreshness.Syncing
                 if (failed) null else {
@@ -282,7 +283,7 @@ class PhoneShellViewModel internal constructor(
                     val series = candidate.seriesLibraryId?.takeIf { id -> allowed.any { it.id == id && it.kind == LibraryKind.Series } }
                     val detail = candidate.detailRoute?.takeIf { it.libraryId in binding.permittedLibraries }
                     val callers = candidate.collections.mapNotNull { it.callerDetail?.let(MediaRoutePersistence::decode) }
-                    val required = setOfNotNull(movie, series, detail?.libraryId) + callers.mapNotNull { it.libraryId }
+                    val required = setOfNotNull(if (candidate.selectedTab == HomeLibraryTab.Movies) movie else series, detail?.libraryId) + callers.mapNotNull { it.libraryId }
                     if (required.any { it in binding.permittedLibraries && allowed.none { library -> library.id == it } }) return@resolve null
                     for (library in allowed.filter { it.id in required }) {
                         val synced = when (library.kind) {
@@ -308,9 +309,14 @@ class PhoneShellViewModel internal constructor(
                         libraries = candidate.libraries.filter { entry -> allowed.any { it.id == entry.libraryId } },
                         // Permission changes must not retain old protected item anchors.
                         viewports = candidate.viewports.filter { anchor ->
-                            !anchor.key.startsWith("library:") || allowed.any { anchor.key == "library:${it.kind.name}:${it.id}" }
+                            if (!anchor.key.startsWith("library:")) true else {
+                                val parts = anchor.key.split(':')
+                                if (parts.getOrNull(1) in setOf("Movies", "Series"))
+                                    allowed.any { it.kind.name == parts[1] && it.id == parts.getOrNull(2) }
+                                else parts.size == 6 && parts.subList(1, 3).all { id -> id == "null" || allowed.any { it.id == id } }
+                            }
                         },
-                    )
+                    ).withConcreteLibraries(allowed)
                 }
             }
         }

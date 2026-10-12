@@ -77,6 +77,15 @@ class HomeFeatureStateTest {
             val missing = HomeFeatureState.project(controller, session, null)
             assertNull(missing.rows.first().items.single().openRoute)
             assertTrue(missing.rows.first().items.single().card.subtitle.contains("unavailable"))
+            val cold = HomeFeatureState.project(controller, session, null, allowColdDetails = true)
+            val coldRoute = cold.rows.first { it.key == "optional" }.items.single().openRoute!!
+            assertEquals(HOME_COLLECTION, coldRoute.mediaId)
+            assertNull(coldRoute.libraryId) // Only an explicit targeted reference read may supply an owner.
+            assertTrue(HomeFeatureState.isCurrentDetails(controller, session, repo, "optional", "movie:$HOME_COLLECTION", coldRoute))
+            assertFalse(HomeFeatureState.isCurrentDetails(controller, session.copy(sessionKey = "replacement"), repo, "optional", "movie:$HOME_COLLECTION", coldRoute))
+            assertFalse(HomeFeatureState.isCurrentDetails(controller, session, repo, "optional", "movie:$HOME_COLLECTION", coldRoute.copy(mediaId = HOME_OPERATION)))
+            assertEquals(HOME_ACCOUNT, cold.rows.first { it.key == "optional" }.items.single().card.imageKey!!.iid)
+            assertTrue(HomeFeatureState.project(controller, session.copy(sessionKey = "replacement"), null, allowColdDetails = true).rows.isEmpty())
             val foreign = repo.copy(scope = ServerCacheScope.from(session.serverUrl, HOME_COLLECTION))
             assertNull(HomeFeatureState.project(controller, session, foreign).rows.first().items.single().openRoute)
             assertTrue(HomeFeatureState.project(controller, session.copy(sessionKey = "replacement"), repo).rows.isEmpty())

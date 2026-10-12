@@ -38,6 +38,7 @@ import com.ferrex.android.ui.components.FerrexMobileWideMediaCard
 import com.ferrex.android.ui.home.HomeDestinationContent
 import com.ferrex.android.ui.home.LibraryDestinationContent
 import com.ferrex.android.ui.home.MovieIndexUiState
+import com.ferrex.android.ui.home.SeriesIndexUiState
 import com.ferrex.android.ui.home.PhoneCatalogSectionHeading
 import com.ferrex.android.ui.home.PhoneLibraryViewMode
 import com.ferrex.android.ui.theme.FerrexTheme
@@ -185,10 +186,13 @@ private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: L
                 LibraryMediaCard("series:$SERIES_LIBRARY:$id", title, "Series", "Authored Series", MediaRouteArgs(BrowseMediaType.Series, id, SERIES_LIBRARY, BrowseSourceSurface.LibraryGrid), null, null, null)
             } }
             LibraryDestinationContent(contentPadding = PaddingValues(), connectionStatus = connection, selectedTab = HomeLibraryTab.Movies,
-                onSelectedTab = { onAction("scope:${it.name}") }, movieLibraries = emptyList(), seriesLibraries = emptyList(), movieLibraryInfos = listOf(movies), seriesLibraryInfos = listOf(series),
+                movieLibraries = emptyList(), seriesLibraries = emptyList(), movieLibraryInfos = listOf(movies), seriesLibraryInfos = listOf(series),
                 selectedMovieLibraryId = movies.id, selectedSeriesLibraryId = series.id, onSelectedMovieLibrary = { onAction("movie-library:$it") }, onSelectedSeriesLibrary = { onAction("series-library:$it") },
                 selectedMovieInfo = movies, selectedSeriesInfo = series, movieSort = MovieSortMode.TitleAsc, movieFilter = MovieFilterMode.All,
                 onMovieSort = { onAction("sort:${it.name}") }, onMovieFilter = { onAction("filter:${it.name}") }, movieIndexState = MovieIndexUiState.Unavailable("Authored local order; server sorting and filters are not applied."),
+                seriesSort = SeriesSortMode.TitleAsc, seriesFilter = SeriesFilterMode.All,
+                onSeriesSort = { onAction("series-sort:${it.name}") }, onSeriesFilter = { onAction("series-filter:${it.name}") },
+                seriesIndexState = SeriesIndexUiState.Unavailable("Authored local order; server controls are not applied."),
                 indexedMovieCards = IndexedMovieCards(cards, 0, 0), selectedSeriesCards = seriesCards, imageResolutions = resolutions, imageLoaderAvailable = true, imageLoader = imageLoader, scope = scope,
                 gridState = rememberLazyGridState(), freshness = freshness, selectedLibraryId = movies.id, onSelect = { onAction("details:${it.stableKey}") }, onSyncSelected = { onAction("sync") },
                 onClearSelected = { onAction("clear") }, onChangeServer = { onAction("change-server") }, onResetConnection = { onAction("reset") }, onOpenDiagnostics = { onAction("diagnostics") },

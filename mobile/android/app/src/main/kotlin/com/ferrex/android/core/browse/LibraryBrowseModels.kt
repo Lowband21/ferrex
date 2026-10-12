@@ -144,6 +144,18 @@ enum class MovieFilterMode(val label: String) {
     HighRated("Rating 7+"),
 }
 
+enum class SeriesSortMode(val label: String, val endpointSort: String, val endpointOrder: String) {
+    TitleAsc("Title A-Z", "title", "ascending"),
+    FirstAirDateDesc("First aired", "release_date", "descending"),
+    RecentlyAddedDesc("Recently added", "date_added", "descending"),
+    RatingDesc("Rating", "rating", "descending"),
+}
+
+enum class SeriesFilterMode(val label: String) {
+    All("All series"),
+    HighRated("Rating 7+"),
+}
+
 data class IndexedMovieCards(
     val cards: List<LibraryMediaCard>,
     val invalidIndexCount: Int,

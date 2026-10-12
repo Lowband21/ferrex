@@ -104,7 +104,7 @@ internal fun AuthenticatedPhoneShell(
                         ShellIconButton("menu", "Open navigation", enabled = !modalVisible) { scope.launch { drawer.open() } }
                         if (inspectionTitle != null) ShellIconButton("back", "Back to Collections", onClick = onInspectionBack)
                         if (selectedDestination == PhoneShellDestination.Libraries && inspectionTitle == null) {
-                            Row(Modifier.weight(1f).height(48.dp).clickable(onClick = onOpenLibraryChooser).semantics { contentDescription = "Choose libraries: $libraryScopeLabel" }, verticalAlignment = Alignment.CenterVertically) {
+                            Row(Modifier.weight(1f).height(48.dp).clickable(enabled = !modalVisible, role = androidx.compose.ui.semantics.Role.Button, onClick = onOpenLibraryChooser).semantics { contentDescription = "Choose library: $libraryScopeLabel" }, verticalAlignment = Alignment.CenterVertically) {
                                 Text("Browse", fontSize = 18.sp, fontWeight = FontWeight.SemiBold)
                                 Spacer(Modifier.width(8.dp))
                                 Text(libraryScopeLabel, fontSize = 11.sp, color = ModernBrowseTheme.Muted, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))

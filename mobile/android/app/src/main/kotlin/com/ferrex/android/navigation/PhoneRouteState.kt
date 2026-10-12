@@ -17,7 +17,7 @@ internal class PhoneRouteState(
     private val playbackAllowed: () -> Boolean = { true },
     private val detailAction: (MediaRouteArgs?) -> Unit = { route -> change { it.copy(detail = route?.let(MediaRoutePersistence::encode)) } },
     private val libraryAction: (String?, HomeLibraryTab) -> Unit = { id, tab ->
-        change { if (tab == HomeLibraryTab.Movies) it.copy(movieLibraryId = id) else it.copy(seriesLibraryId = id) }
+        change { if (tab == HomeLibraryTab.Movies) it.copy(movieLibraryId = id, tab = tab.name) else it.copy(seriesLibraryId = id, tab = tab.name) }
     },
 ) {
     val selectedDestination get() = read().selectedDestination
@@ -28,10 +28,17 @@ internal class PhoneRouteState(
     fun selectMovieLibrary(value: String?) = libraryAction(value, HomeLibraryTab.Movies)
     val selectedSeriesLibraryId get() = read().seriesLibraryId
     fun selectSeriesLibrary(value: String?) = libraryAction(value, HomeLibraryTab.Series)
+    fun reconcileLibraries(libraries: List<com.ferrex.android.core.library.LibraryInfo>) = change { it.withConcreteLibraries(libraries) }
+    val selectedView get() = read().selectedView
+    fun selectBrowseLayout(value: String) = change { it.updateLibraryView(it.selectedTab) { view -> view.copy(layout = value) } }
     val movieSort get() = read().movieView?.sort?.let(MovieSortMode::valueOf) ?: MovieSortMode.TitleAsc
     val movieFilter get() = read().movieView?.filter?.let(MovieFilterMode::valueOf) ?: MovieFilterMode.All
     fun selectMovieSort(value: MovieSortMode) = changeMovieView { it.copy(sort = value.name) }
     fun selectMovieFilter(value: MovieFilterMode) = changeMovieView { it.copy(filter = value.name) }
+    val seriesSort get() = read().seriesView?.sort?.let(SeriesSortMode::valueOf) ?: SeriesSortMode.TitleAsc
+    val seriesFilter get() = read().seriesView?.filter?.let(SeriesFilterMode::valueOf) ?: SeriesFilterMode.All
+    fun selectSeriesSort(value: SeriesSortMode) = change { it.updateLibraryView(HomeLibraryTab.Series) { view -> view.copy(sort = value.name) } }
+    fun selectSeriesFilter(value: SeriesFilterMode) = change { it.updateLibraryView(HomeLibraryTab.Series) { view -> view.copy(filter = value.name) } }
     private fun changeMovieView(update: (PhoneLibraryView) -> PhoneLibraryView) = change { old ->
         val id = old.movieLibraryId
         if (id == null) old else {
@@ -81,8 +88,8 @@ internal fun rememberPhoneRouteState(
             },
             libraryAction = { id, tab ->
                 if (owner != null) owner.dispatch(actionBinding) { owner.selectLibrary(id, tab) }
-                else preview.value = if (tab == HomeLibraryTab.Movies) preview.value.copy(movieLibraryId = id)
-                else preview.value.copy(seriesLibraryId = id)
+                else preview.value = if (tab == HomeLibraryTab.Movies) preview.value.copy(movieLibraryId = id, tab = tab.name)
+                else preview.value.copy(seriesLibraryId = id, tab = tab.name)
             },
         )
     }

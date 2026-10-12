@@ -21,6 +21,8 @@ import java.util.UUID
 
 /** One deliberate occurrence action. Rendering never calls this service. */
 interface CollectionOccurrenceResolver {
+    suspend fun resolveCards(authority: CollectionAuthority, ids: List<CollectionMediaId>): ApiResult<List<CollectionCardSummary>> =
+        ApiResult.NetworkError("Card summaries are unavailable")
     suspend fun resolve(authority: CollectionAuthority, id: CollectionMediaId): ApiResult<DetailLoadResult>
 }
 
@@ -31,6 +33,9 @@ class OkHttpCollectionOccurrenceResolver(
 ) : CollectionOccurrenceResolver {
     private val client = client.newBuilder().authenticator(okhttp3.Authenticator.NONE)
         .retryOnConnectionFailure(false).followRedirects(false).followSslRedirects(false).build()
+
+    private val cardReader = CollectionCardSummaryReader(client, credentials, dispatcher)
+    override suspend fun resolveCards(authority: CollectionAuthority, ids: List<CollectionMediaId>) = cardReader.resolve(authority, ids)
 
     override suspend fun resolve(authority: CollectionAuthority, id: CollectionMediaId): ApiResult<DetailLoadResult> = withContext(dispatcher) {
         val captured = credentials()?.takeIf { it.authority == authority }

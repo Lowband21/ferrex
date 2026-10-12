@@ -387,6 +387,7 @@ class SeriesLibraryAccessor internal constructor(
     fun episodeAt(index: Int): EpisodeReference? = episodeReferences.getOrNull(index)
 
     private val seriesByIdentity by lazy { seriesReferences.associateBy { it.id.toUuidString() } }
+    val distinctSeriesIdentityCount: Int get() = seriesByIdentity.size
     fun seriesById(seriesId: String): SeriesReference? = seriesByIdentity[seriesId]
 
     fun episodeById(episodeId: String): EpisodeReference? = episodeReferences.firstOrNull { episode ->

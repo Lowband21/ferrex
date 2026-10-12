@@ -199,6 +199,9 @@ internal fun libraryGridStatusSummary(
     movieFilter: MovieFilterMode,
     invalidIndexCount: Int,
     appendedMissingCount: Int,
+    seriesIndexState: SeriesIndexUiState = SeriesIndexUiState.Idle,
+    seriesSort: com.ferrex.android.core.browse.SeriesSortMode = com.ferrex.android.core.browse.SeriesSortMode.TitleAsc,
+    seriesFilter: com.ferrex.android.core.browse.SeriesFilterMode = com.ferrex.android.core.browse.SeriesFilterMode.All,
 ): LibraryGridStatusSummary {
     val cacheStatus = LibraryBrowseModels.libraryStatusCopy(freshness)
     val gridCount = if (fullCachedCount > 0 && visibleCount != fullCachedCount) "$visibleCount/$fullCachedCount" else "$visibleCount"
@@ -212,14 +215,23 @@ internal fun libraryGridStatusSummary(
             appendedMissingCount = appendedMissingCount,
         )
     } else {
-        LibraryBrowseModels.unsupportedSeriesControlsCopy()
+        when (seriesIndexState) {
+            SeriesIndexUiState.Idle -> "Series index idle; showing cached order."
+            SeriesIndexUiState.Loading -> "Loading series sorting and filters; showing cached order until they apply."
+            is SeriesIndexUiState.Applied -> "Server applied ${seriesSort.label}; ${seriesFilter.label}."
+            is SeriesIndexUiState.Unavailable -> "${seriesIndexState.message} Requested series controls are not applied."
+        }
     }
     val movieControlsCopy = if (selectedTab == HomeLibraryTab.Movies) {
         " Selected movie controls: ${movieSort.label}; ${movieFilter.label}."
     } else {
-        ""
+        " Selected series controls: ${seriesSort.label}; ${seriesFilter.label}."
     }
-    val indexTone = if (selectedTab == HomeLibraryTab.Movies) movieIndexState.statusTone() else FerrexStatusTone.Secondary
+    val indexTone = if (selectedTab == HomeLibraryTab.Movies) movieIndexState.statusTone() else when (seriesIndexState) {
+        SeriesIndexUiState.Loading -> FerrexStatusTone.Retry
+        is SeriesIndexUiState.Unavailable -> FerrexStatusTone.StaleOffline
+        else -> FerrexStatusTone.Secondary
+    }
     val tone = when {
         cacheStatus.isRecoverableError -> FerrexStatusTone.Error
         cacheStatus.isStale -> FerrexStatusTone.StaleOffline

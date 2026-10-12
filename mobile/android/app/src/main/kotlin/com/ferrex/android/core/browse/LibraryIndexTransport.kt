@@ -43,13 +43,13 @@ internal class OkHttpLibraryIndexTransport(
         execute<LibraryCatalogResponse>(binding, "/api/v1/libraries/indices/all", indexJson.encodeToString(request), false)
 
     private suspend inline fun <reified T> execute(binding: LibraryIndexBinding, path: String, body: String?, capability: Boolean): LibraryIndexResult<T> {
-        val credentials = capture(binding) ?: return LibraryIndexResult.Failure("Movie index authority changed; request not submitted")
+        val credentials = capture(binding) ?: return LibraryIndexResult.Failure("Library index authority changed; request not submitted")
         return try {
             val origin = binding.origin.toHttpUrl()
             val bound = client.newBuilder().addNetworkInterceptor { chain ->
                 val url = chain.request().url
                 if (!credentials.stillCurrent() || url.scheme != origin.scheme || url.host != origin.host || url.port != origin.port ||
-                    !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw IOException("Movie index authority changed")
+                    !url.encodedPath.startsWith(origin.encodedPath.trimEnd('/') + "/")) throw IOException("Library index authority changed")
                 chain.proceed(chain.request().newBuilder().header("Authorization", "Bearer ${credentials.bearer}").build())
             }.build()
             val builder = Request.Builder().url(binding.origin.trimEnd('/') + path).header("Accept", "application/json")
@@ -59,7 +59,7 @@ internal class OkHttpLibraryIndexTransport(
                 continuation.invokeOnCancellation { call.cancel() }
                 call.enqueue(object : Callback {
                     override fun onFailure(call: Call, e: IOException) {
-                        continuation.resume(LibraryIndexResult.Failure("Movie index request unavailable"))
+                        continuation.resume(LibraryIndexResult.Failure("Library index request unavailable"))
                     }
                     override fun onResponse(call: Call, response: Response) {
                         continuation.resume(response.use { parse<T>(it, credentials, capability) })
@@ -67,12 +67,12 @@ internal class OkHttpLibraryIndexTransport(
                 })
             }
         } catch (cancelled: CancellationException) { throw cancelled }
-        catch (_: Exception) { LibraryIndexResult.Failure("Movie index request was not understood") }
+        catch (_: Exception) { LibraryIndexResult.Failure("Library index request was not understood") }
     }
 
     private inline fun <reified T> parse(response: Response, credentials: LibraryIndexCredentials, capability: Boolean): LibraryIndexResult<T> {
-        if (!credentials.stillCurrent()) return LibraryIndexResult.Failure("Movie index response belongs to expired authority")
-        if (capability && response.code in listOf(404, 501)) return LibraryIndexResult.Unsupported("This server does not support movie sorting and filters")
+        if (!credentials.stillCurrent()) return LibraryIndexResult.Failure("Library index response belongs to expired authority")
+        if (capability && response.code in listOf(404, 501)) return LibraryIndexResult.Unsupported("This server does not support library sorting and filters")
         return try {
             val body = requireNotNull(response.body)
             val maximum = if (response.isSuccessful && !capability) LIBRARY_INDEX_MAX_BYTES else 65536
@@ -88,14 +88,14 @@ internal class OkHttpLibraryIndexTransport(
             val text = Charsets.UTF_8.newDecoder().onMalformedInput(CodingErrorAction.REPORT)
                 .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(bytes)).toString()
             HomeJsonBounds.check(text, maxArray = LIBRARY_INDEX_MAX_MEMBERS)
-            if (!credentials.stillCurrent()) LibraryIndexResult.Failure("Movie index response belongs to expired authority")
+            if (!credentials.stillCurrent()) LibraryIndexResult.Failure("Library index response belongs to expired authority")
             else if (!response.isSuccessful) classifyIndexError(response.code, text, response.header("Retry-After"))
             else {
                 val envelope = indexJson.parseToJsonElement(text).jsonObject
                 require(envelope.getValue("status").jsonPrimitive.content == "success")
                 LibraryIndexResult.Success(indexJson.decodeFromJsonElement<T>(envelope.getValue("data")))
             }
-        } catch (_: Exception) { LibraryIndexResult.Failure("Movie index response was not understood") }
+        } catch (_: Exception) { LibraryIndexResult.Failure("Library index response was not understood") }
     }
 
     companion object {
@@ -131,5 +131,5 @@ internal fun classifyIndexError(status: Int, text: String, retryAfter: String?):
             error["message"]?.jsonPrimitive?.content == "catalog_index_preparing" &&
             error["retry_after_seconds"]?.jsonPrimitive?.long == 1L && retryAfter == "1"
     }.getOrDefault(false)
-    return if (preparing) LibraryIndexResult.Preparing(1) else LibraryIndexResult.Failure("Movie index request returned HTTP $status")
+    return if (preparing) LibraryIndexResult.Preparing(1) else LibraryIndexResult.Failure("Library index request returned HTTP $status")
 }

@@ -33,7 +33,7 @@ internal data class HomeFeatureRow(val key: String, val title: String, val subti
 internal data class HomeFeatureState(val status: HomeStatus, val title: String, val message: String, val rows: List<HomeFeatureRow>) {
     val cards get() = rows.flatMap { it.items }.map { it.card }
     companion object {
-        fun project(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?, backdropSize: BackdropImageSize? = null): HomeFeatureState {
+        fun project(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?, backdropSize: BackdropImageSize? = null, allowColdDetails: Boolean = false): HomeFeatureState {
             val state = controller?.admittedState(session.serverUrl, session.user.id, session.sessionKey)
                 ?: HomeState(status = HomeStatus.Unsupported)
             val home = state.home
@@ -47,7 +47,8 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
                         val route = MediaRouteArgs(BrowseMediaType.fromApi(action?.target_media_type?.name?.lowercase() ?: item.media_id.kind),
                             action?.target_media_id ?: item.media_id.id, null, source)
                         val resolved = resolve(session, requireNotNull(home), repository, route)
-                        val unavailable = if (resolved == null) "Details unavailable until the authorized library cache is ready" else null
+                        val open = resolved ?: route.takeIf { allowColdDetails }
+                        val unavailable = if (open == null) "Details unavailable until the authorized library cache is ready" else null
                         val subtitle = listOfNotNull(item.subtitle, unavailable).joinToString(" · ")
                         val poster = item.poster_iid?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }
                         val backdrop = item.backdrop_iid?.let { ImageRequestKey(it, BrowseImageCategory.Backdrop, backdropSize) }
@@ -60,7 +61,7 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
                             else -> ContinueWatchingProgressState.Pending
                         }
                         val playRoute = playRoute(item, source)?.let { resolve(session, requireNotNull(home), repository, it) }
-                        HomeFeatureCard(card, resolved, ContinueWatchingCard(item.id, item.title, subtitle,
+                        HomeFeatureCard(card, open, ContinueWatchingCard(item.id, item.title, subtitle,
                             progress?.let { "${(it * 100).toInt()}% watched" }.orEmpty(), progress, progressState, poster, resolved ?: route),
                             playRoute = playRoute,
                             playLabel = item.playback?.hint?.let { when (it) {
@@ -74,7 +75,7 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
                                 "Resume · $clock"
                             }?.takeIf { item.playback?.hint == HomePlaybackHint.Resume },
                             continueCaption = HomeContinueCaption(
-                                if (resolved != null) ContinueDetailsAvailability.Available else ContinueDetailsAvailability.Unavailable,
+                                if (open != null) ContinueDetailsAvailability.Available else ContinueDetailsAvailability.Unavailable,
                                 item.subtitle,
                             ))
                     }
@@ -103,8 +104,13 @@ internal data class HomeFeatureState(val status: HomeStatus, val title: String, 
             return HomeFeatureState(state.status, title, message, rows)
         }
         /** Re-project at activation: a stale frame cannot navigate using a replacement account/cache. */
-        fun open(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?, row: String, item: String): MediaRouteArgs? =
-            project(controller, session, repository).rows.firstOrNull { it.key == row }?.items?.firstOrNull { it.card.stableKey == item }?.openRoute
+        fun open(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?, row: String, item: String, allowColdDetails: Boolean = false): MediaRouteArgs? =
+            project(controller, session, repository, allowColdDetails = allowColdDetails).rows.firstOrNull { it.key == row }?.items?.firstOrNull { it.card.stableKey == item }?.openRoute
+
+        /** Cache hydration may supply an owner during the read; only the admitted logical occurrence must stay the same. */
+        fun isCurrentDetails(controller: HomeController?, session: SessionState.Authenticated, repository: LibraryRepositoryState?,
+            row: String, item: String, captured: MediaRouteArgs): Boolean =
+            open(controller, session, repository, row, item, allowColdDetails = true)?.copy(libraryId = null) == captured.copy(libraryId = null)
 
         fun openRow(controller: HomeController?, session: SessionState.Authenticated, rowKey: String): HomeRowDestination? {
             val state = controller?.admittedState(session.serverUrl, session.user.id, session.sessionKey) ?: return null

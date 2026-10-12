@@ -2,6 +2,8 @@ package com.ferrex.android.navigation
 
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.playback.MediaRoutePersistence
+import com.ferrex.android.core.library.LibraryInfo
+import com.ferrex.android.core.library.LibraryKind
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -10,12 +12,16 @@ import kotlinx.serialization.json.Json
 internal fun browseViewportKey(movieLibrary: String?, seriesLibrary: String?, mode: BrowseViewMode,
     filter: MovieFilterMode, sort: MovieSortMode) = "library:$movieLibrary:$seriesLibrary:${mode.name}:${filter.name}:${sort.name}"
 
+internal fun concreteBrowseViewportKey(tab: HomeLibraryTab, libraryId: String?, mode: BrowseViewMode,
+    filter: String, sort: String) = "library:${tab.name}:$libraryId:${mode.name}:$filter:$sort"
+
 @Serializable
 internal data class PhoneLibraryView(
     val libraryId: String,
     val tab: String,
     val sort: String = MovieSortMode.TitleAsc.name,
     val filter: String = MovieFilterMode.All.name,
+    val layout: String? = null,
 )
 
 @Serializable
@@ -56,6 +62,32 @@ internal data class PhoneShellRestoreEnvelope(
     val selectedDestination: PhoneShellDestination get() = PhoneShellDestination.entries.first { it.name == destination }
     val selectedLibraryId: String? get() = if (selectedTab == HomeLibraryTab.Movies) movieLibraryId else seriesLibraryId
     val movieView: PhoneLibraryView? get() = libraries.lastOrNull { it.libraryId == movieLibraryId && it.tab == HomeLibraryTab.Movies.name }
+    val seriesView: PhoneLibraryView? get() = libraries.lastOrNull { it.libraryId == seriesLibraryId && it.tab == HomeLibraryTab.Series.name }
+    val selectedView: PhoneLibraryView? get() = if (selectedTab == HomeLibraryTab.Movies) movieView else seriesView
+
+    fun updateLibraryView(tab: HomeLibraryTab, update: (PhoneLibraryView) -> PhoneLibraryView): PhoneShellRestoreEnvelope {
+        val id = if (tab == HomeLibraryTab.Movies) movieLibraryId else seriesLibraryId
+        if (id == null) return this
+        val view = update(libraries.lastOrNull { it.libraryId == id && it.tab == tab.name } ?: PhoneLibraryView(id, tab.name))
+        return copy(libraries = libraries.filterNot { it.libraryId == id && it.tab == tab.name } + view)
+    }
+
+    /** Invalid legacy combined/All IDs fall back to a permitted concrete library without resetting other state. */
+    fun withConcreteLibraries(available: List<LibraryInfo>): PhoneShellRestoreEnvelope {
+        val libraries = available.filter { it.kind != LibraryKind.Unknown }.distinctBy { it.id }
+        val movie = movieLibraryId?.takeIf { id -> libraries.any { it.id == id && it.kind == LibraryKind.Movies } }
+            ?: libraries.firstOrNull { it.kind == LibraryKind.Movies }?.id
+        val series = seriesLibraryId?.takeIf { id -> libraries.any { it.id == id && it.kind == LibraryKind.Series } }
+            ?: libraries.firstOrNull { it.kind == LibraryKind.Series }?.id
+        val active = when {
+            selectedTab == HomeLibraryTab.Movies && movie != null -> HomeLibraryTab.Movies
+            selectedTab == HomeLibraryTab.Series && series != null -> HomeLibraryTab.Series
+            movie != null -> HomeLibraryTab.Movies
+            series != null -> HomeLibraryTab.Series
+            else -> selectedTab
+        }
+        return copy(tab = active.name, movieLibraryId = movie, seriesLibraryId = series)
+    }
 
     fun bounded(): PhoneShellRestoreEnvelope = copy(
         libraries = libraries.distinctBy { it.tab to it.libraryId }.takeLast(16),
@@ -103,7 +135,10 @@ internal data class PhoneShellRestoreEnvelope(
                 libraries = value.libraries.filter { entry ->
                     entry.libraryId.isNotBlank() && entry.libraryId.length <= 2048 &&
                         HomeLibraryTab.entries.any { it.name == entry.tab } &&
-                        MovieSortMode.entries.any { it.name == entry.sort } && MovieFilterMode.entries.any { it.name == entry.filter }
+                        (if (entry.tab == HomeLibraryTab.Movies.name)
+                            MovieSortMode.entries.any { it.name == entry.sort } && MovieFilterMode.entries.any { it.name == entry.filter }
+                        else SeriesSortMode.entries.any { it.name == entry.sort } && SeriesFilterMode.entries.any { it.name == entry.filter }) &&
+                        (entry.layout == null || entry.layout in setOf("Wide", "Posters"))
                 },
                 viewports = value.viewports.filter { it.key.length in 1..8192 &&
                     (it.itemId == null || it.itemId.length in 1..2048) && it.index >= 0 && it.offset >= 0 },

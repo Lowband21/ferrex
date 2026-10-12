@@ -51,6 +51,8 @@ import com.ferrex.android.core.browse.HomeLibraryTab
 import com.ferrex.android.core.browse.LibraryMediaCard
 import com.ferrex.android.core.browse.MovieFilterMode
 import com.ferrex.android.core.browse.MovieSortMode
+import com.ferrex.android.core.browse.SeriesSortMode
+import com.ferrex.android.core.browse.SeriesFilterMode
 import com.ferrex.android.core.image.BrowseImageCategory
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
@@ -77,7 +79,6 @@ internal fun LibraryDestinationContent(
     contentPadding: PaddingValues,
     connectionStatus: AuthenticatedConnectionUi,
     selectedTab: HomeLibraryTab,
-    onSelectedTab: (HomeLibraryTab) -> Unit,
     movieLibraries: List<CachedMovieLibrary>,
     seriesLibraries: List<CachedSeriesLibrary>,
     movieLibraryInfos: List<LibraryInfo>,
@@ -93,6 +94,11 @@ internal fun LibraryDestinationContent(
     onMovieSort: (MovieSortMode) -> Unit,
     onMovieFilter: (MovieFilterMode) -> Unit,
     movieIndexState: MovieIndexUiState,
+    seriesSort: SeriesSortMode,
+    seriesFilter: SeriesFilterMode,
+    onSeriesSort: (SeriesSortMode) -> Unit,
+    onSeriesFilter: (SeriesFilterMode) -> Unit,
+    seriesIndexState: SeriesIndexUiState,
     indexedMovieCards: com.ferrex.android.core.browse.IndexedMovieCards,
     selectedSeriesCards: List<LibraryMediaCard>,
     imageResolutions: Map<ImageRequestKey, ImageResolution>,
@@ -125,7 +131,8 @@ internal fun LibraryDestinationContent(
         movieLibraries.firstOrNull { it.library.id == selectedMovieLibraryId }?.accessor?.movieCount ?: activeCards.size
     } else seriesLibraries.firstOrNull { it.library.id == selectedSeriesLibraryId }?.accessor?.seriesReferenceCount ?: activeCards.size
     val summary = libraryGridStatusSummary(selectedTab, activeInfo?.name, activeCards.size, fullCount, freshness,
-        movieIndexState, movieSort, movieFilter, indexedMovieCards.invalidIndexCount, indexedMovieCards.appendedMissingCount)
+        movieIndexState, movieSort, movieFilter, indexedMovieCards.invalidIndexCount, indexedMovieCards.appendedMissingCount,
+        seriesIndexState, seriesSort, seriesFilter)
     Column(Modifier.fillMaxSize().padding(contentPadding).padding(horizontal = 16.dp).testTag(FerrexQaTags.Phone.Libraries)) {
         Row(Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag(FerrexQaTags.Phone.LibraryTabs), verticalAlignment = Alignment.CenterVertically) {
             PhoneLibraryViewMode.entries.forEach { mode ->
@@ -137,7 +144,7 @@ internal fun LibraryDestinationContent(
             PhoneToolbarAction("Library recovery", "⋯", FerrexQaTags.Phone.LibraryRecovery) { showRecovery = true }
         }
         androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
-        if (indexedMovieCards.cards.isEmpty() && selectedSeriesCards.isEmpty()) {
+        if (activeCards.isEmpty()) {
             LibraryEmptyStatePanel(selectedTab, activeInfo?.name, freshness, selectedLibraryId, summary,
                 FerrexStageDensityFamily.Compact, Modifier.weight(1f), onSyncSelected, onClearSelected,
                 onChangeServer, onResetConnection, onOpenDiagnostics)
@@ -146,57 +153,67 @@ internal fun LibraryDestinationContent(
                 columns = GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f).testTag(FerrexQaTags.Phone.LibraryGrid),
                 contentPadding = PaddingValues(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                listOf(HomeLibraryTab.Movies to indexedMovieCards.cards, HomeLibraryTab.Series to selectedSeriesCards).forEach { (tab, cards) ->
-                    item("browse-section:${tab.name}", span = { GridItemSpan(maxLineSpan) }) {
-                        val appliedSort = (movieIndexState as? MovieIndexUiState.Applied)?.sortMode.takeIf { tab == HomeLibraryTab.Movies }
-                        PhoneCatalogSectionHeading(tab.label, "${cards.size} titles" + appliedSort?.let { " · ${if (it == MovieSortMode.TitleAsc) "A–Z" else it.label}" }.orEmpty())
-                    }
-                    if (cards.isEmpty()) item("browse-empty:${tab.name}", span = { GridItemSpan(maxLineSpan) }) {
-                        Text("No ${tab.label.lowercase()} in the selected library", style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
-                    }
-                    items(count = cards.size, key = { cards[it].stableKey }) { index ->
-                        val card = cards[index]
-                        if (layout == PhoneLibraryViewMode.Wide) {
-                            FerrexMobileWideMediaCard(card.title, presentationFor(card), card.subtitle,
-                                mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
-                                MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
-                                card.imageKey?.let(imageResolutions::get), card.backdropKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
-                                onDetails = { onSelect(card) }, onPlay = onPlay?.let { play -> { play(card) } },
-                                availability = if (onPlay == null) "Open Details to choose playback" else null,
-                                testTag = "browse-member-${card.stableKey}", imageScope = scope)
-                        } else {
-                            FerrexMobileMediaCard(card.title, card.subtitle, null,
-                                mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
-                                card.imageKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
-                                layout = MobileMediaCardLayout.Grid, state = MobileMediaCardState(), onClick = { onSelect(card) },
-                                testTag = "browse-member-${card.stableKey}")
-                        }
+                item("browse-section:${selectedTab.name}", span = { GridItemSpan(maxLineSpan) }) {
+                    val appliedSort = if (selectedTab == HomeLibraryTab.Movies)
+                        (movieIndexState as? MovieIndexUiState.Applied)?.sortMode?.label
+                    else (seriesIndexState as? SeriesIndexUiState.Applied)?.order?.sort?.label
+                    PhoneCatalogSectionHeading(activeInfo?.name ?: selectedTab.label,
+                        "${activeCards.size} titles" + appliedSort?.let { " · $it" }.orEmpty())
+                }
+                items(count = activeCards.size, key = { activeCards[it].stableKey }) { index ->
+                    val card = activeCards[index]
+                    if (layout == PhoneLibraryViewMode.Wide) {
+                        FerrexMobileWideMediaCard(card.title, presentationFor(card), card.subtitle,
+                            mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
+                            MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
+                            card.imageKey?.let(imageResolutions::get), card.backdropKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
+                            onDetails = { onSelect(card) }, onPlay = onPlay?.let { play -> { play(card) } },
+                            availability = if (onPlay == null) "Open Details to choose playback" else null,
+                            testTag = "browse-member-${card.stableKey}", imageScope = scope)
+                    } else {
+                        FerrexMobileMediaCard(card.title, card.subtitle, null,
+                            mobilePosterArt(card.imageKey, card.publicFallbackPath, "No poster", "browse", card.stableKey, card.title),
+                            card.imageKey?.let(imageResolutions::get), imageLoader.takeIf { imageLoaderAvailable }, scope.canonicalServerUrl,
+                            layout = MobileMediaCardLayout.Grid, state = MobileMediaCardState(), onClick = { onSelect(card) },
+                            testTag = "browse-member-${card.stableKey}")
                     }
                 }
             }
         }
     }
-    if (libraryChooserRequested) AlertDialog(onDismissRequest = onLibraryChooserDismiss, title = { Text("Libraries") }, text = {
+    if (libraryChooserRequested) AlertDialog(onDismissRequest = onLibraryChooserDismiss, title = { Text("Choose library") }, text = {
+        val libraries = (movieLibraryInfos + seriesLibraryInfos + movieLibraries.map { it.library } + seriesLibraries.map { it.library }).distinctBy { it.id }
         LazyColumn {
-            item("movie-libraries") { PhoneSectionHeading("Movies") }
-            items(movieLibraryInfos.ifEmpty { movieLibraries.map { it.library } }, key = { "movie:${it.id}" }) { library ->
-                TextButton(onClick = { onSelectedTab(HomeLibraryTab.Movies); onSelectedMovieLibrary(library.id); onLibraryChooserDismiss() }, Modifier.fillMaxWidth()) {
-                    Text(library.name, color = if (library.id == selectedMovieLibraryId) PhoneMediaColors.Accent else PhoneMediaColors.Primary)
-                }
-            }
-            item("series-libraries") { PhoneSectionHeading("Series") }
-            items(seriesLibraryInfos.ifEmpty { seriesLibraries.map { it.library } }, key = { "series:${it.id}" }) { library ->
-                TextButton(onClick = { onSelectedTab(HomeLibraryTab.Series); onSelectedSeriesLibrary(library.id); onLibraryChooserDismiss() }, Modifier.fillMaxWidth()) {
-                    Text(library.name, color = if (library.id == selectedSeriesLibraryId) PhoneMediaColors.Accent else PhoneMediaColors.Primary)
+            if (libraries.isEmpty()) item { Text("No permitted libraries are available.") }
+            items(libraries, key = { it.id }) { library ->
+                val chosen = library.id == activeInfo?.id
+                TextButton(onClick = {
+                    if (library.kind == com.ferrex.android.core.library.LibraryKind.Movies) onSelectedMovieLibrary(library.id)
+                    else onSelectedSeriesLibrary(library.id)
+                    onLibraryChooserDismiss()
+                }, Modifier.fillMaxWidth().semantics { selected = chosen; contentDescription = "${library.name}, ${library.kind.name}" }) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text(library.name, color = if (chosen) PhoneMediaColors.Accent else PhoneMediaColors.Primary)
+                            Text(library.kind.name, style = MaterialTheme.typography.bodySmall, color = PhoneMediaColors.Secondary)
+                        }
+                        if (chosen) Text("✓", color = PhoneMediaColors.Accent)
+                    }
                 }
             }
         }
     }, confirmButton = { TextButton(onClick = onLibraryChooserDismiss) { Text("Close") } })
-    if (showSortFilter) AlertDialog(onDismissRequest = { showSortFilter = false }, title = { Text("Movies · Sort and filter") }, text = {
+    if (showSortFilter) AlertDialog(onDismissRequest = { showSortFilter = false }, title = { Text("${selectedTab.label} · Sort and filter") }, text = {
         LazyColumn {
-            items(MovieSortMode.entries) { mode -> TextButton(onClick = { onMovieSort(mode) }, Modifier.fillMaxWidth()) { Text(mode.label, color = if (movieSort == mode) PhoneMediaColors.Accent else PhoneMediaColors.Primary) } }
-            item { androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line) }
-            items(MovieFilterMode.entries) { mode -> TextButton(onClick = { onMovieFilter(mode) }, Modifier.fillMaxWidth()) { Text(mode.label, color = if (movieFilter == mode) PhoneMediaColors.Accent else PhoneMediaColors.Primary) } }
+            if (selectedTab == HomeLibraryTab.Movies) {
+                items(MovieSortMode.entries) { mode -> TextButton(onClick = { onMovieSort(mode) }, Modifier.fillMaxWidth()) { Text(mode.label, color = if (movieSort == mode) PhoneMediaColors.Accent else PhoneMediaColors.Primary) } }
+                item { androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line) }
+                items(MovieFilterMode.entries) { mode -> TextButton(onClick = { onMovieFilter(mode) }, Modifier.fillMaxWidth()) { Text(mode.label, color = if (movieFilter == mode) PhoneMediaColors.Accent else PhoneMediaColors.Primary) } }
+            } else {
+                items(SeriesSortMode.entries) { mode -> TextButton(onClick = { onSeriesSort(mode) }, Modifier.fillMaxWidth()) { Text(mode.label, color = if (seriesSort == mode) PhoneMediaColors.Accent else PhoneMediaColors.Primary) } }
+                item { androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line) }
+                items(SeriesFilterMode.entries) { mode -> TextButton(onClick = { onSeriesFilter(mode) }, Modifier.fillMaxWidth()) { Text(mode.label, color = if (seriesFilter == mode) PhoneMediaColors.Accent else PhoneMediaColors.Primary) } }
+            }
         }
     }, confirmButton = { TextButton(onClick = { showSortFilter = false }) { Text("Done") } })
     if (showStatus) LibraryStatusDialog(summary, freshness, activeInfo?.name, activeCards.size, fullCount, selectedTab, { showStatus = false }, onSyncSelected, onOpenDiagnostics)
