@@ -150,8 +150,9 @@ internal fun TvLibraryGridScreen(
         openPanelSurface = openPanel?.surfaceKey,
     )
 
-    TvFullScreenSurface(paintBackground = !com.ferrex.android.core.appearance.LocalSelectedBackground.current,
-        contentPadding = contentPadding) {
+    val sharedBackground = com.ferrex.android.core.appearance.LocalSelectedBackground.current
+    TvFullScreenSurface(paintBackground = !sharedBackground,
+        contentPadding = contentPadding, allowCompactFocusOverflow = sharedBackground) {
         val libraries = when (tab) {
             HomeLibraryTab.Movies -> movieLibraryInfos
             HomeLibraryTab.Series -> seriesLibraryInfos

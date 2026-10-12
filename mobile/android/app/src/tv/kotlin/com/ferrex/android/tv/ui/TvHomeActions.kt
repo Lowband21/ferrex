@@ -233,16 +233,21 @@ internal fun TvHomeRowHeader(
 internal fun TvFullScreenSurface(
     paintBackground: Boolean = true,
     contentPadding: PaddingValues? = null,
+    allowCompactFocusOverflow: Boolean = false,
     content: @Composable BoxScope.() -> Unit,
 ) {
+    val expandFocusClip = allowCompactFocusOverflow && !paintBackground
     Surface(
-        modifier = Modifier.fillMaxSize().then(if (paintBackground) Modifier.background(FerrexDesignTokens.Palette.SlateCanvas) else Modifier),
+        modifier = Modifier.fillMaxSize()
+            .then(if (expandFocusClip) Modifier.tvCompactFocusViewport() else Modifier)
+            .then(if (paintBackground) Modifier.background(FerrexDesignTokens.Palette.SlateCanvas) else Modifier),
         color = if (paintBackground) MaterialTheme.colorScheme.background else androidx.compose.ui.graphics.Color.Transparent,
         contentColor = MaterialTheme.colorScheme.onBackground,
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
+                .then(if (expandFocusClip) Modifier.padding(TvCompactGeometry.focusViewportInset) else Modifier)
                 .then(if (paintBackground) Modifier.background(FerrexDesignTokens.privateCinemaGradient()) else Modifier)
                 .windowInsetsPadding(WindowInsets.safeDrawing)
                 .padding(contentPadding ?: PaddingValues(
