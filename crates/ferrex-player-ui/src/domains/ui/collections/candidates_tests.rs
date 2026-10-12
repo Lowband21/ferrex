@@ -989,6 +989,7 @@ async fn candidate_media_type_search_keeps_valid_selection_query_order_and_stage
         total_groups: 2,
         next_cursor: None,
         policy_revision: 1,
+        group_type: None,
     });
     let _ = update(&mut state, id, CandidateAction::Open);
     let task = collections::update_collections_ui(
