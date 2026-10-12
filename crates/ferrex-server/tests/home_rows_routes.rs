@@ -650,12 +650,7 @@ async fn home_library_order_matches_native_comparator_and_retains_filters_canoni
         &request(vec![w, window(HomeRowKey::RecentlyAddedMovies, 0, 12)]),
     )
     .await;
-    assert_eq!(unicode.windows[0].state, HomeRowWindowState::Ready);
-    assert_eq!(unicode.windows[0].total, Some(8));
-    assert_eq!(
-        ids(&unicode.windows[0]),
-        (5..=12).map(movie).collect::<Vec<_>>()
-    );
+    assert_eq!(unicode.windows[0].state, HomeRowWindowState::Unsupported);
     assert_eq!(unicode.windows[1].total, Some(12));
     // Unicode is newly supported in the existing C comparison profile. Check
     // both directions, normalized title ties and bounded offset windows; the
@@ -704,6 +699,53 @@ async fn home_library_order_matches_native_comparator_and_retains_filters_canoni
     println!(
         "HOME_ROWS_ORDER_EVIDENCE {}",
         json!({"native_comparisons":52,"fields":13,"directions":2,"kinds":2,"optional_reverse_and_title_uuid_fallback":true,"series_unknown_fields":true,"literal_search_and_tenths_rating_filters":true,"watch_filters":true,"unicode_catalog_order_and_windows":true,"secondary_permissive_dates_explicit_unsupported":true})
+    );
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn home_library_title_search_keeps_unicode_case_parity_boundary(
+    pool: PgPool,
+) -> Result<()> {
+    let (server, state, _temp, owner, auth) =
+        app(&pool, "home_rows_unicode_search").await?;
+    let libs = Libraries::new();
+    fixture::seed(&pool, libs, 2, 0, false).await?;
+    permit(&state, owner, libs).await?;
+    sqlx::query("UPDATE movie_references SET title='Kelvin' WHERE id=$1")
+        .bind(id(1))
+        .execute(&pool)
+        .await?;
+    fixture::refresh(&pool).await?;
+    let sorted = library(libs.movies, HomeLibraryMediaKind::Movie, 2);
+    let ready = read(&server, &auth, &request(vec![sorted.clone()])).await;
+    assert_eq!(ready.windows[0].state, HomeRowWindowState::Ready);
+    assert_eq!(ready.windows[0].total, Some(2));
+    assert!(ids(&ready.windows[0]).contains(&movie(1)));
+    let mut searched = sorted;
+    let mut q = query(SortBy::Title, SortOrder::Ascending);
+    q.search = Some(SearchQuery {
+        text: "k".into(),
+        fields: vec![SearchField::Title],
+        fuzzy: false,
+    });
+    searched.query = Some(q);
+    let rows = read(&server, &auth, &request(vec![searched])).await;
+    assert_eq!(rows.windows[0].state, HomeRowWindowState::Unsupported);
+    assert_eq!(
+        rows.windows[0].error.as_ref().unwrap().code,
+        HOME_ROW_UNSUPPORTED
+    );
+    assert_eq!(
+        rows.windows[0]
+            .normalized_query
+            .as_ref()
+            .unwrap()
+            .search
+            .as_ref()
+            .unwrap()
+            .text,
+        "k"
     );
     Ok(())
 }

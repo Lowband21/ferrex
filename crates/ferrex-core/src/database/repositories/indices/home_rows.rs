@@ -415,6 +415,16 @@ async fn comparator_supported(
             },
         );
     q.push(" AND (current_setting('server_encoding')<>'UTF8'");
+    if query
+        .search
+        .as_ref()
+        .is_some_and(|s| s.fields.contains(&SearchField::Title))
+    {
+        // Sorting can use the catalog key, but the retained Title predicate
+        // still uses C lowercase. Even ASCII input can differ for Unicode titles
+        // (for example `k` against the Kelvin sign), so keep that boundary explicit.
+        q.push(" OR octet_length(e.title)<>char_length(e.title)");
+    }
     if query.sort.primary == SortBy::ContentRating {
         q.push(
             " OR octet_length(e.content_rating)<>char_length(e.content_rating)",
