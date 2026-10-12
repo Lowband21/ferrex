@@ -382,6 +382,7 @@
                 ) generatedSourceRoots;
               sqlxFilter = path: _type: (builtins.match ".*\.sqlx/.*" path) != null;
               migrationsFilter = path: _type: (builtins.match ".*/migrations/.*\.sql$" path) != null;
+              querySourceFilter = path: _type: (builtins.match ".*/crates/[^/]+/src/.*\.sql$" path) != null;
               wgslFilter = path: _type: (builtins.match ".*\.wgsl$" path) != null;
               ttfFilter = path: _type: (builtins.match ".*\.ttf$" path) != null;
               # Native presets embed these reviewed fixture sources at compile
@@ -427,6 +428,7 @@
                 && (
                   (sqlxFilter path type)
                   || (migrationsFilter path type)
+                  || (querySourceFilter path type)
                   || (wgslFilter path type)
                   || (ttfFilter path type)
                   || (playerDesignSourceFilter path type)
