@@ -41,6 +41,103 @@ async fn fixture() -> State {
 }
 
 #[tokio::test]
+async fn browse_compatibility_destination_retains_concrete_choice_and_permission_fallback()
+ {
+    use ferrex_core::player_prelude::Library;
+    use ferrex_model::LibraryLikeMut;
+    let mut state = fixture().await;
+    let movies = Library::new("Movies".into(), LibraryType::Movies, vec![]);
+    let series = Library::new("Series".into(), LibraryType::Series, vec![]);
+    let hidden =
+        Library::new("Other account".into(), LibraryType::Movies, vec![]);
+    for library in [&movies, &series, &hidden] {
+        state
+            .tab_manager
+            .register_library(library.id, library.library_type);
+    }
+    state.domains.library.state.libraries =
+        vec![hidden.clone(), movies.clone(), series.clone()];
+    let account_id =
+        crate::common::messages::ContentTaskAuthority::capture(&state)
+            .unwrap()
+            .account_id;
+    let now = chrono::Utc::now();
+    state.content_access =
+        Some(ferrex_core::domain::content_access::ContentAccessSnapshot {
+            account_id,
+            server_id: Uuid::new_v4(),
+            policy_revision: 1,
+            corpus_revision: 1,
+            permitted_library_ids: vec![movies.id, series.id],
+            verified_at: now,
+            expires_at: now + chrono::Duration::hours(1),
+        });
+    let visible = super::destinations::browse_libraries(&state)
+        .map(|library| library.id)
+        .collect::<Vec<_>>();
+    assert_eq!(visible, vec![movies.id, series.id]);
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::BrowseAll),
+    );
+    assert_eq!(state.domains.ui.state.scope, Scope::Library(movies.id));
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Browse(series.id)),
+    );
+    let _ = crate::domains::ui::library_ui::update_library_ui(
+        &mut state,
+        crate::domains::ui::library_ui::LibraryUiMessage::SetFilterDecade(
+            ferrex_core::player_prelude::UiDecade::Y1990s,
+        ),
+    );
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Home),
+    );
+    assert_eq!(
+        super::destinations::browse_destination(&state),
+        Some(Destination::Browse(series.id))
+    );
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::BrowseAll),
+    );
+    assert_eq!(state.tab_manager.active_tab_id(), TabId::Library(series.id));
+    assert_eq!(
+        state.domains.ui.state.selected_decade,
+        Some(ferrex_core::player_prelude::UiDecade::Y1990s)
+    );
+    state.content_access.as_mut().unwrap().permitted_library_ids =
+        vec![movies.id];
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::Home),
+    );
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::BrowseAll),
+    );
+    assert_eq!(state.domains.ui.state.scope, Scope::Library(movies.id));
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectScope(Scope::BrowseAll),
+    );
+    assert_eq!(
+        state.domains.ui.state.scope,
+        Scope::BrowseAll,
+        "explicit internal All routing stays available"
+    );
+    let _ = update_shell_ui(
+        &mut state,
+        UiShellMessage::SelectDestination(Destination::BrowseAll),
+    );
+    assert_eq!(state.domains.ui.state.scope, Scope::Library(movies.id));
+    crate::common::messages::cross_domain::clear_cached_content(&mut state);
+    assert!(super::destinations::browse_destination(&state).is_none());
+}
+
+#[tokio::test]
 async fn retained_library_selection_from_detail_runs_once_without_consuming_history()
  {
     let mut state = fixture().await;

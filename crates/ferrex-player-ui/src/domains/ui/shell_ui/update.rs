@@ -61,7 +61,7 @@ pub fn update_shell_ui(
             super::destinations::select(state, destination)
         }
         UiShellMessage::SelectScope(scope) => {
-            super::destinations::select(state, scope.into())
+            super::destinations::select_scope(state, scope)
         }
         UiShellMessage::OpenSearchOverlay => {
             search_surface::open_overlay(state, None)

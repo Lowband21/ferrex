@@ -26,6 +26,42 @@ use iced::{
 
 use super::{Destination, Scope};
 
+pub(crate) fn browse_libraries(
+    state: &State,
+) -> impl Iterator<Item = &ferrex_core::player_prelude::Library> {
+    let grant = crate::common::messages::ContentTaskAuthority::capture(state)
+        .filter(|authority| authority.is_current(state))
+        .and_then(|authority| authority.snapshot);
+    state
+        .domains
+        .library
+        .state
+        .libraries
+        .iter()
+        .filter(move |library| {
+            library.enabled
+                && grant.as_ref().is_some_and(|grant| {
+                    grant.permitted_library_ids.contains(&library.id)
+                })
+        })
+}
+
+/// Resolve the primary Browse intent and old All destinations to a real owner.
+pub(crate) fn browse_destination(state: &State) -> Option<Destination> {
+    let remembered = state
+        .domains
+        .ui
+        .state
+        .scope
+        .lib_id()
+        .or(crate::domains::ui::views::library_surface::retained(state)
+            .browse_library);
+    let id = remembered
+        .filter(|id| browse_libraries(state).any(|library| library.id == *id))
+        .or_else(|| browse_libraries(state).next().map(|library| library.id))?;
+    Some(Destination::Browse(id))
+}
+
 /// Derive primary context without keeping another active route value.
 pub(crate) fn active(state: &State) -> Option<Destination> {
     match state.domains.ui.state.view {
@@ -134,6 +170,25 @@ pub(super) fn select(
     state: &mut State,
     destination: Destination,
 ) -> DomainUpdateResult {
+    if destination == Destination::BrowseAll {
+        let concrete = browse_destination(state).unwrap_or(Destination::Home);
+        return select(state, concrete);
+    }
+    select_destination(state, destination)
+}
+
+/// Internal All routes remain available for their existing query/return owners.
+pub(super) fn select_scope(
+    state: &mut State,
+    scope: Scope,
+) -> DomainUpdateResult {
+    select_destination(state, scope.into())
+}
+
+fn select_destination(
+    state: &mut State,
+    destination: Destination,
+) -> DomainUpdateResult {
     state.domains.ui.state.collection_return = None;
     let scope = match destination {
         Destination::Home => Scope::Home,
@@ -167,12 +222,17 @@ pub(super) fn select(
         return DomainUpdateResult::task(Task::none());
     }
 
-    if scope == Scope::Home && super::super::home_rows::runtime::managed(state) {
+    if scope == Scope::Home && super::super::home_rows::runtime::managed(state)
+    {
         super::super::home_rows::runtime::start_visit(state);
     }
     crate::domains::ui::library_ui::query_state::capture(state);
     state.domains.ui.state.scope = scope;
     state.domains.ui.state.current_library_id = scope.lib_id();
+    if let Scope::Library(id) = scope {
+        crate::domains::ui::views::library_surface::retained_mut(state)
+            .browse_library = Some(id);
+    }
     state.domains.ui.state.view = ViewState::Library;
 
     // 3. Tab management with scroll restoration

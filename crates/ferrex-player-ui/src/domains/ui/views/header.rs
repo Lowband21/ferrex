@@ -902,22 +902,27 @@ fn create_library_tabs<'a>(state: &'a State) -> Element<'a, UiMessage> {
     };
     let active = crate::domains::ui::shell_ui::destinations::active(state);
     let sizes = &state.domains.ui.state.size_provider;
+    let browse =
+        crate::domains::ui::shell_ui::destinations::browse_destination(state);
     let items = [
-        ("Home", Destination::Home),
-        ("Browse", Destination::BrowseAll),
-        ("Collections", Destination::Collections),
-        ("Channels", Destination::Channels),
+        ("Home", Some(Destination::Home)),
+        ("Browse", browse),
+        ("Collections", Some(Destination::Collections)),
+        ("Channels", Some(Destination::Channels)),
     ];
     row(items.into_iter().map(|(label, destination)| {
-        let selected = active == Some(destination)
-            || (destination == Destination::BrowseAll
-                && matches!(active, Some(Destination::Browse(_))));
+        let selected = (destination.is_some() && active == destination)
+            || (label == "Browse"
+                && matches!(
+                    active,
+                    Some(Destination::Browse(_) | Destination::BrowseAll)
+                ));
         ControlStyle::quiet_navigation(
             label,
             format!("primary-{label}"),
-            Some(UiMessage::from(UiShellMessage::SelectDestination(
-                destination,
-            ))),
+            destination.map(|destination| {
+                UiMessage::from(UiShellMessage::SelectDestination(destination))
+            }),
             ControlState {
                 selected,
                 focused: false,

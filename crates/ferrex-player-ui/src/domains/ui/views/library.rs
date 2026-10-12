@@ -431,19 +431,9 @@ pub(super) fn browse_selector(state: &State) -> Element<'_, UiMessage> {
             choice
         }
     };
-    let mut choices = row![make(
-        "All libraries".into(),
-        Destination::BrowseAll,
-        state.domains.ui.state.scope == Scope::BrowseAll
-    )]
-    .spacing(8);
-    for library in state
-        .domains
-        .library
-        .state
-        .libraries
-        .iter()
-        .filter(|l| l.enabled)
+    let mut choices = row![].spacing(8);
+    for library in
+        crate::domains::ui::shell_ui::destinations::browse_libraries(state)
     {
         choices = choices.push(make(
             library.name.clone(),
@@ -460,6 +450,7 @@ pub(super) fn browse_selector(state: &State) -> Element<'_, UiMessage> {
         ))
         .into()
 }
+
 fn library_results(state: &State) -> Element<'_, UiMessage> {
     use crate::domains::ui::{library_ui::LibraryUiMessage, tabs::TabState};
     let TabState::Library(tab) = state.tab_manager.active_tab() else {

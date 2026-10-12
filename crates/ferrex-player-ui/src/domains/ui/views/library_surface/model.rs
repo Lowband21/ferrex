@@ -105,6 +105,8 @@ pub enum PreferenceLoadState {
 }
 #[derive(Debug, Default)]
 pub struct LibrarySurfaces {
+    /// Last concrete Browse choice; each tab retains its own query and scroll.
+    pub browse_library: Option<LibraryId>,
     pub browse_actions:
         crate::domains::ui::library_ui::browse_actions::StateData,
     pub bootstrap: super::catalogue_bootstrap::Policy,
