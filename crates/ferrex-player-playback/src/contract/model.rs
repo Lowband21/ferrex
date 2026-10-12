@@ -911,11 +911,21 @@ pub struct PlaybackEventEnvelope {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+pub struct PlaybackPositionObservation {
+    pub sequence: EventSequence,
+    pub position: Duration,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct PlaybackSnapshot {
     pub generation: SessionGeneration,
     pub last_sequence: Option<EventSequence>,
     pub last_position_sequence: Option<EventSequence>,
     pub last_seek_completion_sequence: Option<EventSequence>,
+    /// First accepted position event while Playing in this session generation.
+    /// Read-only evidence: loading cursors and the phase transition itself do
+    /// not establish this observation. Ordinary playback decisions ignore it.
+    pub first_playing_position: Option<PlaybackPositionObservation>,
     pub target: PlaybackTarget,
     pub state: PlaybackState,
     pub position: Duration,
@@ -952,6 +962,7 @@ impl PlaybackSnapshot {
             last_sequence: None,
             last_position_sequence: None,
             last_seek_completion_sequence: None,
+            first_playing_position: None,
             target,
             state: PlaybackState::Idle,
             position: Duration::ZERO,

@@ -22,6 +22,7 @@ pub mod bootstrap;
 mod gpu_host;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 mod hdr_overlay;
+pub(crate) mod native_service_qa;
 pub mod presets;
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 pub(crate) mod smoke_harness;
@@ -89,12 +90,25 @@ pub fn run_with_config(config: AppConfig) -> crate::Result {
     }
     #[cfg(not(all(feature = "mpv-vulkan-composited", target_os = "linux")))]
     {
+        if native_service_qa::requested() {
+            return Err(iced::Error::WindowCreationFailed(Box::new(
+                std::io::Error::other(
+                    "normal-service QA requires Linux mpv-vulkan-composited",
+                ),
+            )));
+        }
         run_standard(config)
     }
 }
 
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
 fn run_composited(config: AppConfig) -> crate::Result {
+    let native_qa = native_service_qa::Probe::from_environment(&config)
+        .map_err(|error| {
+            iced::Error::WindowCreationFailed(Box::new(std::io::Error::other(
+                error,
+            )))
+        })?;
     let smoke_harness = smoke_harness::SmokeHarness::shared_from_environment()
         .map_err(|error| iced::Error::WindowCreationFailed(Box::new(error)))?;
     let broker = gpu_host::install();
@@ -104,6 +118,7 @@ fn run_composited(config: AppConfig) -> crate::Result {
         config,
         broker,
         smoke_harness: smoke_harness.clone(),
+        native_qa: native_qa.clone(),
     };
 
     iced_winit::run_with_compositor(
@@ -118,7 +133,12 @@ fn run_composited(config: AppConfig) -> crate::Result {
         },
     )?;
     smoke_harness::SmokeHarness::verify_run(&smoke_harness)
-        .map_err(|error| iced::Error::WindowCreationFailed(Box::new(error)))
+        .map_err(|error| iced::Error::WindowCreationFailed(Box::new(error)))?;
+    native_service_qa::Probe::verify_run(&native_qa).map_err(|error| {
+        iced::Error::WindowCreationFailed(Box::new(std::io::Error::other(
+            error,
+        )))
+    })
 }
 
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
@@ -129,6 +149,7 @@ struct CompositedProgram {
         ferrex_player_playback::vulkan_compositor::MpvVulkanCompositorBroker,
     >,
     smoke_harness: Option<smoke_harness::SharedSmokeHarness>,
+    native_qa: Option<native_service_qa::SharedProbe>,
 }
 
 #[cfg(all(feature = "mpv-vulkan-composited", target_os = "linux"))]
@@ -169,16 +190,29 @@ impl IcedProgram for CompositedProgram {
         state: &mut Self::State,
         message: Self::Message,
     ) -> Task<Self::Message> {
+        let mut message = message;
         let smoke_tick = matches!(&message, DomainMessage::Tick);
+        let qa_update = native_service_qa::Probe::before_update(
+            &self.native_qa,
+            state,
+            &mut message,
+        );
         let app_task = update::update(state, message);
+        let qa_task = native_service_qa::Probe::observe(
+            &self.native_qa,
+            state,
+            qa_update,
+        );
 
         if smoke_tick {
             Task::batch([
                 app_task,
+                qa_task,
                 smoke_harness::SmokeHarness::tick(&self.smoke_harness, state),
+                native_service_qa::Probe::tick(&self.native_qa, state),
             ])
         } else {
-            app_task
+            Task::batch([app_task, qa_task])
         }
     }
 
@@ -187,7 +221,12 @@ impl IcedProgram for CompositedProgram {
         state: &'a Self::State,
         window: window::Id,
     ) -> Element<'a, Self::Message, Self::Theme, Self::Renderer> {
-        view::view(state, window)
+        native_service_qa::Probe::view(
+            &self.native_qa,
+            state,
+            window,
+            view::view(state, window),
+        )
     }
 
     fn title(&self, state: &Self::State, window: window::Id) -> String {
@@ -198,7 +237,16 @@ impl IcedProgram for CompositedProgram {
         &self,
         state: &Self::State,
     ) -> iced::Subscription<Self::Message> {
-        subscriptions::subscription(state)
+        let normal = subscriptions::subscription(state);
+        if self.native_qa.is_some() {
+            iced::Subscription::batch([
+                normal,
+                iced::time::every(native_service_qa::TICK_INTERVAL)
+                    .map(|_| DomainMessage::Tick),
+            ])
+        } else {
+            normal
+        }
     }
 
     fn theme(

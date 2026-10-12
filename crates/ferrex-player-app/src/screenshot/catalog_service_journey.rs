@@ -3,111 +3,28 @@
 #[test]
 #[ignore = "explicit isolated real server, private credentials and native renderer required"]
 fn native_catalog_index_cold_details_save_and_return() {
-    use crate::domains::auth::{
-        manager::DeviceIdentity, messages::AuthMessage,
-    };
+    use crate::app::native_service_qa::{home, inputs::Inputs};
+    use crate::domains::auth::messages::AuthMessage;
     use crate::domains::ui::library_ui::all_libraries;
+    use crate::domains::ui::menu::MenuButton;
     use crate::domains::ui::views::library_surface::card_summaries;
     use crate::infra::repository::QualifiedMediaQuery;
     use collections::CollectionsMessage as C;
     use ferrex_core::api::types::collections::CollectionId;
-    use ferrex_core::player_prelude::{LibraryId, SortBy, UiGenre};
+    use ferrex_core::player_prelude::{SortBy, UiGenre};
 
     let runtime = tokio::runtime::Runtime::new().unwrap();
     let _context = runtime.enter();
-    let manifest_path = PathBuf::from(
-        std::env::var_os("FERREX_NATIVE_SERVICE_MANIFEST").expect("manifest"),
-    );
-    let manifest: Value =
-        serde_json::from_slice(&fs::read(&manifest_path).unwrap()).unwrap();
-    let source = std::env::var("FERREX_NATIVE_SOURCE_REVISION").unwrap();
-    assert_eq!(manifest["source_revision"], source);
-    assert_eq!(manifest["schema_version"], 1);
-    let root = manifest_path.parent().unwrap();
-    let origin = manifest["origin"].as_str().unwrap();
-    assert!(
-        origin
-            .strip_prefix("http://127.0.0.1:")
-            .unwrap()
-            .parse::<u16>()
-            .unwrap()
-            > 0
-    );
-    for key in [
-        "XDG_CONFIG_HOME",
-        "XDG_DATA_HOME",
-        "XDG_STATE_HOME",
-        "XDG_CACHE_HOME",
-    ] {
-        assert!(
-            PathBuf::from(std::env::var_os(key).unwrap()).starts_with(root)
-        );
-    }
-    let output =
-        PathBuf::from(std::env::var_os("FERREX_DESIGN_CAPTURE_DIR").unwrap());
-    assert!(output.starts_with(root));
-    fs::create_dir_all(&output).unwrap();
-    assert!(
-        fs::read_dir(&output).unwrap().next().is_none(),
-        "preserve any previous run"
-    );
-    #[derive(Deserialize)]
-    struct Credentials {
-        username: String,
-        password: String,
-        device_id: uuid::Uuid,
-    }
-    let credentials_path = PathBuf::from(
-        std::env::var_os("FERREX_NATIVE_SERVICE_CREDENTIALS").unwrap(),
-    );
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        assert_eq!(
-            fs::metadata(&credentials_path)
-                .unwrap()
-                .permissions()
-                .mode()
-                & 0o777,
-            0o600
-        );
-    }
-    let credentials: Credentials =
-        serde_json::from_slice(&fs::read(credentials_path).unwrap()).unwrap();
-    executor::block_on(
-        DeviceIdentity {
-            id: credentials.device_id,
-            fingerprint: format!(
-                "catalog-integration-{}",
-                manifest["run_id"].as_str().unwrap()
-            ),
-            created_at: chrono::Utc::now(),
-            name: "Isolated catalog integration".into(),
-        }
-        .save(),
-    )
-    .unwrap();
-    // Exercise the persisted Wide preference on a clean device profile, before
-    // normal authentication/bootstrap. This is not a repository or API fixture.
-    let preference_dir =
-        PathBuf::from(std::env::var_os("XDG_CONFIG_HOME").unwrap())
-            .join("ferrex-player");
-    fs::create_dir_all(&preference_dir).unwrap();
-    let preference_path = preference_dir.join("library-views-v1.json");
-    assert!(
-        !preference_path.exists(),
-        "preserve previous preference evidence"
-    );
-    fs::write(
-        preference_path,
-        serde_json::to_vec(&json!({"version":1,"preferences":{
-            "browse":"Wide","collections":"Wide","channels":"Wide"
-        }}))
-        .unwrap(),
-    )
-    .unwrap();
-    let library: LibraryId =
-        serde_json::from_value(manifest["library_id"].clone()).unwrap();
+    let mut inputs = Inputs::load().expect("bounded normal-service QA inputs");
+    executor::block_on(inputs.prepare_profile())
+        .expect("fresh private normal-service profile");
+    let credentials = inputs.credentials.take().expect("one normal login");
+    let manifest = inputs.manifest.clone();
+    let source = manifest["source_revision"].as_str().unwrap().to_owned();
+    let origin = inputs.origin.as_str();
+    let output = inputs.output.clone();
+    let library = inputs.library;
+    let continue_media = inputs.continue_media;
     let collection: CollectionId =
         serde_json::from_value(manifest["collection_id"].clone()).unwrap();
     let cold_media: MediaID =
@@ -159,7 +76,8 @@ fn native_catalog_index_cold_details_save_and_return() {
                     .surfaces
                     .get(&SurfaceId::BrowseAll)
                     .map_or(0.0, |s| s.scroll_y);
-            json!({"cold_loaded":cold_loaded, "cold_item_key":key, "detail_id":detail_id,
+            json!({"home":home::observe(state,continue_media,library).expect("bounded production Home observation"),
+                "continue_loaded":home::canonical(state,continue_media,library),"cold_loaded":cold_loaded, "cold_item_key":key, "detail_id":detail_id,
                 "cold_summary":cold_summary.and_then(|card|card.summary).map(|summary|json!({"title":summary.title,"year":summary.year,"poster_iid":summary.poster_iid,"backdrop_iid":summary.backdrop_iid})),
                 "all_count":all.map(|a|a.index.movies.len()+a.index.series.len()),
                 "all_counts":all.map(|a|json!(a.counts)),
@@ -184,7 +102,7 @@ fn native_catalog_index_cold_details_save_and_return() {
     let mut trace = vec![
         json!({"source_revision":source,"run_id":manifest["run_id"],"stubs":false,
         "input_boundary":"Production reducer messages for query/Save/member actions; native pointers for the edge scrollbar and Back. Separate owner captures verify toolbar input/layout.",
-        "data_boundary":"Isolated HTTP/PostgreSQL fixture with a persisted Wide preference; no production account mutation, provider inference or playback start."}),
+        "data_boundary":"Isolated HTTP/PostgreSQL fixture with a persisted Wide preference; no production account mutation, provider inference or playback start. PNGs are headless native UI; real composited playback is a separate opt-in normal daemon probe."}),
     ];
     until(
         &mut emulator,
@@ -225,6 +143,94 @@ fn native_catalog_index_cold_details_save_and_return() {
         },
     );
     checkpoint(&path, "cold-reference-absent", &latest, &mut trace);
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "normal Home summary/art/native geometry",
+        |s| {
+            s["extra"]["home"]["ready"] == true
+                && s["extra"]["home"]["card_position"]["retained_full_card_and_section_visible"]
+                    == true
+                && s["extra"]["home"]["member"]["playback_media"]
+                    == json!(continue_media)
+                && s["extra"]["home"]["member"]["playback_library"]
+                    == json!(library)
+                && s["extra"]["home"]["member"]["resume_seconds"]
+                    .as_f64()
+                    .is_some_and(|p| (p - 3.0).abs() <= 0.05)
+                && s["extra"]["cold_loaded"] == false
+        },
+    );
+    capture(
+        &mut emulator,
+        &program,
+        &output.join("00-normal-home.png"),
+        size,
+    );
+    checkpoint(
+        &path,
+        "normal-home-summary-art-measured-layout",
+        &latest,
+        &mut trace,
+    );
+    let home_origin = latest.borrow()["extra"]["home"]["origin"].clone();
+    emulator.update(
+        &program,
+        JourneyMessage::HomeAction {
+            media: continue_media,
+            library,
+            button: MenuButton::Details,
+        },
+    );
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "normal Home Details exact identity",
+        |s| {
+            s["extra"]["detail_id"] == json!(continue_media)
+                && s["extra"]["continue_loaded"] == true
+                && s["extra"]["cold_loaded"] == false
+        },
+    );
+    capture(
+        &mut emulator,
+        &program,
+        &output.join("00-normal-home-details.png"),
+        size,
+    );
+    checkpoint(
+        &path,
+        "normal-home-details-rich-identity",
+        &latest,
+        &mut trace,
+    );
+    // Native Back input uses the existing ordinary widget/cache path.
+    input(&mut emulator, &program, &mut receiver, "click (102, 32)");
+    until(
+        &mut emulator,
+        &program,
+        &mut receiver,
+        &latest,
+        deadline,
+        "normal Home exact Back",
+        |s| {
+            s["extra"]["home"]["ready"] == true
+                && s["extra"]["home"]["card_position"]["retained_full_card_and_section_visible"]
+                    == true
+                && home::same_origin(
+                    &home_origin,
+                    &s["extra"]["home"]["origin"],
+                )
+                && s["extra"]["cold_loaded"] == false
+        },
+    );
+    checkpoint(&path, "normal-home-exact-return", &latest, &mut trace);
     send(
         &mut emulator,
         &program,
@@ -251,7 +257,7 @@ fn native_catalog_index_cold_details_save_and_return() {
         &mut trace,
     );
     capture(
-        &emulator,
+        &mut emulator,
         &program,
         &output.join("01-cold-summary-collection.png"),
         size,
@@ -287,7 +293,7 @@ fn native_catalog_index_cold_details_save_and_return() {
     );
     checkpoint(&path, "correct-details", &latest, &mut trace);
     capture(
-        &emulator,
+        &mut emulator,
         &program,
         &output.join("02-cold-member-details.png"),
         size,
@@ -330,7 +336,7 @@ fn native_catalog_index_cold_details_save_and_return() {
     );
     checkpoint(&path, "complete-all-libraries", &latest, &mut trace);
     capture(
-        &emulator,
+        &mut emulator,
         &program,
         &output.join("03-complete-all-libraries.png"),
         size,
@@ -357,7 +363,7 @@ fn native_catalog_index_cold_details_save_and_return() {
     );
     checkpoint(&path, "complete-all-libraries-wide", &latest, &mut trace);
     capture(
-        &emulator,
+        &mut emulator,
         &program,
         &output.join("03b-complete-all-libraries-wide.png"),
         size,
@@ -391,7 +397,7 @@ fn native_catalog_index_cold_details_save_and_return() {
     );
     checkpoint(&path, "applied-filter", &latest, &mut trace);
     capture(
-        &emulator,
+        &mut emulator,
         &program,
         &output.join("04-filtered-all-libraries.png"),
         size,
@@ -436,7 +442,7 @@ fn native_catalog_index_cold_details_save_and_return() {
     );
     checkpoint(&path, "wide-nonzero-anchor", &latest, &mut trace);
     capture(
-        &emulator,
+        &mut emulator,
         &program,
         &output.join("04b-filtered-wide-anchor.png"),
         size,
@@ -474,7 +480,7 @@ fn native_catalog_index_cold_details_save_and_return() {
     );
     checkpoint(&path, "save-captured-installed-query", &latest, &mut trace);
     capture(
-        &emulator,
+        &mut emulator,
         &program,
         &output.join("05-save-installed-query.png"),
         size,
@@ -525,7 +531,7 @@ fn native_catalog_index_cold_details_save_and_return() {
     );
     checkpoint(&path, "saved-collection-opened", &latest, &mut trace);
     capture(
-        &emulator,
+        &mut emulator,
         &program,
         &output.join("06-saved-collection.png"),
         size,
@@ -553,9 +559,19 @@ fn native_catalog_index_cold_details_save_and_return() {
     );
     checkpoint(&path, "exact-all-libraries-return", &latest, &mut trace);
     capture(
-        &emulator,
+        &mut emulator,
         &program,
         &output.join("07-returned-all-libraries.png"),
         size,
+    );
+    assert!(
+        Instant::now() < deadline,
+        "headless native journey completed after its absolute deadline"
+    );
+    checkpoint(
+        &path,
+        "bounded-headless-home-catalog-complete",
+        &latest,
+        &mut trace,
     );
 }

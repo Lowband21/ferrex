@@ -1,6 +1,6 @@
 use super::{
-    PlaybackEvent, PlaybackEventEnvelope, PlaybackSnapshot, PlaybackState,
-    PresenterEvent, PresenterState,
+    PlaybackEvent, PlaybackEventEnvelope, PlaybackPositionObservation,
+    PlaybackSnapshot, PlaybackState, PresenterEvent, PresenterState,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -30,6 +30,17 @@ pub fn reduce_event(
     }
 
     snapshot.last_sequence = Some(envelope.sequence);
+
+    if snapshot.state == PlaybackState::Playing
+        && snapshot.first_playing_position.is_none()
+        && let PlaybackEvent::PositionChanged(position)
+        | PlaybackEvent::SeekCompleted { position } = &envelope.event
+    {
+        snapshot.first_playing_position = Some(PlaybackPositionObservation {
+            sequence: envelope.sequence,
+            position: *position,
+        });
+    }
 
     match envelope.event {
         PlaybackEvent::StateChanged(state) => {
@@ -204,6 +215,150 @@ mod tests {
             sequence: EventSequence::new(sequence),
             event,
         }
+    }
+
+    #[test]
+    fn first_playing_position_retains_zero_from_collapsed_native_history() {
+        let mut state = snapshot();
+        reduce_event(
+            &mut state,
+            event(1, PlaybackEvent::StateChanged(PlaybackState::Playing)),
+        );
+        for seconds in 0..=3 {
+            reduce_event(
+                &mut state,
+                event(
+                    seconds + 2,
+                    PlaybackEvent::PositionChanged(Duration::from_secs(
+                        seconds,
+                    )),
+                ),
+            );
+        }
+        assert_eq!(state.position, Duration::from_secs(3));
+        assert_eq!(
+            state.first_playing_position,
+            Some(PlaybackPositionObservation {
+                sequence: EventSequence::new(2),
+                position: Duration::ZERO,
+            })
+        );
+        reduce_event(
+            &mut state,
+            event(6, PlaybackEvent::StateChanged(PlaybackState::Seeking)),
+        );
+        reduce_event(
+            &mut state,
+            event(
+                7,
+                PlaybackEvent::SeekCompleted {
+                    position: Duration::from_secs(3),
+                },
+            ),
+        );
+        assert_eq!(
+            state.first_playing_position.unwrap().position,
+            Duration::ZERO
+        );
+    }
+
+    #[test]
+    fn first_playing_position_requires_fresh_event_after_playing_transition() {
+        let mut state = snapshot();
+        reduce_event(
+            &mut state,
+            event(1, PlaybackEvent::StateChanged(PlaybackState::Loading)),
+        );
+        reduce_event(
+            &mut state,
+            event(2, PlaybackEvent::PositionChanged(Duration::ZERO)),
+        );
+        reduce_event(
+            &mut state,
+            event(3, PlaybackEvent::PositionChanged(Duration::from_secs(3))),
+        );
+        reduce_event(
+            &mut state,
+            event(4, PlaybackEvent::StateChanged(PlaybackState::Playing)),
+        );
+        assert!(state.first_playing_position.is_none());
+        reduce_event(
+            &mut state,
+            event(5, PlaybackEvent::PositionChanged(Duration::from_secs(3))),
+        );
+        assert_eq!(
+            state.first_playing_position,
+            Some(PlaybackPositionObservation {
+                sequence: EventSequence::new(5),
+                position: Duration::from_secs(3),
+            })
+        );
+    }
+
+    #[test]
+    fn first_playing_position_ignores_stale_duplicate_and_resets_with_generation()
+     {
+        let mut state = snapshot();
+        reduce_event(
+            &mut state,
+            event(2, PlaybackEvent::StateChanged(PlaybackState::Playing)),
+        );
+        for sequence in [1, 2] {
+            assert_eq!(
+                reduce_event(
+                    &mut state,
+                    event(
+                        sequence,
+                        PlaybackEvent::PositionChanged(Duration::ZERO)
+                    )
+                ),
+                Reduction::IgnoredDuplicateOrOutOfOrder
+            );
+        }
+        let mut stale =
+            event(3, PlaybackEvent::PositionChanged(Duration::ZERO));
+        stale.generation = SessionGeneration::new(6);
+        assert_eq!(
+            reduce_event(&mut state, stale),
+            Reduction::IgnoredStaleGeneration
+        );
+        assert!(state.first_playing_position.is_none());
+        reduce_event(
+            &mut state,
+            event(
+                3,
+                PlaybackEvent::SeekCompleted {
+                    position: Duration::from_secs(3),
+                },
+            ),
+        );
+        assert_eq!(
+            state.first_playing_position.unwrap().sequence,
+            EventSequence::new(3)
+        );
+        let mut next = PlaybackSnapshot::new(
+            SessionGeneration::new(8),
+            state.target,
+            state.capabilities,
+        );
+        assert!(next.first_playing_position.is_none());
+        for (sequence, event) in [
+            (1, PlaybackEvent::StateChanged(PlaybackState::Playing)),
+            (2, PlaybackEvent::PositionChanged(Duration::from_secs(3))),
+        ] {
+            reduce_event(
+                &mut next,
+                PlaybackEventEnvelope {
+                    generation: SessionGeneration::new(8),
+                    sequence: EventSequence::new(sequence),
+                    event,
+                },
+            );
+        }
+        assert_eq!(
+            next.first_playing_position.unwrap().position,
+            Duration::from_secs(3)
+        );
     }
 
     #[test]

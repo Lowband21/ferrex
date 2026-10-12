@@ -494,6 +494,11 @@ mod service_journey {
     #[derive(Clone)]
     enum JourneyMessage {
         Production(DomainMessage),
+        HomeAction {
+            media: MediaID,
+            library: ferrex_core::player_prelude::LibraryId,
+            button: crate::domains::ui::menu::MenuButton,
+        },
         EvictCollectionCache(
             ferrex_core::api::types::collections::CollectionId,
         ),
@@ -507,7 +512,7 @@ mod service_journey {
         inner: P,
         library: ferrex_core::player_prelude::LibraryId,
         latest: Rc<RefCell<Value>>,
-        scrolls: RefCell<Vec<(iced::widget::Id, f32)>>,
+        scrolls: RefCell<Vec<(iced::widget::Id, f32, f32)>>,
         extra: Box<dyn Fn(&State) -> Value>,
     }
     fn filter_event(message: &DomainMessage) -> Option<Value> {
@@ -551,7 +556,8 @@ mod service_journey {
             *self.scrolls.borrow_mut() = surfaces
                 .surfaces
                 .values()
-                .map(|s| (s.scroll_id.clone(), s.scroll_y))
+                .map(|s| (s.scroll_id.clone(), 0.0, s.scroll_y))
+                .chain(crate::app::native_service_qa::home::scrolls(state))
                 .collect();
             let scroll = surfaces
                 .surfaces
@@ -595,6 +601,7 @@ mod service_journey {
             };
             let observation = json!({
                 "extra":(self.extra)(state),
+                "window_size":[state.window_size.width,state.window_size.height],
                 "filter_events":self.latest.borrow().get("filter_events").cloned().unwrap_or_else(||json!([])),
                 "selected_resolution":format!("{:?}",state.domains.ui.state.selected_resolution),
                 "ui_error":state.domains.ui.state.error_message,
@@ -647,6 +654,19 @@ mod service_journey {
             state: &mut State,
             message: JourneyMessage,
         ) -> iced::Task<JourneyMessage> {
+            let message = match message {
+                JourneyMessage::HomeAction {
+                    media,
+                    library,
+                    button,
+                } => JourneyMessage::Production(
+                    crate::app::native_service_qa::home::action(
+                        state, media, library, button,
+                    )
+                    .expect("current authority-fenced Home action"),
+                ),
+                message => message,
+            };
             let JourneyMessage::Production(message) = message else {
                 let JourneyMessage::EvictCollectionCache(id) = message else {
                     unreachable!()
@@ -667,7 +687,12 @@ mod service_journey {
                 if latest.get("filter_events").is_none() {
                     latest["filter_events"] = json!([]);
                 }
-                latest["filter_events"].as_array_mut().unwrap().push(event);
+                let events = latest["filter_events"].as_array_mut().unwrap();
+                assert!(
+                    events.len() < 256,
+                    "bounded service journey event history"
+                );
+                events.push(event);
             }
             let task = self.inner.update(state, message);
             self.observe(state);
@@ -707,29 +732,81 @@ mod service_journey {
 
     /// Bounded waits drain only genuine runtime outputs. A failed/unknown Save
     /// stops the journey; it never resubmits an operation.
-    fn until<P: Program + 'static>(
-        emulator: &mut Emulator<P>,
-        program: &P,
-        receiver: &mut mpsc::Receiver<Event<P>>,
+    fn until<
+        P: Program<State = State, Message = DomainMessage, Theme = Theme>
+            + 'static,
+    >(
+        emulator: &mut Emulator<ServiceHarness<P>>,
+        program: &ServiceHarness<P>,
+        receiver: &mut mpsc::Receiver<Event<ServiceHarness<P>>>,
         latest: &RefCell<Value>,
         deadline: Instant,
         label: &str,
         predicate: impl Fn(&Value) -> bool,
-    ) {
+    ) where
+        P::Renderer: 'static,
+    {
         let stage_deadline =
             (Instant::now() + Duration::from_secs(20)).min(deadline);
+        let mut renderer = None;
+        let mut cache = iced_test::runtime::user_interface::Cache::default();
         loop {
-            drain_available(emulator, program, receiver, None)
-                .expect("native runtime action");
-            if predicate(&latest.borrow()) {
-                return;
-            }
             assert!(
                 Instant::now() < stage_deadline,
                 "bounded native stage failed: {label}; sanitized state={}",
                 latest.borrow()
             );
-            thread::sleep(Duration::from_millis(5));
+            drain_available(emulator, program, receiver, None)
+                .expect("native runtime action");
+            // A real Home native layout publishes measurement messages on redraw.
+            // Feed these messages through the same program instead of dropping
+            // them in the headless renderer. Cache lifetime is this bounded wait.
+            let home_layout = latest.borrow()["scope"] == "Home"
+                && latest.borrow()["library_view"] == true;
+            if home_layout {
+                let (width, height) = {
+                    let state = latest.borrow();
+                    (
+                        state["window_size"][0].as_f64().unwrap() as f32,
+                        state["window_size"][1].as_f64().unwrap() as f32,
+                    )
+                };
+                assert!(
+                    width.is_finite()
+                        && height.is_finite()
+                        && width > 0.0
+                        && height > 0.0
+                        && width <= 1920.0
+                        && height <= 1200.0,
+                    "bounded Home layout extent"
+                );
+                let renderer =
+                    renderer.get_or_insert_with(|| capture_renderer(program));
+                let (next, messages, _) = native_frame(
+                    emulator,
+                    program,
+                    renderer,
+                    cache,
+                    Size::new(width, height),
+                    false,
+                );
+                cache = next;
+                for message in messages {
+                    emulator.update(program, message);
+                }
+            }
+            assert!(
+                Instant::now() < stage_deadline,
+                "late native stage: {label}"
+            );
+            if predicate(&latest.borrow()) {
+                return;
+            }
+            thread::sleep(Duration::from_millis(if home_layout {
+                20
+            } else {
+                5
+            }));
         }
     }
     fn send<P: Program<Message = JourneyMessage> + 'static>(
@@ -758,82 +835,141 @@ mod service_journey {
         latest: &RefCell<Value>,
         trace: &mut Vec<Value>,
     ) {
+        assert!(trace.len() < 64, "bounded service journey checkpoints");
         trace.push(json!({"stage":label,"state":latest.borrow().clone()}));
-        fs::write(path, serde_json::to_vec_pretty(trace).unwrap())
-            .expect("sanitized trace");
+        let bytes = serde_json::to_vec_pretty(trace).unwrap();
+        assert!(
+            bytes.len() <= 8 * 1024 * 1024,
+            "bounded service journey trace bytes"
+        );
+        fs::write(path, bytes).expect("sanitized trace");
     }
 
-    // A read-only renderer leaves the emulator's live widget/focus cache intact.
-    // Restore measured scrolls for faithful virtualized content; final Back uses its actual cache.
-    fn capture<
+    // This local layout cache preserves measurement publication state between
+    // frames. The emulator's actual widget/focus cache remains owned by it.
+    fn capture_renderer<P: Program>(program: &P) -> P::Renderer {
+        use iced_test::core::renderer::Headless;
+        let settings = program.settings();
+        executor::block_on(P::Renderer::new(
+            settings.default_font,
+            settings.default_text_size,
+            None,
+        ))
+        .expect("native capture renderer")
+    }
+    fn native_frame<
         P: Program<State = State, Message = DomainMessage, Theme = Theme>
             + 'static,
     >(
         emulator: &Emulator<ServiceHarness<P>>,
         program: &ServiceHarness<P>,
-        path: &Path,
+        renderer: &mut P::Renderer,
+        cache: iced_test::runtime::user_interface::Cache,
         size: Size,
-    ) where
+        screenshot: bool,
+    ) -> (
+        iced_test::runtime::user_interface::Cache,
+        Vec<JourneyMessage>,
+        Vec<u8>,
+    )
+    where
         P::Renderer: 'static,
     {
         use iced_test::{
             core::{clipboard, mouse, renderer::Headless},
-            runtime::{UserInterface, user_interface},
+            runtime::UserInterface,
         };
-        let settings = program.settings();
-        let mut renderer = executor::block_on(P::Renderer::new(
-            settings.default_font,
-            settings.default_text_size,
-            None,
-        ))
-        .expect("native capture renderer");
         let theme = emulator.theme(program).unwrap();
         let style = iced_test::core::theme::Base::base(&theme);
-        let mut ui = UserInterface::build(
-            emulator.view(program),
-            size,
-            user_interface::Cache::default(),
-            &mut renderer,
-        );
-        for (id, y) in program.scrolls.borrow().iter() {
-            let mut operation=iced_test::core::widget::operation::scrollable::scroll_to(id.clone(),iced_test::core::widget::operation::scrollable::AbsoluteOffset{x:Some(0.0),y:Some(*y)});
-            ui.operate(&renderer, &mut operation);
+        let mut ui =
+            UserInterface::build(emulator.view(program), size, cache, renderer);
+        for (id, x, y) in program.scrolls.borrow().iter() {
+            let mut operation=iced_test::core::widget::operation::scrollable::scroll_to(id.clone(),
+                iced_test::core::widget::operation::scrollable::AbsoluteOffset{x:Some(*x),y:Some(*y)});
+            ui.operate(renderer, &mut operation);
         }
-        let mut clipboard = clipboard::Null;
-        let physical_size =
-            iced_test::core::Size::new(size.width as u32, size.height as u32);
-        let mut rgba = vec![];
-        for _ in 0..3 {
-            ui.update(
-                &[iced_test::core::Event::Window(
-                    window::Event::RedrawRequested(Instant::now()),
-                )],
-                mouse::Cursor::Unavailable,
-                &mut renderer,
-                &mut clipboard,
-                &mut vec![],
-            );
+        let mut messages = vec![];
+        ui.update(
+            &[iced_test::core::Event::Window(
+                window::Event::RedrawRequested(Instant::now()),
+            )],
+            mouse::Cursor::Unavailable,
+            renderer,
+            &mut clipboard::Null,
+            &mut messages,
+        );
+        assert!(messages.len() <= 32, "bounded native layout message batch");
+        let rgba = if screenshot {
             ui.draw(
-                &mut renderer,
+                renderer,
                 &theme,
                 &iced_test::core::renderer::Style {
                     text_color: style.text_color,
                 },
                 mouse::Cursor::Unavailable,
             );
-            rgba =
-                renderer.screenshot(physical_size, 1.0, style.background_color);
+            renderer.screenshot(
+                iced_test::core::Size::new(
+                    size.width as u32,
+                    size.height as u32,
+                ),
+                1.0,
+                style.background_color,
+            )
+        } else {
+            vec![]
+        };
+        (ui.into_cache(), messages, rgba)
+    }
+    fn capture<
+        P: Program<State = State, Message = DomainMessage, Theme = Theme>
+            + 'static,
+    >(
+        emulator: &mut Emulator<ServiceHarness<P>>,
+        program: &ServiceHarness<P>,
+        path: &Path,
+        size: Size,
+    ) where
+        P::Renderer: 'static,
+    {
+        assert!(
+            size.width > 0.0
+                && size.height > 0.0
+                && size.width <= 1920.0
+                && size.height <= 1200.0,
+            "bounded native capture extent"
+        );
+        let mut renderer = capture_renderer(program);
+        let mut cache = iced_test::runtime::user_interface::Cache::default();
+        let mut rgba = vec![];
+        for _ in 0..3 {
+            let (next, messages, pixels) = native_frame(
+                emulator,
+                program,
+                &mut renderer,
+                cache,
+                size,
+                true,
+            );
+            cache = next;
+            rgba = pixels;
+            for message in messages {
+                emulator.update(program, message);
+            }
             thread::sleep(Duration::from_millis(40));
         }
         write_png(
             path,
             &window::Screenshot {
                 rgba: rgba.into(),
-                size: physical_size,
+                size: iced_test::core::Size::new(
+                    size.width as u32,
+                    size.height as u32,
+                ),
                 scale_factor: 1.0,
             },
         )
-        .unwrap();
+        .expect("headless UI PNG; excludes actual video/display presentation");
     }
 
     #[test]
@@ -1047,7 +1183,7 @@ mod service_journey {
             |s| s["ids"] == expected_ids,
         );
         capture(
-            &emulator,
+            &mut emulator,
             &program,
             &output.join("service-01-filtered-library.png"),
             size,
@@ -1130,7 +1266,7 @@ mod service_journey {
                 |s| s["phase"] == "ready",
             );
             capture(
-                &emulator,
+                &mut emulator,
                 &program,
                 &output.join("service-02-preview.png"),
                 size,
@@ -1196,7 +1332,7 @@ mod service_journey {
                 "no automatic retry after uncertain/failed Save"
             );
             capture(
-                &emulator,
+                &mut emulator,
                 &program,
                 &output.join("service-03-receipt.png"),
                 size,
@@ -1225,7 +1361,7 @@ mod service_journey {
             },
         );
         capture(
-            &emulator,
+            &mut emulator,
             &program,
             &output.join("service-04-collection.png"),
             size,
