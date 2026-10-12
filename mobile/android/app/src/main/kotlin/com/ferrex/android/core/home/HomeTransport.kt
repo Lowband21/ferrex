@@ -39,6 +39,14 @@ internal class OkHttpHomeTransport(
     }
     private suspend inline fun <reified T> execute(binding: HomeBinding, path: String, command: HomeCommand? = null): ApiResult<T> {
         val credentials = capture(binding) ?: return ApiResult.NetworkError("Home authority changed; not submitted")
+        val result = executeCaptured<T>(binding, path, command, credentials)
+        // Only an obsolete read may recapture credentials, once. The capture callback still
+        // requires this exact account/server/grant binding. Writes retain their uncertain outcome.
+        if (command != null || result !is ApiResult.NetworkError || credentials.stillCurrent()) return result
+        val replacement = capture(binding) ?: return result
+        return executeCaptured(binding, path, null, replacement)
+    }
+    private suspend inline fun <reified T> executeCaptured(binding: HomeBinding, path: String, command: HomeCommand?, credentials: HomeCredentials): ApiResult<T> {
         return withContext(io) {
             try {
                 val origin = binding.scope.origin.toHttpUrl()

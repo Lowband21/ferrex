@@ -223,7 +223,7 @@ internal fun PhoneHomeScreen(
     val browseBackdropSize = BackdropImageSize.forWidth((LocalConfiguration.current.screenWidthDp - 32).coerceAtLeast(1) * LocalDensity.current.density)
     val emptyHomeState = remember { mutableStateOf(HomeState(status = HomeStatus.Unsupported)) }
     val observedHomeState by homeController?.state?.collectAsState() ?: emptyHomeState
-    val homeFeature = remember(observedHomeState, repositoryState, state, browseBackdropSize) {
+    val homeFeature = remember(homeController, observedHomeState, indexAuthority.epoch, repositoryState, state, browseBackdropSize) {
         HomeFeatureState.project(homeController, state, repositoryState, browseBackdropSize, allowColdDetails = true)
     }
     val emptyWatchState = remember { mutableStateOf(WatchRepositoryState()) }
@@ -356,7 +356,8 @@ internal fun PhoneHomeScreen(
         libraryRepository?.refreshLibraries(scope, syncSeriesSelected = false)
     }
     val homeVisible = selectedDestination == PhoneShellDestination.Home && selectedDetailRoute == null && activePlaybackContract == null
-    LaunchedEffect(homeController, state.sessionKey, homeVisible, homeFeature.status == HomeStatus.Unbound) {
+    LaunchedEffect(homeController, state.sessionKey, indexAuthority.epoch, homeVisible,
+        homeFeature.status == HomeStatus.Unbound, homeFeature.status == HomeStatus.Idle) {
         if (homeVisible && homeFeature.status !in listOf(HomeStatus.Unbound, HomeStatus.Loading)) homeController?.load()?.await()
     }
     LaunchedEffect(watchStateInvalidationBus, homeController) {

@@ -12,6 +12,22 @@ class HomePendingStoreTest {
         try { block(parent.resolve("v1")) } finally { parent.toFile().deleteRecursively() }
     }
     private val scope = HomeScope("https://example.test", HOME_SERVER, HOME_ACCOUNT)
+    @Test fun platformAppDirectoryAliasPreservesExistingJournal() = withRoot { root ->
+        val appDirectory = Files.createDirectories(root.parent.resolve("data/app/no_backup"))
+        val userDirectory = Files.createDirectory(root.parent.resolve("user"))
+        Files.createSymbolicLink(userDirectory.resolve("0"), root.parent.resolve("data"))
+        val existingRoot = appDirectory.resolve("ferrex/home-pending/v1")
+        val record = HomePendingStore(existingRoot).admit(scope, homeLayoutCommand(), 1)
+        val journal = existingRoot.resolve(HomePendingStore(existingRoot).namespace(scope)).resolve("record.json")
+        val original = Files.readAllBytes(journal)
+        val platformDirectory = userDirectory.resolve("0/app/no_backup")
+        val reopened = HomePendingStore(homePendingRoot(platformDirectory))
+        assertEquals(HomeStored.Record(record), reopened.read(scope))
+        assertArrayEquals(original, Files.readAllBytes(journal))
+        val otherAppDirectory = Files.createDirectory(root.parent.resolve("other_no_backup"))
+        Files.createSymbolicLink(otherAppDirectory.resolve("ferrex"), appDirectory.resolve("ferrex"))
+        assertTrue(HomePendingStore(homePendingRoot(otherAppDirectory)).read(scope) is HomeStored.Blocked)
+    }
     @Test fun reconstructExactPendingThenResolvedCleanupWithoutReplaying() = withRoot { root ->
         val store = HomePendingStore(root)
         val record = store.admit(scope, homeLayoutCommand(), 1)

@@ -95,6 +95,10 @@ internal open class HomeFileOps {
     open fun sync(directory: Path) { FileChannel.open(directory, StandardOpenOption.READ).use { it.force(true) } }
     open fun delete(path: Path) { Files.delete(path) }
 }
+/** Resolve only the trusted Android directory; links inside the journal subtree remain forbidden. */
+internal fun homePendingRoot(noBackupDirectory: Path): Path =
+    noBackupDirectory.toRealPath().resolve("ferrex/home-pending/v1")
+
 /** Blocking store, exclusively owned by HomeController's IO actor. Construction performs no IO. */
 internal class HomePendingStore(rootProvider: () -> Path, private val files: HomeFileOps = HomeFileOps()) {
     constructor(root: Path, files: HomeFileOps = HomeFileOps()) : this({ root }, files)

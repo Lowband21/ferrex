@@ -246,7 +246,7 @@ internal class AndroidAuthDependencies(
     })
     val homeController = HomeController(
         homeTransport,
-        HomePendingStore({ context.noBackupFilesDir.toPath().resolve("ferrex/home-pending/v1") }),
+        HomePendingStore({ homePendingRoot(context.noBackupFilesDir.toPath()) }),
         authorityCurrent = { homeBinding() == it },
         onAuthFailure = { binding ->
             authScope.launch(Dispatchers.Main.immediate) {

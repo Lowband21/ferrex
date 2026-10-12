@@ -105,6 +105,63 @@ class HomeTransportTest {
             assertEquals(4, server.requestCount); assertEquals(0, other.requestCount)
         } finally { server.shutdown(); other.shutdown() }
     }
+    @Test fun obsoleteReadRecapturesCurrentCredentialWithoutChangingScope() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        val epoch = java.util.concurrent.atomic.AtomicInteger(1)
+        try {
+            val binding = homeBinding(server.url("/").toString())
+            val transport = OkHttpHomeTransport({
+                val captured = epoch.get(); HomeCredentials("epoch-$captured") { epoch.get() == captured }
+            })
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.getHeader("Authorization") == "Bearer epoch-1") {
+                    entered.countDown(); check(release.await(3, TimeUnit.SECONDS))
+                }
+                return homeResponse(homeFixture())
+            } }
+            val pending = async(Dispatchers.Default) { transport.read(binding) }
+            assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
+            epoch.incrementAndGet(); release.countDown()
+            assertTrue(pending.await() is ApiResult.Success)
+            assertEquals(2, server.requestCount)
+            val requests = List(2) { server.takeRequest() }
+            assertEquals(listOf("Bearer epoch-1", "Bearer epoch-2"), requests.map { it.getHeader("Authorization") })
+            assertTrue(requests.all { it.method == "GET" && it.path == "/api/v1/home?include_hidden=true&limit=20" })
+        } finally { release.countDown(); server.shutdown() }
+    }
+    @Test fun obsoleteMutationAcknowledgementNeverRetriesWithFreshCredentials() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        val epoch = java.util.concurrent.atomic.AtomicInteger(1)
+        try {
+            val transport = OkHttpHomeTransport({
+                val captured = epoch.get(); HomeCredentials("epoch-$captured") { epoch.get() == captured }
+            })
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse {
+                entered.countDown(); check(release.await(3, TimeUnit.SECONDS)); return homeResponse(homeLayoutResult())
+            } }
+            val pending = async(Dispatchers.Default) { transport.mutate(homeBinding(server.url("/").toString()), homeLayoutCommand()) }
+            assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
+            epoch.incrementAndGet(); release.countDown()
+            assertTrue(pending.await() is ApiResult.NetworkError)
+            assertEquals(1, server.requestCount); assertEquals("PUT", server.takeRequest().method)
+        } finally { release.countDown(); server.shutdown() }
+    }
+    @Test fun repeatedCredentialChangesCannotLoopARead() = runBlocking {
+        val server = MockWebServer(); server.start()
+        val epoch = java.util.concurrent.atomic.AtomicInteger(1)
+        try {
+            val transport = OkHttpHomeTransport({
+                val captured = epoch.get(); HomeCredentials("epoch-$captured") { epoch.get() == captured }
+            })
+            server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse {
+                epoch.incrementAndGet(); return homeResponse(homeFixture())
+            } }
+            assertTrue(transport.read(homeBinding(server.url("/").toString())) is ApiResult.NetworkError)
+            assertEquals(2, server.requestCount)
+        } finally { server.shutdown() }
+    }
     @OptIn(ExperimentalCoroutinesApi::class)
     @Test fun queuedIoCannotBorrowAReplacementCredentialEpoch() = runTest {
         val server = MockWebServer(); server.start()

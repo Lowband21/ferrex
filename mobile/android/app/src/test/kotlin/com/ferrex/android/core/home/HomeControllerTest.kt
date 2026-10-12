@@ -2,6 +2,7 @@ package com.ferrex.android.core.home
 
 import com.ferrex.android.core.api.ApiResult
 import kotlinx.coroutines.*
+import kotlinx.coroutines.flow.first
 import kotlinx.serialization.*
 import kotlinx.serialization.json.*
 import okhttp3.mockwebserver.*
@@ -55,6 +56,34 @@ private class HomeHarness(val ops: HomeFileOps = HomeFileOps()) {
     suspend fun close() { controller.close(); controller.awaitClosed(); server.shutdown(); parent.toFile().deleteRecursively() }
 }
 class HomeControllerTest {
+    @Test fun cancelledEntryWaiterAndFailedReadPreserveUncertainMutationWithoutStorageFailure() = runBlocking {
+        val h = HomeHarness(); val entered = CountDownLatch(1); val release = CountDownLatch(1)
+        try {
+            h.ready(); h.mutation = { _, _ -> MockResponse().setSocketPolicy(SocketPolicy.DISCONNECT_AFTER_REQUEST) }
+            assertTrue(h.controller.saveLayout(homeRows().map { it.preference() }, HomeSuggestionAction.SaveChoices).await() is HomeActionResult.RecoveryRequired)
+            val pending = h.controller.state.value.recovery
+            val journal = Files.walk(h.root).use { paths -> paths.filter { it.fileName.toString() == "record.json" }.findFirst().orElseThrow() }
+            val original = Files.readAllBytes(journal)
+            val reads = AtomicInteger()
+            h.server.dispatcher = object : Dispatcher() { override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path == "/api/v1/native-capabilities") return homeResponse(h.capabilities)
+                if (reads.incrementAndGet() == 1) {
+                    entered.countDown(); check(release.await(3, TimeUnit.SECONDS)); return MockResponse().setResponseCode(503)
+                }
+                return homeResponse(h.home)
+            } }
+            val entry = h.controller.load()
+            assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
+            entry.cancel(); release.countDown()
+            val failed = withTimeout(2000) { h.controller.state.first { it.status == HomeStatus.Error } }
+            assertFalse(failed.storageBlocked); assertEquals(pending, failed.recovery)
+            assertArrayEquals(original, Files.readAllBytes(journal))
+            h.ready(); assertFalse(h.controller.state.value.storageBlocked)
+            assertEquals(pending, h.controller.state.value.recovery)
+            assertArrayEquals(original, Files.readAllBytes(journal))
+            assertEquals(listOf("PUT"), List(h.server.requestCount) { h.server.takeRequest().method }.filter { it != "GET" })
+        } finally { release.countDown(); h.close() }
+    }
     @Test fun defaultsDraftAndZeroChoicesAreServerOwnedAndNeverSaveOnBind() = runBlocking {
         val h = HomeHarness()
         try {
@@ -255,7 +284,14 @@ class HomeControllerTest {
             } }
             val old = h.controller.load()
             assertTrue(withContext(Dispatchers.IO) { entered.await(2, TimeUnit.SECONDS) })
-            h.current.set(homeBinding(h.origin, "replacement")); h.controller.bind(h.current.get())
+            assertEquals(HomeStatus.Loading, h.controller.state.value.status)
+            val previous = h.current.get()!!
+            val replacement = previous.copy(route = previous.route.copy(epoch = previous.route.epoch + 1, grantKey = "replacement"), policyRevision = 2)
+            h.home = h.home.copy(authority = HomeAuthority(2, 1))
+            h.current.set(replacement)
+            assertEquals(HomeStatus.Unbound, h.controller.admittedState(h.origin, HOME_ACCOUNT, previous.route.sessionKey).status)
+            h.controller.bind(replacement)
+            assertEquals(HomeStatus.Idle, h.controller.admittedState(h.origin, HOME_ACCOUNT, previous.route.sessionKey).status)
             withTimeout(2000) { assertTrue(old.await() is HomeActionResult.Rejected); h.ready() }
             assertEquals(HomeStatus.Ready, h.controller.state.value.status)
         } finally { h.close() }
