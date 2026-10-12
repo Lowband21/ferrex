@@ -151,6 +151,119 @@ async fn set_pin(
     Ok(())
 }
 
+async fn assert_pin_viewer_bootstrap(
+    server: &TestServer,
+    token: &str,
+    user_id: Uuid,
+) -> Result<()> {
+    let profile = server
+        .get(v1::users::CURRENT)
+        .add_header("Authorization", bearer(token))
+        .await;
+    profile.assert_status_ok();
+    assert_eq!(profile.json::<Value>()["data"]["id"], json!(user_id));
+
+    for route in [
+        v1::roles::MY_PERMISSIONS,
+        v1::libraries::INDEX_CAPABILITIES,
+        v1::libraries::COLLECTION,
+        v1::watch::CONTINUE,
+        v1::collections::COLLECTION,
+    ] {
+        server
+            .get(route)
+            .add_header("Authorization", bearer(token))
+            .await
+            .assert_status_ok();
+    }
+
+    let snapshot = server
+        .get("/api/v1/users/me/content-access")
+        .add_header("Authorization", bearer(token))
+        .await;
+    snapshot.assert_status_ok();
+    let verified = server
+        .post("/api/v1/users/me/content-access/verify")
+        .add_header("Authorization", bearer(token))
+        .json(&snapshot.json::<Value>()["data"])
+        .await;
+    verified.assert_status_ok();
+    assert_eq!(verified.json::<Value>()["data"], json!(true));
+
+    for route in [v1::media::RESOLVE_CARDS, v1::media::RESOLVE_REFERENCES] {
+        server
+            .post(route)
+            .add_header("Authorization", bearer(token))
+            .json(&json!({
+                "schema_version": 1,
+                "request_id": Uuid::now_v7(),
+                "media_ids": [{"Movie": Uuid::now_v7()}],
+                "expected": null,
+            }))
+            .await
+            .assert_status_ok();
+    }
+
+    // These include privileged routes outside the /admin router, and mutation
+    // methods on the same library path that the viewer is allowed to GET.
+    for route in [v1::admin::USERS, v1::auth::device::LIST] {
+        server
+            .get(route)
+            .add_header("Authorization", bearer(token))
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+    for route in [
+        v1::users::COLLECTION,
+        v1::auth::device::SET_PIN,
+        v1::auth::device::REVOKE,
+        v1::libraries::COLLECTION,
+        v1::admin::dev::RESET_DATABASE,
+    ] {
+        server
+            .post(route)
+            .add_header("Authorization", bearer(token))
+            .json(&json!({}))
+            .await
+            .assert_status(StatusCode::FORBIDDEN);
+    }
+    server
+        .put(v1::users::CHANGE_PASSWORD)
+        .add_header("Authorization", bearer(token))
+        .json(&json!({}))
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    Ok(())
+}
+
+async fn login_with_pin(
+    server: &TestServer,
+    signing_key: &SigningKey,
+    user_id: Uuid,
+    device_session_id: Uuid,
+) -> Result<Value> {
+    let challenge = issue_challenge(server, device_session_id).await?;
+    let challenge_id =
+        serde_json::from_value(challenge["challenge_id"].clone())?;
+    let signature = sign_challenge(
+        signing_key,
+        challenge_id,
+        challenge["nonce"].as_str().context("nonce")?,
+        user_id,
+    )?;
+    let response = server
+        .post(v1::auth::device::PIN_LOGIN)
+        .json(&json!({
+            "device_id": device_session_id,
+            "client_proof": PIN_PROOF,
+            "challenge_id": challenge_id,
+            "device_signature": signature,
+        }))
+        .await;
+    response.assert_status_ok();
+    Ok(response.json::<Value>()["data"].clone())
+}
+
 async fn device_login(
     server: &TestServer,
     username: &str,
@@ -305,6 +418,10 @@ async fn pin_login_profiles_lockout_and_revoked_fallback(
     let username = "pin_contract_user";
     let password = "PinSecret#123";
     let user_id = create_user(&state, username, password).await?;
+    sqlx::query("INSERT INTO user_roles(user_id,role_id) SELECT $1,id FROM roles WHERE name='admin'")
+        .bind(user_id)
+        .execute(&pool)
+        .await?;
     let device_id = Uuid::now_v7();
     let signing_key = signing_key();
     let public_key = public_key_b64(&signing_key);
@@ -330,6 +447,12 @@ async fn pin_login_profiles_lockout_and_revoked_fallback(
         device_session_id,
     )
     .await?;
+
+    server
+        .get(v1::admin::USERS)
+        .add_header("Authorization", bearer(&access_token))
+        .await
+        .assert_status_ok();
 
     let profiles = server
         .post(v1::auth::device::KNOWN_USERS)
@@ -388,6 +511,28 @@ async fn pin_login_profiles_lockout_and_revoked_fallback(
         json!(device_session_id)
     );
 
+    let pin_access = pin_body["data"]["access_token"].as_str().unwrap();
+    assert_pin_viewer_bootstrap(&server, pin_access, user_id).await?;
+
+    // Even a URL ticket bound to this trusted device has no PIN provenance.
+    for binding in [None, Some(device_session_id)] {
+        let ticket = state
+            .auth_service()
+            .issue_playback_session(
+                user_id,
+                binding,
+                chrono::Duration::hours(1),
+            )
+            .await?;
+        for route in [v1::users::CURRENT, v1::libraries::INDEX_CAPABILITIES] {
+            server
+                .get(route)
+                .add_header("Authorization", bearer(ticket.as_str()))
+                .await
+                .assert_status(StatusCode::FORBIDDEN);
+        }
+    }
+
     let consumed_reuse = server
         .post(v1::auth::device::PIN_LOGIN)
         .json(&json!({
@@ -412,6 +557,12 @@ async fn pin_login_profiles_lockout_and_revoked_fallback(
         json!(device_session_id)
     );
     assert_eq!(pin_refresh_body["data"]["scope"], json!("playback"));
+    assert_pin_viewer_bootstrap(
+        &server,
+        pin_refresh_body["data"]["access_token"].as_str().unwrap(),
+        user_id,
+    )
+    .await?;
 
     for attempt in 1..=3 {
         let challenge = issue_challenge(&server, device_session_id).await?;
@@ -500,5 +651,85 @@ async fn pin_login_profiles_lockout_and_revoked_fallback(
         .await;
     stale_refresh.assert_status(StatusCode::UNAUTHORIZED);
 
+    Ok(())
+}
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn pin_refresh_requires_persisted_matching_provenance(
+    pool: PgPool,
+) -> Result<()> {
+    let (server, state, _tempdir) = spawn(pool.clone()).await?;
+    let user_id =
+        create_user(&state, "pin_provenance_user", "Secret#123").await?;
+    let signing_key = signing_key();
+    let public_key = public_key_b64(&signing_key);
+    let login = device_login(
+        &server,
+        "pin_provenance_user",
+        "Secret#123",
+        test_device_info(Uuid::now_v7(), "provenance-hw"),
+        Some(&public_key),
+        true,
+    )
+    .await;
+    let device_session_id =
+        serde_json::from_value(login["device_session_id"].clone())?;
+    set_pin(
+        &server,
+        login["access_token"].as_str().unwrap(),
+        &signing_key,
+        user_id,
+        device_session_id,
+    )
+    .await?;
+    let pin = login_with_pin(&server, &signing_key, user_id, device_session_id)
+        .await?;
+    let session_id: Uuid = serde_json::from_value(pin["session_id"].clone())?;
+
+    // A legacy PIN row is indistinguishable from a stream-only row. Neither
+    // device binding nor a usable refresh token may silently promote it.
+    sqlx::query("UPDATE auth_sessions SET metadata = metadata - 'ferrex_pin_login_v1' WHERE id=$1")
+        .bind(session_id)
+        .execute(&pool)
+        .await?;
+    server
+        .get(v1::users::CURRENT)
+        .add_header(
+            "Authorization",
+            bearer(pin["access_token"].as_str().unwrap()),
+        )
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+    let rotated = server
+        .post(v1::auth::REFRESH)
+        .json(&json!({"refresh_token": pin["refresh_token"]}))
+        .await;
+    rotated.assert_status_ok();
+    let rotated = rotated.json::<Value>();
+    assert_eq!(rotated["data"]["scope"], json!("playback"));
+    server
+        .get(v1::libraries::INDEX_CAPABILITIES)
+        .add_header(
+            "Authorization",
+            bearer(rotated["data"]["access_token"].as_str().unwrap()),
+        )
+        .await
+        .assert_status(StatusCode::FORBIDDEN);
+
+    // Fresh PIN + possession proof can establish provenance again. A refresh
+    // whose persisted device association differs must fail, not copy the marker.
+    let fresh =
+        login_with_pin(&server, &signing_key, user_id, device_session_id)
+            .await?;
+    let session_id: Uuid = serde_json::from_value(fresh["session_id"].clone())?;
+    sqlx::query("UPDATE auth_refresh_tokens SET device_session_id=NULL WHERE session_id=$1")
+        .bind(session_id)
+        .execute(&pool)
+        .await?;
+    server
+        .post(v1::auth::REFRESH)
+        .json(&json!({"refresh_token": fresh["refresh_token"]}))
+        .await
+        .assert_status(StatusCode::UNAUTHORIZED);
     Ok(())
 }

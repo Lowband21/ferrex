@@ -84,6 +84,8 @@ pub struct ValidatedSession {
     pub device_session_id: Option<Uuid>,
     pub expires_at: DateTime<Utc>,
     pub scope: SessionScope,
+    /// Server-recorded PIN/device proof, separate from playback URL tickets.
+    pub pin_authenticated: bool,
 }
 
 #[derive(Debug)]
@@ -350,6 +352,7 @@ impl AuthenticationService {
             device_session_id: record.device_session_id,
             expires_at: record.expires_at,
             scope: record.scope,
+            pin_authenticated: record.is_pin_authenticated(),
         })
     }
 
@@ -980,6 +983,7 @@ impl AuthenticationService {
             return Err(AuthenticationError::SessionExpired);
         }
 
+        let mut pin_authenticated = false;
         if let Some(session_id) = record.session_id {
             let session = self
                 .session_store
@@ -988,6 +992,15 @@ impl AuthenticationService {
                 .ok_or(AuthenticationError::SessionExpired)?;
             if session.revoked {
                 return Err(AuthenticationError::SessionExpired);
+            }
+            if session.is_pin_authenticated() {
+                if session.user_id != record.user_id
+                    || session.device_session_id != record.device_session_id
+                    || session.scope != record.origin_scope
+                {
+                    return Err(AuthenticationError::InvalidCredentials);
+                }
+                pin_authenticated = true;
             }
         }
 
@@ -1058,6 +1071,16 @@ impl AuthenticationService {
                             ))
                         },
                     )?;
+
+                if pin_authenticated {
+                    self.session_store
+                        .mark_pin_authenticated(
+                            session_record_id,
+                            record.user_id,
+                            device_session_id,
+                        )
+                        .await?;
+                }
 
                 let context = AuthEventContext {
                     auth_session_id: Some(session_record_id),
@@ -1358,6 +1381,8 @@ impl AuthenticationService {
             .map_err(AuthenticationError::from)?
             .ok_or(AuthenticationError::UserNotFound)?;
 
+        // Only fresh, verified possession can mint PIN bearer provenance.
+        let mut verified_device_possession = false;
         // Verify possession first if repo configured
         if let Some(challenges) = self.challenge_repo.as_ref() {
             // Atomically consume challenge if fresh
@@ -1393,6 +1418,7 @@ impl AuthenticationService {
                 // Do not increment device failed_attempts for possession failures
                 return Err(AuthenticationError::InvalidCredentials);
             }
+            verified_device_possession = true;
         }
 
         // Enforce legacy trust window when no explicit trusted_until exists.
@@ -1455,6 +1481,16 @@ impl AuthenticationService {
                     "failed to persist session token"
                 ))
             })?;
+
+        if verified_device_possession {
+            self.session_store
+                .mark_pin_authenticated(
+                    session_record_id,
+                    user_id,
+                    device_session_id,
+                )
+                .await?;
+        }
 
         let context = AuthEventContext {
             auth_session_id: Some(session_record_id),

@@ -6,6 +6,8 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64;
 use ed25519_dalek::SigningKey;
 use ferrex_core::api::routes::{utils as route_utils, v1};
+use ferrex_core::domain::users::user::User;
+use ferrex_server::infra::app_state::AppState;
 use ferrex_server::infra::startup::NoopStartupHooks;
 use serde_json::json;
 use sqlx::PgPool;
@@ -27,30 +29,51 @@ fn extract_token_field<'a>(body: &'a serde_json::Value, key: &str) -> &'a str {
         .unwrap_or_else(|| panic!("{key} missing"))
 }
 
-async fn build_server(pool: PgPool) -> Result<(TestServer, TempDir)> {
+async fn build_server(pool: PgPool) -> Result<(TestServer, AppState, TempDir)> {
     let app = build_test_app_with_hooks(pool, &NoopStartupHooks).await?;
     let (router, state, tempdir) = app.into_parts();
-    let router: Router<()> = router.with_state(state);
+    let router: Router<()> = router.with_state(state.clone());
     let make_service =
         router.into_make_service_with_connect_info::<SocketAddr>();
     let server = TestServer::builder()
         .http_transport()
         .build(make_service)
         .map_err(|err| anyhow::anyhow!(err.to_string()))?;
-    Ok((server, tempdir))
+    Ok((server, state, tempdir))
 }
 
-async fn register_user(server: &TestServer, username: &str) -> Result<String> {
-    let register = server
-        .post(v1::auth::REGISTER)
+async fn seed_user_and_login(
+    server: &TestServer,
+    state: &AppState,
+    username: &str,
+) -> Result<String> {
+    let user = User {
+        id: Uuid::now_v7(),
+        username: username.into(),
+        display_name: username.replace('_', " "),
+        avatar_url: None,
+        created_at: chrono::Utc::now(),
+        updated_at: chrono::Utc::now(),
+        last_login: None,
+        is_active: true,
+        email: None,
+        preferences: Default::default(),
+    };
+    let password_hash = state.auth_crypto().hash_password("Password#123")?;
+    state
+        .unit_of_work()
+        .users
+        .create_user_with_password(&user, &password_hash)
+        .await?;
+    let login = server
+        .post(v1::auth::LOGIN)
         .json(&json!({
             "username": username,
-            "display_name": username.replace('_', " "),
             "password": "Password#123"
         }))
         .await;
-    register.assert_status_ok();
-    let body: serde_json::Value = register.json();
+    login.assert_status_ok();
+    let body: serde_json::Value = login.json();
     Ok(extract_token_field(&body, "access_token").to_string())
 }
 
@@ -202,9 +225,10 @@ fn media_error(response: &TestResponse) -> Result<String> {
 async fn playback_ticket_and_range_stream_ignore_corrupt_technical_metadata(
     pool: PgPool,
 ) -> Result<()> {
-    let (server, tempdir) = build_server(pool.clone()).await?;
+    let (server, state, tempdir) = build_server(pool.clone()).await?;
     let access_token =
-        register_user(&server, "playback_legacy_metadata").await?;
+        seed_user_and_login(&server, &state, "playback_legacy_metadata")
+            .await?;
     let library_id = Uuid::new_v4();
     seed_library(&pool, library_id).await;
 
@@ -282,9 +306,9 @@ async fn playback_ticket_and_range_stream_ignore_corrupt_technical_metadata(
 async fn device_bound_playback_tickets_coexist_with_full_device_session(
     pool: PgPool,
 ) -> Result<()> {
-    let (server, tempdir) = build_server(pool.clone()).await?;
+    let (server, state, tempdir) = build_server(pool.clone()).await?;
     let username = "playback_device_ticket";
-    register_user(&server, username).await?;
+    seed_user_and_login(&server, &state, username).await?;
     let device_login = device_login_user(&server, username, false).await?;
     assert_eq!(device_login["scope"], "full");
     let access_token = device_login["access_token"]
@@ -374,7 +398,7 @@ async fn device_bound_playback_tickets_coexist_with_full_device_session(
 async fn playback_stream_auth_rejects_missing_and_invalid_tokens_without_serving_media(
     pool: PgPool,
 ) -> Result<()> {
-    let (server, tempdir) = build_server(pool.clone()).await?;
+    let (server, _state, tempdir) = build_server(pool.clone()).await?;
     let library_id = Uuid::new_v4();
     seed_library(&pool, library_id).await;
 
@@ -420,9 +444,10 @@ async fn playback_stream_auth_rejects_missing_and_invalid_tokens_without_serving
 async fn playback_tickets_are_rejected_by_account_apis(
     pool: PgPool,
 ) -> Result<()> {
-    let (server, tempdir) = build_server(pool.clone()).await?;
+    let (server, state, tempdir) = build_server(pool.clone()).await?;
     let access_token =
-        register_user(&server, "playback_scope_account_guard").await?;
+        seed_user_and_login(&server, &state, "playback_scope_account_guard")
+            .await?;
     let library_id = Uuid::new_v4();
     seed_library(&pool, library_id).await;
 
@@ -479,8 +504,9 @@ async fn playback_tickets_are_rejected_by_account_apis(
 async fn playback_availability_failures_return_typed_recovery_headers(
     pool: PgPool,
 ) -> Result<()> {
-    let (server, tempdir) = build_server(pool.clone()).await?;
-    let access_token = register_user(&server, "playback_typed_errors").await?;
+    let (server, state, tempdir) = build_server(pool.clone()).await?;
+    let access_token =
+        seed_user_and_login(&server, &state, "playback_typed_errors").await?;
     let library_id = Uuid::new_v4();
     seed_library(&pool, library_id).await;
 
@@ -545,9 +571,9 @@ async fn ticket_ranges_survive_refresh_until_revocation(
     pool: PgPool,
     revoke_device: bool,
 ) -> Result<()> {
-    let (server, tempdir) = build_server(pool.clone()).await?;
+    let (server, state, tempdir) = build_server(pool.clone()).await?;
     let username = "range_refresh_fixture";
-    register_user(&server, username).await?;
+    seed_user_and_login(&server, &state, username).await?;
     let login = device_login_user(&server, username, true).await?;
     assert_eq!(login["scope"], "full");
     let access = login["access_token"].as_str().context("access token")?;

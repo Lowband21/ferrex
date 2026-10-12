@@ -1,0 +1,80 @@
+use axum::http::Method;
+use ferrex_core::api::routes::v1;
+
+/// Viewing and playback routes only. Match the router's template and method,
+/// so new routes and mutations on an existing path stay password-only.
+pub(super) fn permits(method: &Method, route: &str) -> bool {
+    if *method == Method::GET {
+        matches!(
+            route,
+            v1::users::CURRENT
+                | v1::users::CURRENT_PREFERENCES
+                | v1::roles::MY_PERMISSIONS
+                | "/api/v1/users/me/content-access"
+                | v1::native::CAPABILITIES
+                | v1::home::ROOT
+                | v1::libraries::COLLECTION
+                | v1::libraries::ITEM
+                | v1::libraries::MEDIA
+                | v1::libraries::DISCOVERY
+                | v1::libraries::INDEX_CAPABILITIES
+                | v1::libraries::SORTED_INDICES
+                | v1::libraries::movie_batches::COLLECTION
+                | v1::libraries::movie_batches::ITEM
+                | v1::libraries::series_bundles::COLLECTION
+                | v1::libraries::series_bundles::ITEM
+                | v1::collections::COLLECTION
+                | v1::collections::ITEM
+                | v1::collections::ITEMS
+                | v1::collections::AUTHORING_CAPABILITIES
+                | v1::collections::AUTHORING_MEMBERS
+                | v1::collections::AUTHORING
+                | v1::shelves::PLACEMENTS
+                | v1::watch::STATE
+                | v1::watch::CONTINUE
+                | v1::watch::SERIES_STATE
+                | v1::watch::SEASON_STATE
+                | v1::watch::SERIES_NEXT
+                | v1::media::item::PROGRESS
+                | v1::media::item::IS_COMPLETED
+                | v1::images::IID_ITEM
+                | v1::images::BLOB_ITEM
+                | v1::images::EVENTS
+                | v1::stream::PLAYBACK_TICKET
+        )
+    } else if *method == Method::POST {
+        matches!(
+            route,
+            "/api/v1/users/me/content-access/verify"
+                | v1::home::READ_ROWS
+                | v1::libraries::ALL_INDICES
+                | v1::libraries::FILTERED_INDICES
+                | v1::libraries::movie_batches::SYNC
+                | v1::libraries::movie_batches::FETCH
+                | v1::libraries::series_bundles::SYNC
+                | v1::libraries::series_bundles::FETCH
+                | v1::media::RESOLVE_CARDS
+                | v1::media::RESOLVE_REFERENCES
+                | v1::media::QUERY
+                | v1::media::SEARCH
+                | v1::images::MANIFEST
+                | v1::watch::UPDATE_PROGRESS
+                | v1::watch::MOVIE_WATCHED
+                | v1::watch::EPISODE_WATCHED
+                | v1::watch::SERIES_WATCHED
+                | v1::media::item::COMPLETE
+                | v1::stream::REPORT_PROGRESS
+                | v1::auth::LOGOUT
+        )
+    } else if *method == Method::DELETE {
+        matches!(
+            route,
+            v1::watch::CLEAR_PROGRESS
+                | v1::watch::MOVIE_WATCHED
+                | v1::watch::EPISODE_WATCHED
+                | v1::watch::SERIES_WATCHED
+        )
+    } else {
+        false
+    }
+}

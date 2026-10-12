@@ -75,6 +75,31 @@ const AUTH_SESSION_TOUCH_MIN_INTERVAL_SECS: i64 = 30;
 
 #[async_trait]
 impl AuthSessionRepository for PostgresAuthSessionRepository {
+    async fn mark_pin_authenticated(
+        &self,
+        session_id: Uuid,
+        user_id: Uuid,
+        device_session_id: Uuid,
+    ) -> Result<()> {
+        let updated = sqlx::query(
+            r#"
+            UPDATE auth_sessions
+            SET metadata = jsonb_set(metadata, '{ferrex_pin_login_v1}', 'true'::jsonb)
+            WHERE id = $1 AND user_id = $2 AND device_session_id = $3
+              AND scope = 'playback' AND revoked = FALSE AND revoked_at IS NULL
+            "#,
+        )
+        .bind(session_id)
+        .bind(user_id)
+        .bind(device_session_id)
+        .execute(&mut *self.pool.acquire().await?)
+        .await?;
+        if updated.rows_affected() != 1 {
+            return Err(anyhow!("PIN session provenance target is invalid"));
+        }
+        Ok(())
+    }
+
     async fn find_by_id(
         &self,
         session_id: Uuid,

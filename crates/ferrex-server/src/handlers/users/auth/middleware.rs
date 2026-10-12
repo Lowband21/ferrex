@@ -1,5 +1,5 @@
 use axum::{
-    extract::{Request, State},
+    extract::{MatchedPath, Request, State},
     http::{StatusCode, header},
     middleware::Next,
     response::{IntoResponse, Response},
@@ -36,10 +36,23 @@ pub async fn auth_middleware(
         .await
         .map_err(map_authentication_error_to_status)?;
 
-    // Protected account, library, image, watch-state, and admin APIs require
-    // full sessions. Playback-scope URL tickets are accepted explicitly by the
-    // stream handler and must not become bearer access to broader APIs.
-    ensure_full_session_scope(Some(&session.scope))?;
+    // PIN bearer access requires server-recorded proof and an explicit viewing
+    // route. URL tickets and legacy unmarked playback sessions stay stream-only.
+    if session.scope != SessionScope::Full {
+        let permitted = session.pin_authenticated
+            && request
+                .extensions()
+                .get::<MatchedPath>()
+                .is_some_and(|route| {
+                    super::pin_session_policy::permits(
+                        request.method(),
+                        route.as_str(),
+                    )
+                });
+        if !permitted {
+            return Err(StatusCode::FORBIDDEN);
+        }
+    }
 
     let user = state
         .unit_of_work()
@@ -130,9 +143,11 @@ pub async fn auth_middleware(
         }
     }
 
-    request.extensions_mut().insert(ValidatedAuthSessionContext {
-        session_id: session.session_id,
-    });
+    request
+        .extensions_mut()
+        .insert(ValidatedAuthSessionContext {
+            session_id: session.session_id,
+        });
     request.extensions_mut().insert(corpus);
     request.extensions_mut().insert(user);
     request.extensions_mut().insert(permissions);

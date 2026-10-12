@@ -3,6 +3,7 @@ pub mod device_validation;
 pub mod handlers;
 pub mod middleware;
 pub mod permission_middleware;
+mod pin_session_policy;
 pub mod tls;
 pub mod user_preferences;
 

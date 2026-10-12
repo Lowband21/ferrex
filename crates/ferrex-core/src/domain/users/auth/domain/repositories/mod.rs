@@ -142,6 +142,17 @@ pub trait AuthSessionRepository: Send + Sync {
         expires_at: DateTime<Utc>,
     ) -> Result<Uuid>;
 
+    /// Record server-verified PIN and device possession for this exact login.
+    /// Implementations must fail rather than issue a PIN login without provenance.
+    async fn mark_pin_authenticated(
+        &self,
+        _session_id: Uuid,
+        _user_id: Uuid,
+        _device_session_id: Uuid,
+    ) -> Result<()> {
+        anyhow::bail!("PIN session provenance is not supported")
+    }
+
     async fn revoke_by_hash(
         &self,
         token_hash: &str,
@@ -223,6 +234,16 @@ pub struct AuthSessionRecord {
     pub user_agent: Option<String>,
     pub metadata: Value,
     pub revoked: bool,
+}
+
+impl AuthSessionRecord {
+    /// Private persisted provenance; never inferred from client or device metadata.
+    pub fn is_pin_authenticated(&self) -> bool {
+        self.scope == SessionScope::Playback
+            && self.device_session_id.is_some()
+            && self.metadata.get("ferrex_pin_login_v1")
+                == Some(&Value::Bool(true))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
