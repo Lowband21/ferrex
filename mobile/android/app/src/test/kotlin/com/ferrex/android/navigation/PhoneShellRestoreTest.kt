@@ -10,6 +10,7 @@ import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.contentaccess.*
 import com.ferrex.android.core.playback.*
+import com.ferrex.android.core.search.PhoneSearchResultTab
 import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
@@ -43,6 +44,31 @@ class PhoneShellRestoreTest {
     }
     @Before fun setup() { Dispatchers.setMain(dispatcher) }
     @After fun close() { owners.clear(); Dispatchers.resetMain() }
+
+    @Test fun searchDraftSurvivesDetailsAndOwnerRecreationButNotAnotherLogin() = runTest(dispatcher) {
+        authorize()
+        val saved = SavedStateHandle()
+        val first = owner(saved); runCurrent()
+        first.change { it.copy(destination = PhoneShellDestination.Search.name,
+            searchQuery = "S01E02", searchResultTab = PhoneSearchResultTab.Series.name) }
+        first.selectDetail(detail)
+        first.selectDetail(null)
+        first.change { it.copy(destination = PhoneShellDestination.Home.name) }
+        first.change { it.copy(destination = PhoneShellDestination.Search.name) }
+        val captured = saved.get<String>(PhoneShellRestoreEnvelope.KEY)!!
+        owners.clear()
+
+        val recreated = owner(SavedStateHandle(mapOf(PhoneShellRestoreEnvelope.KEY to captured)))
+        runCurrent()
+        assertEquals("S01E02", recreated.state!!.searchQuery)
+        assertEquals(PhoneSearchResultTab.Series, recreated.state!!.selectedSearchResultTab)
+        assertEquals(PhoneShellDestination.Search, recreated.state!!.selectedDestination)
+
+        sessions.value = authenticated.copy(loginGeneration = "new-login", sessionKey = "new-runtime")
+        runCurrent()
+        assertEquals("", recreated.state!!.searchQuery)
+        assertEquals(PhoneSearchResultTab.Movies, recreated.state!!.selectedSearchResultTab)
+    }
 
     @Test fun primaryNavigationKeepsNonzeroTypedBrowseViewportAcrossNewLayoutVisit() = runTest(dispatcher) {
         authorize()

@@ -6,6 +6,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.selectableGroup
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -34,6 +35,7 @@ import com.ferrex.android.core.image.TmdbImageFallbackPolicy
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.search.MediaSearchOutcome
 import com.ferrex.android.core.search.MediaSearchRepository
+import com.ferrex.android.core.search.PhoneSearchResultTab
 import com.ferrex.android.core.search.SearchDetailTarget
 import com.ferrex.android.core.search.SearchFailureKind
 import com.ferrex.android.core.search.SearchResultRow
@@ -48,14 +50,22 @@ import com.ferrex.android.ui.components.rememberVisibleImageResolutionState
 import com.ferrex.android.ui.components.TheaterPlateDensityRole
 import com.ferrex.android.ui.components.TheaterPlateText
 import com.ferrex.android.ui.components.TheaterPlateTypographyRole
+import com.ferrex.android.ui.home.PhoneViewSwitch
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.theme.FerrexDesignTokens
+import com.ferrex.android.ui.theme.ModernBrowseTypography
 import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
 import com.ferrex.android.ui.theaterplate.tokens
 import kotlinx.coroutines.delay
 
 private const val SEARCH_DEBOUNCE_MILLIS = 350L
 private const val PRODUCT_COPY_ALLOWS_PUBLIC_CDN_IMAGES = false
+
+/** The owner supplies the matching typed query and cursor; tabs never partition a mixed page. */
+data class PhoneSearchResultTabs(
+    val selected: PhoneSearchResultTab,
+    val onSelect: (PhoneSearchResultTab) -> Unit,
+)
 
 @Composable
 fun PhoneSearchPanel(
@@ -75,17 +85,28 @@ fun PhoneSearchPanel(
     searchDebounceMillis: Long = SEARCH_DEBOUNCE_MILLIS,
     density: FerrexStageDensityFamily = FerrexStageDensityFamily.Standard,
     searchFilters: com.ferrex.android.core.search.SearchMediaFilters = com.ferrex.android.core.search.SearchMediaFilters(),
+    resultTabs: PhoneSearchResultTabs? = null,
+    query: String? = null,
+    onQueryChange: ((String) -> Unit)? = null,
+    recoveryLibraryId: String? = selectedLibraryId,
 ) {
-    var query by rememberSaveable(scope.directoryName, initialQuery) { mutableStateOf(initialQuery) }
-    var pageCursor by remember(scope.directoryName, query, selectedLibraryId, searchFilters) { mutableStateOf<String?>(null) }
-    var accumulated by remember(scope.directoryName, query, selectedLibraryId, searchFilters) { mutableStateOf<MediaSearchOutcome.Results?>(null) }
-    var discoveryRequested by remember(scope.directoryName, query, selectedLibraryId, searchFilters) { mutableStateOf(false) }
+    require((query == null) == (onQueryChange == null)) { "Controlled search query and callback must be supplied together" }
+    var localQuery by rememberSaveable(scope.directoryName, initialQuery) { mutableStateOf(initialQuery) }
+    val currentQuery = query ?: localQuery
+    val changeQuery: (String) -> Unit = onQueryChange ?: { localQuery = it }
+    var pageCursor by remember(scope.directoryName, currentQuery, selectedLibraryId, searchFilters) { mutableStateOf<String?>(null) }
+    var accumulated by remember(scope.directoryName, currentQuery, selectedLibraryId, searchFilters) { mutableStateOf<MediaSearchOutcome.Results?>(null) }
+    var discoveryRequested by remember(scope.directoryName, currentQuery, selectedLibraryId, searchFilters) { mutableStateOf(false) }
     var retryNonce by remember(scope.directoryName) { mutableStateOf(0) }
-    var uiState by remember(scope.directoryName) { mutableStateOf<PhoneSearchUiState>(PhoneSearchUiState.Idle) }
+    var uiState by remember(scope.directoryName, selectedLibraryId, searchFilters) {
+        mutableStateOf<PhoneSearchUiState>(
+            if (currentQuery.trim().length >= 2) PhoneSearchUiState.Loading(currentQuery.trim()) else PhoneSearchUiState.Idle,
+        )
+    }
     val typographyDensity = density.toSearchTypographyDensity()
 
-    LaunchedEffect(searchRepository, scope.directoryName, query, retryNonce, searchDebounceMillis, pageCursor, discoveryRequested, selectedLibraryId, searchFilters) {
-        val trimmed = query.trim()
+    LaunchedEffect(searchRepository, scope.directoryName, currentQuery, retryNonce, searchDebounceMillis, pageCursor, discoveryRequested, selectedLibraryId, searchFilters) {
+        val trimmed = currentQuery.trim()
         if (searchRepository == null) {
             uiState = PhoneSearchUiState.Unavailable
             return@LaunchedEffect
@@ -158,32 +179,45 @@ fun PhoneSearchPanel(
                 densityRole = typographyDensity,
                 maxLines = 3,
             )
-            OutlinedTextField(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .testTag(FerrexQaTags.Phone.SearchField)
-                    .semantics { contentDescription = "Search media query field" },
-                value = query,
-                onValueChange = { query = it },
-                label = { Text("Movies, shows, seasons, episodes…") },
-                singleLine = true,
-                enabled = searchRepository != null,
-            )
+            Column(Modifier.fillMaxWidth()) {
+                OutlinedTextField(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag(FerrexQaTags.Phone.SearchField)
+                        .semantics { contentDescription = "Search media query field" },
+                    value = currentQuery,
+                    onValueChange = changeQuery,
+                    label = { Text("Movies, shows, seasons, episodes…") },
+                    singleLine = true,
+                    enabled = searchRepository != null,
+                )
+                resultTabs?.let { tabs ->
+                    ModernBrowseTypography {
+                        Row(Modifier.fillMaxWidth().selectableGroup().testTag("phone-search-result-tabs")) {
+                            PhoneSearchResultTab.entries.forEach { tab ->
+                                PhoneViewSwitch(tab.label, tabs.selected == tab) {
+                                    if (tabs.selected != tab) tabs.onSelect(tab)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
             FerrexActionButton(
                 label = if (discoveryRequested && uiState is PhoneSearchUiState.Loading) "Cancel Discover" else "Discover",
                 role = FerrexActionRole.Secondary,
                 onClick = { pageCursor = null; if (discoveryRequested && uiState is PhoneSearchUiState.Loading) discoveryRequested = false else { discoveryRequested = true; retryNonce += 1 } },
-                enabled = searchRepository != null && query.trim().length >= 2,
+                enabled = searchRepository != null && currentQuery.trim().length >= 2,
                 modifier = Modifier.fillMaxWidth(),
                 testTag = FerrexQaTags.Phone.searchAction("discover"),
                 contentDescription = "Explicitly discover themes and similar works; watch history is off",
             )
-            if (query.isNotEmpty()) {
+            if (currentQuery.isNotEmpty()) {
                 FerrexActionButton(
                     label = "Clear search",
                     role = FerrexActionRole.Secondary,
                     onClick = {
-                        query = ""
+                        changeQuery("")
                         uiState = PhoneSearchUiState.Idle
                     },
                     modifier = Modifier.fillMaxWidth(),
@@ -207,12 +241,12 @@ fun PhoneSearchPanel(
                 onRerunDiscovery = { pageCursor = null; discoveryRequested = true; retryNonce += 1 },
                 onLoadMore = { pageCursor = it },
                 onClear = {
-                    query = ""
+                    changeQuery("")
                     uiState = PhoneSearchUiState.Idle
                 },
                 resolveImage = { key -> resolutions[key] },
                 onOpenDiagnostics = onOpenDiagnostics,
-                selectedLibraryId = selectedLibraryId,
+                selectedLibraryId = recoveryLibraryId,
                 onClearSelectedCache = onClearSelectedCache,
                 onClearAllCache = onClearAllCache,
                 onChangeServer = onChangeServer,

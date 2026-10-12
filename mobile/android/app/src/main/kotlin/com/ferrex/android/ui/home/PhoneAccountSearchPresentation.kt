@@ -27,6 +27,7 @@ import com.ferrex.android.core.library.LibraryFreshness
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.search.MediaSearchRepository
 import com.ferrex.android.core.search.SearchDetailTarget
+import com.ferrex.android.core.search.SearchMediaFilters
 import com.ferrex.android.core.theaterplate.TheaterPlateAnalyzer
 import com.ferrex.android.core.theaterplate.TheaterPlateViewport
 import com.ferrex.android.ui.components.FerrexActionButton
@@ -34,6 +35,7 @@ import com.ferrex.android.ui.components.FerrexActionRole
 import com.ferrex.android.ui.components.FerrexStatusTone
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.search.PhoneSearchPanel
+import com.ferrex.android.ui.search.PhoneSearchResultTabs
 import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
 import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
 import com.ferrex.android.ui.theaterplate.TheaterPlateBackdropAdaptation
@@ -58,6 +60,10 @@ internal fun SearchDestinationContent(
     onResetConnection: () -> Unit,
     onOpenAccountServer: () -> Unit,
     onOpenDiagnostics: () -> Unit,
+    searchFilters: SearchMediaFilters = SearchMediaFilters(),
+    resultTabs: PhoneSearchResultTabs? = null,
+    query: String? = null,
+    onQueryChange: ((String) -> Unit)? = null,
 ) {
     val analyzer = remember { TheaterPlateAnalyzer() }
     BoxWithConstraints(
@@ -122,12 +128,17 @@ internal fun SearchDestinationContent(
                         imagePipeline = imagePipeline,
                         onOpenResult = onOpenResult,
                         onOpenDiagnostics = onOpenDiagnostics,
-                        selectedLibraryId = selectedLibraryId,
+                        selectedLibraryId = null,
+                        recoveryLibraryId = selectedLibraryId,
                         onClearSelectedCache = onClearSelected,
                         onClearAllCache = onClearAll,
                         onChangeServer = onChangeServer,
                         onResetConnection = onResetConnection,
                         density = density,
+                        searchFilters = searchFilters,
+                        resultTabs = resultTabs,
+                        query = query,
+                        onQueryChange = onQueryChange,
                     )
                 }
                 item {

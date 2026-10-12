@@ -74,7 +74,6 @@ import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
 import com.ferrex.android.ui.theaterplate.FerrexStageSurfaceVariant
 import com.ferrex.android.ui.theaterplate.TheaterPlateResolvedBackdrop
 import com.ferrex.android.ui.theaterplate.TheaterPlateStage
-import com.ferrex.android.ui.theaterplate.TheaterPlateStateLabel
 import com.ferrex.android.ui.theaterplate.rememberTheaterPlateResolvedBackdropState
 import com.ferrex.android.ui.theaterplate.toTheaterPlateBackdropAdaptation
 import com.ferrex.android.ui.theaterplate.tokens
@@ -125,9 +124,7 @@ internal fun HomeDestinationContent(
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
                 item("home-status") {
-                    HomeHeader(state, connectionStatus, playbackNotice, density) {
-                        TheaterPlateStateLabel(resolved.analysis, adaptation = adaptation)
-                    }
+                    HomeHeader(state, connectionStatus, playbackNotice, density)
                 }
                 if (phoneHomeShouldShowStatusNotices(connectionStatus.visible, freshness)) item("home-connection-recovery") {
                     HomeStatusBands(connectionStatus, freshness, density, onRetryConnection, onOpenAccountServer)
@@ -241,14 +238,12 @@ internal fun HomeHeader(
     connectionStatus: AuthenticatedConnectionUi,
     playbackNotice: String?,
     density: FerrexStageDensityFamily,
-    artState: @Composable () -> Unit,
 ) {
     Column(Modifier.fillMaxWidth().testTag(FerrexQaTags.Phone.HomeHeader), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(Modifier.heightIn(min = 28.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(7.dp)) {
             Box(Modifier.size(6.dp).background(PhoneMediaColors.Accent, androidx.compose.foundation.shape.CircleShape))
             Text(connectionStatus.title, style = MaterialTheme.typography.labelSmall, color = PhoneMediaColors.Secondary)
         }
-        artState()
         if (state.requiresPinSetup) HomeStageStatusBand("PIN setup required", "Configure PIN support on the server to use PIN sign-in.", density, tone = FerrexStatusTone.Retry)
         playbackNotice?.let { HomeStageStatusBand("Playback notice", it, density) }
     }

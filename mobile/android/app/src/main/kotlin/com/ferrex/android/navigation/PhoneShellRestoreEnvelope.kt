@@ -4,6 +4,7 @@ import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.playback.MediaRoutePersistence
 import com.ferrex.android.core.library.LibraryInfo
 import com.ferrex.android.core.library.LibraryKind
+import com.ferrex.android.core.search.PhoneSearchResultTab
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -56,10 +57,13 @@ internal data class PhoneShellRestoreEnvelope(
     val browseVisit: String = java.util.UUID.randomUUID().toString(),
     val collectionDirectoryVisit: String = java.util.UUID.randomUUID().toString(),
     val layoutVisits: List<PhoneLayoutVisit> = emptyList(),
+    val searchQuery: String = "",
+    val searchResultTab: String = PhoneSearchResultTab.Movies.name,
 ) {
     val detailRoute: MediaRouteArgs? get() = detail?.let(MediaRoutePersistence::decode)
     val selectedTab: HomeLibraryTab get() = HomeLibraryTab.entries.first { it.name == tab }
     val selectedDestination: PhoneShellDestination get() = PhoneShellDestination.entries.first { it.name == destination }
+    val selectedSearchResultTab: PhoneSearchResultTab get() = PhoneSearchResultTab.valueOf(searchResultTab)
     val selectedLibraryId: String? get() = if (selectedTab == HomeLibraryTab.Movies) movieLibraryId else seriesLibraryId
     val movieView: PhoneLibraryView? get() = libraries.lastOrNull { it.libraryId == movieLibraryId && it.tab == HomeLibraryTab.Movies.name }
     val seriesView: PhoneLibraryView? get() = libraries.lastOrNull { it.libraryId == seriesLibraryId && it.tab == HomeLibraryTab.Series.name }
@@ -94,11 +98,14 @@ internal data class PhoneShellRestoreEnvelope(
         viewports = viewports.distinctBy { it.key }.takeLast((32 - collections.size.coerceAtMost(32)).coerceAtLeast(0)),
         collections = collections.takeLast(32),
         layoutVisits = layoutVisits.distinctBy { it.key to it.view }.takeLast(32),
+        searchQuery = searchQuery.take(MAX_SEARCH_QUERY_LENGTH),
     )
 
     companion object {
         const val KEY = "ferrex.phone.shell.v1"
         const val MAX_BYTES = 64 * 1024
+        // Keep invalid overlong drafts reviewable too; the server enforces its own query limit.
+        const val MAX_SEARCH_QUERY_LENGTH = 4096
         private val json = Json { ignoreUnknownKeys = false }
 
         fun encode(value: PhoneShellRestoreEnvelope): String? {
@@ -122,6 +129,7 @@ internal data class PhoneShellRestoreEnvelope(
             if (value.version != 1 || !value.identity.valid() ||
                 PhoneShellDestination.entries.none { it.name == value.destination } ||
                 HomeLibraryTab.entries.none { it.name == value.tab } ||
+                PhoneSearchResultTab.entries.none { it.name == value.searchResultTab } ||
                 value.browseLayout !in setOf("Wide", "Posters") || value.collectionLayout !in setOf("Wide", "Posters") ||
                 listOf(value.browseVisit, value.collectionDirectoryVisit).any { it.length !in 1..128 } ||
                 listOfNotNull(value.movieLibraryId, value.seriesLibraryId).any { it.isBlank() || it.length > 2048 }) return null

@@ -6,6 +6,7 @@ import com.ferrex.android.core.browse.*
 import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.core.playback.MediaRoutePersistence
 import com.ferrex.android.core.playback.PlaybackRouteContract
+import com.ferrex.android.core.search.PhoneSearchResultTab
 
 /** Consumed facade; executable playback belongs only to the live Activity session. */
 internal class PhoneRouteState(
@@ -22,6 +23,10 @@ internal class PhoneRouteState(
 ) {
     val selectedDestination get() = read().selectedDestination
     fun selectDestination(value: PhoneShellDestination) = change { it.copy(destination = value.name) }
+    val searchQuery get() = read().searchQuery
+    fun changeSearchQuery(value: String) = change { it.copy(searchQuery = value) }
+    val selectedSearchResultTab get() = read().selectedSearchResultTab
+    fun selectSearchResultTab(value: PhoneSearchResultTab) = change { it.copy(searchResultTab = value.name) }
     val selectedTab get() = read().selectedTab
     fun selectTab(value: HomeLibraryTab) = change { it.copy(tab = value.name) }
     val selectedMovieLibraryId get() = read().movieLibraryId
