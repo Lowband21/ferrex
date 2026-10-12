@@ -23,6 +23,9 @@ pub struct CatalogIndicesCapabilities {
     /// Absent/false unless this server accepts an explicit single-library scope.
     #[serde(default)]
     pub library_scoped_indices_v1: bool,
+    /// Absent/false until the bounded native Home executor is wired and tested.
+    #[serde(default)]
+    pub home_row_windows_v1: bool,
     pub supported_sorts: Vec<SortBy>,
     pub supported_filter_modes: Vec<String>,
     pub max_members: usize,

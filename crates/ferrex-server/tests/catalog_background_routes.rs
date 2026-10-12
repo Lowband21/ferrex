@@ -56,7 +56,7 @@ async fn wait_blocked(pool: &PgPool) -> Result<i32> {
 async fn wait_ready(pool: &PgPool, library: Uuid) -> Result<()> {
     tokio::time::timeout(Duration::from_secs(45),async {
         loop {
-            let ready:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM catalog_index_ready WHERE library_id=$1) AND NOT EXISTS(SELECT 1 FROM catalog_index_dirty WHERE library_id=$1) AND NOT EXISTS(SELECT 1 FROM catalog_index_entries e WHERE e.library_id=$1 AND NOT EXISTS(SELECT 1 FROM catalog_index_ready r WHERE r.library_id=e.library_id AND r.generation=e.generation))").bind(library).fetch_one(pool).await?;
+            let ready:bool=sqlx::query_scalar("SELECT EXISTS(SELECT 1 FROM catalog_index_ready WHERE library_id=$1) AND NOT EXISTS(SELECT 1 FROM catalog_index_dirty WHERE library_id=$1) AND NOT EXISTS(SELECT 1 FROM catalog_index_entries e WHERE e.library_id=$1 AND NOT EXISTS(SELECT 1 FROM catalog_index_ready r WHERE r.library_id=e.library_id AND r.storage_generation=e.generation))").bind(library).fetch_one(pool).await?;
             if ready {return Ok(())}
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
@@ -224,7 +224,7 @@ async fn startup_dirty_scope_concurrent_write_permissions_and_shutdown(
     wait_ready(&pool, large).await?;
     let refresh_ms = refresh_started.elapsed().as_secs_f64() * 1000.0;
     worker.shutdown().await;
-    let title:String=sqlx::query_scalar("SELECT e.title FROM catalog_index_entries e JOIN catalog_index_ready r USING(library_id,generation) WHERE e.media_id=$1").bind(Uuid::from_u128(100)).fetch_one(&pool).await?;
+    let title:String=sqlx::query_scalar("SELECT e.title FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.media_id=$1").bind(Uuid::from_u128(100)).fetch_one(&pool).await?;
     assert_eq!(title, "Latest committed title");
     let versions: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM catalog_index_entries WHERE library_id=$1",
@@ -307,7 +307,7 @@ async fn startup_dirty_scope_concurrent_write_permissions_and_shutdown(
     .fetch_one(&pool)
     .await?;
     assert!(!active);
-    let title:String=sqlx::query_scalar("SELECT e.title FROM catalog_index_entries e JOIN catalog_index_ready r USING(library_id,generation) WHERE e.media_id=$1").bind(Uuid::from_u128(100)).fetch_one(&pool).await?;
+    let title:String=sqlx::query_scalar("SELECT e.title FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.media_id=$1").bind(Uuid::from_u128(100)).fetch_one(&pool).await?;
     assert_eq!(title, "After restart");
     let cards=server.post(v1::media::RESOLVE_CARDS).add_header("authorization",&auth).json(&json!({"schema_version":1,"request_id":Uuid::now_v7(),"media_ids":[MediaID::Movie(MovieID(Uuid::from_u128(100)))],"expected":null})).await;
     cards.assert_status_ok();

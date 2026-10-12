@@ -1,5 +1,5 @@
 -- LIMIT prevents a planner flattening the typed point seam into a library scan.
-INSERT INTO catalog_index_entries
+INSERT INTO catalog_index_entries(kind,media_id,library_id,title,title_key,overview,discovered_at,created_at,release_date,release_year,rating,runtime,popularity,bitrate,file_size,content_rating,resolution,genres,watch_ids,poster_iid,backdrop_iid,theme_color,available_seasons,number_of_seasons,home_release_date,generation)
 SELECT s.*,$2::bigint
 FROM unnest($3::text[],$4::uuid[]) q(kind,media_id)
 JOIN LATERAL (

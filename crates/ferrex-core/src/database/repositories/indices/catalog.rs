@@ -22,6 +22,7 @@ pub fn capabilities() -> CatalogIndicesCapabilities {
         all_libraries_v1: true,
         card_summaries_v1: true,
         library_scoped_indices_v1: true,
+        home_row_windows_v1: false,
         supported_sorts: vec![
             SortBy::Title,
             SortBy::DateAdded,
@@ -166,13 +167,22 @@ pub async fn prepare_on(
     corpus: &AuthorizedCorpus,
     scope: &[Uuid],
 ) -> Result<AllLibraryIndexStamp> {
+    let sequence = prepare_catalog_on(connection, corpus, scope).await?;
+    prepare_watch_on(connection, corpus, sequence).await
+}
+
+pub(super) async fn prepare_catalog_on(
+    connection: &mut PgConnection,
+    corpus: &AuthorizedCorpus,
+    scope: &[Uuid],
+) -> Result<i64> {
     if scope
         .iter()
         .any(|id| !corpus.permits_library(LibraryId(*id)))
     {
         return Err(MediaError::NotFound("index_scope_unavailable".into()));
     }
-    let catalog_sequence = sqlx::query_scalar!(
+    Ok(sqlx::query_scalar!(
         r#"SELECT catalog_index_prepare($1) AS "sequence!""#,
         scope
     )
@@ -186,7 +196,14 @@ pub async fn prepare_on(
             MediaError::Conflict(CATALOG_INDEX_PREPARING.into())
         }
         _ => MediaError::Database(error),
-    })?;
+    })?)
+}
+
+pub(super) async fn prepare_watch_on(
+    connection: &mut PgConnection,
+    corpus: &AuthorizedCorpus,
+    catalog_sequence: i64,
+) -> Result<AllLibraryIndexStamp> {
     let watch_sequence=sqlx::query_scalar!("SELECT sequence FROM catalog_index_watch_sequence WHERE account_id=$1 FOR SHARE",corpus.account_id()).fetch_optional(&mut *connection).await?.ok_or_else(||MediaError::Conflict("index_account_changed".into()))?;
     Ok(AllLibraryIndexStamp {
         account_id: corpus.account_id(),
@@ -334,24 +351,31 @@ pub fn observation(
         member_count: items.len(),
     })
 }
-pub async fn all_on(
-    connection: &mut PgConnection,
+pub(super) fn normalize_all_request(
     corpus: &AuthorizedCorpus,
-    request: AllLibraryIndicesRequest,
-) -> Result<AllLibraryIndicesResponse> {
+    request: &AllLibraryIndicesRequest,
+) -> Result<CollectionBrowseQuery> {
     if request.schema_version != 1 {
         return Err(MediaError::Conflict("index_upgrade_required".into()));
     }
     if request.request_id.is_nil() {
         return Err(invalid("nil index request id"));
     }
-    let query = normalize(&request.filters, corpus, request.library_id)?;
-    let stamp =
-        prepare_on(connection, corpus, &query.filters.library_ids).await?;
+    normalize(&request.filters, corpus, request.library_id)
+}
+
+/// Continue on the transaction that admitted this exact scope and stamp.
+pub(super) async fn all_prepared_on(
+    connection: &mut PgConnection,
+    corpus: &AuthorizedCorpus,
+    request: AllLibraryIndicesRequest,
+    query: CollectionBrowseQuery,
+    stamp: AllLibraryIndexStamp,
+) -> Result<AllLibraryIndicesResponse> {
     if request.expected.as_ref().is_some_and(|v| *v != stamp) {
         return Err(MediaError::Conflict("index_changed".into()));
     }
-    let totals=sqlx::query_as!(Count,r#"SELECT kind,count(*) AS "total!" FROM catalog_index_entries e JOIN catalog_index_ready r USING(library_id,generation) WHERE e.library_id=ANY($1) GROUP BY kind"#,&query.filters.library_ids).fetch_all(&mut *connection).await?;
+    let totals=sqlx::query_as!(Count,r#"SELECT kind,count(*) AS "total!" FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.library_id=ANY($1) GROUP BY kind"#,&query.filters.library_ids).fetch_all(&mut *connection).await?;
     let items = entries_on(connection, corpus, &query).await?;
     let mut movies = vec![];
     let mut series = vec![];
@@ -429,20 +453,17 @@ struct CardRow {
     synopsis: Option<String>,
     poster_iid: Option<Uuid>,
     backdrop_iid: Option<Uuid>,
+    theme_color: Option<String>,
+    available_seasons: Option<i32>,
+    number_of_seasons: Option<i32>,
 }
 
-pub async fn cards_on(
+pub(super) async fn cards_prepared_on(
     connection: &mut PgConnection,
-    corpus: &AuthorizedCorpus,
     request: ResolveMediaCardsRequest,
+    libraries: &[Uuid],
+    stamp: AllLibraryIndexStamp,
 ) -> Result<ResolveMediaCardsResponse> {
-    validate_card_request(&request)?;
-    let libraries = corpus
-        .library_ids()
-        .iter()
-        .map(|id| id.0)
-        .collect::<Vec<_>>();
-    let stamp = prepare_on(connection, corpus, &libraries).await?;
     if request
         .expected
         .as_ref()
@@ -471,7 +492,7 @@ pub async fn cards_on(
         "src/database/repositories/indices/cards.sql",
         &kinds,
         &ids,
-        &libraries,
+        libraries,
         MEDIA_CARDS_SYNOPSIS_CHARACTERS as i32
     )
     .fetch_all(connection)
@@ -494,6 +515,13 @@ pub async fn cards_on(
             synopsis: row.synopsis,
             poster_iid: row.poster_iid,
             backdrop_iid: row.backdrop_iid,
+            theme_color: row.theme_color,
+            available_seasons: row
+                .available_seasons
+                .and_then(|n| n.try_into().ok()),
+            number_of_seasons: row
+                .number_of_seasons
+                .and_then(|n| n.try_into().ok()),
         });
         items.push(ResolvedMediaCard {
             media_id,

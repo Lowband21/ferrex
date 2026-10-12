@@ -1,16 +1,17 @@
 //! One server-owned worker, with a database lease across server processes.
 use ferrex_core::database::catalog_projection::{
-    defer_failed, publish, stage_next,
+    PublicationTiming, defer_failed, publish_observed, stage_next,
 };
 use sqlx::PgPool;
 use std::time::Duration;
-use tokio::task::JoinHandle;
+use tokio::{sync::broadcast, task::JoinHandle};
 use tokio_util::sync::CancellationToken;
 use tracing::warn;
 
 pub struct CatalogProjectionWorker {
     cancel: CancellationToken,
     task: JoinHandle<()>,
+    timings: broadcast::Sender<PublicationTiming>,
 }
 impl CatalogProjectionWorker {
     pub fn spawn(pool: PgPool) -> Self {
@@ -22,12 +23,14 @@ impl CatalogProjectionWorker {
         cancel: CancellationToken,
     ) -> Self {
         let token = cancel.clone();
+        let (timings, _) = broadcast::channel(256);
+        let observer = timings.clone();
         let task = tokio::spawn(async move {
             loop {
                 tokio::select! {
                     biased;
                     _ = token.cancelled() => return,
-                    result = maintain(&pool) => {
+                    result = maintain(&pool,&observer) => {
                         if let Err(error) = result {
                             warn!(%error, "catalog projection refresh failed; retrying persisted dirty state");
                         }
@@ -39,7 +42,18 @@ impl CatalogProjectionWorker {
                 }
             }
         });
-        Self { cancel, task }
+        Self {
+            cancel,
+            task,
+            timings,
+        }
+    }
+
+    /// Diagnostic only; bounded ring, never a readiness or publication receipt.
+    pub fn subscribe_publications(
+        &self,
+    ) -> broadcast::Receiver<PublicationTiming> {
+        self.timings.subscribe()
     }
 
     pub async fn shutdown(&mut self) {
@@ -59,7 +73,10 @@ impl Drop for CatalogProjectionWorker {
         self.task.abort();
     }
 }
-async fn maintain(pool: &PgPool) -> Result<(), sqlx::Error> {
+async fn maintain(
+    pool: &PgPool,
+    timings: &broadcast::Sender<PublicationTiming>,
+) -> Result<(), sqlx::Error> {
     let mut connection = pool.acquire().await?;
     // A canceled worker must close its session, never return a session advisory
     // lock to the pool. PostgreSQL releases the lease when the socket closes.
@@ -93,19 +110,20 @@ async fn maintain(pool: &PgPool) -> Result<(), sqlx::Error> {
         .await?;
     // Recover a crash after publish committed but before version retirement.
     // This bulk cleanup runs outside the global publication lock.
-    sqlx::query!("DELETE FROM catalog_index_entries e WHERE NOT EXISTS(SELECT 1 FROM catalog_index_ready r WHERE r.library_id=e.library_id AND r.generation=e.generation) AND NOT EXISTS(SELECT 1 FROM catalog_index_staging s WHERE s.library_id=e.library_id AND s.generation=e.generation)")
+    sqlx::query!("DELETE FROM catalog_index_entries e WHERE NOT EXISTS(SELECT 1 FROM catalog_index_ready r WHERE r.library_id=e.library_id AND r.storage_generation=e.generation) AND NOT EXISTS(SELECT 1 FROM catalog_index_staging s WHERE s.library_id=e.library_id AND s.storage_generation=e.generation)")
         .execute(&mut *connection).await?;
     loop {
         match stage_next(&mut connection).await {
             Ok(Some(staged)) => {
-                publish(&pool, staged).await?;
+                let (_, sample) = publish_observed(pool, staged).await?;
+                let _ = timings.send(sample);
             }
             Ok(None) => tokio::time::sleep(Duration::from_millis(25)).await,
             Err(error) => {
                 let Some(staged) = error.staged else {
                     return Err(error.source);
                 };
-                warn!(library_id=%staged.library_id, generation=staged.generation, error=%error.source,
+                warn!(library_id=%staged.library_id, work_token=staged.work_token, storage_generation=staged.storage_generation, error=%error.source,
                     "catalog library extraction failed; deferring this generation for 30 seconds");
                 defer_failed(&mut connection, staged).await?;
             }

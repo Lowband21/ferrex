@@ -1,13 +1,16 @@
 pub mod catalog;
 use async_trait::async_trait;
 use chrono::{Duration, Utc};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool, Postgres, pool::PoolConnection};
+use std::ops::{Deref, DerefMut};
 use thiserror::Error;
 use uuid::Uuid;
 
 use crate::{
     api::types::{
-        RATING_DECIMAL_SCALE, RatingValue, filters::FilterIndicesRequest,
+        RATING_DECIMAL_SCALE, RatingValue,
+        catalog_indices::{AllLibraryIndexStamp, CATALOG_INDEX_PREPARING},
+        filters::FilterIndicesRequest,
     },
     database::repository_ports::indices::IndicesRepository,
     domain::watch::WatchStatusFilter,
@@ -19,6 +22,140 @@ use crate::{
 #[derive(Clone, Debug)]
 pub struct PostgresIndicesRepository {
     pool: PgPool,
+}
+
+/// An interrupted query/transaction must never return an active socket to the
+/// pool. Only a confirmed COMMIT or ROLLBACK permits normal pool return.
+struct CatalogReadConnection(Option<PoolConnection<Postgres>>);
+
+impl Deref for CatalogReadConnection {
+    type Target = PgConnection;
+
+    fn deref(&self) -> &Self::Target {
+        self.0.as_deref().expect("owned catalog read connection")
+    }
+}
+
+impl DerefMut for CatalogReadConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.0
+            .as_deref_mut()
+            .expect("owned catalog read connection")
+    }
+}
+
+impl Drop for CatalogReadConnection {
+    fn drop(&mut self) {
+        if let Some(connection) = self.0.take() {
+            drop(connection.detach());
+        }
+    }
+}
+
+impl CatalogReadConnection {
+    async fn finish(mut self, statement: &str) -> Result<()> {
+        sqlx::query(statement).execute(&mut *self).await?;
+        // The transaction has ended and its ReadyForQuery was consumed.
+        drop(self.0.take());
+        Ok(())
+    }
+
+    async fn statement_budget(
+        &mut self,
+        deadline: tokio::time::Instant,
+    ) -> Result<()> {
+        let remaining = deadline
+            .saturating_duration_since(tokio::time::Instant::now())
+            .as_millis()
+            .clamp(1, 5_000);
+        sqlx::query("SELECT set_config('statement_timeout', $1, true)")
+            .bind(format!("{remaining}ms"))
+            .execute(&mut **self)
+            .await?;
+        Ok(())
+    }
+}
+
+/// Admission alone may retry Preparing, within the original request deadline.
+/// Every failed attempt ends before waiting; successful fences stay held through
+/// the existing query, encoding, final verification and commit.
+async fn admit_catalog_read(
+    pool: &PgPool,
+    corpus: &crate::domain::content_access::AuthorizedCorpus,
+    scope: &[Uuid],
+    admission_deadline: tokio::time::Instant,
+    timeout_code: &'static str,
+) -> Result<(CatalogReadConnection, AllLibraryIndexStamp)> {
+    let mut observed_preparing = false;
+    loop {
+        let exhausted = MediaError::Conflict(
+            if observed_preparing {
+                CATALOG_INDEX_PREPARING
+            } else {
+                timeout_code
+            }
+            .into(),
+        );
+        if tokio::time::Instant::now() >= admission_deadline {
+            return Err(exhausted);
+        }
+        let attempt = async {
+            let mut connection =
+                CatalogReadConnection(Some(pool.acquire().await?));
+            sqlx::query("BEGIN").execute(&mut *connection).await?;
+            sqlx::query!("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
+                .execute(&mut *connection)
+                .await?;
+            // Bound server-side lock waits even if this future is canceled.
+            connection.statement_budget(admission_deadline).await?;
+            let prepared = async {
+                catalog::lock_authority_on(&mut connection, corpus).await?;
+                connection.statement_budget(admission_deadline).await?;
+                let sequence =
+                    catalog::prepare_catalog_on(&mut connection, corpus, scope)
+                        .await?;
+                connection.statement_budget(admission_deadline).await?;
+                catalog::prepare_watch_on(&mut connection, corpus, sequence)
+                    .await
+            }
+            .await;
+            match prepared {
+                Ok(stamp) => Ok((connection, stamp)),
+                Err(error) => {
+                    connection.finish("ROLLBACK").await?;
+                    Err(error)
+                }
+            }
+        };
+        match tokio::time::timeout_at(admission_deadline, attempt).await {
+            Ok(Ok(admitted)) => {
+                if tokio::time::Instant::now() >= admission_deadline {
+                    return Err(exhausted);
+                }
+                return Ok(admitted);
+            }
+            Ok(Err(MediaError::Conflict(code)))
+                if code == CATALOG_INDEX_PREPARING =>
+            {
+                observed_preparing = true;
+            }
+            Ok(Err(MediaError::Database(sqlx::Error::Database(db))))
+                if db.code().as_deref() == Some("57014") =>
+            {
+                return Err(exhausted);
+            }
+            Ok(Err(error)) => return Err(error),
+            Err(_) => return Err(exhausted),
+        }
+        let now = tokio::time::Instant::now();
+        if now >= admission_deadline {
+            return Err(MediaError::Conflict(CATALOG_INDEX_PREPARING.into()));
+        }
+        tokio::time::sleep_until(
+            (now + std::time::Duration::from_millis(5)).min(admission_deadline),
+        )
+        .await;
+    }
 }
 
 #[derive(Debug)]
@@ -244,27 +381,37 @@ impl IndicesRepository for PostgresIndicesRepository {
         corpus: &crate::domain::content_access::AuthorizedCorpus,
         request: crate::api::types::media_cards::ResolveMediaCardsRequest,
     ) -> Result<Vec<u8>> {
-        let deadline = tokio::time::Instant::now()
+        let started = tokio::time::Instant::now();
+        let deadline = started
             + std::time::Duration::from_secs(
                 crate::api::types::media_cards::MEDIA_CARDS_DEADLINE_SECONDS,
             );
         tokio::time::timeout_at(deadline, async {
-            let mut tx = self.pool.begin().await?;
-            sqlx::query!("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query!("SET LOCAL statement_timeout='5s'")
-                .execute(&mut *tx)
-                .await?;
-            catalog::lock_authority_on(&mut tx, corpus).await?;
-            let response = catalog::cards_on(&mut tx, corpus, request).await?;
+            catalog::validate_card_request(&request)?;
+            let libraries = corpus
+                .library_ids()
+                .iter()
+                .map(|id| id.0)
+                .collect::<Vec<_>>();
+            let (mut tx, stamp) = admit_catalog_read(
+                &self.pool,
+                corpus,
+                &libraries,
+                (started + std::time::Duration::from_millis(500)).min(deadline),
+                "media_card_timeout",
+            )
+            .await?;
+            tx.statement_budget(deadline).await?;
+            let response =
+                catalog::cards_prepared_on(&mut tx, request, &libraries, stamp)
+                    .await?;
             let stamp = response.stamp.clone();
             let bytes = catalog::encode_cards(response)?;
             catalog::verify_stamp_on(&mut tx, corpus, &stamp).await?;
             if tokio::time::Instant::now() >= deadline {
                 return Err(MediaError::Conflict("media_card_timeout".into()));
             }
-            tx.commit().await?;
+            tx.finish("COMMIT").await?;
             Ok(bytes)
         })
         .await
@@ -276,18 +423,23 @@ impl IndicesRepository for PostgresIndicesRepository {
         corpus: &crate::domain::content_access::AuthorizedCorpus,
         request: crate::api::types::catalog_indices::AllLibraryIndicesRequest,
     ) -> Result<Vec<u8>> {
-        let deadline =
-            tokio::time::Instant::now() + std::time::Duration::from_secs(6);
+        let started = tokio::time::Instant::now();
+        let deadline = started + std::time::Duration::from_secs(6);
         tokio::time::timeout_at(deadline, async {
-            let mut tx = self.pool.begin().await?;
-            sqlx::query!("SET TRANSACTION ISOLATION LEVEL READ COMMITTED")
-                .execute(&mut *tx)
-                .await?;
-            sqlx::query!("SET LOCAL statement_timeout='5s'")
-                .execute(&mut *tx)
-                .await?;
-            catalog::lock_authority_on(&mut tx, corpus).await?;
-            let response = catalog::all_on(&mut tx, corpus, request).await?;
+            let query = catalog::normalize_all_request(corpus, &request)?;
+            let (mut tx, stamp) = admit_catalog_read(
+                &self.pool,
+                corpus,
+                &query.filters.library_ids,
+                (started + std::time::Duration::from_millis(500)).min(deadline),
+                "catalog_index_timeout",
+            )
+            .await?;
+            tx.statement_budget(deadline).await?;
+            let response = catalog::all_prepared_on(
+                &mut tx, corpus, request, query, stamp,
+            )
+            .await?;
             let stamp = response.stamp.clone();
             let bytes = serde_json::to_vec(&crate::api::ApiResponse::success(
                 response,
@@ -298,7 +450,7 @@ impl IndicesRepository for PostgresIndicesRepository {
                     "catalog_index_timeout".into(),
                 ));
             }
-            tx.commit().await?;
+            tx.finish("COMMIT").await?;
             Ok(bytes)
         })
         .await

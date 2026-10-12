@@ -607,7 +607,7 @@ async fn indexed_catalog_scale_authority_refresh_save_and_bounded_hydration(
     // Inject derived rows solely to exercise the production 100001-match
     // refusal without a second full-metadata fixture. No truncated success.
     state.unit_of_work().content_access.update_policy(owner,owner,ferrex_core::api::types::content_access::UpdateContentAccessRequest {expected_revision:3,all_libraries:false,library_ids:vec![ferrex_model::LibraryId(movies)]}).await?;
-    sqlx::query("INSERT INTO catalog_index_entries(kind,media_id,library_id,title,title_key,genres,watch_ids,generation) SELECT 'movie',lpad(to_hex(n),32,'0')::uuid,$1,'Bound '||n,'bound '||n,'{}'::text[],ARRAY[lpad(to_hex(n),32,'0')::uuid],r.generation FROM generate_series(1000000,1100000) n CROSS JOIN catalog_index_ready r WHERE r.library_id=$1").bind(movies).execute(&pool).await?;
+    sqlx::query("INSERT INTO catalog_index_entries(kind,media_id,library_id,title,title_key,genres,watch_ids,generation) SELECT 'movie',lpad(to_hex(n),32,'0')::uuid,$1,'Bound '||n,'bound '||n,'{}'::text[],ARRAY[lpad(to_hex(n),32,'0')::uuid],r.storage_generation FROM generate_series(1000000,1100000) n CROSS JOIN catalog_index_ready r WHERE r.library_id=$1").bind(movies).execute(&pool).await?;
     server
         .post(v1::libraries::ALL_INDICES)
         .add_header("authorization", &auth)

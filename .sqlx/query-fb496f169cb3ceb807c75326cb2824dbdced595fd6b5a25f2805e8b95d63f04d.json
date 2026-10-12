@@ -1,0 +1,17 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO catalog_index_completion(library_id,work_token,applied_revision,storage_generation) VALUES($1,$2,$3,$4) ON CONFLICT(library_id) DO UPDATE SET work_token=EXCLUDED.work_token,applied_revision=EXCLUDED.applied_revision,storage_generation=EXCLUDED.storage_generation",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fb496f169cb3ceb807c75326cb2824dbdced595fd6b5a25f2805e8b95d63f04d"
+}

@@ -1,0 +1,26 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE catalog_index_dirty SET last_attempted_at=clock_timestamp() WHERE library_id=(SELECT library_id FROM catalog_index_dirty WHERE retry_after<=clock_timestamp() ORDER BY last_attempted_at,source_revision,library_id LIMIT 1) RETURNING library_id,source_revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "library_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "source_revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": []
+    },
+    "nullable": [
+      false,
+      false
+    ]
+  },
+  "hash": "cb38956ffd508340ab40735b069b6b776a86aebc404e2785dc41d9af60a9f2ea"
+}

@@ -4,6 +4,7 @@
 //! concrete repositories, Postgres extensions, and traits used by higher-level
 //! application services.
 
+pub mod catalog_migrations;
 /// Background scalar catalog maintenance, separate from request execution.
 pub mod catalog_projection;
 

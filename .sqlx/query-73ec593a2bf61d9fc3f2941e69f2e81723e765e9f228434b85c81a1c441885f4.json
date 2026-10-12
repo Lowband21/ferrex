@@ -1,0 +1,34 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT work_token,storage_generation,warm FROM catalog_index_staging WHERE library_id=$1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "work_token",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 1,
+        "name": "storage_generation",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "warm",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "73ec593a2bf61d9fc3f2941e69f2e81723e765e9f228434b85c81a1c441885f4"
+}

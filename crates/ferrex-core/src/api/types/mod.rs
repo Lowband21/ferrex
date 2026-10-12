@@ -144,6 +144,7 @@ pub mod semantic_discovery;
 pub mod companion;
 pub mod history;
 pub mod home;
+pub mod home_rows;
 pub mod native_capabilities;
 
 pub mod tv_authorization;

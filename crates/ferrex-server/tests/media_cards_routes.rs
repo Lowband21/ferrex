@@ -55,6 +55,146 @@ async fn all(
     let value: Value = response.json();
     serde_json::from_value(value["data"].clone()).unwrap()
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn native_poster_scalars_use_valid_owned_artwork_and_revision_fences(
+    pool: PgPool,
+) -> Result<()> {
+    let app =
+        common::build_test_app_with_hooks(pool.clone(), &NoopStartupHooks)
+            .await?;
+    let (router, state, _temp) = app.into_parts();
+    let router: Router<()> = router.with_state(state.clone());
+    let server = TestServer::builder()
+        .http_transport()
+        .build(router.into_make_service_with_connect_info::<SocketAddr>())
+        .map_err(|e| anyhow::anyhow!(e.to_string()))?;
+    let (owner, token) =
+        common::create_test_account(&server, &state, "poster_scalar_owner")
+            .await?;
+    let auth = format!("Bearer {token}");
+    let (movies, series, hidden) =
+        (Uuid::now_v7(), Uuid::now_v7(), Uuid::now_v7());
+    catalog_fixture::seed(&pool, movies, series, hidden).await?;
+    state.unit_of_work().content_access.update_policy(owner,owner,ferrex_core::api::types::content_access::UpdateContentAccessRequest{expected_revision:1,all_libraries:false,library_ids:vec![LibraryId(movies),LibraryId(series)]}).await?;
+    let wanted = [movie(1), MediaID::Series(SeriesID(id(1))), movie(99998)];
+    let initial = cards(&pool, &server, &auth, &wanted).await;
+    assert_eq!(initial.items[0].summary.as_ref().unwrap().theme_color, None);
+    assert_eq!(
+        initial.items[1].summary.as_ref().unwrap().available_seasons,
+        Some(1)
+    );
+    assert_eq!(
+        initial.items[1].summary.as_ref().unwrap().number_of_seasons,
+        None
+    );
+    assert_eq!(initial.items[2].library_id, None);
+    assert_eq!(initial.items[2].summary, None);
+
+    sqlx::query(
+        "UPDATE movie_references SET theme_color='#335577' WHERE id=$1",
+    )
+    .bind(id(1))
+    .execute(&pool)
+    .await?;
+    sqlx::query("UPDATE series SET theme_color='#112233' WHERE id=$1")
+        .bind(id(1))
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||jsonb_build_object('number_of_seasons',5) WHERE media_kind='series' AND media_id=$1").bind(id(1)).execute(&pool).await?;
+    let season = id(90001);
+    // Native available_seasons counts local references, including an empty
+    // season; it is not the count of seasons with a playable episode.
+    sqlx::query("INSERT INTO season_references(id,series_id,library_id,season_number,tmdb_series_id) VALUES($1,$2,$3,2,2797)").bind(season).bind(id(1)).bind(series).execute(&pool).await?;
+    let preparing = server
+        .post(v1::media::RESOLVE_CARDS)
+        .add_header("authorization", &auth)
+        .json(&request(&wanted))
+        .await;
+    preparing.assert_status(StatusCode::CONFLICT);
+    assert_eq!(
+        preparing.json::<Value>()["error"]["code"],
+        "catalog_index_preparing"
+    );
+    let updated = cards(&pool, &server, &auth, &wanted).await;
+    assert!(updated.stamp.catalog_sequence > initial.stamp.catalog_sequence);
+    let movie_card = updated.items[0].summary.as_ref().unwrap();
+    let series_card = updated.items[1].summary.as_ref().unwrap();
+    assert_eq!(updated.items[0].library_id, Some(LibraryId(movies)));
+    assert_eq!(updated.items[1].library_id, Some(LibraryId(series)));
+    assert_eq!(movie_card.theme_color.as_deref(), Some("#335577"));
+    assert_eq!(series_card.theme_color.as_deref(), Some("#112233"));
+    assert_eq!(series_card.available_seasons, Some(2));
+    assert_eq!(series_card.number_of_seasons, Some(5));
+    assert_eq!(updated.items[2].summary, None);
+
+    sqlx::query("DELETE FROM season_references WHERE id=$1")
+        .bind(season)
+        .execute(&pool)
+        .await?;
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||jsonb_build_object('number_of_seasons',NULL) WHERE media_kind='series' AND media_id=$1").bind(id(1)).execute(&pool).await?;
+    let missing = cards(&pool, &server, &auth, &wanted).await;
+    assert_eq!(
+        missing.items[1].summary.as_ref().unwrap().available_seasons,
+        Some(1)
+    );
+    assert_eq!(
+        missing.items[1].summary.as_ref().unwrap().number_of_seasons,
+        None
+    );
+    // Normalized metadata requires a real poster variant owned by this Series.
+    // Keep that FK and NOT NULL contract while testing snapshot precedence.
+    let fallback_poster = id(90002);
+    sqlx::query("INSERT INTO tmdb_image_variants(id,image_variant,tmdb_path,media_id,media_type,width,height,vote_avg,vote_cnt,is_primary) VALUES($1,'poster','/fixture/series-fallback.jpg',$2,'series',100,150,0,0,true)").bind(fallback_poster).bind(id(1)).execute(&pool).await?;
+    sqlx::query("INSERT INTO series_metadata(series_id,tmdb_id,name,number_of_seasons,primary_poster_image_id) VALUES($1,2797,'Fallback',9,$2)").bind(id(1)).bind(fallback_poster).execute(&pool).await?;
+    let ignored: i64 =
+        sqlx::query_scalar("SELECT sequence FROM catalog_index_state")
+            .fetch_one(&pool)
+            .await?;
+    assert_eq!(
+        ignored, missing.stamp.catalog_sequence,
+        "snapshot null remains authoritative over normalized season counts"
+    );
+    sqlx::query("DELETE FROM media_metadata_snapshots WHERE media_kind='series' AND media_id=$1").bind(id(1)).execute(&pool).await?;
+    let fallback = cards(&pool, &server, &auth, &wanted).await;
+    assert_eq!(
+        fallback.items[1].summary.as_ref().unwrap().poster_iid,
+        Some(fallback_poster)
+    );
+    assert_eq!(
+        fallback.items[1]
+            .summary
+            .as_ref()
+            .unwrap()
+            .number_of_seasons,
+        Some(9)
+    );
+
+    // Equal legacy dates can have different strict Home validity. A source
+    // change between them must invalidate Home even if Browse's date is equal.
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||jsonb_build_object('release_date','2024-01-01') WHERE media_kind='movie' AND media_id=ANY($1)").bind(vec![id(1),id(2)]).execute(&pool).await?;
+    let valid = cards(&pool, &server, &auth, &wanted).await;
+    sqlx::query("UPDATE media_metadata_snapshots SET payload=payload||jsonb_build_object('release_date','2024-1-1') WHERE media_kind='movie' AND media_id=$1").bind(id(1)).execute(&pool).await?;
+    let changed: i64 =
+        sqlx::query_scalar("SELECT sequence FROM catalog_index_state")
+            .fetch_one(&pool)
+            .await?;
+    assert!(changed > valid.stamp.catalog_sequence);
+    catalog_fixture::refresh(&pool).await?;
+    let dates: Vec<(Uuid, String, Option<String>)> = sqlx::query_as("SELECT e.media_id,e.release_date::text,e.home_release_date::text FROM catalog_index_entries e JOIN catalog_index_ready r ON r.library_id=e.library_id AND r.storage_generation=e.generation WHERE e.kind='movie' AND e.media_id=ANY($1) ORDER BY e.media_id").bind(vec![id(1),id(2)]).fetch_all(&pool).await?;
+    assert_eq!(
+        dates,
+        vec![
+            (id(1), "2024-01-01".into(), None),
+            (id(2), "2024-01-01".into(), Some("2024-01-01".into()))
+        ]
+    );
+    println!(
+        "HOME_POSTER_SCALAR_EVIDENCE {}",
+        json!({"typed_collision_and_owner_fields":true,"theme_and_local_season_changes_invalidate":true,"snapshot_null_blocks_normalized_fallback":true,"snapshot_removal_exposes_fallback":true,"normalized_fallback_has_owned_poster_variant":true,"home_strict_date_does_not_change_browse_date":true,"strict_validity_change_advances_sequence":true,"denied_member_has_no_poster_fields":true})
+    );
+    Ok(())
+}
 async fn wait_for_relation(pool: &PgPool, relation: &str) -> Result<()> {
     for _ in 0..200 {
         let waiting=sqlx::query_scalar::<_,bool>("SELECT EXISTS(SELECT 1 FROM pg_locks l JOIN pg_stat_activity a ON a.pid=l.pid WHERE a.datname=current_database() AND l.relation=$1::regclass AND NOT l.granted)").bind(relation).fetch_one(pool).await?;
@@ -134,7 +274,7 @@ fn assert_bounded_card_lookup(value: &Value, demand: u64) {
 }
 
 #[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
-async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
+async fn card_summaries_with_poster_scalars_preserve_scale_artwork_bounds_and_disclosure_fences(
     pool: PgPool,
 ) -> Result<()> {
     let app =
@@ -196,9 +336,18 @@ async fn card_summaries_scale_artwork_bounds_and_disclosure_fences(
                     .keys()
                     .map(String::as_str)
                     .collect::<std::collections::BTreeSet<_>>(),
-                ["title", "year", "synopsis", "poster_iid", "backdrop_iid"]
-                    .into_iter()
-                    .collect()
+                [
+                    "title",
+                    "year",
+                    "synopsis",
+                    "poster_iid",
+                    "backdrop_iid",
+                    "theme_color",
+                    "available_seasons",
+                    "number_of_seasons",
+                ]
+                .into_iter()
+                .collect()
             );
         }
         assert!(

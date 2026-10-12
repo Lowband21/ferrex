@@ -11,6 +11,7 @@ pub mod v1 {
             "/api/v1/channels/collection-preview";
     }
     pub mod home {
+        pub const READ_ROWS: &str = v1_path!("/home/rows:read");
         pub const ATTACH: &str = v1_path!("/home/rows:attach");
         pub const DETACH: &str = v1_path!("/home/rows:detach");
         pub const ROOT: &str = v1_path!("/home");

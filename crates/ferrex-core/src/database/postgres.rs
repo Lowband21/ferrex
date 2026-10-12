@@ -502,6 +502,7 @@ impl PostgresDatabase {
         let mut conn = self.pool.acquire().await.map_err(|e| {
             MediaError::Internal(format!("Database connection failed: {}", e))
         })?;
+        conn.close_on_drop();
         sqlx::query!("SET search_path = ferrex, public")
             .execute(&mut *conn)
             .await
@@ -512,7 +513,12 @@ impl PostgresDatabase {
                 ))
             })?;
 
-        crate::MIGRATOR.run(&mut *conn).await.map_err(|e| {
+        crate::database::catalog_migrations::run_guarded(
+            conn,
+            &crate::MIGRATOR,
+        )
+        .await
+        .map_err(|e| {
             MediaError::Internal(format!("Migration failed: {}", e))
         })?;
 

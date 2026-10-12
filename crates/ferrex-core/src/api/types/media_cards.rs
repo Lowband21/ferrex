@@ -29,6 +29,26 @@ pub struct MediaCardSummary {
     pub synopsis: Option<String>,
     pub poster_iid: Option<Uuid>,
     pub backdrop_iid: Option<Uuid>,
+    /// Canonical reference color, preserving the native color-parser input.
+    #[serde(default)]
+    pub theme_color: Option<String>,
+    /// Local season-reference count, matching native series-bundle captions.
+    #[serde(default)]
+    pub available_seasons: Option<u16>,
+    /// Snapshot presence, including null, takes precedence over normalized data.
+    #[serde(default)]
+    pub number_of_seasons: Option<u16>,
+}
+
+impl MediaCardSummary {
+    /// Retained struct and owned string allocation bytes. Cache owners add their
+    /// own entry/key overhead; new poster scalars are included here together.
+    pub fn retained_bytes(&self) -> usize {
+        std::mem::size_of::<Self>()
+            + self.title.capacity()
+            + self.synopsis.as_ref().map_or(0, String::capacity)
+            + self.theme_color.as_ref().map_or(0, String::capacity)
+    }
 }
 
 /// One result per requested identity in request order. Both optional fields
