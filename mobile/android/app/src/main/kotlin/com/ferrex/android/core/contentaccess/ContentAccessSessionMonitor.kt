@@ -4,6 +4,8 @@ import com.ferrex.android.core.api.AuthInterceptor
 import com.ferrex.android.core.auth.AuthManager
 import com.ferrex.android.core.auth.SessionState
 import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.core.diagnostics.BootstrapDiagnostics
+import com.ferrex.android.core.diagnostics.BootstrapDiagnostics.MonitorOutcome
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.coroutineScope
@@ -59,30 +61,70 @@ class ContentAccessSessionMonitor(
     }
 
     private suspend fun verify(session: SessionState.Authenticated) {
-        val token = authInterceptor.accessToken ?: return revoke()
+        val diagnostic = BootstrapDiagnostics.monitorProbe()
+        val token = authInterceptor.accessToken ?: run {
+            diagnostic?.emit(MonitorOutcome.NoTokenRevoke)
+            return revoke()
+        }
         val sessionEpoch = authInterceptor.sessionEpoch
         val result = withContext(Dispatchers.IO) {
             runCatching {
                 val request = Request.Builder().url("${session.serverUrl.trimEnd('/')}/api/v1/users/me/content-access")
                     .header("Authorization", "Bearer $token").get().build()
                 httpClient.newCall(request).execute().use { response ->
+                    diagnostic?.httpSuccess = BootstrapDiagnostics.flag(response.isSuccessful)
                     if (!response.isSuccessful) return@use null
+                    diagnostic?.envelopeDecoded = BootstrapDiagnostics.Flag.No
                     val envelope = json.decodeFromString<VerificationEnvelope>(response.body?.string().orEmpty())
-                    envelope.data?.takeIf { envelope.status == "success" && it.accountId == session.user.id && it.currentAt(System.currentTimeMillis()) }
+                    diagnostic?.envelopeDecoded = BootstrapDiagnostics.Flag.Yes
+                    diagnostic?.snapshotPresent = BootstrapDiagnostics.flag(envelope.data != null)
+                    envelope.data?.takeIf {
+                        (envelope.status == "success").also { diagnostic?.envelopeSuccess = BootstrapDiagnostics.flag(it) } &&
+                            (it.accountId == session.user.id).also { diagnostic?.accountMatches = BootstrapDiagnostics.flag(it) } && run {
+                                val now = System.currentTimeMillis()
+                                it.currentAt(now).also { admitted ->
+                                    if (diagnostic != null) diagnostic.clock = BootstrapDiagnostics.clock(it, now, admitted)
+                                }
+                            }
+                    }
                 }
             }
         }
         val active = authManager.sessionState.value as? SessionState.Authenticated
-        if (active == null || active.serverUrl != session.serverUrl || active.user.id != session.user.id || authInterceptor.accessToken != token || authInterceptor.sessionEpoch != sessionEpoch) return
+        diagnostic?.emit(MonitorOutcome.Response)
+        if ((active == null).also { diagnostic?.activeAuthenticated = BootstrapDiagnostics.flag(!it) } ||
+            (active?.serverUrl != session.serverUrl).also { diagnostic?.serverMatches = BootstrapDiagnostics.flag(!it) } ||
+            (active?.user?.id != session.user.id).also { diagnostic?.userMatches = BootstrapDiagnostics.flag(!it) } ||
+            (authInterceptor.accessToken != token).also { diagnostic?.tokenMatches = BootstrapDiagnostics.flag(!it) } ||
+            (authInterceptor.sessionEpoch != sessionEpoch).also { diagnostic?.sessionEpochMatches = BootstrapDiagnostics.flag(!it) }) {
+            diagnostic?.emit(MonitorOutcome.RequestStaleIgnored)
+            return
+        }
         val snapshot = result.getOrElse { error ->
-            if (error is IOException) return // Expiry task still closes the retained grant at its deadline.
+            if (error is IOException) {
+                diagnostic?.emit(MonitorOutcome.TransportIoRetained)
+                return // Expiry task still closes the retained grant at its deadline.
+            }
+            diagnostic?.emit(if (diagnostic?.envelopeDecoded == BootstrapDiagnostics.Flag.No)
+                MonitorOutcome.DecodeFailedRevoke else MonitorOutcome.NonIoFailedRevoke)
             return revoke()
-        } ?: return revoke()
+        } ?: run {
+            diagnostic?.emit(if (diagnostic?.httpSuccess == BootstrapDiagnostics.Flag.No)
+                MonitorOutcome.HttpRejectedRevoke else MonitorOutcome.SnapshotRejectedRevoke)
+            return revoke()
+        }
         val old = ContentAccessAuthority.snapshot(session.serverUrl, session.user.id)
         if (old != null && old.serverId == snapshot.serverId &&
-            (snapshot.policyRevision < old.policyRevision || snapshot.corpusRevision < old.corpusRevision)) return
-        if (old?.cacheKey != snapshot.cacheKey || old?.permittedLibraryIds != snapshot.permittedLibraryIds) revoke()
-        ContentAccessAuthority.observe(session.serverUrl, session.user.id, snapshot)
+            (snapshot.policyRevision < old.policyRevision || snapshot.corpusRevision < old.corpusRevision)) {
+            diagnostic?.emit(MonitorOutcome.RevisionRegressionIgnored)
+            return
+        }
+        if (old?.cacheKey != snapshot.cacheKey || old?.permittedLibraryIds != snapshot.permittedLibraryIds) {
+            diagnostic?.emit(MonitorOutcome.ScopeReplacementRevoke)
+            revoke()
+        }
+        val admitted = ContentAccessAuthority.observe(session.serverUrl, session.user.id, snapshot)
+        diagnostic?.emit(if (admitted) MonitorOutcome.ObserveAdmitted else MonitorOutcome.ObserveRefused)
     }
 
     private fun revoke() {
