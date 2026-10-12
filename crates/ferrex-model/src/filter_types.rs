@@ -25,6 +25,14 @@ pub enum UiGenre {
     Thriller,
     War,
     Western,
+    ActionAdventure,
+    Kids,
+    News,
+    Reality,
+    SciFiFantasy,
+    Soap,
+    Talk,
+    WarPolitics,
 }
 
 impl UiGenre {
@@ -52,6 +60,34 @@ impl UiGenre {
         ]
     }
 
+    /// Catalog genre names are different for Movies and Series.
+    pub fn for_library_type(
+        kind: crate::library::LibraryType,
+    ) -> &'static [UiGenre] {
+        use UiGenre::*;
+        match kind {
+            crate::library::LibraryType::Movies => Self::all(),
+            crate::library::LibraryType::Series => &[
+                ActionAdventure,
+                Animation,
+                Comedy,
+                Crime,
+                Documentary,
+                Drama,
+                Family,
+                Kids,
+                Mystery,
+                News,
+                Reality,
+                SciFiFantasy,
+                Soap,
+                Talk,
+                WarPolitics,
+                Western,
+            ],
+        }
+    }
+
     pub fn api_name(&self) -> &'static str {
         match self {
             UiGenre::Action => "Action",
@@ -72,6 +108,14 @@ impl UiGenre {
             UiGenre::Thriller => "Thriller",
             UiGenre::War => "War",
             UiGenre::Western => "Western",
+            UiGenre::ActionAdventure => "Action & Adventure",
+            UiGenre::Kids => "Kids",
+            UiGenre::News => "News",
+            UiGenre::Reality => "Reality",
+            UiGenre::SciFiFantasy => "Sci-Fi & Fantasy",
+            UiGenre::Soap => "Soap",
+            UiGenre::Talk => "Talk",
+            UiGenre::WarPolitics => "War & Politics",
         }
     }
 }
