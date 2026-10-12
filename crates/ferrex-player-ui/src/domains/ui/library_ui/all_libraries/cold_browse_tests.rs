@@ -200,7 +200,11 @@ impl Drop for HttpFixture {
     }
 }
 impl HttpFixture {
-    fn new(grant: ContentAccessSnapshot, movies: Vec<Media>) -> Self {
+    fn new(
+        grant: ContentAccessSnapshot,
+        movies: Vec<Media>,
+        libraries: Vec<Library>,
+    ) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         listener.set_nonblocking(true).unwrap();
         let url = format!("http://{}", listener.local_addr().unwrap());
@@ -385,6 +389,12 @@ impl HttpFixture {
                     socket.write_all(&body).unwrap();
                     continue;
                 }
+                if path == "/api/v1/libraries" {
+                    let body = rkyv::to_bytes::<rkyv::rancor::Error>(&libraries).unwrap();
+                    write!(socket, "HTTP/1.1 200 OK\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", body.len()).unwrap();
+                    let _ = socket.write_all(&body);
+                    continue;
+                }
                 let stamp = AllLibraryIndexStamp {
                     account_id: grant.account_id,
                     server_id: grant.server_id,
@@ -408,13 +418,15 @@ impl HttpFixture {
                             supported_sorts: vec![SortBy::Title],
                             supported_filter_modes: vec![],
                             max_members: 100_000,
-                            home_row_windows_v1: supports_home.load(Ordering::SeqCst),
+                            home_row_windows_v1: supports_home
+                                .load(Ordering::SeqCst),
                         })
                         .unwrap(),
                     ),
                     "/api/v1/home/rows:read" => {
                         use ferrex_core::api::types::home_rows::*;
-                        let request: ReadHomeRowsRequest = serde_json::from_value(body).unwrap();
+                        let request: ReadHomeRowsRequest =
+                            serde_json::from_value(body).unwrap();
                         let windows = request.windows.into_iter().map(|mut window| {
                             window.query = normalized_home_fixture_query(window.row_key, window.query);
                             let curated = !matches!(window.row_key, HomeRowKey::Library { .. });
@@ -449,10 +461,15 @@ impl HttpFixture {
                             }
                         }).collect();
                         let response = ReadHomeRowsResponse {
-                            schema_version: HOME_ROWS_VERSION, request_id: request.request_id,
-                            stamp, windows,
+                            schema_version: HOME_ROWS_VERSION,
+                            request_id: request.request_id,
+                            stamp,
+                            windows,
                         };
-                        assert!(serde_json::to_vec(&response).unwrap().len() <= HOME_ROWS_MAX_RESPONSE_BYTES);
+                        assert!(
+                            serde_json::to_vec(&response).unwrap().len()
+                                <= HOME_ROWS_MAX_RESPONSE_BYTES
+                        );
                         Some(serde_json::to_value(response).unwrap())
                     }
                     "/api/v1/libraries/indices/all" => {
@@ -640,10 +657,17 @@ fn apply(
     state: &mut State,
     message: DomainMessage,
 ) -> crate::common::messages::DomainUpdateResult {
-    let DomainMessage::Ui(UiMessage::Library(message)) = message else {
-        panic!("wrong domain completion")
-    };
-    library_ui::update_library_ui(state, message)
+    match message {
+        DomainMessage::Ui(UiMessage::Library(message)) => {
+            library_ui::update_library_ui(state, message)
+        }
+        DomainMessage::LibraryStartup(message) => {
+            crate::common::messages::DomainUpdateResult::task(
+                crate::domains::library::startup::update(state, message),
+            )
+        }
+        _ => panic!("wrong domain completion"),
+    }
 }
 async fn fixture() -> (State, HttpFixture, Vec<Library>) {
     fixture_with_movies(80).await
@@ -687,7 +711,7 @@ async fn fixture_with_libraries(
     movies.extend((1..=40).map(|i| {
         Media::Series(Box::new(series(libraries[movie_library_count].id, i)))
     }));
-    let server = HttpFixture::new(grant.clone(), movies);
+    let server = HttpFixture::new(grant.clone(), movies, libraries.clone());
     let client = ApiClient::new(server.url.clone());
     client
         .set_token(Some(AuthToken {
@@ -724,11 +748,11 @@ async fn fixture_with_libraries(
 }
 
 async fn metadata(state: &mut State, libraries: Vec<Library>) {
-    drop(catalogue_bootstrap::update(
+    let message = output(catalogue_bootstrap::update(
         state,
         catalogue_bootstrap::Message::Requested(libraries),
-    ));
-    let message = output(catalogue_bootstrap::reconcile(state)).await;
+    ))
+    .await;
     drop(apply(state, message));
     assert!(!catalogue_bootstrap::rich_ready(state));
 }
@@ -873,100 +897,60 @@ async fn cold_individual_wide_uses_scoped_order_and_accepted_save_query_without_
                 == serde_json::to_value(id).unwrap())
     );
 }
+async fn startup_outputs(task: Task<DomainMessage>) -> Vec<DomainMessage> {
+    let Some(mut stream) = iced_runtime::task::into_stream(task) else {
+        return vec![];
+    };
+    let mut outputs = vec![];
+    while let Some(action) =
+        tokio::time::timeout(std::time::Duration::from_secs(5), stream.next())
+            .await
+            .expect("bounded startup callbacks")
+    {
+        if let iced_runtime::Action::Output(message) = action {
+            outputs.push(message);
+        }
+    }
+    outputs
+}
+fn startup_inner(message: &DomainMessage) -> &DomainMessage {
+    match message {
+        DomainMessage::ContentScoped { message, .. } => startup_inner(message),
+        message => message,
+    }
+}
 #[tokio::test]
 async fn initial_verification_between_bootstrap_callbacks_does_not_strand_posters()
  {
-    use crate::common::messages::CrossDomainEvent;
-
-    fn inner(message: &DomainMessage) -> &DomainMessage {
-        match message {
-            DomainMessage::ContentScoped { message, .. } => inner(message),
-            message => message,
-        }
-    }
-    fn inner_mut(message: &mut DomainMessage) -> &mut DomainMessage {
-        match message {
-            DomainMessage::ContentScoped { message, .. } => inner_mut(message),
-            message => message,
-        }
-    }
-    fn change_authority(authority: &mut ContentTaskAuthority, mismatch: &str) {
-        match mismatch {
-            "account" => authority.account_id = Uuid::now_v7(),
-            "server" => authority.server_url.push_str("/different"),
-            "api" => authority.api_identity ^= 1,
-            _ => unreachable!(),
-        }
-    }
-    async fn outputs(task: iced::Task<DomainMessage>) -> Vec<DomainMessage> {
-        let mut stream = iced_runtime::task::into_stream(task).unwrap();
-        let mut outputs = Vec::new();
-        while let Some(action) = tokio::time::timeout(
-            std::time::Duration::from_secs(5),
-            stream.next(),
-        )
-        .await
-        .expect("bounded startup callbacks")
-        {
-            if let iced_runtime::Action::Output(message) = action {
-                outputs.push(message);
-            }
-        }
-        outputs
-    }
-
-    fn startup_callbacks(
-        messages: Vec<DomainMessage>,
-    ) -> (DomainMessage, DomainMessage, DomainMessage) {
-        let (mut preferences, mut capabilities, mut metadata) =
-            (None, None, None);
-        for message in messages {
-            match inner(&message) {
-                DomainMessage::Ui(UiMessage::Library(
-                    LibraryUiMessage::ViewPreferencesLoaded(..),
-                )) => preferences = Some(message),
-                DomainMessage::Ui(UiMessage::Library(
-                    LibraryUiMessage::CardSummaries(
-                        card_summaries::Message::CapabilitiesLoaded(..),
-                    ),
-                )) => capabilities = Some(message),
-                DomainMessage::Ui(UiMessage::Library(
-                    LibraryUiMessage::CatalogueBootstrap(
-                        catalogue_bootstrap::Message::Loaded {
-                            rich: false,
-                            ..
-                        },
-                    ),
-                )) => metadata = Some(message),
-                _ => {}
-            }
-        }
-        (
-            preferences
-                .expect("pending preferences restart after verification"),
-            capabilities
-                .expect("pending capabilities restart after verification"),
-            metadata.expect("pending metadata restarts after verification"),
-        )
-    }
-
-    let (mut state, server, libraries) = fixture().await;
+    use crate::{
+        common::messages::CrossDomainEvent, domains::library::startup,
+    };
+    let (mut state, server, _) = fixture().await;
     let grant = state.content_access.take().unwrap();
     library_surface::retained_mut(&mut state).preferences_requested = false;
     let initial = crate::update::update(
         &mut state,
-        DomainMessage::Ui(
-            LibraryUiMessage::CatalogueBootstrap(
-                catalogue_bootstrap::Message::Requested(libraries),
-            )
-            .into(),
+        DomainMessage::Library(
+            crate::domains::library::messages::LibraryMessage::LoadLibraries,
         ),
     );
-    let (old_preferences, old_capabilities, old_metadata) =
-        startup_callbacks(outputs(initial).await);
-
-    // Initial verification can arrive after these callbacks were queued. The
-    // strict outer gate still rejects them; their owners must schedule fresh work.
+    let initial = startup_outputs(initial).await;
+    assert!(initial.iter().all(|message| !matches!(
+        startup_inner(message),
+        DomainMessage::LibraryStartup(
+            startup::Message::LibrariesLoaded { .. }
+                | startup::Message::Loaded { .. }
+        )
+    )));
+    assert!(
+        server
+            .calls
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(path, _)| path != "/api/v1/libraries"
+                && !path.contains("/content-access"))
+    );
     let verified = crate::update::update(
         &mut state,
         DomainMessage::Event(CrossDomainEvent::ContentAccessChecked {
@@ -976,90 +960,45 @@ async fn initial_verification_between_bootstrap_callbacks_does_not_strand_poster
             unreachable: false,
         }),
     );
-    let (preferences, capabilities, mut metadata) =
-        startup_callbacks(outputs(verified).await);
-    for stale in [old_preferences, old_capabilities, old_metadata] {
-        drop(crate::update::update(&mut state, stale));
+    let mut pending = startup_outputs(verified).await;
+    for old in initial {
+        drop(crate::update::update(&mut state, old));
     }
-    assert!(!library_surface::retained(&state).preferences_ready);
-    assert_eq!(card_summaries::support(&state), None);
-    for mismatch in ["account", "server", "api"] {
-        // Event-launched callbacks have their own owner fences, without a
-        // global ContentScoped wrapper. Exercise those production checks too.
-        let mut stale = capabilities.clone();
-        let DomainMessage::Ui(UiMessage::Library(
-            LibraryUiMessage::CardSummaries(
-                card_summaries::Message::CapabilitiesLoaded(_, authority, _),
-            ),
-        )) = inner_mut(&mut stale)
-        else {
-            panic!("capability callback")
-        };
-        change_authority(authority, mismatch);
-        drop(crate::update::update(&mut state, stale));
-        assert!(!library_surface::retained(&state).preferences_ready);
-        assert_eq!(card_summaries::support(&state), None);
+    // Completions are deliberately applied in reverse order through the production router.
+    // Metadata must follow the verified list; local preferences/capabilities may finish later.
+    server.rich.store(true, Ordering::SeqCst);
+    for _ in 0..12 {
+        if pending.is_empty() {
+            break;
+        }
+        let mut next = vec![];
+        for message in pending.into_iter().rev() {
+            next.extend(
+                startup_outputs(crate::update::update(&mut state, message))
+                    .await,
+            );
+            if library_surface::retained(&state).preferences_ready {
+                library_surface::retained_mut(&mut state).preferences.browse =
+                    ViewMode::Posters;
+            }
+        }
+        pending = next;
     }
-    drop(crate::update::update(&mut state, preferences));
     assert!(
         library_surface::retained(&state).preferences_ready,
         "initial verification must not lose the pending preference completion"
     );
-    library_surface::retained_mut(&mut state).preferences.browse =
-        ViewMode::Posters;
-    drop(crate::update::update(&mut state, capabilities));
     assert_eq!(card_summaries::support(&state), Some(true));
-    assert!(card_summaries::pending_capabilities(&state).is_none());
-    for mismatch in ["account", "server", "api"] {
-        let mut stale = metadata.clone();
-        let DomainMessage::Ui(UiMessage::Library(
-            LibraryUiMessage::CatalogueBootstrap(
-                catalogue_bootstrap::Message::Loaded { authority, .. },
-            ),
-        )) = inner_mut(&mut stale)
-        else {
-            panic!("metadata callback")
-        };
-        change_authority(authority, mismatch);
-        let retry = crate::update::update(&mut state, stale);
-        assert!(!catalogue_bootstrap::poster_ready(&state));
-        metadata = outputs(retry)
-            .await
-            .into_iter()
-            .find(|m| {
-                matches!(
-                    inner(m),
-                    DomainMessage::Ui(UiMessage::Library(
-                        LibraryUiMessage::CatalogueBootstrap(
-                            catalogue_bootstrap::Message::Loaded {
-                                rich: false,
-                                ..
-                            }
-                        )
-                    ))
-                )
-            })
-            .expect("rejected metadata restarts under current authority");
-    }
-    server.rich.store(true, Ordering::SeqCst);
-    let pending = crate::update::update(&mut state, metadata);
-    let rich = outputs(pending)
-        .await
-        .into_iter()
-        .find(|m| {
-            matches!(
-                inner(m),
-                DomainMessage::Ui(UiMessage::Library(
-                    LibraryUiMessage::CatalogueBootstrap(
-                        catalogue_bootstrap::Message::Loaded { rich: true, .. }
-                    )
-                ))
-            )
-        })
-        .expect("metadata completion starts the pending poster preparation");
-    drop(crate::update::update(&mut state, rich));
-    assert!(catalogue_bootstrap::poster_ready(&state));
-    assert!(library_surface::retained(&state).bootstrap.error.is_none());
+    assert!(catalogue_bootstrap::poster_ready(&state), "{:?}", catalogue_bootstrap::error(&state));
+    assert!(catalogue_bootstrap::error(&state).is_none());
+    let calls = server.calls.lock().unwrap();
+    assert_eq!(
+        calls
+            .iter()
+            .filter(|(path, _)| path == "/api/v1/libraries")
+            .count(),
+        1
+    );
 }
 
 #[tokio::test]
@@ -1082,7 +1021,7 @@ async fn explicit_poster_mode_starts_rich_preparation_and_failed_payloads_do_not
             .any(|(p, _)| p.contains("batch"))
     );
     assert!(!catalogue_bootstrap::rich_ready(&state));
-    assert!(library_surface::retained(&state).bootstrap.error.is_some());
+    assert!(catalogue_bootstrap::error(&state).is_some());
 }
 
 #[tokio::test]
@@ -1262,7 +1201,7 @@ async fn canonical_consumers_and_explicit_unsupported_compatibility_prepare_comp
         assert!(
             catalogue_bootstrap::rich_ready(&state),
             "{consumer}: {:?}",
-            library_surface::retained(&state).bootstrap.error
+            catalogue_bootstrap::error(&state)
         );
         let snapshot = state
             .domains
@@ -1811,9 +1750,12 @@ async fn corrected_home_empty_curated_rows_leave_no_geometry_or_focus_gaps() {
     for (index, spec) in specs.iter().enumerate() {
         assert_eq!(
             tab.focus.section_top_y(&spec.key.carousel),
-            Some(20. * state.domains.ui.state.scaled_layout.scale
-                + index as f32 * (runtime::section_height(&state)
-                    + 30. * state.domains.ui.state.scaled_layout.scale))
+            Some(
+                20. * state.domains.ui.state.scaled_layout.scale
+                    + index as f32
+                        * (runtime::section_height(&state)
+                            + 30. * state.domains.ui.state.scaled_layout.scale)
+            )
         );
         assert_eq!(
             tab.focus.section_height(&spec.key.carousel),

@@ -104,6 +104,9 @@ pub enum DomainMessage {
     /// Library management domain
     Library(library::messages::LibraryMessage),
 
+    /// Startup completions settle at their owner before payload authority checks.
+    LibraryStartup(crate::domains::library::startup::Message),
+
     /// Media playback domain
     Media(media::messages::MediaMessage),
 
@@ -219,6 +222,7 @@ impl DomainMessage {
             Self::DesignPreview(_) => "DomainMessage::DesignPreview",
             Self::Auth(msg) => msg.name(),
             Self::Library(msg) => msg.name(),
+            Self::LibraryStartup(_) => "LibraryStartup",
             Self::Media(msg) => msg.name(),
             Self::Player(_) => "Player", // PlayerMessage doesn't have name() method yet
             Self::Ui(msg) => msg.name(),
@@ -247,6 +251,9 @@ impl std::fmt::Debug for DomainMessage {
             Self::Auth(msg) => write!(f, "DomainMessage::Auth({:?})", msg),
             Self::Library(msg) => {
                 write!(f, "DomainMessage::Library({:?})", msg)
+            }
+            Self::LibraryStartup(msg) => {
+                f.debug_tuple("LibraryStartup").field(msg).finish()
             }
             Self::Media(msg) => write!(f, "DomainMessage::Media({:?})", msg),
             Self::Player(msg) => write!(f, "DomainMessage::Player({:?})", msg),

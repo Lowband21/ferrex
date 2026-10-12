@@ -79,18 +79,6 @@ pub fn handle_event(
             {
                 return Task::none();
             }
-            let initial_verification = state.content_access.is_none();
-            if initial_verification
-                && matches!(
-                    state.domains.library.state.load_state,
-                    library::LibrariesLoadState::InProgress
-                )
-            {
-                // Initial tasks had no revision stamp. The dispatcher drops
-                // their late results after verification; start a scoped load.
-                state.domains.library.state.load_state =
-                    library::LibrariesLoadState::NotStarted;
-            }
             let changed = state.content_access.as_ref().is_some_and(|old| {
                 old.server_id != snapshot.server_id
                     || old.account_id != snapshot.account_id
@@ -111,31 +99,16 @@ pub fn handle_event(
                     .map(DomainMessage::Library);
                 return Task::batch([
                     scan,
-                    Task::done(DomainMessage::Player(
-                        player::messages::PlayerMessage::Stop,
-                    )),
-                    Task::done(DomainMessage::Library(
-                        library::messages::LibraryMessage::LoadLibraries,
-                    )),
+                    Task::done(DomainMessage::Player(player::messages::PlayerMessage::Stop)),
+                    library::startup::update(
+                        state, library::startup::Message::AccessChanged,
+                    ),
                 ]);
             }
-            if state.domains.library.state.libraries.is_empty()
-                && matches!(
-                    state.domains.library.state.load_state,
-                    library::LibrariesLoadState::NotStarted
-                        | library::LibrariesLoadState::Failed { .. }
-                )
-            {
-                return Task::batch([
-                    Task::done(DomainMessage::Library(
-                        library::messages::LibraryMessage::LoadLibraries,
-                    )),
-                    library::update_handlers::scan_monitor::fetch(state)
-                        .map(DomainMessage::Library),
-                ]);
-            }
-            library::update_handlers::scan_monitor::fetch(state)
-                .map(DomainMessage::Library)
+            Task::batch([
+                library::startup::update(state, library::startup::Message::AccessChanged),
+                library::update_handlers::scan_monitor::fetch(state).map(DomainMessage::Library),
+            ])
         }
         CrossDomainEvent::ContentAccessExpiryCheck => {
             if state
@@ -154,7 +127,7 @@ pub fn handle_event(
         }
         // Authentication flow completion
         CrossDomainEvent::AuthenticationComplete => {
-            handle_authentication_complete(state)
+            library::startup::update(state, library::startup::Message::Authenticated)
         }
 
         // Auth command execution requested
@@ -248,10 +221,7 @@ pub fn handle_event(
             state.domains.auth.state.user_permissions = Some(permissions);
             log::info!("[CrossDomain] User {} authenticated", user.username);
 
-            // Defensive: ensure the post-auth initialization runs even if an
-            // AuthenticationComplete event is not emitted (or is dropped due to
-            // a future refactor). The helper is already idempotent and guarded.
-            handle_authentication_complete(state)
+            Task::none()
         }
 
         // User logged out - clear state
@@ -686,65 +656,6 @@ fn media_detail_navigation_message(
     }
 }
 
-/// Handle authentication completion - trigger initial data loading
-fn handle_authentication_complete(state: &State) -> Task<DomainMessage> {
-    log::info!(
-        "[CrossDomain] AuthenticationComplete event received - triggering initial data load"
-    );
-
-    // Guard against duplicate library loading
-    let accessor = &state.domains.library.state.repo_accessor;
-    if let Ok(library_count) = accessor.library_count()
-        && library_count > 0
-    {
-        log::info!(
-            "[CrossDomain] {} libraries already loaded, skipping duplicate load",
-            library_count
-        );
-        return Task::none();
-    }
-
-    // Also guard based on the library domain's load state
-    {
-        use crate::domains::library::LibrariesLoadState;
-        match state.domains.library.state.load_state {
-            LibrariesLoadState::InProgress
-            | LibrariesLoadState::Succeeded { .. } => {
-                log::info!(
-                    "[CrossDomain] Library load is in-progress or already succeeded; skipping duplicate trigger"
-                );
-                return Task::none();
-            }
-            LibrariesLoadState::NotStarted
-            | LibrariesLoadState::Failed { .. } => {}
-        }
-    }
-
-    let mut tasks = vec![];
-
-    // Load libraries
-    log::info!("[CrossDomain] Creating LoadLibraries task (first time only)");
-    tasks.push(Task::done(DomainMessage::Library(
-        library::messages::LibraryMessage::LoadLibraries,
-    )));
-
-    // Monitoring needs a verified current grant and scan permission. The
-    // content-access completion schedules it when verification arrives later.
-    if library::update_handlers::scan_monitor::eligible(state) {
-        tasks.push(Task::done(DomainMessage::Library(
-            library::messages::LibraryMessage::FetchActiveScans,
-        )));
-    }
-
-    // Additional initialization tasks can be added here
-    log::info!(
-        "[CrossDomain] Batching {} tasks for post-auth initialization",
-        tasks.len()
-    );
-
-    Task::batch(tasks)
-}
-
 /// Handle database cleared - refresh all data
 fn handle_database_cleared(_state: &State) -> Task<DomainMessage> {
     log::info!("[CrossDomain] Database cleared - refreshing all data");
@@ -798,7 +709,8 @@ pub fn emit_event(event: CrossDomainEvent) -> Task<DomainMessage> {
 }
 
 /// Drop every resident catalog projection synchronously when authority is lost.
-fn clear_cached_content(state: &mut State) {
+pub(crate) fn clear_cached_content(state: &mut State) {
+    library::startup::invalidate(state);
     state.scan_monitor = Default::default();
     crate::domains::ui::search_sessions::clear(state);
     crate::domains::ui::exploration::clear(state);

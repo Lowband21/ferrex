@@ -1,6 +1,7 @@
 //! Compatibility shim for the extracted `ferrex-player-library` data domain.
 
 pub mod messages;
+pub mod startup;
 pub mod update;
 pub mod update_handlers;
 

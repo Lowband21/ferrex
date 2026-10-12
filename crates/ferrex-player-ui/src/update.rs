@@ -148,6 +148,10 @@ pub fn update(
             update_library(state, library_msg)
         }
 
+        DomainMessage::LibraryStartup(message) => DomainUpdateResult::task(
+            crate::domains::library::startup::update(state, message),
+        ),
+
         // Route media messages to the media domain handler
         DomainMessage::Media(media_msg) => {
             update_media(&mut state.domains.media.state, media_msg)
@@ -381,13 +385,13 @@ pub fn update(
         crate::domains::ui::collections::member_media_route_left(state);
     }
 
+    tasks.push(crate::domains::library::startup::reconcile(state));
     crate::domains::ui::views::browse_controls::synchronize(state);
     tasks.push(
         crate::domains::ui::views::library_surface::card_summaries::reconcile(
             state,
         ),
     );
-    tasks.push(crate::domains::ui::views::library_surface::catalogue_bootstrap::reconcile(state));
     tasks.push(crate::domains::ui::home_rows::runtime::reconcile(state));
     crate::domains::ui::views::library_surface::wide_images::prefetch(
         state,
@@ -434,9 +438,15 @@ pub fn update(
     if content_task
         && let Some(authority) = ContentTaskAuthority::capture(state)
     {
-        tasks.map(move |message| DomainMessage::ContentScoped {
-            authority: authority.clone(),
-            message: Box::new(message),
+        tasks.map(move |message| {
+            if matches!(message, DomainMessage::LibraryStartup(_)) {
+                message
+            } else {
+                DomainMessage::ContentScoped {
+                    authority: authority.clone(),
+                    message: Box::new(message),
+                }
+            }
         })
     } else {
         tasks

@@ -36,9 +36,7 @@ use ferrex_core::player_prelude::{Library, LibraryId, MediaIDLike, MediaOps};
 #[cfg(feature = "demo")]
 use ferrex_model::library::LibraryType;
 use ferrex_player_api::services::api::ApiService;
-use ferrex_player_foundation::{
-    domain::DomainTask, repository::RepositoryResult,
-};
+use ferrex_player_foundation::repository::RepositoryResult;
 use ferrex_player_library::{
     LibraryDomainState,
     types::LibrariesBootstrapPayload,
@@ -107,19 +105,6 @@ impl LibraryUpdateContext for State {
         self.domains.library.state.libraries = libraries.clone();
         self.tab_manager.set_libraries(&libraries);
     }
-
-    fn fetch_libraries_bootstrap_task(
-        &self,
-        api_service: Arc<dyn ApiService>,
-        libraries: Vec<Library>,
-    ) -> DomainTask<Self::AppMessage> {
-        let _ = api_service;
-        DomainTask::done(DomainMessage::Ui(
-            crate::domains::ui::library_ui::LibraryUiMessage::CatalogueBootstrap(
-                crate::domains::ui::views::library_surface::catalogue_bootstrap::Message::Requested(libraries)
-            ).into()
-        ))
-    }
 }
 
 #[cfg_attr(
@@ -143,10 +128,16 @@ pub fn update_library(
             DomainUpdateResult::task(task.map(DomainMessage::Library))
         }
 
+        LibraryMessage::LoadLibraries => DomainUpdateResult::task(
+            super::startup::update(state, super::startup::Message::Ensure),
+        ),
+        // List reads are owned and identified by LibraryStartup now.
+        LibraryMessage::LibrariesListLoaded(_) => {
+            DomainUpdateResult::task(Task::none())
+        }
+
         // Library management
-        message @ (LibraryMessage::LibrariesLoaded(_)
-        | LibraryMessage::LibrariesListLoaded(_)
-        | LibraryMessage::LoadLibraries) => {
+        message @ LibraryMessage::LibrariesLoaded(_) => {
             let bootstrap_completed =
                 matches!(&message, LibraryMessage::LibrariesLoaded(Ok(_)));
             let result = update_library_state_machine(state, message);
