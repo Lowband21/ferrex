@@ -12,8 +12,12 @@ import com.ferrex.android.core.api.ServerConfig
 import com.ferrex.android.core.api.TokenRefreshAuthenticator
 import com.ferrex.android.core.api.messageOrFallback
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -50,6 +54,21 @@ class AuthManager(
     private val _sessionState = MutableStateFlow<SessionState>(SessionState.Loading)
     val sessionState: StateFlow<SessionState> = _sessionState.asStateFlow()
 
+    // The application supplies this process-owned scope. A screen only awaits the
+    // command; its disposal cannot cancel accepted authentication work. Attempt
+    // revisions still supersede results after sign-out, server change or a new command.
+    private val commandScope = reconnectScope
+
+    private suspend fun <T> authCommand(command: suspend (CommandIntent) -> T): T {
+        currentCoroutineContext().ensureActive()
+        commandScope.coroutineContext.ensureActive()
+        val intent = synchronized(lock) { CommandIntent(++commandGeneration, attempt()) }
+        return commandScope.async(start = CoroutineStart.UNDISPATCHED) {
+            currentCoroutineContext().ensureActive()
+            command(intent)
+        }.await()
+    }
+
     private val reconnectCoordinator = AuthReconnectCoordinator(
         scope = reconnectScope,
         backoffDelaysMillis = reconnectBackoffDelaysMillis,
@@ -63,15 +82,19 @@ class AuthManager(
     // This monitor protects only in-memory identity, dispatch binding and publication.
     private val lock get() = authInterceptor
     private var revision = 0L
+    private var commandGeneration = 0L
     private var record: AuthSessionRecord? = null
     private var pendingClear = false
     private var pendingReset = false
     private data class Attempt(val revision: Long, val server: String)
+    private data class CommandIntent(val generation: Long, val acceptedAt: Attempt)
     private fun attempt() = Attempt(revision, serverConfig.serverUrl)
     private fun current(a: Attempt) = a.revision == revision && a.server == serverConfig.serverUrl
+    private fun current(intent: CommandIntent) = intent.generation == commandGeneration && current(intent.acceptedAt)
 
     private fun advance() {
         revision++
+        commandGeneration++
         authInterceptor.beginAuthOperation(serverConfig.serverUrl)
     }
 
@@ -191,10 +214,16 @@ class AuthManager(
     }
 
     suspend fun connectToServer(url: String): ConnectResult {
+        if (ServerConfig.normalize(url).isBlank()) return ConnectResult.Error("Enter a Ferrex server URL.")
+        return authCommand { intent -> connectCommand(url, intent) }
+    }
+
+    private suspend fun connectCommand(url: String, intent: CommandIntent): ConnectResult {
         val normalized = ServerConfig.normalize(url)
         if (normalized.isBlank()) return ConnectResult.Error("Enter a Ferrex server URL.")
         if (!load()) return ConnectResult.Error(STORAGE_MESSAGE)
         val a = synchronized(lock) {
+            if (!current(intent)) return ConnectResult.Error("Connection request is no longer current.")
             advance()
             attempt()
         }
@@ -238,8 +267,14 @@ class AuthManager(
 
     suspend fun loginWithPassword(username: String, password: String): LoginResult {
         if (username.isBlank() || password.isBlank()) return LoginResult.Error("Enter a username and password.")
+        return authCommand { intent -> passwordLoginCommand(username, password, intent) }
+    }
+
+    private suspend fun passwordLoginCommand(username: String, password: String, intent: CommandIntent): LoginResult {
+        if (username.isBlank() || password.isBlank()) return LoginResult.Error("Enter a username and password.")
         if (!load()) return LoginResult.Error(STORAGE_MESSAGE)
         val a = synchronized(lock) {
+            if (!current(intent)) return LoginResult.Error("Sign-in request is no longer current.")
             if (pendingClear) return LoginResult.Error(STORAGE_MESSAGE)
             val url = record!!.serverUrl?.let(ServerConfig::normalize).orEmpty()
             if (url.isBlank()) return LoginResult.Error("Connect to a Ferrex server before signing in.")

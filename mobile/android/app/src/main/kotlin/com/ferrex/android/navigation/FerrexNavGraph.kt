@@ -199,8 +199,16 @@ internal fun FerrexNavGraph(
         }
     }
 
-    LaunchedEffect(sessionState) {
-        navController.navigate(sessionState.routeName()) {
+    SessionNavigationEffect(sessionState, navController)
+}
+
+/** Metadata updates keep the current entry; auth commands outlive screens that change route. */
+@Composable
+internal fun SessionNavigationEffect(sessionState: SessionState, navController: NavHostController) {
+    val route = sessionState.routeName()
+    LaunchedEffect(navController, route) {
+        if (navController.currentDestination?.route == route) return@LaunchedEffect
+        navController.navigate(route) {
             popUpTo(FerrexRoutes.LOADING) { inclusive = false }
             launchSingleTop = true
         }
