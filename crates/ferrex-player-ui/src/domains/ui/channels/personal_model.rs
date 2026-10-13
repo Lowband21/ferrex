@@ -5,7 +5,7 @@ use ferrex_player_api::channels::{PersonalChannelError, PersonalDelivery};
 use std::collections::HashMap;
 use uuid::Uuid;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Authority {
     pub epoch: Uuid,
     pub account_id: Uuid,

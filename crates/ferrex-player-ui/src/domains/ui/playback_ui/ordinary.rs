@@ -521,6 +521,7 @@ pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
             return update;
         }
         Message::Start(value) => start(state, value, None),
+        Message::Observe(request) => observe(state, request),
         Message::Recover(binding) => {
             if state.domains.player.state.identified_playback
                 != Some(IdentifiedPlaybackBinding::Ordinary(binding.clone()))

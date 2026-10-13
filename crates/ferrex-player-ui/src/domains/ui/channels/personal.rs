@@ -1353,10 +1353,8 @@ pub fn subscription(state: &PersonalState) -> Subscription<Message> {
     iced::time::every(std::time::Duration::from_secs(
         limits.refresh_seconds.max(1),
     ))
-    .map(move |_| Message::ForecastDue {
-        authority: authority.clone(),
-        scene,
-    })
+    .with((authority, scene))
+    .map(|((authority, scene), _)| Message::ForecastDue { authority, scene })
 }
 /// Standard desktop composition. The shared view owner selects this only in
 /// desktop mode; another presentation reuses state/messages/effects directly.
