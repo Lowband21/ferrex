@@ -189,6 +189,8 @@ fn operation(
         }),
     };
     DiscoveryOperation {
+        plan_edit: None,
+        progress: None,
         request_id: request.request_id,
         authority: grant,
         record: DiscoveryRunRecord {
@@ -907,6 +909,7 @@ async fn mismatched_considered_revision_and_late_pages_cannot_supply_save_member
 mod inline_considered;
 #[path = "tests/presentation_state.rs"]
 mod presentation_state;
+mod progress_state;
 #[path = "tests/why_view.rs"]
 mod why_view;
 

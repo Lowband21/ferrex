@@ -42,6 +42,7 @@ async fn luna_action_binds_profile_parent_revision_and_survives_preview_restore(
     api.set_discovery_profiles(vec![luna_profile()]);
     state.domains.ui.state.exploration.pipeline_capabilities =
         Some(DiscoveryPipelineCapabilities {
+            plan_edit_v1: false,
             version: 1,
             enabled: true,
             profiles: vec![DiscoveryPipelineProfile::Super],

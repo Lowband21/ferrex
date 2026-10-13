@@ -1,5 +1,6 @@
 use super::{Message, discovery_label, journal::Command, message};
 mod inline;
+mod progress;
 pub mod why;
 use crate::{
     common::messages::DomainMessage,
@@ -586,6 +587,85 @@ pub fn is_showing(state: &State) -> bool {
         && e.displayed().is_some()
 }
 
+pub(super) fn progress_visible(state: &State) -> bool {
+    let e = &state.domains.ui.state.exploration;
+    !state.interface_mode.is_tenfoot()
+        && matches!(state.domains.ui.state.view, crate::domains::ui::types::ViewState::Search(route)
+            if route.session() == Some(state.domains.ui.state.search_sessions.active))
+        && (is_showing(state)
+            || ((e.pending().is_some() || e.failed_attempt().is_some())
+                && e.view_generation
+                    == Some(state.domains.search.state.generation)))
+}
+
+fn pending_heading(
+    state: &State,
+    scale: f32,
+) -> Option<Element<'_, DomainMessage>> {
+    let e = &state.domains.ui.state.exploration;
+    let pending = e.pending()?;
+    let label = if pending.cancel_requested {
+        "Cancelling…"
+    } else {
+        match &pending.command {
+            Command::Discover(_) => "Finding suggestions…",
+            Command::Refine(request) if request.continue_evaluation => {
+                "Continuing evaluation…"
+            }
+            Command::Refine(_) => "Refining…",
+            Command::Compare(request) => match request.profile {
+                DiscoveryComparisonProfile::Local => "Comparing Local…",
+                DiscoveryComparisonProfile::Luna => "Comparing Luna…",
+            },
+            Command::Create(_) => "Saving collection…",
+        }
+    };
+    let mut line = row![
+        text(if e.busy {
+            label
+        } else {
+            "Request needs attention"
+        })
+        .size(
+            if matches!(pending.command, Command::Create(_)) {
+                14.0
+            } else {
+                20.0
+            } * scale
+        )
+        .color(MUTED)
+    ]
+    .spacing(10.0 * scale)
+    .align_y(Alignment::Center);
+    if let Some(total) = progress::total(state, scale) {
+        line = line.push(total);
+    }
+    if !e.busy {
+        line = line.push(action(
+            "Check status",
+            Message::CheckStatus,
+            true,
+            false,
+            scale,
+        ));
+        if !pending.cancel_requested {
+            line = line.push(action(
+                "Retry request",
+                Message::Retry,
+                true,
+                false,
+                scale,
+            ));
+        }
+    }
+    if !matches!(pending.command, Command::Create(_))
+        && !pending.cancel_requested
+    {
+        line = line.push(action("Cancel", Message::Cancel, true, false, scale));
+    }
+    Some(line.wrap().into())
+}
+
 pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
     let e = &state.domains.ui.state.exploration;
     if e.current.is_none()
@@ -619,64 +699,12 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
             false,
             scale,
         ));
-    } else if let Some(pending) = e.pending() {
-        let label = if pending.cancel_requested {
-            "Cancelling…"
-        } else {
-            match &pending.command {
-                Command::Discover(_) => "Finding suggestions…",
-                Command::Refine(request) if request.continue_evaluation => {
-                    "Continuing evaluation…"
-                }
-                Command::Refine(_) => "Refining…",
-                Command::Compare(request) => match request.profile {
-                    DiscoveryComparisonProfile::Local => "Comparing Local…",
-                    DiscoveryComparisonProfile::Luna => "Comparing Luna…",
-                },
-                Command::Create(_) => "Saving collection…",
-            }
-        };
-        let mut line = row![
-            text(if e.busy {
-                label
-            } else {
-                "Request needs attention"
-            })
-            .size(14.0 * scale)
-            .color(MUTED)
-        ]
-        .spacing(10.0 * scale)
-        .align_y(Alignment::Center);
-        if !e.busy {
-            line = line.push(action(
-                "Check status",
-                Message::CheckStatus,
-                true,
-                false,
-                scale,
-            ));
-            if !pending.cancel_requested {
-                line = line.push(action(
-                    "Retry request",
-                    Message::Retry,
-                    true,
-                    false,
-                    scale,
-                ));
-            }
+    } else if e.pending().is_some() {
+        if let Some(strip) = progress::strip(state, scale) {
+            content = content.push(strip);
+        } else if let Some(heading) = pending_heading(state, scale) {
+            content = content.push(heading);
         }
-        if !matches!(pending.command, Command::Create(_))
-            && !pending.cancel_requested
-        {
-            line = line.push(action(
-                "Cancel",
-                Message::Cancel,
-                true,
-                false,
-                scale,
-            ));
-        }
-        content = content.push(line.wrap());
     } else if let Some(failed) = e.failed_attempt() {
         content = content.push(
             text(if matches!(failed.command, Command::Discover(_)) {
@@ -937,6 +965,11 @@ pub fn status(state: &State, scale: f32) -> Option<Element<'_, DomainMessage>> {
             false,
             scale,
         ));
+    }
+    if e.pending().is_none()
+        && let Some(progress) = progress::strip(state, scale)
+    {
+        content = content.push(progress);
     }
     if let Some(receipt) = &e.receipt {
         let mut saved = row![

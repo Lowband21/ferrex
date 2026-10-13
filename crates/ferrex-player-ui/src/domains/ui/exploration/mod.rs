@@ -3554,6 +3554,7 @@ fn finish(
     let outcome = match result {
         Ok(outcome) => outcome,
         Err(error) => {
+            e.presentation.activity.connection_uncertain();
             e.error = Some(format!("Could not confirm the request. {error}"));
             state.domains.search.state.is_discovering = false;
             if let Some(witness) = error.rejection {
@@ -3617,6 +3618,7 @@ fn finish(
             if op.request_id != id
                 || network::validate_operation(op, &grant).is_err()
             {
+                e.presentation.activity.connection_uncertain();
                 e.error = Some(
                     "The response no longer belongs to this exploration."
                         .into(),
@@ -3626,9 +3628,11 @@ fn finish(
             if let Some(binding) = presentation_session
                 .and_then(|session| presentation::RunBinding::new(session, op))
             {
-                e.presentation
-                    .activity
-                    .observe_operation(binding, op.record.status);
+                e.presentation.activity.observe_operation(
+                    binding,
+                    op.record.status,
+                    op.progress.as_ref(),
+                );
             }
             if pending.cancel_requested
                 && matches!(

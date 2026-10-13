@@ -1,5 +1,6 @@
 //! Ephemeral Discovery presentation. This module owns no journal or requests.
 pub mod activity;
+pub mod progress;
 pub mod why;
 
 use super::{ExplorationState, Message as ExplorationMessage, authority};
@@ -72,6 +73,16 @@ impl PresentationState {
 
 #[derive(Debug, Clone)]
 pub enum Message {
+    StopDisplayClock {
+        binding: RunBinding,
+    },
+    StartDisplayClock {
+        binding: RunBinding,
+    },
+    DisplayClock {
+        binding: RunBinding,
+        generation: Uuid,
+    },
     ActivityLoaded {
         binding: RunBinding,
         after: Option<i32>,
@@ -92,6 +103,74 @@ pub(super) fn update(
     message: Message,
 ) -> Task<DomainMessage> {
     match message {
+        Message::StopDisplayClock { binding } => {
+            let activity =
+                &mut state.domains.ui.state.exploration.presentation.activity;
+            if activity.binding.as_ref() == Some(&binding) {
+                activity.clock_generation = None;
+            }
+        }
+        Message::StartDisplayClock { binding } => {
+            if clock_current(state, &binding)
+                && state
+                    .domains
+                    .ui
+                    .state
+                    .exploration
+                    .presentation
+                    .activity
+                    .clock_generation
+                    .is_none()
+            {
+                let generation = Uuid::new_v4();
+                state
+                    .domains
+                    .ui
+                    .state
+                    .exploration
+                    .presentation
+                    .activity
+                    .clock_generation = Some(generation);
+                return clock_task(state, binding, generation);
+            }
+        }
+        Message::DisplayClock {
+            binding,
+            generation,
+        } => {
+            if clock_current(state, &binding)
+                && state
+                    .domains
+                    .ui
+                    .state
+                    .exploration
+                    .presentation
+                    .activity
+                    .clock_generation
+                    == Some(generation)
+            {
+                return clock_task(state, binding, generation);
+            }
+            if state
+                .domains
+                .ui
+                .state
+                .exploration
+                .presentation
+                .activity
+                .clock_generation
+                == Some(generation)
+            {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .exploration
+                    .presentation
+                    .activity
+                    .clock_generation = None;
+            }
+        }
         Message::ActivityLoaded {
             binding,
             after,
@@ -179,6 +258,44 @@ pub(super) fn update(
         }
     }
     Task::none()
+}
+
+fn clock_current(state: &State, binding: &RunBinding) -> bool {
+    let e = &state.domains.ui.state.exploration;
+    super::view::progress_visible(state)
+        && e.activity(state).is_some_and(|a| {
+            a.binding.as_ref() == Some(binding)
+                && a.progress
+                    .as_ref()
+                    .is_some_and(progress::ProgressObservation::interpolating)
+        })
+}
+
+fn clock_task(
+    state: &State,
+    binding: RunBinding,
+    generation: Uuid,
+) -> Task<DomainMessage> {
+    let Some((scope, _)) = authority(state) else {
+        return Task::none();
+    };
+    let session = binding.session.session_id;
+    Task::perform(
+        async move {
+            tokio::time::sleep(std::time::Duration::from_secs(1)).await;
+            Message::DisplayClock {
+                binding,
+                generation,
+            }
+        },
+        move |message| {
+            super::scoped(
+                scope.clone(),
+                ExplorationMessage::Presentation(message),
+            )
+        },
+    )
+    .map(move |m| crate::domains::ui::search_sessions::bind(session, m))
 }
 
 pub(super) fn reconcile_why(state: &mut State) {

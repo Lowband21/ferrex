@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn capabilities() -> DiscoveryPipelineCapabilities {
     DiscoveryPipelineCapabilities {
+        plan_edit_v1: false,
         version: 2,
         enabled: true,
         profiles: vec![
