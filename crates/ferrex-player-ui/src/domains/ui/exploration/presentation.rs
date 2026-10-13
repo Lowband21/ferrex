@@ -1,0 +1,206 @@
+//! Ephemeral Discovery presentation. This module owns no journal or requests.
+pub mod activity;
+pub mod why;
+
+use super::{ExplorationState, Message as ExplorationMessage, authority};
+use crate::{common::messages::DomainMessage, state::State};
+use ferrex_core::api::types::semantic_discovery::{
+    DiscoveryAuthority, DiscoveryOperation,
+};
+use ferrex_player_api::discovery_events::DiscoveryEventReplay;
+use iced::Task;
+use uuid::Uuid;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SessionBinding {
+    pub epoch: Uuid,
+    pub session_id: Uuid,
+    pub authority: DiscoveryAuthority,
+    api_identity: usize,
+    server_url: String,
+}
+impl SessionBinding {
+    pub(super) fn capture(state: &State) -> Option<Self> {
+        let (scope, authority) = authority(state)?;
+        Some(Self {
+            epoch: state.domains.ui.state.exploration.epoch,
+            session_id: state.domains.ui.state.search_sessions.active,
+            authority,
+            api_identity: scope.api_identity,
+            server_url: scope.server_url,
+        })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RunBinding {
+    pub session: SessionBinding,
+    pub request_id: Uuid,
+    pub proposal_id: Uuid,
+    pub run_id: Uuid,
+}
+impl RunBinding {
+    pub(super) fn new(
+        session: SessionBinding,
+        operation: &DiscoveryOperation,
+    ) -> Option<Self> {
+        (operation.authority == session.authority
+            && !operation.request_id.is_nil()
+            && !operation.record.proposal_id.is_nil()
+            && !operation.record.run_id.is_nil())
+        .then_some(Self {
+            session,
+            request_id: operation.request_id,
+            proposal_id: operation.record.proposal_id,
+            run_id: operation.record.run_id,
+        })
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct PresentationState {
+    pub activity: activity::ActivityState,
+    pub why: why::WhyState,
+}
+impl PresentationState {
+    pub(super) fn clear(&mut self) {
+        self.activity = Default::default();
+        // Preserve the timer generation fence even when the same run is restored.
+        self.why.clear();
+    }
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    ActivityLoaded {
+        binding: RunBinding,
+        after: Option<i32>,
+        result: Result<DiscoveryEventReplay, ()>,
+    },
+    Why {
+        target: why::WhyTarget,
+        action: why::WhyAction,
+    },
+    DismissWhy {
+        target: why::WhyTarget,
+        generation: u64,
+    },
+}
+
+pub(super) fn update(
+    state: &mut State,
+    message: Message,
+) -> Task<DomainMessage> {
+    match message {
+        Message::ActivityLoaded {
+            binding,
+            after,
+            result,
+        } => {
+            if SessionBinding::capture(state).as_ref() != Some(&binding.session)
+                || state
+                    .domains
+                    .ui
+                    .state
+                    .exploration
+                    .pending()
+                    .is_none_or(|p| p.command.id() != binding.request_id)
+            {
+                return Task::none();
+            }
+            state
+                .domains
+                .ui
+                .state
+                .exploration
+                .presentation
+                .activity
+                .admit(&binding, after, result);
+        }
+        Message::Why { target, action } => {
+            if !why::target_is_current(state, &target) {
+                reconcile_why(state);
+                return Task::none();
+            }
+            let effect = state
+                .domains
+                .ui
+                .state
+                .exploration
+                .presentation
+                .why
+                .interact(target.clone(), action);
+            if let Some(generation) = effect {
+                let (scope, _) = authority(state).unwrap();
+                let session = target.binding.run.session.session_id;
+                return Task::perform(
+                    async move {
+                        tokio::time::sleep(std::time::Duration::from_millis(
+                            120,
+                        ))
+                        .await;
+                        Message::DismissWhy { target, generation }
+                    },
+                    move |message| {
+                        super::scoped(
+                            scope.clone(),
+                            ExplorationMessage::Presentation(message),
+                        )
+                    },
+                )
+                .map(move |m| {
+                    crate::domains::ui::search_sessions::bind(session, m)
+                });
+            }
+        }
+        Message::DismissWhy { target, generation } => {
+            if why::target_is_current(state, &target) {
+                state
+                    .domains
+                    .ui
+                    .state
+                    .exploration
+                    .presentation
+                    .why
+                    .dismiss(&target, generation);
+            } else {
+                reconcile_why(state);
+            }
+        }
+    }
+    Task::none()
+}
+
+pub(super) fn reconcile_why(state: &mut State) {
+    if state
+        .domains
+        .ui
+        .state
+        .exploration
+        .presentation
+        .why
+        .has_stale_target(state)
+    {
+        state.domains.ui.state.exploration.presentation.why.clear();
+    }
+}
+
+impl ExplorationState {
+    /// Consumers cannot display a detached or revoked run's retained facts.
+    pub fn activity(&self, state: &State) -> Option<&activity::ActivityState> {
+        let binding = self.presentation.activity.binding.as_ref()?;
+        (SessionBinding::capture(state).as_ref() == Some(&binding.session)
+            && (self
+                .pending()
+                .is_some_and(|p| p.command.id() == binding.request_id)
+                || self
+                    .displayed()
+                    .or(self.failed_operation.as_ref())
+                    .is_some_and(|op| {
+                        op.request_id == binding.request_id
+                            && op.record.proposal_id == binding.proposal_id
+                            && op.record.run_id == binding.run_id
+                    })))
+        .then_some(&self.presentation.activity)
+    }
+}

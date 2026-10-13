@@ -5,6 +5,7 @@ pub mod diagnostics;
 pub(crate) mod history_bridge;
 pub(super) mod journal;
 mod network;
+pub mod presentation;
 #[cfg(test)]
 mod tests;
 pub mod view;
@@ -113,6 +114,7 @@ pub struct ExplorationState {
     #[cfg(feature = "discovery-diagnostics")]
     pub diagnostics: diagnostics::Session,
     pub epoch: Uuid,
+    pub presentation: presentation::PresentationState,
     pub journal: Option<Journal>,
     store: Option<Store>,
     pub quarantined: Option<HistoricalJournal>,
@@ -152,6 +154,7 @@ impl Default for ExplorationState {
             #[cfg(feature = "discovery-diagnostics")]
             diagnostics: Default::default(),
             epoch: Uuid::new_v4(),
+            presentation: Default::default(),
             journal: None,
             store: None,
             quarantined: None,
@@ -762,6 +765,7 @@ async fn restore_compatible(
 
 #[derive(Clone)]
 pub enum Message {
+    Presentation(presentation::Message),
     HistoryRecorded {
         authority: ContentTaskAuthority,
         fact: super::search_sessions::history_sync::controller::RecordedFact,
@@ -1204,6 +1208,7 @@ pub fn row_id(
         })
 }
 pub fn leave_results(state: &mut State) {
+    state.domains.ui.state.exploration.presentation.why.clear();
     state.domains.ui.state.exploration.view_generation = None;
     state.domains.search.state.is_discovering = false;
     state.domains.search.state.discovery_id = None;
@@ -1284,6 +1289,7 @@ fn show_results(state: &mut State, restore: bool) {
     }
     state.domains.ui.state.exploration.view_generation =
         Some(search.generation);
+    presentation::reconcile_why(state);
 }
 
 async fn model_availability(
@@ -1632,6 +1638,7 @@ fn run_pending(
     let Some((scope, grant)) = authority(state) else {
         return Task::none();
     };
+    let presentation_session = presentation::SessionBinding::capture(state);
     #[cfg(feature = "discovery-diagnostics")]
     let diagnostic_session = diagnostics::active(state);
     let recorded = state
@@ -1668,6 +1675,19 @@ fn run_pending(
     let local_rejection = invalid_continuation(e.current.as_ref(), &command);
     let id = command.id();
     let epoch = e.epoch;
+    let activity_read = e
+        .presentation
+        .activity
+        .binding
+        .as_ref()
+        .filter(|binding| {
+            presentation_session.as_ref() == Some(&binding.session)
+                && binding.request_id == id
+                && !matches!(command, Command::Create(_))
+        })
+        .map(|binding| {
+            (binding.clone(), e.presentation.activity.last_sequence)
+        });
     let cancel = pending.cancel_requested;
     let ticket = if submit { store.ticket() } else { 0 };
     let api = state.api_service.clone();
@@ -1726,6 +1746,18 @@ fn run_pending(
                 {
                     return Message::Outcome { epoch, id, result:Err("Diagnostic capabilities changed or admission expired before dispatch; read status only.".to_owned().into()) };
                 }
+            }
+            if !submit && !cancel && let Some((binding, after)) = activity_read {
+                let result = api.read_discovery_events(binding.run_id, after, 64)
+                    .await.map_err(|_| ());
+                if let Err(error) = network::verify(&api, &grant).await {
+                    return Message::Outcome { epoch, id, result: Err(error.into()) };
+                }
+                let _ = output.send(Message::Presentation(presentation::Message::ActivityLoaded {
+                    binding, after, result,
+                })).await;
+                // Replay is advisory. Closure, terminal events and errors all
+                // proceed to the same owner's authoritative operation readback.
             }
             let result = if submit
                 && !cancel
@@ -1794,6 +1826,7 @@ fn begin(state: &mut State, command: Command) -> Task<DomainMessage> {
         rejection: None,
     });
     journal.failed_attempt = None;
+    e.presentation.activity = Default::default();
     e.failed_operation = None;
     e.failure_details_open = false;
     e.cancel_sent = false;
@@ -1987,6 +2020,10 @@ fn toggle(ids: &mut Vec<MediaID>, id: MediaID) {
 
 pub fn update(state: &mut State, msg: Message) -> DomainUpdateResult {
     use super::search_sessions;
+    if matches!(&msg, Message::Presentation(_)) {
+        // Hover/focus/replay must not persist history or move the result route.
+        return DomainUpdateResult::task(update_task(state, msg));
+    }
     if let Message::HistoryRecorded { authority, fact } = msg {
         return DomainUpdateResult::task(history_bridge::admit(
             state, authority, fact,
@@ -2034,6 +2071,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
         return retry_restore_from_store(state, scope, grant, store);
     }
     match msg {
+        Message::Presentation(message) => presentation::update(state, message),
         Message::HistoryRecorded { .. } => Task::none(),
         #[cfg(feature = "discovery-diagnostics")]
         Message::Diagnostic(_) => {
@@ -2550,6 +2588,7 @@ fn update_task(state: &mut State, msg: Message) -> Task<DomainMessage> {
                         state.domains.search.state.is_discovering = false;
                     }
                     e.journal = Some(restored.journal);
+                    e.presentation.clear();
                     e.current = restored.current;
                     e.preview = restored.preview;
                     if e.preview.is_some() {
@@ -3506,6 +3545,7 @@ fn finish(
     let Some((scope, grant)) = authority(state) else {
         return Task::none();
     };
+    let presentation_session = presentation::SessionBinding::capture(state);
     let e = &mut state.domains.ui.state.exploration;
     if e.epoch != epoch || e.pending().is_none_or(|p| p.command.id() != id) {
         return Task::none();
@@ -3582,6 +3622,13 @@ fn finish(
                         .into(),
                 );
                 return Task::none();
+            }
+            if let Some(binding) = presentation_session
+                .and_then(|session| presentation::RunBinding::new(session, op))
+            {
+                e.presentation
+                    .activity
+                    .observe_operation(binding, op.record.status);
             }
             if pending.cancel_requested
                 && matches!(
