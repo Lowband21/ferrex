@@ -70,6 +70,33 @@ class PhoneShellRestoreTest {
         assertEquals(PhoneSearchResultTab.Movies, recreated.state!!.selectedSearchResultTab)
     }
 
+    @Test fun browseAppliedAndDraftQueriesRestorePerLibraryAndTypeWithTheirOwnViewport() = runTest(dispatcher) {
+        authorize(); val saved = handle(); var owner = owner(saved); runCurrent()
+        fun routes() = PhoneRouteState({ owner.state!! }, owner::change, androidx.compose.runtime.mutableStateOf(null),
+            detailAction = owner::selectDetail, libraryAction = owner::selectLibrary)
+        val first = LibraryBrowseSelection(LibraryBrowseQuery(BrowseSortField.FileSize, BrowseSortDirection.Descending),
+            LibraryBrowseQuery(genres = listOf("Drama"), watchStatus = BrowseWatchStatus.RecentlyWatched(14)))
+        assertTrue(routes().retainMovieBrowse("library", first))
+        val key = concreteBrowseViewportKey(HomeLibraryTab.Movies, "library", BrowseViewMode.Posters, first.applied)
+        val anchor = PhoneViewport(key, "movie:retained", 27, 19); owner.recordViewport(anchor)
+        routes().selectMovieLibrary("other")
+        val other = LibraryBrowseSelection(LibraryBrowseQuery(ratingRange = ScalarRange(40, 90)))
+        routes().retainMovieBrowse("other", other)
+        routes().selectSeriesLibrary("other")
+        val series = LibraryBrowseSelection(LibraryBrowseQuery(BrowseSortField.DateAdded), LibraryBrowseQuery(search = "series draft"))
+        routes().retainSeriesBrowse("other", series)
+        routes().selectMovieLibrary("library"); assertEquals(first.canonical(), routes().movieBrowse)
+        val encoded = saved.get<String>(PhoneShellRestoreEnvelope.KEY)!!; owners.clear()
+        owner = owner(SavedStateHandle(mapOf(PhoneShellRestoreEnvelope.KEY to encoded))); runCurrent()
+        assertEquals(first.canonical(), routes().movieBrowse); assertEquals(series, routes().seriesBrowse)
+        assertEquals(anchor, owner.viewport(key))
+        assertNotEquals(key, concreteBrowseViewportKey(HomeLibraryTab.Movies, "library", BrowseViewMode.Posters, first.draft))
+        routes().selectMovieLibrary("other"); assertEquals(other, routes().movieBrowse)
+        assertEquals(series, routes().seriesBrowse)
+        sessions.value = authenticated.copy(loginGeneration = "new-login", sessionKey = "replacement"); runCurrent()
+        assertEquals(LibraryBrowseSelection(), routes().movieBrowse)
+    }
+
     @Test fun primaryNavigationKeepsNonzeroTypedBrowseViewportAcrossNewLayoutVisit() = runTest(dispatcher) {
         authorize()
         val owner = owner(SavedStateHandle()); runCurrent()

@@ -20,60 +20,71 @@ internal class LibraryIndexController(
     fun close() = synchronized(lock) { closed = true; generation++ }
     fun admitted(order: ResolvedLibraryMovieOrder) = synchronized(lock) { !closed && order.generation == generation && transport.isCurrent(order.binding) }
     fun admitted(order: ResolvedLibrarySeriesIndex) = synchronized(lock) { !closed && order.generation == generation && transport.isCurrent(order.binding) }
+    fun admitted(order: ResolvedLibraryQueryIndex) = synchronized(lock) { !closed && order.generation == generation && transport.isCurrent(order.binding) }
 
-    suspend fun load(binding: LibraryIndexBinding, library: LibraryInfo,
-                     sort: SeriesSortMode, filter: SeriesFilterMode, backdropSize: BackdropImageSize?): LibraryIndexResult<ResolvedLibrarySeriesIndex>? {
+    suspend fun load(binding: LibraryIndexBinding, library: LibraryInfo, query: LibraryBrowseQuery,
+                     onCapabilities: (LibraryIndexCapabilities) -> Unit = {}): LibraryIndexResult<ResolvedLibraryQueryIndex>? {
         val token = synchronized(lock) { if (closed) return null else ++generation }
         fun current() = synchronized(lock) { !closed && generation == token && transport.isCurrent(binding) }
         if (!current()) return null
-        if (library.kind != LibraryKind.Series || library.id !in binding.route.permittedLibraries)
-            return LibraryIndexResult.Failure("Series library is outside the current grant")
+        val kind = when (library.kind) {
+            LibraryKind.Movies -> BrowseMediaType.Movie
+            LibraryKind.Series -> BrowseMediaType.Series
+            else -> return LibraryIndexResult.Failure("Library kind cannot use scoped Browse queries")
+        }
+        if (library.id !in binding.route.permittedLibraries)
+            return LibraryIndexResult.Failure("Library is outside the current grant")
+        val canonical = try { query.canonical() } catch (_: Exception) {
+            return LibraryIndexResult.Failure("Library query bounds are invalid; request not submitted")
+        }
         val capability = transport.capabilities(binding)
         if (!current()) return null
         if (capability !is LibraryIndexResult.Success) return capability.failureOnly()
-        if (!capability.value.supports(sort, filter)) return LibraryIndexResult.Unsupported("This server cannot apply series sorting and filters")
-        val request = LibraryCatalogRequest.create(library.id, sort, filter)
+        onCapabilities(capability.value)
+        if (!current()) return null
+        if (!capability.value.supports(canonical)) return LibraryIndexResult.Unsupported("This server cannot apply the complete library query")
+        val request = LibraryCatalogRequest.create(library.id, kind, canonical)
         val read = transport.read(binding, request)
         if (!current()) return null
         if (read !is LibraryIndexResult.Success) return read.failureOnly()
         val result = withContext(dispatcher) {
             try {
                 read.value.validate(binding, request, capability.value.max_members)
-                LibraryIndexResult.Success(ResolvedLibrarySeriesIndex(binding, library, sort, filter, read.value.stamp, read.value.items))
-            } catch (_: Exception) { LibraryIndexResult.Failure("Series index identity, scope or completeness did not match") }
+                LibraryIndexResult.Success(ResolvedLibraryQueryIndex(binding, library, canonical, capability.value,
+                    read.value.stamp, read.value.items, if (kind == BrowseMediaType.Movie) read.value.counts.movies else read.value.counts.series, token))
+            } catch (_: Exception) { LibraryIndexResult.Failure("Library index query, identity, scope or completeness did not match") }
         }
         return synchronized(lock) {
-            if (!current()) null else when (result) {
-                is LibraryIndexResult.Success -> LibraryIndexResult.Success(result.value.copy(generation = token))
-                else -> result
-            }
+            if (!current()) null else result
+        }
+    }
+
+    suspend fun load(binding: LibraryIndexBinding, library: LibraryInfo,
+                     sort: SeriesSortMode, filter: SeriesFilterMode, backdropSize: BackdropImageSize?): LibraryIndexResult<ResolvedLibrarySeriesIndex>? {
+        if (library.kind != LibraryKind.Series) { invalidate(); return LibraryIndexResult.Failure("Expected a Series library") }
+        val result = load(binding, library, LibraryBrowseQuery.from(sort, filter)) ?: return null
+        if (result !is LibraryIndexResult.Success) return result.failureOnly()
+        val index = result.value
+        return synchronized(lock) {
+            if (!admitted(index)) null else LibraryIndexResult.Success(ResolvedLibrarySeriesIndex(binding, library,
+                sort, filter, index.stamp, index.items, index.generation))
         }
     }
 
     suspend fun load(binding: LibraryIndexBinding, library: CachedMovieLibrary,
                      sort: MovieSortMode, filter: MovieFilterMode, backdropSize: BackdropImageSize?): LibraryIndexResult<ResolvedLibraryMovieOrder>? {
-        val token = synchronized(lock) { if (closed) return null else ++generation }
-        fun current() = synchronized(lock) { !closed && generation == token && transport.isCurrent(binding) }
-        if (!current()) return null
-        if (library.library.kind != LibraryKind.Movies || library.library.id !in binding.route.permittedLibraries)
-            return LibraryIndexResult.Failure("Movie library is outside the current grant")
-        val capability = transport.capabilities(binding)
-        if (!current()) return null
-        if (capability !is LibraryIndexResult.Success) return capability.failureOnly()
-        if (!capability.value.supports(sort, filter)) return LibraryIndexResult.Unsupported("This server cannot apply movie sorting and filters")
-        val request = LibraryCatalogRequest.create(library.library.id, sort, filter)
-        val read = transport.read(binding, request)
-        if (!current()) return null
+        if (library.library.kind != LibraryKind.Movies) { invalidate(); return LibraryIndexResult.Failure("Expected a Movie library") }
+        val read = load(binding, library.library, LibraryBrowseQuery.from(sort, filter)) ?: return null
         if (read !is LibraryIndexResult.Success) return read.failureOnly()
+        val index = read.value
         val result = withContext(dispatcher) {
             try {
-                read.value.validate(binding, request, capability.value.max_members)
-                resolveLibraryMovieOrder(read.value, binding, library, sort, filter, backdropSize)
+                resolveLibraryMovieOrder(index.items, binding, library, sort, filter, index.stamp, backdropSize)
             } catch (_: Exception) { LibraryIndexResult.Failure("Movie index identity, scope or completeness did not match") }
         }
         return synchronized(lock) {
-            if (!current()) null else when (result) {
-                is LibraryIndexResult.Success -> LibraryIndexResult.Success(result.value.copy(generation = token))
+            if (!admitted(index)) null else when (result) {
+                is LibraryIndexResult.Success -> LibraryIndexResult.Success(result.value.copy(generation = index.generation))
                 else -> result
             }
         }

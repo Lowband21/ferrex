@@ -1,0 +1,227 @@
+package com.ferrex.android.core.browse
+
+import com.ferrex.android.core.library.*
+import kotlinx.coroutines.*
+import kotlinx.coroutines.test.*
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.decodeFromString
+import kotlinx.serialization.json.*
+import org.junit.Assert.*
+import org.junit.Test
+
+@OptIn(ExperimentalCoroutinesApi::class)
+class LibraryBrowseQueryTest {
+    private val sorts = listOf("title", "date_added", "created_at", "release_date", "last_watched", "rating",
+        "runtime", "popularity", "bitrate", "file_size", "content_rating", "resolution")
+    private val modes = listOf("media_type", "genres_any", "year_range", "rating_range", "resolution_range", "watch_status", "title_overview_search")
+    private fun capabilities() = indexCapabilities().copy(supported_sorts = sorts, supported_filter_modes = modes)
+    private fun rich() = LibraryBrowseQuery(BrowseSortField.FileSize, BrowseSortDirection.Descending,
+        listOf(" Drama ", "SCI-FI", "drama"), ScalarRange(1990, 2020), ScalarRange(35, 85),
+        ScalarRange(720, 2160), BrowseWatchStatus.RecentlyWatched(14), " moon ")
+    private val canonical = """{"expression":null,"search":{"text":"moon","fields":["title","overview"],"fuzzy":false},"filters":{"media_type":"movie","library_ids":["$INDEX039_LIBRARY"],"genres":["drama","sci-fi"],"year_range":{"min":1990,"max":2020},"rating_range":{"min":35,"max":85},"resolution_range":{"min":720,"max":2160},"watch_status":{"RecentlyWatched":{"days":14}}},"sort":{"primary":"file_size","order":"descending","secondary":null}}"""
+
+    @Test fun watchVariantsMatchRustWireAndRejectInventedOrMalformedStates() {
+        val variants = mapOf<BrowseWatchStatus, String>(BrowseWatchStatus.Unwatched to "\"Unwatched\"",
+            BrowseWatchStatus.InProgress to "\"InProgress\"", BrowseWatchStatus.Completed to "\"Completed\"",
+            BrowseWatchStatus.RecentlyWatched(7) to """{"RecentlyWatched":{"days":7}}""")
+        for ((value, wire) in variants) {
+            assertEquals(wire, indexJson.encodeToString(value)); assertEquals(value, indexJson.decodeFromString<BrowseWatchStatus>(wire))
+        }
+        for (invalid in listOf("\"watched\"", """{"RecentlyWatched":{"days":"7"}}""", """{"RecentlyWatched":{"days":0}}""",
+            """{"RecentlyWatched":{"days":7,"other":true}}"""))
+            assertTrue(runCatching { indexJson.decodeFromString<BrowseWatchStatus>(invalid) }.isFailure)
+    }
+
+    @Test fun stagingCommitsOnlyAcknowledgedQueryAndKeepsLaterDraftEdits() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.capability = LibraryIndexResult.Success(capabilities())
+        val retained = mutableListOf<LibraryBrowseSelection>()
+        val controls = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler))) { _, _, value -> retained += value }
+        controls.bind(binding, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies))
+        controls.refreshApplied(); assertEquals(10, controls.state.value.allowedSortFields.size)
+        controls.editDraft(rich()); assertTrue(controls.state.value.canApply)
+        assertEquals(LibraryBrowseQuery(), controls.state.value.applied)
+        val release = CompletableDeferred<Unit>()
+        transport.read = { b, request -> release.await(); LibraryIndexResult.Success(indexResponse(b, request, listOf(4), 3)
+            .copy(normalized_query = indexJson.parseToJsonElement(canonical).jsonObject)) }
+        val pending = async { controls.apply() }; runCurrent()
+        assertTrue(controls.state.value.loading); assertNull(controls.state.value.order)
+        assertEquals(LibraryBrowseQuery(), controls.state.value.applied)
+        controls.editDraft(rich().copy(search = "sun")); release.complete(Unit); pending.await()
+        assertEquals("moon", controls.state.value.applied.search); assertEquals("sun", controls.state.value.draft.search)
+        assertEquals(LibraryPartitionCount(3, 1), controls.state.value.counts)
+        assertTrue(controls.state.value.canApply); assertTrue(controls.admitted(controls.state.value.order!!))
+        assertEquals(controls.state.value.selection, retained.last())
+        controls.clearFilters(); assertNull(controls.state.value.draft.search)
+        assertEquals(BrowseSortField.FileSize, controls.state.value.draft.sort)
+        controls.cancelDraft(); assertEquals(controls.state.value.applied, controls.state.value.draft)
+        assertEquals(2, transport.requests.size)
+        controls.close()
+    }
+
+    @Test fun immediateSortDoesNotSubmitDraftFiltersAndFailureDoesNotApplyThem() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.capability = LibraryIndexResult.Success(capabilities())
+        val controls = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler)))
+        controls.bind(binding, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies)); controls.refreshApplied()
+        controls.editDraft(LibraryBrowseQuery(genres = listOf("Drama")))
+        controls.chooseSort(BrowseSortField.Rating, BrowseSortDirection.Descending)
+        assertEquals(emptyList<String>(), transport.requests.last().filters.genres)
+        assertEquals(emptyList<String>(), controls.state.value.applied.genres)
+        assertEquals(listOf("drama"), controls.state.value.draft.genres)
+        assertEquals(BrowseSortField.Rating, controls.state.value.applied.sort)
+        transport.read = { _, _ -> LibraryIndexResult.Failure("HTTP 503") }
+        controls.apply(); assertEquals(emptyList<String>(), controls.state.value.applied.genres)
+        assertNull(controls.state.value.order); assertEquals("HTTP 503", controls.state.value.error)
+        assertTrue(controls.state.value.draftDiffers)
+        controls.close()
+    }
+
+    @Test fun invalidDraftBlocksApplyUntilCorrectedOrCancelled() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.capability = LibraryIndexResult.Success(capabilities())
+        val controls = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler)))
+        controls.bind(binding, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies)); controls.refreshApplied()
+        val valid = LibraryBrowseQuery(ratingRange = ScalarRange(70, 100))
+        assertTrue(controls.editDraft(valid)); assertTrue(controls.state.value.canApply)
+        assertFalse(controls.editDraft(valid.copy(ratingRange = ScalarRange(90, 30))))
+        assertNotNull(controls.state.value.draftError); assertFalse(controls.state.value.canApply)
+        val visible = controls.state.value.order!!
+        controls.apply()
+        assertEquals(1, transport.requests.size); assertEquals(LibraryBrowseQuery(), controls.state.value.applied)
+        assertEquals(visible, controls.state.value.order); assertTrue(controls.admitted(visible))
+        assertTrue(controls.editDraft(valid)); assertNull(controls.state.value.draftError); assertTrue(controls.state.value.canApply)
+        controls.apply(); assertEquals(valid, controls.state.value.applied); assertEquals(2, transport.requests.size)
+        assertFalse(controls.editDraft(valid.copy(ratingRange = ScalarRange(90, 30))))
+        controls.cancelDraft()
+        assertNull(controls.state.value.draftError); assertEquals(valid, controls.state.value.draft)
+        assertEquals(2, transport.requests.size); assertTrue(controls.admitted(controls.state.value.order!!))
+        controls.close()
+    }
+
+    @Test fun immediateSortCannotCrossARebindFromItsRetentionCallback() = runTest {
+        val binding = indexBinding(); val replacement = binding.copy(route = binding.route.copy(epoch = 2))
+        val transport = FakeScopedIndexTransport(binding)
+        transport.capability = LibraryIndexResult.Success(capabilities())
+        lateinit var controls: LibraryBrowseControls
+        var rebindOnRetain = false
+        controls = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler))) { _, _, _ ->
+            if (rebindOnRetain) {
+                transport.current = replacement
+                controls.bind(replacement, LibraryInfo(INDEX039_LIBRARY, "Replacement library", LibraryKind.Movies))
+            }
+        }
+        controls.bind(binding, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies))
+        controls.refreshApplied()
+        val reads = transport.requests.size
+        rebindOnRetain = true
+        controls.chooseSort(BrowseSortField.Rating, BrowseSortDirection.Descending)
+        assertEquals(reads, transport.requests.size)
+        assertEquals(LibraryBrowseQuery(), controls.state.value.applied)
+        assertFalse(controls.state.value.loading)
+        controls.close()
+    }
+
+    @Test fun cancelAndRebindFencePendingApplyAndSeriesChoicesRemainPerType() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.capability = LibraryIndexResult.Success(capabilities())
+        val controls = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler)))
+        controls.bind(binding, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies)); controls.refreshApplied()
+        controls.editDraft(rich()); val release = CompletableDeferred<Unit>()
+        transport.read = { b, request -> withContext(NonCancellable) { release.await() }; LibraryIndexResult.Success(indexResponse(b, request)
+            .copy(normalized_query = indexJson.parseToJsonElement(canonical).jsonObject)) }
+        val pending = async { controls.apply() }; runCurrent()
+        assertNull(controls.state.value.order)
+        transport.read = null
+        controls.cancelDraft()
+        assertFalse(controls.state.value.loading); assertEquals(LibraryBrowseQuery(), controls.state.value.applied)
+        val restored = controls.state.value.order!!
+        assertEquals(LibraryBrowseQuery(), restored.query); assertTrue(controls.admitted(restored))
+        assertEquals(LibraryPartitionCount(3, 3), controls.state.value.counts)
+        assertEquals(3, transport.requests.size)
+        assertEquals(LibraryBrowseQuery(), transport.requests.last().filters.query())
+        val replacement = binding.copy(route = binding.route.copy(epoch = 2))
+        transport.current = replacement; transport.read = null
+        controls.bind(replacement, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies)); controls.refreshApplied()
+        val latest = controls.state.value.order!!
+        release.complete(Unit); pending.await(); assertEquals(latest, controls.state.value.order); assertTrue(controls.admitted(latest))
+        assertEquals(8, capabilities().availableSortFields.count { it.visibleFor(LibraryKind.Series) })
+        assertFalse(BrowseSortField.CreatedAt.visibleFor(LibraryKind.Series)); assertFalse(BrowseSortField.Runtime.visibleFor(LibraryKind.Series))
+        controls.close()
+    }
+
+    @Test fun richScopedRequestAcceptsRustCanonicalShapeAndRejectsChangedPredicates() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.capability = LibraryIndexResult.Success(capabilities())
+        var echoed = canonical
+        transport.read = { b, request -> LibraryIndexResult.Success(indexResponse(b, request, listOf(4), 3)
+            .copy(normalized_query = indexJson.parseToJsonElement(echoed).jsonObject)) }
+        val controller = LibraryIndexController(transport, StandardTestDispatcher(testScheduler))
+        val library = LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies)
+        val result = controller.load(binding, library, rich()) as LibraryIndexResult.Success
+        assertEquals(listOf(indexMovie(4)), result.value.items.map { it.media_id.id })
+        assertEquals(listOf("drama", "sci-fi"), result.value.query.genres)
+        val body = indexJson.parseToJsonElement(indexJson.encodeToString(transport.requests.single())).jsonObject
+        val filters = body.getValue("filters").jsonObject
+        assertEquals(indexJson.parseToJsonElement("""{"RecentlyWatched":{"days":14}}"""), filters["watch_status"])
+        assertEquals(JsonPrimitive("moon"), filters["search"])
+        val changed = listOf(canonical.replace("\"drama\",\"sci-fi\"", "\"drama\""),
+            canonical.replace("\"max\":2020", "\"max\":2019"), canonical.replace("\"min\":35", "\"min\":70"),
+            canonical.replace("\"min\":720", "\"min\":480"), canonical.replace("\"days\":14", "\"days\":7"),
+            canonical.replace("\"moon\"", "\"sun\""), canonical.replace("\"fuzzy\":false", "\"fuzzy\":true"),
+            canonical.replace("\"title\",\"overview\"", "\"title\""), canonical.replace("\"secondary\":null", "\"secondary\":\"title\""),
+            canonical.replace(INDEX039_LIBRARY, INDEX_SERVER))
+        for (value in changed) { echoed = value; assertTrue(controller.load(binding, library, rich()) is LibraryIndexResult.Failure) }
+    }
+
+    @Test fun allAdvertisedSortsAndDirectionsKeepMovieAndSeriesServerOrder() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.capability = LibraryIndexResult.Success(capabilities())
+        transport.read = { b, request ->
+            val result = indexResponse(b, request, listOf(5, 3, 4))
+            val query = result.normalized_query!!
+            LibraryIndexResult.Success(if (request.filters.media_type == "movie") result else result.copy(
+                items = result.items.map { it.copy(media_id = it.media_id.copy(kind = "series")) }, movies = emptyList(), series = listOf(0, 1, 2),
+                counts = LibraryPartitionCounts(LibraryPartitionCount(0, 0), LibraryPartitionCount(3, 3)),
+                normalized_query = JsonObject(query + ("filters" to JsonObject(query.getValue("filters").jsonObject + ("media_type" to JsonPrimitive("series")))))))
+        }
+        val controller = LibraryIndexController(transport, StandardTestDispatcher(testScheduler))
+        for (kind in listOf(LibraryKind.Movies, LibraryKind.Series)) for (field in sorts) for (direction in BrowseSortDirection.entries) {
+            val query = LibraryBrowseQuery(BrowseSortField.entries.first { it.wire == field }, direction)
+            val result = controller.load(binding, LibraryInfo(INDEX039_LIBRARY, "Library", kind), query) as LibraryIndexResult.Success
+            assertEquals(listOf(5, 3, 4).map(::indexMovie), result.value.items.map { it.media_id.id })
+            assertEquals(field, transport.requests.last().filters.sort); assertEquals(direction.wire, transport.requests.last().filters.order)
+            assertTrue(controller.admitted(result.value))
+        }
+    }
+
+    @Test fun everyActiveCapabilityIsRequiredBeforeReadingAndBoundsUseUtf8() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        val controller = LibraryIndexController(transport, StandardTestDispatcher(testScheduler))
+        for (missing in modes) {
+            transport.capability = LibraryIndexResult.Success(capabilities().copy(supported_filter_modes = modes - missing))
+            assertTrue(controller.load(binding, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies), rich()) is LibraryIndexResult.Unsupported)
+        }
+        assertTrue(transport.requests.isEmpty())
+        assertEquals(listOf("\uE000", "\uD800\uDC00"), LibraryBrowseQuery(genres = listOf("\uD800\uDC00", "\uE000")).canonical().genres)
+        assertEquals(512, LibraryBrowseQuery(search = "é".repeat(256)).canonical().search!!.toByteArray().size)
+        for (invalid in listOf(rich().copy(search = "é".repeat(257)), rich().copy(genres = listOf("é".repeat(101))),
+            rich().copy(yearRange = ScalarRange(2020, 1990)), rich().copy(ratingRange = ScalarRange(0, 101)),
+            rich().copy(resolutionRange = ScalarRange(0, 65536)), rich().copy(watchStatus = BrowseWatchStatus.RecentlyWatched(0))))
+            assertThrows(IllegalArgumentException::class.java) { invalid.canonical() }
+    }
+
+    @Test fun delayedRichQueryCannotReplaceNewerQueryOrAuthority() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.capability = LibraryIndexResult.Success(capabilities())
+        val controller = LibraryIndexController(transport, StandardTestDispatcher(testScheduler))
+        val release = CompletableDeferred<Unit>(); val library = LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies)
+        transport.read = { b, request -> withContext(NonCancellable) { release.await() }; LibraryIndexResult.Success(indexResponse(b, request)
+            .copy(normalized_query = indexJson.parseToJsonElement(canonical).jsonObject)) }
+        val old = async { controller.load(binding, library, rich()) }; runCurrent()
+        transport.read = null
+        val latest = (controller.load(binding, library, LibraryBrowseQuery()) as LibraryIndexResult.Success).value
+        release.complete(Unit); assertNull(old.await()); assertTrue(controller.admitted(latest))
+        transport.current = binding.copy(route = binding.route.copy(epoch = 2)); assertFalse(controller.admitted(latest))
+    }
+}

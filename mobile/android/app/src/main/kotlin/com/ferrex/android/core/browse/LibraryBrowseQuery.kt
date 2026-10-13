@@ -1,0 +1,175 @@
+package com.ferrex.android.core.browse
+
+import kotlinx.serialization.*
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.Decoder
+import kotlinx.serialization.encoding.Encoder
+import kotlinx.serialization.json.*
+import java.security.MessageDigest
+import java.util.Locale
+
+@Serializable
+internal enum class BrowseSortField(val wire: String) {
+    @SerialName("title") Title("title"),
+    @SerialName("date_added") DateAdded("date_added"),
+    @SerialName("created_at") CreatedAt("created_at"),
+    @SerialName("release_date") ReleaseDate("release_date"),
+    @SerialName("last_watched") LastWatched("last_watched"),
+    @SerialName("rating") Rating("rating"),
+    @SerialName("runtime") Runtime("runtime"),
+    @SerialName("popularity") Popularity("popularity"),
+    @SerialName("bitrate") Bitrate("bitrate"),
+    @SerialName("file_size") FileSize("file_size"),
+    @SerialName("content_rating") ContentRating("content_rating"),
+    @SerialName("resolution") Resolution("resolution"),
+    ;
+
+    fun visibleFor(kind: com.ferrex.android.core.library.LibraryKind): Boolean =
+        this != Bitrate && this != ContentRating && when (kind) {
+            com.ferrex.android.core.library.LibraryKind.Movies -> true
+            com.ferrex.android.core.library.LibraryKind.Series -> this != CreatedAt && this != Runtime
+            else -> false
+        }
+}
+
+@Serializable
+internal enum class BrowseSortDirection(val wire: String) {
+    @SerialName("ascending") Ascending("ascending"),
+    @SerialName("descending") Descending("descending"),
+}
+
+internal enum class BrowseFilterField(val capability: String) {
+    MediaType("media_type"), Genres("genres_any"), Year("year_range"), Rating("rating_range"),
+    Resolution("resolution_range"), WatchStatus("watch_status"), Search("title_overview_search"),
+}
+
+/** The server uses Rust's externally tagged enum, including a structured recent-days variant. */
+@Serializable(with = BrowseWatchStatusSerializer::class)
+internal sealed interface BrowseWatchStatus {
+    data object Unwatched : BrowseWatchStatus
+    data object InProgress : BrowseWatchStatus
+    data object Completed : BrowseWatchStatus
+    data class RecentlyWatched(val days: Int) : BrowseWatchStatus
+}
+
+internal object BrowseWatchStatusSerializer : KSerializer<BrowseWatchStatus> {
+    override val descriptor: SerialDescriptor = JsonElement.serializer().descriptor
+    override fun serialize(encoder: Encoder, value: BrowseWatchStatus) =
+        (encoder as JsonEncoder).encodeJsonElement(value.wireValue())
+    override fun deserialize(decoder: Decoder): BrowseWatchStatus = when (val value = (decoder as JsonDecoder).decodeJsonElement()) {
+        JsonPrimitive("Unwatched") -> BrowseWatchStatus.Unwatched
+        JsonPrimitive("InProgress") -> BrowseWatchStatus.InProgress
+        JsonPrimitive("Completed") -> BrowseWatchStatus.Completed
+        else -> {
+            val outer = value.jsonObject
+            require(outer.keys == setOf("RecentlyWatched"))
+            val recent = outer.getValue("RecentlyWatched").jsonObject
+            require(recent.keys == setOf("days"))
+            val days = recent.getValue("days").jsonPrimitive
+            require(!days.isString)
+            BrowseWatchStatus.RecentlyWatched(days.int).also { it.wireValue() }
+        }
+    }
+}
+
+@Serializable
+internal data class LibraryBrowseSelection(val applied: LibraryBrowseQuery = LibraryBrowseQuery(), val draft: LibraryBrowseQuery = applied) {
+    fun canonical() = LibraryBrowseSelection(applied.canonical(), draft.canonical())
+}
+
+private fun BrowseWatchStatus.wireValue(): JsonElement = when (this) {
+    BrowseWatchStatus.Unwatched -> JsonPrimitive("Unwatched")
+    BrowseWatchStatus.InProgress -> JsonPrimitive("InProgress")
+    BrowseWatchStatus.Completed -> JsonPrimitive("Completed")
+    is BrowseWatchStatus.RecentlyWatched -> {
+        require(days in 1..36500)
+        buildJsonObject { putJsonObject("RecentlyWatched") { put("days", days) } }
+    }
+}
+
+/** Presentation selection only; concrete kind/library and content authority belong to the caller. */
+@Serializable
+internal data class LibraryBrowseQuery(
+    val sort: BrowseSortField = BrowseSortField.Title,
+    val direction: BrowseSortDirection = BrowseSortDirection.Ascending,
+    val genres: List<String> = emptyList(),
+    val yearRange: ScalarRange? = null,
+    val ratingRange: ScalarRange? = null,
+    val resolutionRange: ScalarRange? = null,
+    val watchStatus: BrowseWatchStatus? = null,
+    val search: String? = null,
+) {
+    fun canonical(): LibraryBrowseQuery {
+        val value = copy(genres = genres.map { it.trim().lowercase(Locale.ROOT) }.distinct().sortedWith { a, b -> compareGenreKeys(a, b) },
+            search = search?.trim()?.takeIf { it.isNotEmpty() })
+        require(value.genres.size <= 100 && value.genres.all { it.isNotEmpty() && it.toByteArray(Charsets.UTF_8).size <= 200 })
+        fun range(range: ScalarRange?, maximum: Int) { range?.let { require(it.min >= 0 && it.min <= it.max && it.max <= maximum) } }
+        range(yearRange, 9999); range(ratingRange, 100); range(resolutionRange, 65535)
+        require(value.search == null || value.search.toByteArray(Charsets.UTF_8).size <= 512)
+        watchStatus?.wireValue()
+        return value
+    }
+
+    val requiredFilterModes: Set<String> get() = buildSet {
+        add("media_type")
+        if (genres.isNotEmpty()) add("genres_any")
+        if (yearRange != null) add("year_range")
+        if (ratingRange != null) add("rating_range")
+        if (resolutionRange != null) add("resolution_range")
+        if (watchStatus != null) add("watch_status")
+        if (!search.isNullOrBlank()) add("title_overview_search")
+    }
+    val narrowsMembership get() = canonical().requiredFilterModes.size > 1
+    val identityKey: String get() = MessageDigest.getInstance("SHA-256")
+        .digest(indexJson.encodeToString(canonical()).toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it) }
+
+    fun requestFilters(kind: BrowseMediaType): MovieFilterIndicesRequest {
+        require(kind == BrowseMediaType.Movie || kind == BrowseMediaType.Series)
+        val q = canonical()
+        return MovieFilterIndicesRequest(kind.routeValue, q.genres, q.yearRange, q.ratingRange, q.resolutionRange,
+            q.watchStatus, q.search, q.sort.wire, q.direction.wire)
+    }
+
+    fun normalizedQuery(libraryId: String, kind: BrowseMediaType): JsonObject {
+        val q = canonical()
+        fun ScalarRange?.wireRange(): JsonElement = this?.let { buildJsonObject { put("min", it.min); put("max", it.max) } } ?: JsonNull
+        return buildJsonObject {
+            put("expression", JsonNull)
+            put("search", q.search?.let { text -> buildJsonObject {
+                put("text", text); putJsonArray("fields") { add("title"); add("overview") }; put("fuzzy", false)
+            } } ?: JsonNull)
+            putJsonObject("filters") {
+                put("media_type", kind.routeValue); putJsonArray("library_ids") { add(libraryId) }
+                put("genres", JsonArray(q.genres.map(::JsonPrimitive)))
+                put("year_range", q.yearRange.wireRange()); put("rating_range", q.ratingRange.wireRange())
+                put("resolution_range", q.resolutionRange.wireRange()); put("watch_status", q.watchStatus?.wireValue() ?: JsonNull)
+            }
+            putJsonObject("sort") { put("primary", q.sort.wire); put("order", q.direction.wire); put("secondary", JsonNull) }
+        }
+    }
+
+    companion object {
+        fun from(sort: MovieSortMode, filter: MovieFilterMode) = LibraryBrowseQuery(
+            sort = BrowseSortField.entries.first { it.wire == sort.endpointSort },
+            direction = if (sort.endpointOrder == "desc") BrowseSortDirection.Descending else BrowseSortDirection.Ascending,
+            ratingRange = if (filter == MovieFilterMode.HighRated) ScalarRange(70, 100) else null)
+        fun from(sort: SeriesSortMode, filter: SeriesFilterMode) = LibraryBrowseQuery(
+            sort = BrowseSortField.entries.first { it.wire == sort.endpointSort },
+            direction = if (sort.endpointOrder == "descending") BrowseSortDirection.Descending else BrowseSortDirection.Ascending,
+            ratingRange = if (filter == SeriesFilterMode.HighRated) ScalarRange(70, 100) else null)
+    }
+}
+
+/** Rust strings sort by UTF-8/code-point order; JVM String order compares UTF-16 units. */
+private fun compareGenreKeys(a: String, b: String): Int {
+    var left = 0
+    var right = 0
+    while (left < a.length && right < b.length) {
+        val ac = a.codePointAt(left)
+        val bc = b.codePointAt(right)
+        if (ac != bc) return ac.compareTo(bc)
+        left += Character.charCount(ac)
+        right += Character.charCount(bc)
+    }
+    return (a.length - left).compareTo(b.length - right)
+}

@@ -16,6 +16,9 @@ internal fun browseViewportKey(movieLibrary: String?, seriesLibrary: String?, mo
 internal fun concreteBrowseViewportKey(tab: HomeLibraryTab, libraryId: String?, mode: BrowseViewMode,
     filter: String, sort: String) = "library:${tab.name}:$libraryId:${mode.name}:$filter:$sort"
 
+internal fun concreteBrowseViewportKey(tab: HomeLibraryTab, libraryId: String?, mode: BrowseViewMode,
+    query: LibraryBrowseQuery) = "library:${tab.name}:$libraryId:${mode.name}:query:${query.identityKey}"
+
 @Serializable
 internal data class PhoneLibraryView(
     val libraryId: String,
@@ -23,6 +26,7 @@ internal data class PhoneLibraryView(
     val sort: String = MovieSortMode.TitleAsc.name,
     val filter: String = MovieFilterMode.All.name,
     val layout: String? = null,
+    val browse: LibraryBrowseSelection? = null,
 )
 
 @Serializable
@@ -146,8 +150,9 @@ internal data class PhoneShellRestoreEnvelope(
                         (if (entry.tab == HomeLibraryTab.Movies.name)
                             MovieSortMode.entries.any { it.name == entry.sort } && MovieFilterMode.entries.any { it.name == entry.filter }
                         else SeriesSortMode.entries.any { it.name == entry.sort } && SeriesFilterMode.entries.any { it.name == entry.filter }) &&
+                        (entry.browse == null || runCatching { entry.browse.canonical() }.isSuccess) &&
                         (entry.layout == null || entry.layout in setOf("Wide", "Posters"))
-                },
+                }.map { it.copy(browse = it.browse?.canonical()) },
                 viewports = value.viewports.filter { it.key.length in 1..8192 &&
                     (it.itemId == null || it.itemId.length in 1..2048) && it.index >= 0 && it.offset >= 0 },
                 layoutVisits = value.layoutVisits.filter { it.key.length in 1..8192 && it.view != LayoutView.Channels },

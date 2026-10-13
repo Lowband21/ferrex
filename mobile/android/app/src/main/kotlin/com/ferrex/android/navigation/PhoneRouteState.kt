@@ -38,12 +38,27 @@ internal class PhoneRouteState(
     fun selectBrowseLayout(value: String) = change { it.updateLibraryView(it.selectedTab) { view -> view.copy(layout = value) } }
     val movieSort get() = read().movieView?.sort?.let(MovieSortMode::valueOf) ?: MovieSortMode.TitleAsc
     val movieFilter get() = read().movieView?.filter?.let(MovieFilterMode::valueOf) ?: MovieFilterMode.All
-    fun selectMovieSort(value: MovieSortMode) = changeMovieView { it.copy(sort = value.name) }
-    fun selectMovieFilter(value: MovieFilterMode) = changeMovieView { it.copy(filter = value.name) }
+    fun selectMovieSort(value: MovieSortMode) = changeMovieView { it.copy(sort = value.name, browse = null) }
+    fun selectMovieFilter(value: MovieFilterMode) = changeMovieView { it.copy(filter = value.name, browse = null) }
     val seriesSort get() = read().seriesView?.sort?.let(SeriesSortMode::valueOf) ?: SeriesSortMode.TitleAsc
     val seriesFilter get() = read().seriesView?.filter?.let(SeriesFilterMode::valueOf) ?: SeriesFilterMode.All
-    fun selectSeriesSort(value: SeriesSortMode) = change { it.updateLibraryView(HomeLibraryTab.Series) { view -> view.copy(sort = value.name) } }
-    fun selectSeriesFilter(value: SeriesFilterMode) = change { it.updateLibraryView(HomeLibraryTab.Series) { view -> view.copy(filter = value.name) } }
+    fun selectSeriesSort(value: SeriesSortMode) = change { it.updateLibraryView(HomeLibraryTab.Series) { view -> view.copy(sort = value.name, browse = null) } }
+    fun selectSeriesFilter(value: SeriesFilterMode) = change { it.updateLibraryView(HomeLibraryTab.Series) { view -> view.copy(filter = value.name, browse = null) } }
+    val movieBrowse get() = read().movieView?.browse ?: LibraryBrowseSelection(LibraryBrowseQuery.from(movieSort, movieFilter))
+    val seriesBrowse get() = read().seriesView?.browse ?: LibraryBrowseSelection(LibraryBrowseQuery.from(seriesSort, seriesFilter))
+    val movieQuery get() = movieBrowse.applied
+    val seriesQuery get() = seriesBrowse.applied
+    fun retainMovieBrowse(libraryId: String, value: LibraryBrowseSelection) = retainBrowse(HomeLibraryTab.Movies, libraryId, value)
+    fun retainSeriesBrowse(libraryId: String, value: LibraryBrowseSelection) = retainBrowse(HomeLibraryTab.Series, libraryId, value)
+    private fun retainBrowse(tab: HomeLibraryTab, libraryId: String, value: LibraryBrowseSelection): Boolean {
+        val selection = runCatching { value.canonical() }.getOrNull() ?: return false
+        if (libraryId.isBlank() || libraryId.length > 2048) return false
+        change { old ->
+            val view = old.libraries.lastOrNull { it.libraryId == libraryId && it.tab == tab.name } ?: PhoneLibraryView(libraryId, tab.name)
+            old.copy(libraries = old.libraries.filterNot { it.libraryId == libraryId && it.tab == tab.name } + view.copy(browse = selection))
+        }
+        return true
+    }
     private fun changeMovieView(update: (PhoneLibraryView) -> PhoneLibraryView) = change { old ->
         val id = old.movieLibraryId
         if (id == null) old else {
