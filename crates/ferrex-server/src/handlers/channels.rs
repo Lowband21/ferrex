@@ -22,6 +22,35 @@ pub async fn capabilities() -> Json<ApiResponse<ChannelCapabilities>> {
     Json(ApiResponse::success(ChannelCapabilities {
         proposal_authoring: true,
         collection_source: Some(CollectionSourceCapability::default()),
+        // Server implementation support; account readiness is checked by writes.
+        personal_channels: Some(PersonalChannelsCapability {
+            version: PERSONAL_CHANNELS_VERSION,
+            definition_schema_version: PERSONAL_CHANNEL_SCHEMA_VERSION,
+            session_schema_version: PERSONAL_CHANNEL_SCHEMA_VERSION,
+            source_orders: vec![
+                SourceOrder::Ordered,
+                SourceOrder::ShuffledRounds,
+            ],
+            turn_lengths: vec!["one_item".into()],
+            collection_processing: vec![CollectionProcessing::AfterTurn],
+            progress_policies: vec![
+                ChannelProgressPolicy::Ordinary,
+                ChannelProgressPolicy::Independent,
+            ],
+            independent_start: vec![
+                IndependentStart::FromOrdinary,
+                IndependentStart::Beginning,
+            ],
+            caught_up: vec![CaughtUpBehavior::Wait],
+            follow: false,
+            identified_ordinary_viewings: true,
+            manual_watch_commands: false,
+            undo: false,
+            max_sources: PERSONAL_MAX_SOURCES as u16,
+            max_turn_items: 1,
+            max_forecast_items: PERSONAL_MAX_FORECAST_ITEMS as u16,
+            refresh_after_ms: PERSONAL_REFRESH_AFTER_MS,
+        }),
         ..ChannelCapabilities::default()
     }))
 }
