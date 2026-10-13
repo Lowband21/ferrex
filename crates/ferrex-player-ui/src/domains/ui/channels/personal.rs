@@ -281,18 +281,52 @@ impl PersonalState {
         true
     }
     pub fn save_enabled(&self) -> bool {
-        let (Some(draft), Some(limits), Some(preview)) =
-            (&self.draft, &self.limits, &self.preview)
-        else {
-            return false;
+        self.save_blocked_reason().is_none()
+    }
+    pub fn save_blocked_reason(&self) -> Option<&'static str> {
+        let Some(draft) = &self.draft else {
+            return Some("Open a channel draft before saving.");
         };
-        draft.validate(limits).is_ok()
-            && preview.can_save(draft, now_ms())
-            && !self.writes.values().any(|a| {
-                a.unresolved()
-                    && matches!(&a.payload,
+        let Some(limits) = &self.limits else {
+            return Some("Channel creation is unavailable on this server.");
+        };
+        if let Err(issue) = draft.validate(limits) {
+            return Some(issue.message());
+        }
+        if self.writes.values().any(|a| {
+            a.unresolved()
+                && matches!(&a.payload,
                 WritePayload::Save { draft: saved, .. } if saved.id == draft.id)
-            })
+        }) {
+            return Some("Resolve the pending save before saving again.");
+        }
+        let Some(preview) = &self.preview else {
+            return Some(
+                if self.reads.in_flight(&ReadTarget::Preview(draft.id)) {
+                    "Wait for the forecast before saving."
+                } else {
+                    "Load a valid forecast before saving."
+                },
+            );
+        };
+        if preview.can_save(draft, now_ms()) {
+            return None;
+        }
+        Some(
+            if preview.draft_id != draft.id
+                || preview.generation != draft.generation
+            {
+                "Update the forecast for these settings before saving."
+            } else if preview
+                .initialization
+                .values()
+                .any(|hint| *hint == InitializationHint::RequiresChoice)
+            {
+                "Choose where channel progress begins before saving."
+            } else {
+                "Refresh the forecast before saving."
+            },
+        )
     }
     pub fn current_board(&self) -> Option<&Board> {
         match self.presentation.route {

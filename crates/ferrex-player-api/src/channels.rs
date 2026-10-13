@@ -752,7 +752,10 @@ impl PersonalChannelApi {
                 &self.lineage,
                 reqwest::Method::POST,
                 "/api/v1/channels/personal-preview",
-                &[("personal_channels_version", "1".to_owned())],
+                &[
+                    ("personal_channels_version", "1".to_owned()),
+                    ("collection_source_version", "1".to_owned()),
+                ],
                 Some(&bytes),
                 false,
             )
@@ -1051,6 +1054,149 @@ impl PersonalChannelCommandPort {
         &mut self,
     ) -> Option<PersonalChannelPlaybackTicket> {
         self.directive.take()
+    }
+}
+
+#[cfg(test)]
+mod personal_preview_transport_tests {
+    use super::*;
+    use ferrex_core::{
+        api::types::{ApiResponse, collections::CollectionId},
+        player_prelude::AuthToken,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use uuid::Uuid;
+
+    #[tokio::test]
+    async fn personal_preview_negotiates_saved_collection_sources() {
+        let request = PersonalChannelPreviewRequest {
+            channel_id: None,
+            expected_definition_revision: None,
+            draft: PersonalChannelDraft {
+                title: "Saved collection channel".into(),
+                source_order: SourceOrder::Ordered,
+                turn_length: TurnLength::OneItem,
+                sources: vec![SourceEntryDraft {
+                    source_id: Uuid::from_u128(1),
+                    source: PersonalChannelSource::Collection {
+                        collection_id: CollectionId(Uuid::from_u128(2)),
+                    },
+                    collection_processing: CollectionProcessing::AfterTurn,
+                    progress_policy: ChannelProgressPolicy::Ordinary,
+                    independent_start: None,
+                    caught_up: CaughtUpBehavior::Wait,
+                }],
+            },
+        };
+        let expected = PersonalChannelPreviewV2 {
+            schema_version: 2,
+            preview_id: Uuid::from_u128(3),
+            expires_at: i64::MAX,
+            content_hash: "fixture-preview".into(),
+            channel_id: None,
+            expected_definition_revision: None,
+            draft: request.draft.clone(),
+            source_evidence: vec![],
+            initialization: vec![],
+            forecast: ChannelForecastV2::default(),
+            warnings: vec![],
+        };
+        let listener =
+            tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let expected_request = request.clone();
+        let response = expected.clone();
+        let server = tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let mut bytes = Vec::new();
+            let body_start = loop {
+                let mut chunk = [0; 4096];
+                let count = stream.read(&mut chunk).await.unwrap();
+                assert!(count > 0 && bytes.len() + count < 16_384);
+                bytes.extend_from_slice(&chunk[..count]);
+                if let Some(end) =
+                    bytes.windows(4).position(|part| part == b"\r\n\r\n")
+                {
+                    let headers = String::from_utf8_lossy(&bytes[..end]);
+                    let length = headers
+                        .lines()
+                        .find_map(|line| {
+                            line.to_ascii_lowercase()
+                                .strip_prefix("content-length:")
+                                .and_then(|value| {
+                                    value.trim().parse::<usize>().ok()
+                                })
+                        })
+                        .unwrap();
+                    if bytes.len() >= end + 4 + length {
+                        break end + 4;
+                    }
+                }
+            };
+            let headers = String::from_utf8_lossy(&bytes[..body_start]);
+            let mut line = headers.lines().next().unwrap().split_whitespace();
+            assert_eq!(line.next(), Some("POST"));
+            let target = reqwest::Url::parse(&format!(
+                "http://fixture{}",
+                line.next().unwrap()
+            ))
+            .unwrap();
+            assert_eq!(target.path(), "/api/v1/channels/personal-preview");
+            let received: PersonalChannelPreviewRequest =
+                serde_json::from_slice(&bytes[body_start..]).unwrap();
+            assert_eq!(received, expected_request);
+            let query: std::collections::HashMap<_, _> =
+                target.query_pairs().into_owned().collect();
+            let negotiated = query
+                .get("personal_channels_version")
+                .map(String::as_str)
+                == Some("1")
+                && query.get("collection_source_version").map(String::as_str)
+                    == Some("1");
+            let (status, body) = if negotiated {
+                (
+                    200,
+                    serde_json::to_string(&ApiResponse::success(response))
+                        .unwrap(),
+                )
+            } else {
+                (
+                    409,
+                    serde_json::json!({"error": {
+                        "code": "channel_source_upgrade_required",
+                        "status": 409, "delivery": "rejected"
+                    }})
+                    .to_string(),
+                )
+            };
+            stream.write_all(format!(
+                "HTTP/1.1 {status} Fixture\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+            ).as_bytes()).await.unwrap();
+        });
+        let client = ApiClient::new(format!("http://{address}"));
+        client
+            .set_token(Some(AuthToken {
+                access_token: "fixture-access".into(),
+                refresh_token: "fixture-refresh".into(),
+                expires_in: 3600,
+                session_id: None,
+                device_session_id: None,
+                user_id: None,
+                scope: Default::default(),
+            }))
+            .await;
+        let api = client.personal_channel_api().unwrap();
+        let result = tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            api.preview(&request),
+        )
+        .await
+        .expect("preview transport timed out");
+        assert_eq!(result.unwrap(), expected);
+        tokio::time::timeout(std::time::Duration::from_secs(5), server)
+            .await
+            .expect("preview fixture did not finish")
+            .unwrap();
     }
 }
 

@@ -127,20 +127,27 @@ fn sources<'a>(
         false,
     ));
     let preview = preview(state, c);
-    let footer = row![
-        c.action(
-            if draft.editing.is_some() {
-                "Save changes"
-            } else {
-                "Create channel"
-            },
-            Message::Save,
-            state.save_enabled(),
-            true
-        ),
-        c.action("Cancel", Message::CancelEditing, true, false)
-    ]
-    .spacing(c.scale(12.0));
+    let save_blocked_reason = state.save_blocked_reason();
+    let mut footer = column![].spacing(c.scale(8.0));
+    if let Some(reason) = save_blocked_reason {
+        footer = footer.push(c.muted(reason, 15.0));
+    }
+    let footer = footer.push(
+        row![
+            c.action(
+                if draft.editing.is_some() {
+                    "Save changes"
+                } else {
+                    "Create channel"
+                },
+                Message::Save,
+                save_blocked_reason.is_none(),
+                true
+            ),
+            c.action("Cancel", Message::CancelEditing, true, false)
+        ]
+        .spacing(c.scale(12.0)),
+    );
     container(
         column![
             visual::header(c, "Sources and forecast", true),
@@ -217,7 +224,7 @@ fn preview<'a>(
         }
         content =
             content.push(turn_board::forecast(state, c, &preview.forecast));
-    } else {
+    } else if draft.title.trim().is_empty() || draft.sources.is_empty() {
         content = content.push(c.muted(
             "Name your channel and add sources to preview its turns.",
             15.0,

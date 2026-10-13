@@ -83,7 +83,13 @@ impl<'a> Context<'a> {
         let p = self.palette;
         let event = message.clone();
         let action_id = super::action_id(&event);
-        let control = button(self.label(title, 15.0))
+        let label = self.label(title, 15.0);
+        let label = if enabled {
+            label
+        } else {
+            label.color(Color { a: 0.45, ..p.muted })
+        };
+        let control = button(label)
             .padding([self.scale(9.0), self.scale(13.0)])
             .on_press_maybe(enabled.then_some(message))
             .style(move |_: &Theme, status| {
@@ -109,7 +115,13 @@ impl<'a> Context<'a> {
                         p.ink
                     },
                     border: Border {
-                        color: if primary { p.accent } else { p.line },
+                        color: if disabled {
+                            p.line
+                        } else if primary {
+                            p.accent
+                        } else {
+                            p.line
+                        },
                         width: 1.0,
                         radius: 4.0.into(),
                     },
