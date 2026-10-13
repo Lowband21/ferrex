@@ -150,15 +150,17 @@ pub(super) fn view<'a>(
             else { "Waiting for playback acknowledgement…" }, 15.0));
     }
     if let Some(error) = &state.playback_error {
-        contents =
-            contents
-                .push(c.label(error.to_string(), 15.0))
-                .push(c.action(
-                    "Retry playback action",
-                    Message::RetryPlayback,
-                    true,
-                    true,
-                ));
+        contents = contents.push(c.label(error.to_string(), 15.0));
+        contents = contents.push(if state.playback_pending.is_some() {
+            c.action(
+                "Retry playback action",
+                Message::RetryPlayback,
+                true,
+                true,
+            )
+        } else {
+            c.action("Reload channel", Message::Refresh, true, false)
+        });
     }
     contents = contents.push(forecast(state, c, &board.future));
     contents = contents.push(visual::errors(state, c));
@@ -224,7 +226,7 @@ pub(super) fn item_row<'a>(
         column![c.label(&item.title, if current { 22.0 } else { 18.0 })]
             .spacing(c.scale(6.0))
             .width(Length::Fill);
-    if let Some(subtitle) = &item.subtitle {
+    if let Some(subtitle) = c.item_subtitle(item) {
         labels = labels.push(c.muted(subtitle, 12.0));
     }
     labels = labels.push(c.muted(visual::duration(item.duration_ms), 12.0));
@@ -291,12 +293,12 @@ pub(super) fn forecast<'a>(
         ]
         .spacing(c.scale(8.0));
         for item in &turn.items {
+            let mut labels = column![c.label(&item.title, 15.0)].spacing(4);
+            if let Some(subtitle) = c.item_subtitle(item) {
+                labels = labels.push(c.muted(subtitle, 12.0));
+            }
             group = group.push(
-                column![
-                    c.label(&item.title, 15.0),
-                    c.muted(visual::duration(item.duration_ms), 12.0)
-                ]
-                .spacing(4),
+                labels.push(c.muted(visual::duration(item.duration_ms), 12.0)),
             );
         }
         if turn.partial {

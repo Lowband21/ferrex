@@ -145,14 +145,16 @@ impl PersonalChannelError {
                 .or_else(|| v.get("error").and_then(|v| v.as_str()))
         });
         if let Some(code) = code {
-            let rejected = matches!(
+            let rejected = (matches!(
                 code,
                 "channel_preview_stale"
                     | "channel_turn_limit_exceeded"
                     | "channel_source_identity_unavailable"
                     | "channel_personal_upgrade_required"
                     | "command_id_reused"
-            ) && matches!(status, 400 | 404 | 409 | 410 | 422);
+            ) && matches!(status, 400 | 404 | 409 | 410 | 422))
+                || (code == "watch_state_initialization_required"
+                    && status == 409);
             return Self::from_server_code(code, status, mutation, rejected);
         }
         Self {
@@ -228,6 +230,10 @@ impl std::fmt::Display for PersonalChannelError {
             Authentication => "Sign in again to continue.",
             AccessDenied => "This action is no longer available to your account.",
             Transport => "Couldn’t reach the server. Retry when connected.",
+            OtherServer(ref code) if code == "watch_state_initialization_required" =>
+                "Channel playback needs watch-history setup for this account. Ask your server administrator to initialize it, then choose Play or Resume.",
+            Protocol | OtherServer(_) if self.delivery == PersonalDelivery::Rejected =>
+                "The server rejected this action. Reload the channel before trying again.",
             Protocol | OtherServer(_) => "Couldn’t confirm the server response. Reload or retry the same action.",
         })
     }
@@ -408,6 +414,150 @@ mod write_error_tests {
 #[cfg(test)]
 mod personal_failure_tests {
     use super::*;
+    #[test]
+    fn personal_readiness_rejection_requires_its_reviewed_admission_status() {
+        let body =
+            br#"{"error":{"code":"watch_state_initialization_required"}}"#;
+        let rejection =
+            PersonalChannelError::from_server_response(409, true, body);
+        assert_eq!(rejection.delivery, PersonalDelivery::Rejected);
+        assert_eq!(
+            rejection.code,
+            PersonalChannelCode::OtherServer(
+                "watch_state_initialization_required".into()
+            )
+        );
+        for status in [400, 403, 422, 500, 503] {
+            assert_eq!(
+                PersonalChannelError::from_server_response(status, true, body)
+                    .delivery,
+                PersonalDelivery::Uncertain,
+            );
+        }
+    }
+    #[tokio::test]
+    async fn personal_readiness_transport_rejection_preserves_prior_uncertainty()
+     {
+        use ferrex_core::player_prelude::AuthToken;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use uuid::Uuid;
+
+        for (envelope_status, delivery, expected) in [
+            (409, Some("rejected"), PersonalDelivery::Rejected),
+            (500, Some("rejected"), PersonalDelivery::Uncertain),
+            (409, None, PersonalDelivery::Uncertain),
+        ] {
+            let listener =
+                tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let address = listener.local_addr().unwrap();
+            let body = serde_json::json!({"error": {
+                "code": "watch_state_initialization_required",
+                "status": envelope_status,
+                "delivery": delivery,
+            }})
+            .to_string();
+            let request = PersonalChannelCommandRequest {
+                command_id: Uuid::new_v4(),
+                expected_mode_revision: 0,
+                expected_session_revision: Some(0),
+                expected_definition_revision: Some(1),
+                device_id: Uuid::new_v4(),
+                command: PersonalChannelCommand::Start {
+                    channel_id: Uuid::new_v4(),
+                },
+            };
+            let expected_request = request.clone();
+            let server = tokio::spawn(async move {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut bytes = Vec::new();
+                let start = loop {
+                    let mut chunk = [0; 4096];
+                    let count = stream.read(&mut chunk).await.unwrap();
+                    assert!(count > 0 && bytes.len() + count < 16_384);
+                    bytes.extend_from_slice(&chunk[..count]);
+                    if let Some(end) =
+                        bytes.windows(4).position(|part| part == b"\r\n\r\n")
+                    {
+                        let headers = String::from_utf8_lossy(&bytes[..end]);
+                        let length = headers
+                            .lines()
+                            .find_map(|line| {
+                                line.to_ascii_lowercase()
+                                    .strip_prefix("content-length:")
+                                    .and_then(|value| {
+                                        value.trim().parse::<usize>().ok()
+                                    })
+                            })
+                            .unwrap();
+                        if bytes.len() >= end + 4 + length {
+                            break end + 4;
+                        }
+                    }
+                };
+                let headers = String::from_utf8_lossy(&bytes[..start]);
+                assert!(
+                    headers
+                        .lines()
+                        .next()
+                        .unwrap()
+                        .starts_with("POST /api/v1/channel-mode/commands?")
+                );
+                let received: PersonalChannelCommandRequest =
+                    serde_json::from_slice(&bytes[start..]).unwrap();
+                assert_eq!(received, expected_request);
+                stream.write_all(format!(
+                    "HTTP/1.1 409 Conflict\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}", body.len()
+                ).as_bytes()).await.unwrap();
+            });
+            let client = ApiClient::new(format!("http://{address}"));
+            client
+                .set_token(Some(AuthToken {
+                    access_token: "fixture-access".into(),
+                    refresh_token: "fixture-refresh".into(),
+                    expires_in: 3600,
+                    session_id: None,
+                    device_session_id: None,
+                    user_id: None,
+                    scope: Default::default(),
+                }))
+                .await;
+            let api = client.personal_channel_api().unwrap();
+            let prepared = api.prepare_command(&request).unwrap();
+            let error = tokio::time::timeout(
+                std::time::Duration::from_secs(5),
+                api.execute_personal_command(&prepared),
+            )
+            .await
+            .expect("personal command timed out")
+            .unwrap_err();
+            tokio::time::timeout(std::time::Duration::from_secs(5), server)
+                .await
+                .expect("personal command fixture did not finish")
+                .unwrap();
+            assert_eq!(error.delivery, expected);
+            assert_eq!(
+                error.code,
+                PersonalChannelCode::OtherServer(
+                    "watch_state_initialization_required".into()
+                )
+            );
+            assert_eq!(prepared.command_id(), request.command_id);
+            assert_eq!(prepared.body, serde_json::to_vec(&request).unwrap());
+            let mut fresh = PersonalChannelCommandPort::default();
+            fresh.begin(request.clone()).unwrap();
+            assert_eq!(
+                fresh.observe_failure(&error),
+                expected == PersonalDelivery::Uncertain
+            );
+            let mut uncertain = PersonalChannelCommandPort::default();
+            uncertain.begin(request.clone()).unwrap();
+            uncertain.observe_failure(&PersonalChannelError::protocol(
+                PersonalDelivery::Uncertain,
+            ));
+            assert!(uncertain.observe_failure(&error));
+            assert_eq!(uncertain.pending.as_ref(), Some(&request));
+        }
+    }
     #[test]
     fn structured_code_and_commit_certainty_are_independent() {
         let error = PersonalChannelError::from_server_code(

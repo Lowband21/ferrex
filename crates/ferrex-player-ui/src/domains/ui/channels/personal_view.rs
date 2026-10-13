@@ -6,6 +6,7 @@ use crate::{
     state::State,
 };
 use ferrex_model::{ImageSize, MediaID, SeriesID};
+use ferrex_player_repository::{QualifiedMedia, QualifiedMediaQuery};
 use iced::{
     Border, Color, Element, Font, Length, Theme,
     widget::{self, button, column, container, row, text},
@@ -176,6 +177,74 @@ impl<'a> Context<'a> {
         } else {
             control.into()
         }
+    }
+    /// Resolve display context from the current authorized catalogue only.
+    /// Canonical episode numbers and the server's episode title stay intact
+    /// when either reference is absent; source labels never name an episode.
+    pub fn item_subtitle(self, item: &ItemView) -> Option<String> {
+        let series_title = self.episode_series_title(item.media_id);
+        match (series_title, &item.subtitle) {
+            (Some(series), Some(numbers)) => {
+                Some(format!("{series} · {numbers}"))
+            }
+            (Some(series), None) => Some(series),
+            (None, subtitle) => subtitle.clone(),
+        }
+    }
+    fn episode_series_title(self, media: MediaID) -> Option<String> {
+        if !matches!(media, MediaID::Episode(_)) {
+            return None;
+        }
+        let authority = self.root.content_access.as_ref()?;
+        let personal = self
+            .root
+            .domains
+            .ui
+            .state
+            .channels
+            .personal
+            .authority
+            .as_ref()?;
+        if authority.account_id != personal.account_id
+            || personal.server != self.root.server_url
+        {
+            return None;
+        }
+        let accessor = &self.root.domains.ui.state.repo_accessor;
+        let episode = accessor
+            .qualified_media(
+                authority,
+                None,
+                &[QualifiedMediaQuery {
+                    media_id: media,
+                    expected_library: None,
+                }],
+            )
+            .ok()?
+            .records
+            .pop()??;
+        let QualifiedMedia::Episode(reference) = episode.media else {
+            return None;
+        };
+        let series = accessor
+            .qualified_media(
+                authority,
+                None,
+                &[QualifiedMediaQuery {
+                    media_id: MediaID::Series(SeriesID(
+                        reference.get().series_id.0,
+                    )),
+                    expected_library: Some(episode.key.library_id),
+                }],
+            )
+            .ok()?
+            .records
+            .pop()??;
+        let QualifiedMedia::Series(series) = series.media else {
+            return None;
+        };
+        let title = series.get().title.to_string();
+        (!title.trim().is_empty()).then_some(title)
     }
     pub fn artwork(
         self,
