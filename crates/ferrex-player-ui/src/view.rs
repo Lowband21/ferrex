@@ -297,13 +297,13 @@ fn view_content(
         }
 
         // Offset content downward by the height of the header + optional controls bar
-        let top_padding = if crate::domains::ui::views::browse_controls::active(
-            state,
-        ) {
+        let top_padding =
             crate::domains::ui::views::header::actual_height(state)
-        } else {
-            crate::domains::ui::views::library_controls_bar::calculate_top_bars_height(has_controls)
-        };
+                + if has_controls {
+                    crate::infra::constants::layout::header::HEIGHT
+                } else {
+                    0.0
+                };
         let content_with_offset = column![
             Space::new().height(Length::Fixed(top_padding)),
             scrollable_content,
