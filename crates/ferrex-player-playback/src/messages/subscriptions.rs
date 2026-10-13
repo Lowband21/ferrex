@@ -11,6 +11,9 @@ use iced::keyboard::{self, Key, Modifiers, key::Named};
 /// State snapshot needed to compose playback subscriptions.
 #[derive(Debug, Clone, Default)]
 pub struct PlaybackSubscriptionState {
+    /// The Iced window owning the playback pointer surface, not other app windows.
+    pub input_window: Option<iced::window::Id>,
+    pub seek_dragging: bool,
     pub is_player_view: bool,
     /// An in-process session owns an Iced/native presentation surface.
     pub has_internal_video: bool,
@@ -29,6 +32,21 @@ pub fn subscription(
     state: PlaybackSubscriptionState,
 ) -> Subscription<PlayerMessage> {
     let mut subs = vec![];
+
+    // MouseArea deliberately ignores releases outside its bounds or captured
+    // by a child. Observe capture loss independently of widget event status,
+    // while retaining the normal in-bounds widget release/commit path.
+    if state.seek_dragging
+        && let Some(window) = state.input_window
+    {
+        subs.push(
+            event::listen_with(|event, status, id| Some((event, status, id)))
+                .with(window)
+                .filter_map(|(window, (event, status, id))| {
+                    seek_capture_event(window, id, event, status)
+                }),
+        );
+    }
 
     // Only run the controls visibility timer when the Iced overlay is visible
     // over an in-process presentation surface.
@@ -96,6 +114,33 @@ pub fn subscription(
     }
 
     Subscription::batch(subs)
+}
+
+fn seek_capture_event(
+    input_window: iced::window::Id,
+    event_window: iced::window::Id,
+    event: iced::Event,
+    status: iced::event::Status,
+) -> Option<PlayerMessage> {
+    if input_window != event_window {
+        return None;
+    }
+    match event {
+        iced::Event::Mouse(iced::mouse::Event::CursorLeft)
+        | iced::Event::Window(iced::window::Event::Unfocused) => {
+            Some(PlayerMessage::SeekDragCancelled)
+        }
+        // Another widget can mark Captured even after MouseArea published its
+        // normal release. Pinned Iced drains widget messages before subscription
+        // output, so cancellation is a no-op after that release clears dragging.
+        // Ignored releases remain exclusively on the normal widget path.
+        iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+            iced::mouse::Button::Left,
+        )) if status == iced::event::Status::Captured => {
+            Some(PlayerMessage::SeekDragCancelled)
+        }
+        _ => None,
+    }
 }
 
 fn playback_event_stream(
@@ -192,6 +237,72 @@ mod tests {
 
     use super::*;
     use crate::contract::SessionGeneration;
+
+    #[test]
+    fn seek_drag_capture_cleanup_is_window_scoped_and_preserves_normal_release()
+    {
+        let owner = iced::window::Id::unique();
+        let other = iced::window::Id::unique();
+        let left_release = || {
+            iced::Event::Mouse(iced::mouse::Event::ButtonReleased(
+                iced::mouse::Button::Left,
+            ))
+        };
+        for status in
+            [iced::event::Status::Ignored, iced::event::Status::Captured]
+        {
+            for event in [
+                iced::Event::Mouse(iced::mouse::Event::CursorLeft),
+                iced::Event::Window(iced::window::Event::Unfocused),
+            ] {
+                assert!(
+                    seek_capture_event(owner, other, event.clone(), status)
+                        .is_none()
+                );
+                assert!(matches!(
+                    seek_capture_event(owner, owner, event, status),
+                    Some(PlayerMessage::SeekDragCancelled)
+                ));
+            }
+        }
+        assert!(
+            seek_capture_event(
+                owner,
+                owner,
+                left_release(),
+                iced::event::Status::Ignored
+            )
+            .is_none()
+        );
+        assert!(matches!(
+            seek_capture_event(
+                owner,
+                owner,
+                left_release(),
+                iced::event::Status::Captured
+            ),
+            Some(PlayerMessage::SeekDragCancelled)
+        ));
+        assert!(
+            seek_capture_event(
+                owner,
+                other,
+                left_release(),
+                iced::event::Status::Captured
+            )
+            .is_none()
+        );
+        // Entering a window is not a reason to cancel a new valid drag.
+        assert!(
+            seek_capture_event(
+                owner,
+                owner,
+                iced::Event::Mouse(iced::mouse::Event::CursorEntered),
+                iced::event::Status::Ignored
+            )
+            .is_none()
+        );
+    }
 
     #[tokio::test]
     async fn native_event_stream_wakes_once_and_ends_on_disconnect() {

@@ -519,7 +519,8 @@ pub fn view_player(
 
         let interactive = mouse_area(stacked)
             .on_move(PlayerMessage::MouseMoved)
-            .on_release(PlayerMessage::SeekRelease);
+            .on_release(PlayerMessage::SeekRelease)
+            .on_exit(PlayerMessage::SeekDragCancelled);
 
         return container(interactive)
             .width(Length::Fill)

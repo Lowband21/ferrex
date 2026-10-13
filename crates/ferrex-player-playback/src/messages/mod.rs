@@ -90,6 +90,8 @@ pub enum PlayerMessage {
     SeekTo(Duration), // Direct command for seeking to specific duration
     SeekRelative(f64),
     SeekRelease,
+    /// End a lost pointer capture without issuing its pending seek or progress.
+    SeekDragCancelled,
     SeekBarPressed,
     SeekDone, // Seek operation completed
 
@@ -250,6 +252,7 @@ impl fmt::Debug for PlayerMessage {
                 write!(f, "SeekRelative({})", delta)
             }
             PlayerMessage::SeekRelease => write!(f, "SeekRelease"),
+            PlayerMessage::SeekDragCancelled => write!(f, "SeekDragCancelled"),
             PlayerMessage::SeekBarPressed => write!(f, "SeekBarPressed"),
             PlayerMessage::SeekDone => write!(f, "SeekDone"),
 

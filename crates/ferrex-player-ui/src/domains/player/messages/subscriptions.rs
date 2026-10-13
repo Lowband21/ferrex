@@ -12,6 +12,14 @@ pub fn subscription(state: &State) -> Subscription<DomainMessage> {
     let player = &state.domains.player.state;
     let playback = player.playback_snapshot();
     let snapshot = PlaybackSubscriptionState {
+        seek_dragging: player.dragging,
+        input_window: if state.windows.player_overlay_state()
+            == crate::domains::ui::windows::PlayerOverlayWindowState::Active
+        {
+            state.windows.get(crate::domains::ui::windows::WindowKind::PlayerOverlay)
+        } else {
+            state.windows.get(crate::domains::ui::windows::WindowKind::Main)
+        },
         is_player_view: matches!(
             &state.domains.ui.state.view,
             ViewState::Player

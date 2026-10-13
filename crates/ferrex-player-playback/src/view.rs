@@ -331,7 +331,8 @@ impl PlayerDomainState {
             // Wrap with mouse movement detection and release handling for seek bar
             let interactive = mouse_area(player_with_notification)
                 .on_move(PlayerMessage::MouseMoved)
-                .on_release(PlayerMessage::SeekRelease);
+                .on_release(PlayerMessage::SeekRelease)
+                .on_exit(PlayerMessage::SeekDragCancelled);
 
             container(interactive)
                 .width(Length::Fill)

@@ -290,6 +290,31 @@ fn playback_ticket_failure_message(error: &str) -> String {
     }
 }
 
+fn cancel_seek_drag(state: &mut PlayerDomainState) {
+    if !state.dragging {
+        return;
+    }
+    // Snapshot position is reduced only from observed position/seek-complete
+    // events. Preserve an issued seek and its fence; discard only UI targets.
+    let observed = state
+        .playback_snapshot()
+        .filter(|snapshot| {
+            snapshot.generation == state.playback_generation
+                && snapshot.last_position_sequence.is_some()
+        })
+        .map(|snapshot| snapshot.position.as_secs_f64());
+    state.dragging = false;
+    state.last_seek_position = None;
+    state.pending_seek_position = None;
+    state.last_seek_time = None;
+    state.last_mouse_y = None;
+    state.seek_bar_hovered = false;
+    if let Some(observed) = observed {
+        state.last_valid_position = observed;
+    }
+    state.update_controls(true);
+}
+
 fn drag_seek_is_due(last_dispatch: Option<Instant>, now: Instant) -> bool {
     last_dispatch.is_none_or(|last_dispatch| {
         now.saturating_duration_since(last_dispatch)
@@ -622,6 +647,18 @@ where
     // Convenience alias
     let state: &mut PlayerDomainState = context.playback;
     let window_size = context.window_size;
+
+    if matches!(message, PlayerMessage::SeekRelease) {
+        // Do not turn a late/duplicate release into a seek or advance the
+        // confirmed-position fence after capture cancellation.
+        if !state.dragging {
+            return DomainUpdateResult::task(Task::none());
+        }
+        if state.video_opt.is_none() || state.current_media_id.is_none() {
+            cancel_seek_drag(state);
+            return DomainUpdateResult::task(Task::none());
+        }
+    }
 
     if matches!(
         state.identified_playback,
@@ -1081,17 +1118,22 @@ where
             DomainUpdateResult::task(Task::none())
         }
 
+        PlayerMessage::SeekDragCancelled => {
+            cancel_seek_drag(state);
+            DomainUpdateResult::task(Task::none())
+        }
+
         PlayerMessage::SeekRelease => {
+            let final_seek_position = state
+                .pending_seek_position
+                .take()
+                .or(state.last_seek_position.take());
+            state.dragging = false;
+            state.last_seek_time = None;
             // Perform the seek on release
             if let (Some(video), Some(media_id)) =
                 (&mut state.video_opt, state.current_media_id)
             {
-                state.dragging = false;
-
-                // Use pending seek position if available, otherwise use last seek position
-                let final_seek_position =
-                    state.pending_seek_position.or(state.last_seek_position);
-
                 if let Some(seek_position) = final_seek_position {
                     log::debug!(
                         "Starting seek to position: {:.2}s",
@@ -1108,18 +1150,7 @@ where
                             err
                         );
                     }
-                } else if let Some(seek_position) = state.last_seek_position {
-                    // Update position immediately for better UX
-                    state.last_valid_position = seek_position;
-                    debug!(
-                        "Seek initiated, position set to: {:.2}s",
-                        seek_position
-                    );
                 }
-
-                state.last_seek_position = None;
-                state.pending_seek_position = None;
-                state.last_seek_time = None;
                 state.update_controls(true);
 
                 if matches!(state.playback_context, PlaybackContext::Channel(_))
@@ -5520,6 +5551,221 @@ mod tests {
             if policy == 1 {
                 assert!(records.iter().any(|r| matches!(r, RecordedMessage::Ordinary(request) if request.terminal == OrdinaryViewingTerminal::Stop && request.position_ms == 42_000)));
             }
+        }
+    }
+
+    #[test]
+    fn seek_drag_capture_leave_release_reenter_does_not_resume_or_write_preview()
+     {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let snapshot = m1_snapshot(0, Some(100_000));
+        let mut state = PlayerDomainState {
+            current_media_id: Some(MediaID::Movie(MovieID::new_uuid())),
+            playback_generation: snapshot.generation,
+            external_mpv_snapshot: Some(snapshot),
+            dragging: true,
+            last_valid_position: 99.0,
+            last_seek_position: Some(99.0),
+            pending_seek_position: Some(99.9),
+            last_seek_time: Some(Instant::now()),
+            last_mouse_y: Some(500.0),
+            seek_bar_hovered: true,
+            ..Default::default()
+        };
+        let mut ui = TestUi::default();
+        let attempt = state.playback_attempt;
+        assert!(
+            record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::SeekDragCancelled
+            )
+            .is_empty()
+        );
+        assert!(!state.dragging);
+        assert_eq!(state.last_valid_position, 0.0);
+        assert_eq!(state.pending_seek_position, None);
+        assert_eq!(state.last_seek_position, None);
+        assert_eq!(state.last_seek_time, None);
+        assert_eq!(state.last_mouse_y, None);
+        assert!(!state.seek_bar_hovered);
+        for message in [
+            PlayerMessage::SeekRelease,
+            PlayerMessage::MouseMoved(iced::Point::new(
+                1279.0,
+                720.0 - player_controls::SEEK_BAR_CENTER_FROM_BOTTOM,
+            )),
+            PlayerMessage::SeekRelease,
+        ] {
+            assert!(record_update(&mut state, &mut ui, message).is_empty());
+            assert!(!state.dragging);
+            assert_eq!(state.last_valid_position, 0.0);
+            assert_eq!(state.playback_attempt, attempt);
+        }
+    }
+
+    #[test]
+    fn seek_drag_capture_cancel_preserves_issued_seek_and_confirmed_tracking() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        use crate::contract::{
+            EventSequence, PlaybackEvent, PlaybackEventEnvelope, reduce_event,
+        };
+        for mut state in [
+            m1_ordinary_state(m1_snapshot(42_000, Some(100_000))),
+            m1_personal_state(m1_snapshot(42_000, Some(100_000))),
+        ] {
+            let generation = state.playback_generation;
+            let binding = state.identified_playback.clone();
+            let started = Instant::now();
+            let after = EventSequence::new(3);
+            state.dragging = true;
+            state.seeking = true;
+            state.seek_started_time = Some(started);
+            state.channel_seek_after = Some(after);
+            state.last_valid_position = 99.0;
+            state.last_seek_position = Some(99.0);
+            state.pending_seek_position = Some(99.0);
+            state.external_mpv_snapshot.as_mut().unwrap().state =
+                PlaybackState::Seeking;
+            let mut ui = TestUi::default();
+            for message in [
+                PlayerMessage::SeekDragCancelled,
+                PlayerMessage::SeekRelease,
+                PlayerMessage::ProgressHeartbeat,
+            ] {
+                assert!(record_update(&mut state, &mut ui, message).is_empty());
+            }
+            assert!(!state.dragging);
+            assert!(state.seeking);
+            assert_eq!(state.seek_started_time, Some(started));
+            assert_eq!(state.channel_seek_after, Some(after));
+            assert_eq!(state.identified_playback, binding);
+            assert_eq!(state.playback_generation, generation);
+            assert_eq!(state.last_valid_position, 42.0);
+            let mut observed = state.external_mpv_snapshot.clone().unwrap();
+            for (sequence, event) in [
+                (
+                    4,
+                    PlaybackEvent::SeekCompleted {
+                        position: Duration::from_secs(60),
+                    },
+                ),
+                (5, PlaybackEvent::StateChanged(PlaybackState::Playing)),
+            ] {
+                reduce_event(
+                    &mut observed,
+                    PlaybackEventEnvelope {
+                        generation,
+                        sequence: EventSequence::new(sequence),
+                        event,
+                    },
+                );
+            }
+            state.external_mpv_snapshot = Some(observed.clone());
+            apply_snapshot_to_domain(
+                &mut state,
+                &observed,
+                SnapshotDelivery::EventDriven,
+            );
+            let records = record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::ProgressHeartbeat,
+            );
+            assert!(
+                matches!(records.as_slice(), [RecordedMessage::Ordinary(request)] if request.position_ms == 60_000)
+                    || matches!(records.as_slice(), [RecordedMessage::Personal(PersonalChannelCommand::Checkpoint { observation })] if observation.position_ms == 60_000)
+            );
+            assert!(!state.seeking);
+            assert_eq!(state.identified_playback, binding);
+        }
+    }
+
+    #[test]
+    fn seek_drag_capture_release_without_backend_cleans_up_and_is_idempotent() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut state = m1_personal_state(m1_snapshot(42_000, Some(100_000)));
+        state.dragging = true;
+        state.last_seek_position = Some(99.0);
+        state.pending_seek_position = Some(99.0);
+        state.current_media_id = None;
+        state.channel_seek_after = Some(crate::contract::EventSequence::new(2));
+        let fence = state.channel_seek_after;
+        let binding = state.identified_playback.clone();
+        let mut ui = TestUi::default();
+        for _ in 0..2 {
+            assert!(
+                record_update(&mut state, &mut ui, PlayerMessage::SeekRelease)
+                    .is_empty()
+            );
+            assert!(!state.dragging);
+            assert_eq!(state.pending_seek_position, None);
+            assert_eq!(state.last_seek_position, None);
+            assert_eq!(state.channel_seek_after, fence);
+            assert_eq!(state.identified_playback, binding);
+        }
+    }
+
+    #[test]
+    fn seek_drag_capture_cancel_does_not_restore_a_stale_snapshot() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let snapshot = m1_snapshot(99_000, Some(100_000));
+        let mut state = PlayerDomainState {
+            playback_generation: crate::contract::SessionGeneration::new(
+                snapshot.generation.get() + 1,
+            ),
+            external_mpv_snapshot: Some(snapshot),
+            dragging: true,
+            last_valid_position: 12.0,
+            pending_seek_position: Some(99.0),
+            ..Default::default()
+        };
+        let mut ui = TestUi::default();
+        assert!(
+            record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::SeekDragCancelled
+            )
+            .is_empty()
+        );
+        assert!(!state.dragging);
+        assert_eq!(state.last_valid_position, 12.0);
+        assert_eq!(state.pending_seek_position, None);
+    }
+
+    #[test]
+    fn seek_drag_capture_late_cancel_after_commit_preserves_normal_seek() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut state = m1_ordinary_state(m1_snapshot(42_000, Some(100_000)));
+        let binding = state.identified_playback.clone();
+        let started = Instant::now();
+        let fence = crate::contract::EventSequence::new(2);
+        // Normal release has consumed the final target and issued its seek.
+        // The copied backend position is still older than that requested target.
+        state.dragging = false;
+        state.last_valid_position = 99.0;
+        state.seeking = true;
+        state.seek_started_time = Some(started);
+        state.channel_seek_after = Some(fence);
+        state.external_mpv_snapshot.as_mut().unwrap().state =
+            PlaybackState::Seeking;
+        let mut ui = TestUi::default();
+        for message in [
+            PlayerMessage::SeekDragCancelled,
+            PlayerMessage::SeekRelease,
+            PlayerMessage::SeekDragCancelled,
+            PlayerMessage::SeekRelease,
+        ] {
+            assert!(record_update(&mut state, &mut ui, message).is_empty());
+            assert!(!state.dragging);
+            assert_eq!(state.last_valid_position, 99.0);
+            assert_eq!(state.pending_seek_position, None);
+            assert_eq!(state.last_seek_position, None);
+            assert!(state.seeking);
+            assert_eq!(state.seek_started_time, Some(started));
+            assert_eq!(state.channel_seek_after, Some(fence));
+            assert_eq!(state.identified_playback, binding);
         }
     }
 
