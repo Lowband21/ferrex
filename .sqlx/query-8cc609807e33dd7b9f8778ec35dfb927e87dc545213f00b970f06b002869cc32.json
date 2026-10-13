@@ -1,0 +1,50 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "\n            WITH targets AS (\n                SELECT mr.id,'movie'::text kind,\n                  CASE WHEN mr.tmdb_id>0 THEN 'v1:tmdb:movie:'||mr.tmdb_id END canonical_key\n                FROM movie_references mr JOIN media_files f ON f.id=mr.file_id AND f.library_id=mr.library_id\n                WHERE mr.id=ANY($1) AND mr.library_id=ANY($4) AND f.is_available AND f.tombstoned_at IS NULL\n                UNION ALL\n                SELECT s.id,'series',CASE WHEN er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0\n                  THEN 'v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number END\n                FROM series s JOIN episode_references er ON er.series_id=s.id\n                JOIN media_files f ON f.id=er.file_id AND f.library_id=s.library_id\n                WHERE s.id=ANY($2) AND s.library_id=ANY($4) AND f.is_available AND f.tombstoned_at IS NULL\n                UNION ALL\n                SELECT er.id,'episode',CASE WHEN er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0\n                  THEN 'v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number END\n                FROM episode_references er JOIN series s ON s.id=er.series_id\n                JOIN media_files f ON f.id=er.file_id AND f.library_id=s.library_id\n                WHERE er.id=ANY($3) AND s.library_id=ANY($4) AND f.is_available AND f.tombstoned_at IS NULL\n            ), identities AS (SELECT DISTINCT id,kind,canonical_key FROM targets)\n            SELECT t.id AS \"id!\",t.kind AS \"kind!\",bool_and(coalesce(g.is_watched,false)) AS \"watched!\",\n              bool_or(coalesce(g.is_watched,false)) AS \"any_watched!\",max(g.last_completed_at) AS \"last_completed_at?\"\n            FROM identities t LEFT JOIN user_global_watch_state g\n              ON g.owner_id=$5 AND g.canonical_media_key=t.canonical_key\n            GROUP BY t.id,t.kind\n        ",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "id!",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "kind!",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "watched!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 3,
+        "name": "any_watched!",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 4,
+        "name": "last_completed_at?",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "UuidArray",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null,
+      null,
+      null,
+      null,
+      null
+    ]
+  },
+  "hash": "8cc609807e33dd7b9f8778ec35dfb927e87dc545213f00b970f06b002869cc32"
+}

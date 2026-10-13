@@ -614,3 +614,148 @@ mod tests {
         assert!(!state.in_progress.contains_key(&media_id));
     }
 }
+
+// Global watched/count is deliberately separate from UserWatchState's ordinary
+// completed-first projection. It must never supply ordinary Resume/Next Up.
+pub use ferrex_model::channels::{CanonicalMediaKey, ChannelProgressPolicy};
+pub const GLOBAL_WATCH_VERSION: u16 = 2;
+pub const WATCH_COMMAND_VERSION: u16 = 1;
+pub const GLOBAL_WATCH_MAX_TARGETS: usize = 50;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct GlobalWatchQuery {
+    pub version: u16,
+    pub media_ids: Vec<MediaID>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GlobalWatchItem {
+    pub media_id: MediaID,
+    pub canonical_media_key: CanonicalMediaKey,
+    pub is_watched: bool,
+    pub completion_count: u64,
+    pub revision: u64,
+    pub last_completed_at: Option<i64>,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct GlobalWatchResponse {
+    pub version: u16,
+    pub items: Vec<GlobalWatchItem>,
+    pub watch_revision: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct BeginOrdinaryViewingRequest {
+    pub intent: OrdinaryViewingStartIntent,
+    pub command_id: Uuid,
+    pub media_id: MediaID,
+    pub resume_viewing_id: Option<Uuid>,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OrdinaryViewingStartIntent {
+    Resume,
+    ReplayFromBeginning,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrdinaryViewingBinding {
+    pub version: u16,
+    pub viewing_id: Uuid,
+    pub media_id: MediaID,
+    pub canonical_media_key: CanonicalMediaKey,
+    pub device_id: Uuid,
+    pub delivery_id: Uuid,
+    pub server_generation: u64,
+    pub revision: u64,
+    pub progress_policy: ChannelProgressPolicy,
+}
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum OrdinaryViewingTerminal {
+    Heartbeat,
+    Eof,
+    Stop,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct OrdinaryViewingObservationRequest {
+    pub command_id: Uuid,
+    pub binding: OrdinaryViewingBinding,
+    pub local_engine_generation: u64,
+    pub event_sequence: u64,
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+    pub terminal: OrdinaryViewingTerminal,
+    pub expected_viewing_revision: u64,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OrdinaryViewingReceipt {
+    pub command_id: Uuid,
+    pub viewing_id: Uuid,
+    pub accepted_event_sequence: u64,
+    pub viewing_revision: u64,
+    pub ordinary_watch_revision: u64,
+    pub global_watch_revision: u64,
+    pub completion_applied: bool,
+    pub playback_closed: bool,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
+pub enum WatchCommand {
+    MarkWatched {
+        media_id: MediaID,
+        expected_revision: u64,
+    },
+    MarkUnwatched {
+        media_id: MediaID,
+        expected_revision: u64,
+    },
+    Undo {
+        action_id: Uuid,
+    },
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct WatchCommandRequest {
+    pub version: u16,
+    pub command_id: Uuid,
+    pub command: WatchCommand,
+}
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WatchCommandResponse {
+    pub command_id: Uuid,
+    pub action_id: Uuid,
+    pub undone_action_id: Option<Uuid>,
+    pub items: Vec<GlobalWatchItem>,
+    pub ordinary_watch_revision: u64,
+    pub count_delta: i64,
+    pub committed: bool,
+}
+
+/// Skip observations persist position but cannot complete a viewing, even at
+/// the threshold. EOF counts independently of a known duration.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchObservationIntent {
+    Heartbeat,
+    Eof,
+    Skip,
+    Stop,
+}
+impl WatchObservationIntent {
+    pub fn qualifies_completion(
+        self,
+        position_ms: u64,
+        duration_ms: Option<u64>,
+        policy: WatchResumePolicy,
+    ) -> bool {
+        match self {
+            Self::Skip => false,
+            Self::Eof => true,
+            Self::Heartbeat | Self::Stop => duration_ms.is_some_and(|d| {
+                d > 0
+                    && position_ms as f64 / d as f64
+                        >= policy.completion_threshold as f64
+            }),
+        }
+    }
+}

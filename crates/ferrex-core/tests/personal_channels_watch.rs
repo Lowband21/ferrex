@@ -1,0 +1,1842 @@
+//! Disposable PostgreSQL proof of ordinary/independent separation, retained
+//! viewing identity, atomic Skip/EOF receipts and compensating manual Undo.
+use anyhow::Result;
+use ferrex_core::{
+    api::types::{channels::*, collections::CollectionId},
+    database::{
+        repositories::{
+            channels::PostgresChannelRepository,
+            content_access::PostgresContentAccessRepository,
+            watch_status::PostgresWatchStatusRepository,
+        },
+        repository_ports::{
+            content_access::ContentAccessRepository,
+            watch_status::{
+                IdentifiedWatchStatusRepository, WatchStatusRepository,
+            },
+        },
+    },
+    domain::{content_access::AuthorizedCorpus, watch::*},
+};
+use ferrex_model::{EpisodeID, LibraryId, MediaID, SeriesID, VideoMediaType};
+use serde_json::Value;
+use sqlx::PgPool;
+use uuid::Uuid;
+fn lib() -> LibraryId {
+    LibraryId(Uuid::parse_str("aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa").unwrap())
+}
+fn negotiation() -> ChannelNegotiation {
+    ChannelNegotiation {
+        personal_channels_version: Some(1),
+        collection_source_version: Some(1),
+    }
+}
+async fn user(pool: &PgPool) -> Result<(Uuid, AuthorizedCorpus)> {
+    let id = Uuid::now_v7();
+    sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Personal channel fixture')").bind(id).bind(format!("personal-{id}")).execute(pool).await?;
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(id)
+        .await?;
+    Ok((id, corpus))
+}
+struct Series {
+    media: MediaID,
+    episodes: Vec<MediaID>,
+}
+async fn series(pool: &PgPool, count: u16) -> Result<Series> {
+    let id = Uuid::now_v7();
+    let season = Uuid::now_v7();
+    let tmdb = (id.as_u128() % 1_000_000_000 + 1) as i64;
+    sqlx::query("INSERT INTO series(id,library_id,tmdb_id,title) VALUES($1,$2,$3,'Personal series')").bind(id).bind(lib().0).bind(tmdb).execute(pool).await?;
+    sqlx::query("INSERT INTO season_references(id,series_id,season_number,tmdb_series_id,library_id) VALUES($1,$2,1,$3,$4)").bind(season).bind(id).bind(tmdb).bind(lib().0).execute(pool).await?;
+    let mut episodes = Vec::new();
+    for number in 1..=count {
+        let media = Uuid::now_v7();
+        let file = Uuid::now_v7();
+        sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,$3,'episode',$4,'personal.mkv',100)").bind(file).bind(lib().0).bind(media).bind(format!("/fixture/personal/{media}.mkv")).execute(pool).await?;
+        sqlx::query("INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id) VALUES($1,$2,$3,$4,1,$5,$6)").bind(media).bind(id).bind(season).bind(file).bind(number as i16).bind(tmdb).execute(pool).await?;
+        sqlx::query("INSERT INTO episode_metadata(episode_id,tmdb_id,name,runtime) VALUES($1,$2,$3,10)").bind(media).bind(tmdb*1000+number as i64).bind(format!("Episode {number}")).execute(pool).await?;
+        episodes.push(MediaID::Episode(EpisodeID(media)));
+    }
+    Ok(Series {
+        media: MediaID::Series(SeriesID(id)),
+        episodes,
+    })
+}
+async fn collection(
+    pool: &PgPool,
+    user: Uuid,
+    series: MediaID,
+) -> Result<CollectionId> {
+    let id = CollectionId(Uuid::now_v7());
+    sqlx::query("INSERT INTO collection_definitions(id,stable_key,title,owner_type,owner_user_id,kind,source,visibility) VALUES($1,$2,'Personal fixture','user',$3,'manual','manual','private')").bind(id.0).bind(id.stable_key()).bind(user).execute(pool).await?;
+    sqlx::query("INSERT INTO collection_manual_memberships(collection_id,item_key,media_type,media_id,position_key) VALUES($1,$2,'series',$3,100)").bind(id.0).bind(format!("series:{}",series.as_uuid())).bind(series.as_uuid()).execute(pool).await?;
+    Ok(id)
+}
+fn entry(
+    source: PersonalChannelSource,
+    policy: ChannelProgressPolicy,
+    start: Option<IndependentStart>,
+) -> SourceEntry {
+    SourceEntry {
+        source_id: Uuid::now_v7(),
+        source,
+        collection_processing: CollectionProcessing::AfterEpisode,
+        progress_policy: policy,
+        independent_start: start,
+        caught_up: CaughtUpBehavior::Wait,
+    }
+}
+fn standalone(
+    series: MediaID,
+    policy: ChannelProgressPolicy,
+    start: Option<IndependentStart>,
+) -> SourceEntry {
+    entry(
+        PersonalChannelSource::Series { media_id: series },
+        policy,
+        start,
+    )
+}
+async fn create(
+    repo: &PostgresChannelRepository,
+    user: Uuid,
+    sources: Vec<SourceEntry>,
+    length: TurnLength,
+) -> Result<PersonalChannelDefinitionV2> {
+    let preview = repo
+        .personal_preview(
+            user,
+            PersonalChannelPreviewRequest {
+                channel_id: None,
+                expected_definition_revision: None,
+                draft: PersonalChannelDraft {
+                    title: "Personal fixture".into(),
+                    source_order: SourceOrder::Ordered,
+                    turn_length: length,
+                    sources,
+                },
+            },
+            negotiation(),
+        )
+        .await?;
+    Ok(repo
+        .save_personal(
+            user,
+            SaveChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::now_v7(),
+            },
+            negotiation(),
+        )
+        .await?)
+}
+async fn cmd(
+    repo: &PostgresChannelRepository,
+    user: Uuid,
+    device: Uuid,
+    def: &PersonalChannelDefinitionV2,
+    command: PersonalChannelCommand,
+) -> Result<PersonalChannelCommandResponse> {
+    let mode = repo.mode_negotiated(user, negotiation()).await?.mode;
+    let session = repo.personal_session(user, def.id, negotiation()).await?;
+    Ok(repo
+        .personal_command(
+            user,
+            PersonalChannelCommandRequest {
+                command_id: Uuid::now_v7(),
+                expected_mode_revision: mode.revision,
+                expected_session_revision: Some(session.revision),
+                expected_definition_revision: Some(def.revision),
+                device_id: device,
+                command,
+            },
+            negotiation(),
+        )
+        .await?)
+}
+fn observation(
+    ticket: PersonalChannelPlaybackTicket,
+    position: u64,
+    seq: u64,
+) -> PersonalChannelPlaybackObservation {
+    PersonalChannelPlaybackObservation {
+        ticket,
+        local_engine_generation: 1,
+        event_sequence: seq,
+        position_ms: position,
+        duration_ms: Some(600_000),
+    }
+}
+async fn ordinary(pool: &PgPool, user: Uuid) -> Result<Value> {
+    Ok(sqlx::query_scalar("SELECT jsonb_build_object('progress',(SELECT jsonb_agg(to_jsonb(p) ORDER BY media_uuid) FROM user_watch_progress p WHERE user_id=$1),'completed',(SELECT jsonb_agg(to_jsonb(c) ORDER BY media_uuid) FROM user_completed_media c WHERE user_id=$1),'episode',(SELECT jsonb_agg(to_jsonb(e) ORDER BY tmdb_series_id,season_number,episode_number) FROM user_episode_state e WHERE user_id=$1),'mutations',(SELECT jsonb_agg(to_jsonb(m) ORDER BY canonical_media_key) FROM watch_ordinary_mutations m WHERE owner_id=$1))").bind(user).fetch_one(pool).await?)
+}
+async fn partial(
+    watch: &PostgresWatchStatusRepository,
+    corpus: &AuthorizedCorpus,
+    media: MediaID,
+    position: f32,
+) -> Result<()> {
+    watch
+        .update_watch_progress_authorized(
+            corpus,
+            &WatchProgressInput {
+                media_id: *media.as_uuid(),
+                media_type: Some(VideoMediaType::Episode),
+                position,
+                duration: 600.,
+                last_media_uuid: None,
+                validation: WatchProgressValidation::JsonBounds,
+            },
+        )
+        .await?;
+    Ok(())
+}
+async fn global(
+    watch: &PostgresWatchStatusRepository,
+    corpus: &AuthorizedCorpus,
+    media: MediaID,
+) -> Result<GlobalWatchItem> {
+    Ok(watch
+        .query_global_watch_authorized(
+            corpus,
+            &GlobalWatchQuery {
+                version: 2,
+                media_ids: vec![media],
+            },
+        )
+        .await?
+        .items
+        .remove(0))
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn independent_overlap_retains_holes_resume_count_identity_and_ordinary_projection(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, corpus) = user(&pool).await?;
+    let show = series(&pool, 4).await?;
+    let collection = collection(&pool, user, show.media).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    for index in [0, 2] {
+        watch
+            .mark_media_watched(
+                user,
+                *show.episodes[index].as_uuid(),
+                VideoMediaType::Episode,
+                None,
+            )
+            .await?;
+    }
+    partial(&watch, &corpus, show.episodes[1], 180.).await?;
+    let before = ordinary(&pool, user).await?;
+    let sources = vec![
+        entry(
+            PersonalChannelSource::Collection {
+                collection_id: collection,
+            },
+            ChannelProgressPolicy::Independent,
+            Some(IndependentStart::FromOrdinary),
+        ),
+        standalone(
+            show.media,
+            ChannelProgressPolicy::Independent,
+            Some(IndependentStart::Beginning),
+        ),
+    ];
+    let def = create(&repo, user, sources, TurnLength::OneItem).await?;
+    let cursor_count:i64=sqlx::query_scalar("SELECT count(*) FROM channel_shared_cursors WHERE owner_id=$1 AND channel_id=$2").bind(user).bind(def.id).fetch_one(&pool).await?;
+    assert_eq!(cursor_count, 1);
+    let started = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    let ticket = started.directive.unwrap();
+    assert_eq!(ticket.ticket.media_id, show.episodes[1]);
+    assert_eq!(ticket.ticket.resume_position_ms, 180_000);
+    let heartbeat = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Checkpoint {
+            observation: observation(ticket.clone(), 575_000, 1),
+        },
+    )
+    .await?;
+    assert!(heartbeat.directive.is_none());
+    assert_eq!(heartbeat.session.as_ref().unwrap().item_index, 0);
+    assert_eq!(
+        heartbeat
+            .session
+            .as_ref()
+            .unwrap()
+            .ticket
+            .as_ref()
+            .unwrap()
+            .viewing_binding
+            .viewing_id,
+        ticket.viewing_binding.viewing_id
+    );
+    assert_eq!(
+        global(&watch, &corpus, show.episodes[1])
+            .await?
+            .completion_count,
+        1
+    );
+    assert_eq!(ordinary(&pool, user).await?, before);
+    let retried = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::RetryCurrent {
+            ticket: ticket.clone(),
+        },
+    )
+    .await?;
+    let retry = retried.directive.unwrap();
+    assert_eq!(
+        retry.viewing_binding.viewing_id,
+        ticket.viewing_binding.viewing_id
+    );
+    let finished = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::CompleteItem {
+            ticket: retry.clone(),
+            observation: observation(retry, 600_000, 1),
+            reason: PersonalCompletionReason::Eof,
+        },
+    )
+    .await?;
+    assert_eq!(
+        finished.directive.unwrap().ticket.media_id,
+        show.episodes[3]
+    );
+    assert_eq!(
+        global(&watch, &corpus, show.episodes[1])
+            .await?
+            .completion_count,
+        1
+    );
+    assert_eq!(ordinary(&pool, user).await?, before);
+    let old = watch.get_user_watch_state_authorized(&corpus).await?;
+    let p = old.get_watch_progress(show.episodes[1].as_uuid()).unwrap();
+    assert!(!p.is_completed());
+    assert_eq!(
+        old.get_by_media_id(show.episodes[1].as_uuid())
+            .unwrap()
+            .position,
+        180.
+    );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn skip_at_threshold_is_one_noncompleting_transaction_and_resume_keeps_position(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, corpus) = user(&pool).await?;
+    let a = series(&pool, 2).await?;
+    let b = series(&pool, 1).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    partial(&watch, &corpus, a.episodes[0], 60.).await?;
+    let before = ordinary(&pool, user).await?;
+    let def = create(
+        &repo,
+        user,
+        vec![
+            standalone(a.media, ChannelProgressPolicy::Ordinary, None),
+            standalone(b.media, ChannelProgressPolicy::Ordinary, None),
+        ],
+        TurnLength::OneItem,
+    )
+    .await?;
+    let started = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    let ticket = started.directive.unwrap();
+    let mode = repo.mode_negotiated(user, negotiation()).await?.mode;
+    let session = repo.personal_session(user, def.id, negotiation()).await?;
+    let request = PersonalChannelCommandRequest {
+        command_id: Uuid::now_v7(),
+        expected_mode_revision: mode.revision,
+        expected_session_revision: Some(session.revision),
+        expected_definition_revision: Some(def.revision),
+        device_id: device,
+        command: PersonalChannelCommand::SkipTurn {
+            ticket: ticket.clone(),
+            observation: Some(observation(ticket.clone(), 590_000, 1)),
+        },
+    };
+    let skipped = repo
+        .personal_command(user, request.clone(), negotiation())
+        .await?;
+    let b_ticket = skipped.directive.unwrap();
+    assert_eq!(b_ticket.ticket.media_id, b.episodes[0]);
+    assert_eq!(ordinary(&pool, user).await?, before);
+    assert_eq!(
+        global(&watch, &corpus, a.episodes[0])
+            .await?
+            .completion_count,
+        0
+    );
+    let replay = repo
+        .personal_command(user, request.clone(), negotiation())
+        .await?;
+    assert!(replay.receipt.replayed);
+    assert_eq!(replay.directive.unwrap(), b_ticket);
+    let mut mismatched = request.clone();
+    mismatched.command = PersonalChannelCommand::Exit { observation: None };
+    assert!(
+        repo.personal_command(user, mismatched, negotiation())
+            .await
+            .is_err()
+    );
+    let returned = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::SkipTurn {
+            ticket: b_ticket,
+            observation: None,
+        },
+    )
+    .await?
+    .directive
+    .unwrap();
+    assert_eq!(returned.ticket.media_id, a.episodes[0]);
+    assert_eq!(returned.ticket.resume_position_ms, 590_000);
+    assert_eq!(
+        returned.viewing_binding.viewing_id,
+        ticket.viewing_binding.viewing_id
+    );
+    assert!(
+        cmd(
+            &repo,
+            user,
+            device,
+            &def,
+            PersonalChannelCommand::Checkpoint {
+                observation: observation(ticket, 599_000, 2)
+            }
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        global(&watch, &corpus, a.episodes[0])
+            .await?
+            .completion_count,
+        0
+    );
+    assert_eq!(ordinary(&pool, user).await?, before);
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn manual_undo_compensates_only_its_contribution_and_protects_later_ordinary_mutation(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, corpus) = user(&pool).await?;
+    let show = series(&pool, 2).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    let media = show.episodes[0];
+    partial(&watch, &corpus, media, 120.).await?;
+    let before = ordinary(&pool, user).await?;
+    let a = watch
+        .apply_watch_command_authorized(
+            &corpus,
+            &WatchCommandRequest {
+                version: 1,
+                command_id: Uuid::now_v7(),
+                command: WatchCommand::MarkWatched {
+                    media_id: media,
+                    expected_revision: 0,
+                },
+            },
+        )
+        .await?;
+    let def = create(
+        &repo,
+        user,
+        vec![standalone(
+            show.media,
+            ChannelProgressPolicy::Independent,
+            Some(IndependentStart::Beginning),
+        )],
+        TurnLength::OneItem,
+    )
+    .await?;
+    let ticket = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?
+    .directive
+    .unwrap();
+    cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::CompleteItem {
+            ticket: ticket.clone(),
+            observation: observation(ticket, 600_000, 1),
+            reason: PersonalCompletionReason::Eof,
+        },
+    )
+    .await?;
+    assert_eq!(global(&watch, &corpus, media).await?.completion_count, 2);
+    let undo = watch
+        .apply_watch_command_authorized(
+            &corpus,
+            &WatchCommandRequest {
+                version: 1,
+                command_id: Uuid::now_v7(),
+                command: WatchCommand::Undo {
+                    action_id: a.action_id,
+                },
+            },
+        )
+        .await?;
+    assert_eq!(undo.count_delta, -1);
+    let state = global(&watch, &corpus, media).await?;
+    assert!(state.is_watched);
+    assert_eq!(state.completion_count, 1);
+    let old = watch
+        .get_user_watch_state_authorized(&corpus)
+        .await?
+        .get_watch_progress(media.as_uuid())
+        .unwrap();
+    assert_eq!(old.as_percentage(), 0.2);
+    assert!(!old.is_completed());
+    let current = global(&watch, &corpus, media).await?;
+    let a2 = watch
+        .apply_watch_command_authorized(
+            &corpus,
+            &WatchCommandRequest {
+                version: 1,
+                command_id: Uuid::now_v7(),
+                command: WatchCommand::MarkWatched {
+                    media_id: media,
+                    expected_revision: current.revision,
+                },
+            },
+        )
+        .await?;
+    partial(&watch, &corpus, media, 240.).await?;
+    let c = ordinary(&pool, user).await?;
+    watch
+        .apply_watch_command_authorized(
+            &corpus,
+            &WatchCommandRequest {
+                version: 1,
+                command_id: Uuid::now_v7(),
+                command: WatchCommand::Undo {
+                    action_id: a2.action_id,
+                },
+            },
+        )
+        .await?;
+    assert_eq!(ordinary(&pool, user).await?, c);
+    assert_eq!(global(&watch, &corpus, media).await?.completion_count, 1);
+    assert_ne!(before, c);
+    let current = global(&watch, &corpus, media).await?;
+    let unwatched = watch
+        .apply_watch_command_authorized(
+            &corpus,
+            &WatchCommandRequest {
+                version: 1,
+                command_id: Uuid::now_v7(),
+                command: WatchCommand::MarkUnwatched {
+                    media_id: media,
+                    expected_revision: current.revision,
+                },
+            },
+        )
+        .await?;
+    assert!(!global(&watch, &corpus, media).await?.is_watched);
+    assert_eq!(global(&watch, &corpus, media).await?.completion_count, 1);
+    watch
+        .apply_watch_command_authorized(
+            &corpus,
+            &WatchCommandRequest {
+                version: 1,
+                command_id: Uuid::now_v7(),
+                command: WatchCommand::Undo {
+                    action_id: unwatched.action_id,
+                },
+            },
+        )
+        .await?;
+    assert!(global(&watch, &corpus, media).await?.is_watched);
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn ordinary_stop_recovery_replay_and_distinct_devices_have_exact_viewing_counts(
+    pool: PgPool,
+) -> Result<()> {
+    let (_user, corpus) = user(&pool).await?;
+    let show = series(&pool, 1).await?;
+    let media = show.episodes[0];
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let a = Uuid::now_v7();
+    let b = Uuid::now_v7();
+    let begin = |intent, resume| BeginOrdinaryViewingRequest {
+        command_id: Uuid::now_v7(),
+        media_id: media,
+        intent,
+        resume_viewing_id: resume,
+    };
+    let binding = watch
+        .begin_ordinary_viewing_authorized(
+            &corpus,
+            a,
+            &begin(OrdinaryViewingStartIntent::Resume, None),
+        )
+        .await?;
+    let recovered = watch
+        .begin_ordinary_viewing_authorized(
+            &corpus,
+            a,
+            &begin(OrdinaryViewingStartIntent::Resume, None),
+        )
+        .await?;
+    assert_eq!(binding.viewing_id, recovered.viewing_id);
+    let other = watch
+        .begin_ordinary_viewing_authorized(
+            &corpus,
+            b,
+            &begin(OrdinaryViewingStartIntent::Resume, None),
+        )
+        .await?;
+    assert_ne!(other.viewing_id, recovered.viewing_id);
+    let obs = |binding: OrdinaryViewingBinding,
+               terminal,
+               position,
+               duration| OrdinaryViewingObservationRequest {
+        command_id: Uuid::now_v7(),
+        expected_viewing_revision: binding.revision,
+        binding,
+        local_engine_generation: 1,
+        event_sequence: 1,
+        position_ms: position,
+        duration_ms: duration,
+        terminal,
+    };
+    let stopped = obs(
+        recovered.clone(),
+        OrdinaryViewingTerminal::Stop,
+        575_000,
+        Some(600_000),
+    );
+    let first = watch
+        .observe_ordinary_viewing_authorized(
+            &corpus,
+            a,
+            recovered.viewing_id,
+            &stopped,
+        )
+        .await?;
+    assert!(first.completion_applied && first.playback_closed);
+    let duplicate = watch
+        .observe_ordinary_viewing_authorized(
+            &corpus,
+            a,
+            recovered.viewing_id,
+            &stopped,
+        )
+        .await?;
+    assert_eq!(first, duplicate);
+    let replay = watch
+        .begin_ordinary_viewing_authorized(
+            &corpus,
+            a,
+            &begin(OrdinaryViewingStartIntent::ReplayFromBeginning, None),
+        )
+        .await?;
+    assert_ne!(replay.viewing_id, recovered.viewing_id);
+    watch
+        .observe_ordinary_viewing_authorized(
+            &corpus,
+            a,
+            replay.viewing_id,
+            &obs(
+                replay.clone(),
+                OrdinaryViewingTerminal::Stop,
+                575_000,
+                Some(600_000),
+            ),
+        )
+        .await?;
+    watch
+        .observe_ordinary_viewing_authorized(
+            &corpus,
+            b,
+            other.viewing_id,
+            &obs(other.clone(), OrdinaryViewingTerminal::Eof, 0, None),
+        )
+        .await?;
+    assert_eq!(global(&watch, &corpus, media).await?.completion_count, 3);
+    let unknown = watch
+        .begin_ordinary_viewing_authorized(
+            &corpus,
+            a,
+            &begin(OrdinaryViewingStartIntent::Resume, None),
+        )
+        .await?;
+    let stopped = watch
+        .observe_ordinary_viewing_authorized(
+            &corpus,
+            a,
+            unknown.viewing_id,
+            &obs(unknown.clone(), OrdinaryViewingTerminal::Stop, 100, None),
+        )
+        .await?;
+    assert!(!stopped.completion_applied);
+    assert!(stopped.playback_closed);
+    assert_eq!(global(&watch, &corpus, media).await?.completion_count, 3);
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn observation_count_advance_and_receipt_roll_back_together(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, corpus) = user(&pool).await?;
+    let show = series(&pool, 2).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    let def = create(
+        &repo,
+        user,
+        vec![standalone(
+            show.media,
+            ChannelProgressPolicy::Independent,
+            Some(IndependentStart::Beginning),
+        )],
+        TurnLength::OneItem,
+    )
+    .await?;
+    let started = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    let ticket = started.directive.unwrap();
+    let session = started.session.unwrap();
+    let request = PersonalChannelCommandRequest {
+        command_id: Uuid::now_v7(),
+        expected_mode_revision: started.mode.revision,
+        expected_session_revision: Some(session.revision),
+        expected_definition_revision: Some(def.revision),
+        device_id: device,
+        command: PersonalChannelCommand::CompleteItem {
+            ticket: ticket.clone(),
+            observation: observation(ticket.clone(), 600_000, 1),
+            reason: PersonalCompletionReason::Eof,
+        },
+    };
+    sqlx::raw_sql("CREATE FUNCTION fail_personal_receipt() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture receipt failure'; END $$; CREATE TRIGGER fail_personal_receipt BEFORE INSERT ON channel_receipts FOR EACH ROW EXECUTE FUNCTION fail_personal_receipt();").execute(&pool).await?;
+    assert!(
+        repo.personal_command(user, request.clone(), negotiation())
+            .await
+            .is_err()
+    );
+    assert_eq!(
+        global(&watch, &corpus, show.episodes[0])
+            .await?
+            .completion_count,
+        0
+    );
+    assert_eq!(
+        repo.personal_session(user, def.id, negotiation())
+            .await?
+            .ticket,
+        Some(ticket)
+    );
+    sqlx::query("DROP TRIGGER fail_personal_receipt ON channel_receipts")
+        .execute(&pool)
+        .await?;
+    let accepted = repo.personal_command(user, request, negotiation()).await?;
+    assert_eq!(
+        accepted.directive.unwrap().ticket.media_id,
+        show.episodes[1]
+    );
+    assert_eq!(
+        global(&watch, &corpus, show.episodes[0])
+            .await?
+            .completion_count,
+        1
+    );
+    Ok(())
+}
+
+async fn edit(
+    repo: &PostgresChannelRepository,
+    user: Uuid,
+    def: &PersonalChannelDefinitionV2,
+    draft: PersonalChannelDraft,
+) -> Result<PersonalChannelDefinitionV2> {
+    let preview = repo
+        .personal_preview(
+            user,
+            PersonalChannelPreviewRequest {
+                channel_id: Some(def.id),
+                expected_definition_revision: Some(def.revision),
+                draft,
+            },
+            negotiation(),
+        )
+        .await?;
+    Ok(repo
+        .update_personal(
+            user,
+            def.id,
+            UpdateChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::now_v7(),
+                expected_revision: def.revision,
+            },
+            negotiation(),
+        )
+        .await?)
+}
+async fn channel_state(pool: &PgPool, user: Uuid) -> Result<Value> {
+    Ok(sqlx::query_scalar("SELECT jsonb_build_object('channels',(SELECT jsonb_agg(to_jsonb(t) ORDER BY id) FROM channels t WHERE owner_id=$1),'modes',(SELECT jsonb_agg(to_jsonb(t)) FROM channel_modes t WHERE owner_id=$1),'turns',(SELECT jsonb_agg(to_jsonb(t) ORDER BY turn_id) FROM channel_turns t WHERE owner_id=$1),'viewings',(SELECT jsonb_agg(to_jsonb(t) ORDER BY viewing_id) FROM watch_viewings t WHERE owner_id=$1),'cursors',(SELECT jsonb_agg(to_jsonb(t) ORDER BY cursor_id) FROM channel_shared_cursors t WHERE owner_id=$1),'progress',(SELECT jsonb_agg(to_jsonb(t) ORDER BY cursor_id,cycle,canonical_media_key) FROM channel_item_progress t WHERE owner_id=$1),'sources',(SELECT jsonb_agg(to_jsonb(t) ORDER BY source_id) FROM channel_source_states t WHERE owner_id=$1),'execution',(SELECT jsonb_agg(to_jsonb(t) ORDER BY turn_id,item_index) FROM channel_turn_item_states t WHERE owner_id=$1),'receipts',(SELECT jsonb_agg(to_jsonb(t) ORDER BY command_id) FROM channel_receipts t WHERE owner_id=$1))").bind(user).fetch_one(pool).await?)
+}
+fn draft(def: &PersonalChannelDefinitionV2) -> PersonalChannelDraft {
+    PersonalChannelDraft {
+        title: def.title.clone(),
+        source_order: def.source_order,
+        turn_length: def.turn_length,
+        sources: def.sources.clone(),
+    }
+}
+fn forecast_query(limit: u16) -> ChannelForecastQuery {
+    ChannelForecastQuery {
+        personal_channels_version: Some(1),
+        collection_source_version: Some(1),
+        limit: Some(limit),
+    }
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn forecast_is_read_only_and_active_whole_turn_survives_edits_and_ordinary_changes(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, _) = user(&pool).await?;
+    let show = series(&pool, 6).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    let def = create(
+        &repo,
+        user,
+        vec![standalone(
+            show.media,
+            ChannelProgressPolicy::Ordinary,
+            None,
+        )],
+        TurnLength::EpisodeCount { episodes: 2 },
+    )
+    .await?;
+    let first = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    let turn = first
+        .session
+        .as_ref()
+        .unwrap()
+        .current_turn
+        .clone()
+        .unwrap();
+    let before = channel_state(&pool, user).await?;
+    let preview = repo
+        .personal_forecast(user, def.id, forecast_query(3))
+        .await?;
+    let again = repo
+        .personal_forecast(user, def.id, forecast_query(3))
+        .await?;
+    assert_eq!(preview.forecast_revision, again.forecast_revision);
+    assert_eq!(
+        preview
+            .turns
+            .iter()
+            .flat_map(|t| &t.items)
+            .map(|i| i.media_id)
+            .collect::<Vec<_>>(),
+        show.episodes[2..5]
+    );
+    assert_eq!(channel_state(&pool, user).await?, before);
+    let mut changed = draft(&def);
+    changed.turn_length = TurnLength::OneItem;
+    let def = edit(&repo, user, &def, changed).await?;
+    watch
+        .mark_media_watched(
+            user,
+            *show.episodes[1].as_uuid(),
+            VideoMediaType::Episode,
+            None,
+        )
+        .await?;
+    let ticket = first.directive.unwrap();
+    let second = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::CompleteItem {
+            ticket: ticket.clone(),
+            reason: PersonalCompletionReason::Eof,
+            observation: observation(ticket, 600_000, 1),
+        },
+    )
+    .await?;
+    assert_eq!(
+        second.directive.as_ref().unwrap().ticket.media_id,
+        show.episodes[1]
+    );
+    assert_eq!(
+        second
+            .session
+            .as_ref()
+            .unwrap()
+            .current_turn
+            .as_ref()
+            .unwrap(),
+        &turn
+    );
+    let ticket = second.directive.unwrap();
+    let next = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::CompleteItem {
+            ticket: ticket.clone(),
+            reason: PersonalCompletionReason::Eof,
+            observation: observation(ticket, 600_000, 1),
+        },
+    )
+    .await?;
+    assert_eq!(next.directive.unwrap().ticket.media_id, show.episodes[2]);
+    assert_eq!(next.session.unwrap().current_turn.unwrap().items.len(), 1);
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn suspended_overlap_adopts_newer_shared_partial_and_forecast_uses_immutable_visit(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, _) = user(&pool).await?;
+    let show = series(&pool, 4).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    let def = create(
+        &repo,
+        user,
+        vec![
+            standalone(
+                show.media,
+                ChannelProgressPolicy::Independent,
+                Some(IndependentStart::Beginning),
+            ),
+            standalone(
+                show.media,
+                ChannelProgressPolicy::Independent,
+                Some(IndependentStart::Beginning),
+            ),
+        ],
+        TurnLength::EpisodeCount { episodes: 2 },
+    )
+    .await?;
+    let first = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    let turn = first
+        .session
+        .as_ref()
+        .unwrap()
+        .current_turn
+        .clone()
+        .unwrap();
+    let ticket = first.directive.unwrap();
+    let second = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::SkipTurn {
+            ticket: ticket.clone(),
+            observation: Some(observation(ticket, 20_000, 1)),
+        },
+    )
+    .await?;
+    let ticket = second.directive.unwrap();
+    let third = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::SkipTurn {
+            ticket: ticket.clone(),
+            observation: Some(observation(ticket, 50_000, 1)),
+        },
+    )
+    .await?;
+    assert_eq!(
+        third.directive.as_ref().unwrap().ticket.resume_position_ms,
+        50_000
+    );
+    assert_eq!(
+        third
+            .session
+            .as_ref()
+            .unwrap()
+            .current_turn
+            .as_ref()
+            .unwrap(),
+        &turn
+    );
+    let mut changed = draft(&def);
+    changed.turn_length = TurnLength::OneItem;
+    let def = edit(&repo, user, &def, changed).await?;
+    let forecast = repo
+        .personal_forecast(user, def.id, forecast_query(4))
+        .await?;
+    assert_eq!(forecast.turns[0].items[0].media_id, show.episodes[2]);
+    // Both suspended E1/E2 occurrences are superseded after the active turn,
+    // then the next newly committed visit uses the edited one-item setting.
+    assert_eq!(forecast.turns[0].items.len(), 1);
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn valid_eof_survives_next_turn_database_failure_as_waiting_without_a_directive(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, corpus) = user(&pool).await?;
+    let show = series(&pool, 2).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    let def = create(
+        &repo,
+        user,
+        vec![standalone(
+            show.media,
+            ChannelProgressPolicy::Independent,
+            Some(IndependentStart::Beginning),
+        )],
+        TurnLength::OneItem,
+    )
+    .await?;
+    let first = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    sqlx::raw_sql("CREATE FUNCTION fail_next_turn() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'fixture next resolution failure'; END $$; CREATE TRIGGER fail_next_turn BEFORE INSERT ON channel_turns FOR EACH ROW EXECUTE FUNCTION fail_next_turn();").execute(&pool).await?;
+    let ticket = first.directive.unwrap();
+    let response = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::CompleteItem {
+            ticket: ticket.clone(),
+            reason: PersonalCompletionReason::Eof,
+            observation: observation(ticket, 600_000, 1),
+        },
+    )
+    .await?;
+    assert!(response.directive.is_none());
+    assert_eq!(
+        response.session.unwrap().status,
+        PersonalSessionStatus::Waiting
+    );
+    assert_eq!(
+        global(&watch, &corpus, show.episodes[0])
+            .await?
+            .completion_count,
+        1
+    );
+    let completed:i64 = sqlx::query_scalar("SELECT count(*) FROM channel_turn_item_states WHERE owner_id=$1 AND state='completed'").bind(user).fetch_one(&pool).await?;
+    assert_eq!(completed, 1);
+    sqlx::query("DROP TRIGGER fail_next_turn ON channel_turns")
+        .execute(&pool)
+        .await?;
+    let resumed = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    assert_eq!(resumed.directive.unwrap().ticket.media_id, show.episodes[1]);
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn follow_uses_designated_channel_preserves_settings_and_removal_and_archive_clear_membership(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, _) = user(&pool).await?;
+    let a = series(&pool, 2).await?;
+    let b = series(&pool, 2).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let authored = create(
+        &repo,
+        user,
+        vec![standalone(a.media, ChannelProgressPolicy::Ordinary, None)],
+        TurnLength::OneItem,
+    )
+    .await?;
+    assert!(
+        repo.following(user, negotiation())
+            .await?
+            .members
+            .is_empty()
+    );
+    let followed = repo
+        .follow_series(
+            user,
+            FollowChannelRequest {
+                command_id: Uuid::now_v7(),
+                media_id: a.media,
+            },
+            negotiation(),
+        )
+        .await?;
+    assert_ne!(authored.id, followed.channel.id);
+    assert_eq!(followed.channel.source_order, SourceOrder::ShuffledRounds);
+    assert_eq!(
+        followed.channel.follow_role,
+        Some(ChannelFollowRole::NormalPersonal)
+    );
+    let mut changed = draft(&followed.channel);
+    changed.source_order = SourceOrder::Ordered;
+    changed.turn_length = TurnLength::EpisodeCount { episodes: 2 };
+    let configured = edit(&repo, user, &followed.channel, changed).await?;
+    let added = repo
+        .follow_series(
+            user,
+            FollowChannelRequest {
+                command_id: Uuid::now_v7(),
+                media_id: b.media,
+            },
+            negotiation(),
+        )
+        .await?;
+    assert_eq!(added.channel.id, configured.id);
+    assert_eq!(added.channel.source_order, SourceOrder::Ordered);
+    assert_eq!(added.channel.turn_length, configured.turn_length);
+    assert_eq!(repo.following(user, negotiation()).await?.members.len(), 2);
+    let mut removed = draft(&added.channel);
+    removed
+        .sources
+        .retain(|s| s.source_id != followed.source_id);
+    let removed = edit(&repo, user, &added.channel, removed).await?;
+    let members = repo.following(user, negotiation()).await?.members;
+    assert_eq!(members.len(), 1);
+    assert_eq!(members[0].canonical_series_key, added.canonical_series_key);
+    repo.archive_personal(
+        user,
+        removed.id,
+        ArchiveChannelRequest {
+            expected_revision: removed.revision,
+            archived: true,
+        },
+        negotiation(),
+    )
+    .await?;
+    assert!(
+        repo.following(user, negotiation())
+            .await?
+            .members
+            .is_empty()
+    );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn independent_repeat_creates_a_new_viewing_only_after_eof_and_legacy_writes_never_invent_rewatches(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, corpus) = user(&pool).await?;
+    let show = series(&pool, 1).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    let mut source = standalone(
+        show.media,
+        ChannelProgressPolicy::Independent,
+        Some(IndependentStart::Beginning),
+    );
+    source.caught_up = CaughtUpBehavior::Repeat;
+    let def = create(&repo, user, vec![source], TurnLength::OneItem).await?;
+    let start = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    let ticket = start.directive.unwrap();
+    let heartbeat = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Checkpoint {
+            observation: observation(ticket.clone(), 575_000, 1),
+        },
+    )
+    .await?;
+    assert_eq!(
+        heartbeat.session.unwrap().current_turn.unwrap().items[0].cursor_cycle,
+        Some(0)
+    );
+    let repeated = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::CompleteItem {
+            ticket: ticket.clone(),
+            reason: PersonalCompletionReason::Eof,
+            observation: observation(ticket.clone(), 600_000, 2),
+        },
+    )
+    .await?;
+    let second = repeated.directive.unwrap();
+    assert_eq!(second.viewing_binding.cursor_cycle, Some(1));
+    assert_ne!(
+        second.viewing_binding.viewing_id,
+        ticket.viewing_binding.viewing_id
+    );
+    assert_eq!(
+        global(&watch, &corpus, show.episodes[0])
+            .await?
+            .completion_count,
+        1
+    );
+    let _ = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::CompleteItem {
+            ticket: second.clone(),
+            reason: PersonalCompletionReason::Eof,
+            observation: observation(second, 600_000, 1),
+        },
+    )
+    .await?;
+    assert_eq!(
+        global(&watch, &corpus, show.episodes[0])
+            .await?
+            .completion_count,
+        2
+    );
+    watch
+        .mark_media_unwatched(
+            user,
+            *show.episodes[0].as_uuid(),
+            VideoMediaType::Episode,
+        )
+        .await?;
+    assert!(!global(&watch, &corpus, show.episodes[0]).await?.is_watched);
+    for _ in 0..2 {
+        watch
+            .mark_media_watched(
+                user,
+                *show.episodes[0].as_uuid(),
+                VideoMediaType::Episode,
+                None,
+            )
+            .await?;
+    }
+    let global = global(&watch, &corpus, show.episodes[0]).await?;
+    assert!(global.is_watched);
+    assert_eq!(global.completion_count, 2);
+    Ok(())
+}
+
+async fn append_episode(
+    pool: &PgPool,
+    show: &Series,
+    number: i16,
+) -> Result<MediaID> {
+    let (id,season,tmdb):(Uuid,Uuid,i64) = sqlx::query_as("SELECT s.id,se.id,s.tmdb_id FROM series s JOIN season_references se ON se.series_id=s.id AND se.season_number=1 WHERE s.id=$1").bind(show.media.as_uuid()).fetch_one(pool).await?;
+    let media = Uuid::now_v7();
+    let file = Uuid::now_v7();
+    sqlx::query("INSERT INTO media_files(id,library_id,media_id,media_type,file_path,filename,file_size) VALUES($1,$2,$3,'episode',$4,'arrival.mkv',100)").bind(file).bind(lib().0).bind(media).bind(format!("/fixture/new/{media}.mkv")).execute(pool).await?;
+    sqlx::query("INSERT INTO episode_references(id,series_id,season_id,file_id,season_number,episode_number,tmdb_series_id) VALUES($1,$2,$3,$4,1,$5,$6)").bind(media).bind(id).bind(season).bind(file).bind(number).bind(tmdb).execute(pool).await?;
+    sqlx::query("INSERT INTO episode_metadata(episode_id,tmdb_id,name,runtime) VALUES($1,$2,'New arrival',10)").bind(media).bind(tmdb*1000+number as i64).execute(pool).await?;
+    Ok(MediaID::Episode(EpisodeID(media)))
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn m2_waiting_channel_discovers_new_arrivals_without_resetting_cursor_or_replaying_completed_items(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, corpus) = user(&pool).await?;
+    let show = series(&pool, 1).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    let def = create(
+        &repo,
+        user,
+        vec![standalone(
+            show.media,
+            ChannelProgressPolicy::Independent,
+            Some(IndependentStart::Beginning),
+        )],
+        TurnLength::OneItem,
+    )
+    .await?;
+    let started = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    let ticket = started.directive.unwrap();
+    let cursor = ticket.viewing_binding.cursor_id;
+    let done = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::CompleteItem {
+            ticket: ticket.clone(),
+            reason: PersonalCompletionReason::Eof,
+            observation: observation(ticket, 600_000, 1),
+        },
+    )
+    .await?;
+    assert!(done.directive.is_none());
+    assert_eq!(done.session.unwrap().status, PersonalSessionStatus::Waiting);
+    let before = channel_state(&pool, user).await?;
+    assert!(
+        repo.personal_forecast(user, def.id, forecast_query(50))
+            .await?
+            .turns
+            .is_empty()
+    );
+    assert_eq!(channel_state(&pool, user).await?, before);
+    let next = append_episode(&pool, &show, 2).await?;
+    let forecast = repo
+        .personal_forecast(user, def.id, forecast_query(50))
+        .await?;
+    assert_eq!(forecast.turns[0].items[0].media_id, next);
+    assert_eq!(channel_state(&pool, user).await?, before);
+    let resumed = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    let ticket = resumed.directive.unwrap();
+    assert_eq!(ticket.ticket.media_id, next);
+    assert_eq!(ticket.viewing_binding.cursor_id, cursor);
+    assert_eq!(ticket.viewing_binding.cursor_cycle, Some(0));
+    assert_eq!(
+        global(&watch, &corpus, show.episodes[0])
+            .await?
+            .completion_count,
+        1
+    );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn m2_revoked_current_observation_rolls_back_but_exit_releases_without_disclosing_committed_metadata(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, _) = user(&pool).await?;
+    let show = series(&pool, 2).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    let def = create(
+        &repo,
+        user,
+        vec![standalone(
+            show.media,
+            ChannelProgressPolicy::Independent,
+            Some(IndependentStart::Beginning),
+        )],
+        TurnLength::OneItem,
+    )
+    .await?;
+    let started = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    assert!(
+        repo.mode(user)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("channel_personal_upgrade_required")
+    );
+    sqlx::query("UPDATE account_content_policies SET all_libraries=false,revision=revision+1 WHERE account_id=$1").bind(user).execute(&pool).await?;
+    let before = channel_state(&pool, user).await?;
+    let rejected = PersonalChannelCommandRequest {
+        command_id: Uuid::now_v7(),
+        expected_mode_revision: started.mode.revision,
+        expected_session_revision: started.receipt.session_revision,
+        expected_definition_revision: Some(def.revision),
+        device_id: device,
+        command: PersonalChannelCommand::Checkpoint {
+            observation: observation(started.directive.unwrap(), 575_000, 1),
+        },
+    };
+    assert!(
+        repo.personal_command(user, rejected, negotiation())
+            .await
+            .is_err()
+    );
+    assert_eq!(channel_state(&pool, user).await?, before);
+    let exit = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Exit { observation: None },
+    )
+    .await?;
+    assert!(exit.mode.active_channel_id.is_none());
+    assert!(exit.directive.is_none());
+    let session = exit.session.unwrap();
+    assert!(session.current_turn.is_none());
+    assert!(session.ticket.is_none());
+    assert!(session.future.turns.is_empty());
+    let persisted:Value=sqlx::query_scalar("SELECT document->'session'->'current_turn' FROM channels WHERE owner_id=$1 AND id=$2").bind(user).bind(def.id).fetch_one(&pool).await?;
+    assert!(
+        !persisted.is_null(),
+        "recovery state is retained even though disclosure is denied"
+    );
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn m2_replayed_start_after_exit_is_a_receipt_without_an_executable_old_directive(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, _) = user(&pool).await?;
+    let show = series(&pool, 1).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    let def = create(
+        &repo,
+        user,
+        vec![standalone(
+            show.media,
+            ChannelProgressPolicy::Independent,
+            Some(IndependentStart::Beginning),
+        )],
+        TurnLength::OneItem,
+    )
+    .await?;
+    let mode = repo.mode_negotiated(user, negotiation()).await?.mode;
+    let session = repo.personal_session(user, def.id, negotiation()).await?;
+    let request = PersonalChannelCommandRequest {
+        command_id: Uuid::now_v7(),
+        expected_mode_revision: mode.revision,
+        expected_session_revision: Some(session.revision),
+        expected_definition_revision: Some(def.revision),
+        device_id: device,
+        command: PersonalChannelCommand::Start { channel_id: def.id },
+    };
+    let first = repo
+        .personal_command(user, request.clone(), negotiation())
+        .await?;
+    assert!(first.directive.is_some());
+    let exit = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Exit { observation: None },
+    )
+    .await?;
+    let before = channel_state(&pool, user).await?;
+    assert!(
+        repo.has_personal_command_receipt(user, request.command_id)
+            .await?
+    );
+    let replay = repo.personal_command(user, request, negotiation()).await?;
+    assert!(replay.receipt.replayed);
+    assert!(!replay.receipt.directive_current);
+    assert!(replay.directive.is_none());
+    assert_eq!(replay.mode, exit.mode);
+    assert_eq!(channel_state(&pool, user).await?, before);
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn m2_false_ready_refuses_fresh_identified_counts_and_personal_playback_but_settles_receipts_and_preserves_legacy_writes(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, corpus) = user(&pool).await?;
+    let show = series(&pool, 3).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    let old = WatchCommandRequest {
+        version: 1,
+        command_id: Uuid::now_v7(),
+        command: WatchCommand::MarkWatched {
+            media_id: show.episodes[1],
+            expected_revision: 0,
+        },
+    };
+    let committed = watch.apply_watch_command_authorized(&corpus, &old).await?;
+    let def = create(
+        &repo,
+        user,
+        vec![standalone(
+            show.media,
+            ChannelProgressPolicy::Independent,
+            Some(IndependentStart::Beginning),
+        )],
+        TurnLength::OneItem,
+    )
+    .await?;
+    let started = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=false WHERE account_id=$1").bind(user).execute(&pool).await?;
+    let before = channel_state(&pool, user).await?;
+    let ordinary_before = ordinary(&pool, user).await?;
+    let begin = BeginOrdinaryViewingRequest {
+        command_id: Uuid::now_v7(),
+        media_id: show.episodes[0],
+        intent: OrdinaryViewingStartIntent::Resume,
+        resume_viewing_id: None,
+    };
+    let denied = watch
+        .begin_ordinary_viewing_authorized(&corpus, device, &begin)
+        .await
+        .unwrap_err();
+    assert!(
+        denied
+            .to_string()
+            .contains("watch_state_initialization_required")
+    );
+    let manual = WatchCommandRequest {
+        version: 1,
+        command_id: Uuid::now_v7(),
+        command: WatchCommand::MarkWatched {
+            media_id: show.episodes[0],
+            expected_revision: 0,
+        },
+    };
+    assert!(
+        watch
+            .apply_watch_command_authorized(&corpus, &manual)
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("watch_state_initialization_required")
+    );
+    let request = PersonalChannelCommandRequest {
+        command_id: Uuid::now_v7(),
+        expected_mode_revision: started.mode.revision,
+        expected_session_revision: started.receipt.session_revision,
+        expected_definition_revision: Some(def.revision),
+        device_id: device,
+        command: PersonalChannelCommand::Checkpoint {
+            observation: observation(started.directive.unwrap(), 575_000, 1),
+        },
+    };
+    assert!(
+        repo.personal_command(user, request, negotiation())
+            .await
+            .unwrap_err()
+            .to_string()
+            .contains("watch_state_initialization_required")
+    );
+    assert_eq!(channel_state(&pool, user).await?, before);
+    assert_eq!(ordinary(&pool, user).await?, ordinary_before);
+    let replay = watch.apply_watch_command_authorized(&corpus, &old).await?;
+    assert_eq!(replay, committed);
+    let absent:i64=sqlx::query_scalar("SELECT count(*) FROM user_global_watch_state WHERE owner_id=$1 AND canonical_media_key LIKE '%:1:1'").bind(user).fetch_one(&pool).await?;
+    assert_eq!(absent, 0);
+    let exit = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Exit { observation: None },
+    )
+    .await?;
+    assert!(exit.mode.active_channel_id.is_none());
+    partial(&watch, &corpus, show.episodes[0], 50.).await?;
+    assert_ne!(
+        ordinary(&pool, user).await?,
+        ordinary_before,
+        "legacy ordinary progress remains usable while setup is pending"
+    );
+    let global_before: Value = sqlx::query_scalar("SELECT jsonb_agg(to_jsonb(g) ORDER BY canonical_media_key) FROM user_global_watch_state g WHERE owner_id=$1").bind(user).fetch_one(&pool).await?;
+    let events_before: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM watch_events WHERE owner_id=$1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await?;
+    // The old status endpoint must not create false/zero global rows that
+    // would make deliberate INSERT-absent setup skip a later watched baseline.
+    watch
+        .mark_media_unwatched(
+            user,
+            *show.episodes[0].as_uuid(),
+            VideoMediaType::Episode,
+        )
+        .await?;
+    let absent: i64 = sqlx::query_scalar("SELECT count(*) FROM user_global_watch_state WHERE owner_id=$1 AND canonical_media_key LIKE '%:1:1'").bind(user).fetch_one(&pool).await?;
+    assert_eq!(absent, 0);
+    watch
+        .mark_media_watched(
+            user,
+            *show.episodes[0].as_uuid(),
+            VideoMediaType::Episode,
+            None,
+        )
+        .await?;
+    partial(&watch, &corpus, show.episodes[2], 575.).await?;
+    for media in [show.episodes[0], show.episodes[2]] {
+        assert!(watch.is_media_completed(user, media.as_uuid()).await?);
+    }
+    let global_after: Value = sqlx::query_scalar("SELECT jsonb_agg(to_jsonb(g) ORDER BY canonical_media_key) FROM user_global_watch_state g WHERE owner_id=$1").bind(user).fetch_one(&pool).await?;
+    let events_after: i64 = sqlx::query_scalar(
+        "SELECT count(*) FROM watch_events WHERE owner_id=$1",
+    )
+    .bind(user)
+    .fetch_one(&pool)
+    .await?;
+    assert_eq!(
+        global_after, global_before,
+        "pending setup keeps every baseline opportunity and existing global row intact"
+    );
+    assert_eq!(events_after, events_before);
+    Ok(())
+}
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn m2_edit_preview_and_save_share_unvisited_round_and_cannot_rewind_intervening_playback(
+    pool: PgPool,
+) -> Result<()> {
+    let (user, _) = user(&pool).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let device = Uuid::now_v7();
+    let a = series(&pool, 2).await?;
+    let b = series(&pool, 2).await?;
+    let c = series(&pool, 2).await?;
+    let def = create(
+        &repo,
+        user,
+        vec![
+            standalone(
+                a.media,
+                ChannelProgressPolicy::Independent,
+                Some(IndependentStart::Beginning),
+            ),
+            standalone(
+                b.media,
+                ChannelProgressPolicy::Independent,
+                Some(IndependentStart::Beginning),
+            ),
+            standalone(
+                c.media,
+                ChannelProgressPolicy::Independent,
+                Some(IndependentStart::Beginning),
+            ),
+        ],
+        TurnLength::OneItem,
+    )
+    .await?;
+    let started = cmd(
+        &repo,
+        user,
+        device,
+        &def,
+        PersonalChannelCommand::Start { channel_id: def.id },
+    )
+    .await?;
+    let active = started.session.unwrap().current_turn.unwrap();
+    let mut changed = draft(&def);
+    changed.sources.rotate_right(1);
+    let next_source = changed.sources[0].source_id;
+    let preview = repo
+        .personal_preview(
+            user,
+            PersonalChannelPreviewRequest {
+                channel_id: Some(def.id),
+                expected_definition_revision: Some(def.revision),
+                draft: changed,
+            },
+            negotiation(),
+        )
+        .await?;
+    assert_eq!(preview.forecast.turns[0].source_id, next_source);
+    let edited = repo
+        .update_personal(
+            user,
+            def.id,
+            UpdateChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::now_v7(),
+                expected_revision: def.revision,
+            },
+            negotiation(),
+        )
+        .await?;
+    let session = repo.personal_session(user, def.id, negotiation()).await?;
+    assert_eq!(session.current_turn.unwrap(), active);
+    assert_eq!(session.future.turns[0].source_id, next_source);
+    assert_eq!(session.round.visited_source_ids, vec![active.source_id]);
+    let preview = repo
+        .personal_preview(
+            user,
+            PersonalChannelPreviewRequest {
+                channel_id: Some(def.id),
+                expected_definition_revision: Some(edited.revision),
+                draft: draft(&edited),
+            },
+            negotiation(),
+        )
+        .await?;
+    // Redelivery changes no watch/cursor contribution, but it changes the
+    // scheduler fence that the authoring preview must not rewind.
+    let _ = cmd(
+        &repo,
+        user,
+        device,
+        &edited,
+        PersonalChannelCommand::Resume { channel_id: def.id },
+    )
+    .await?;
+    let before = channel_state(&pool, user).await?;
+    let stale = repo
+        .update_personal(
+            user,
+            def.id,
+            UpdateChannelRequest {
+                preview_id: preview.preview_id,
+                command_id: Uuid::now_v7(),
+                expected_revision: edited.revision,
+            },
+            negotiation(),
+        )
+        .await
+        .unwrap_err();
+    assert!(stale.to_string().contains("channel_preview_stale"));
+    assert_eq!(channel_state(&pool, user).await?, before);
+    Ok(())
+}

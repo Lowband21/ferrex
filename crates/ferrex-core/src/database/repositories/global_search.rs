@@ -644,17 +644,55 @@ impl PostgresQueryRepository {
                     FROM unnest(v.watch_ids) watched_id LEFT JOIN user_watch_progress p ON p.user_id=$4 AND p.media_uuid=watched_id LEFT JOIN user_completed_media c ON c.user_id=$4 AND c.media_uuid=watched_id
                 ) w ON TRUE
             "#,&movie_ids,&series_ids,&episode_ids,user,completion).fetch_all(&mut *tx).await?;
+            let global_ready =
+                super::global_watch_projection::is_ready_on(&mut tx, user)
+                    .await?;
+            let global = if global_ready {
+                let ids = candidates
+                    .iter()
+                    .map(|candidate| candidate.id)
+                    .collect::<Vec<_>>();
+                super::global_watch_projection::read_on(&mut tx, corpus, &ids)
+                    .await?
+            } else {
+                HashMap::new()
+            };
             let mut passing_ids = HashSet::new();
             for row in watched {
-                let passes = match filter {
-                    WatchStatusFilter::Unwatched => !row.started,
-                    WatchStatusFilter::InProgress => row.in_progress,
-                    WatchStatusFilter::Completed => row.completed,
-                    WatchStatusFilter::RecentlyWatched { days } => {
-                        row.last_watched.is_some_and(|time| {
-                            time >= chrono::Utc::now().timestamp_millis()
-                                - i64::from(*days) * 86_400_000
-                        })
+                let id = match row.kind.as_str() {
+                    "movie" => MediaID::Movie(MovieID(row.id)),
+                    "series" => MediaID::Series(SeriesID(row.id)),
+                    _ => MediaID::Episode(EpisodeID(row.id)),
+                };
+                let facts = global.get(&id);
+                let passes = if global_ready {
+                    match filter {
+                        WatchStatusFilter::Unwatched => {
+                            !facts.is_some_and(|f| f.any_watched)
+                                && !row.in_progress
+                        }
+                        WatchStatusFilter::InProgress => row.in_progress,
+                        WatchStatusFilter::Completed => {
+                            facts.is_some_and(|f| f.watched)
+                        }
+                        WatchStatusFilter::RecentlyWatched { days } => facts
+                            .and_then(|f| f.last_completed_at)
+                            .is_some_and(|time| {
+                                time >= chrono::Utc::now().timestamp_millis()
+                                    - i64::from(*days) * 86_400_000
+                            }),
+                    }
+                } else {
+                    match filter {
+                        WatchStatusFilter::Unwatched => !row.started,
+                        WatchStatusFilter::InProgress => row.in_progress,
+                        WatchStatusFilter::Completed => row.completed,
+                        WatchStatusFilter::RecentlyWatched { days } => {
+                            row.last_watched.is_some_and(|time| {
+                                time >= chrono::Utc::now().timestamp_millis()
+                                    - i64::from(*days) * 86_400_000
+                            })
+                        }
                     }
                 };
                 if passes {

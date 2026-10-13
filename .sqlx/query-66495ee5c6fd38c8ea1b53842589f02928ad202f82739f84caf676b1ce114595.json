@@ -1,0 +1,25 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO watch_ordinary_mutations(owner_id,canonical_media_key,revision,last_action_id,last_viewing_id) VALUES($1,$2,1,$3,$4) ON CONFLICT(owner_id,canonical_media_key) DO UPDATE SET revision=watch_ordinary_mutations.revision+1,last_action_id=EXCLUDED.last_action_id,last_viewing_id=EXCLUDED.last_viewing_id RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "66495ee5c6fd38c8ea1b53842589f02928ad202f82739f84caf676b1ce114595"
+}

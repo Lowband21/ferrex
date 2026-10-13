@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM user_watch_progress WHERE user_id=$1 AND media_uuid=ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a3fa72fae87e4b5264290e30dcde3d577d26627700bb6337ab0123f49ec481a3"
+}

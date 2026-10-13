@@ -654,6 +654,7 @@ async fn series_sort_watch_resolution_and_unknown_negation_are_preserved(
 ) -> Result<()> {
     let user = owner(&pool).await?;
     let other = owner(&pool).await?;
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=false WHERE account_id=$1").bind(user).execute(&pool).await?;
     let lib = LibraryId(Uuid::now_v7());
     sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,'Series','tvshows',ARRAY['/series'])").bind(lib.0).execute(&pool).await?;
     let mut series_ids = vec![];
@@ -786,6 +787,90 @@ async fn series_sort_watch_resolution_and_unknown_negation_are_preserved(
         .unwrap_err()
         .to_string()
         .contains("fuzzy")
+    );
+    // Canonical global completion and ordinary In Progress coexist. The other
+    // account's beta completion must not affect this account's predicates.
+    sqlx::query("INSERT INTO user_global_watch_state(owner_id,canonical_media_key,is_watched,completion_count,last_completed_at) VALUES($1,'v1:tmdb:episode:9900:1:1',true,3,1000),($2,'v1:tmdb:episode:9901:1:1',true,9,9000)").bind(user).bind(other).execute(&pool).await?;
+    let mut completed_filters = filters(SortBy::Title);
+    completed_filters.media_type = Some(MediaTypeFilter::Series);
+    completed_filters.watch_status =
+        Some(ferrex_core::domain::watch::WatchStatusFilter::Completed);
+    let completed_input = || BrowseCollectionInput::LibraryControls {
+        library_id: lib,
+        filters: completed_filters.clone(),
+    };
+    assert!(
+        preview(&repo, user, completed_input())
+            .await?
+            .sample
+            .is_empty()
+    );
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=true,sequence=sequence+1 WHERE account_id=$1").bind(user).execute(&pool).await?;
+    assert_eq!(
+        preview(&repo, user, completed_input()).await?.sample,
+        vec![series_ids[0]]
+    );
+    let metadata = PostgresQueryRepository::new(pool.clone())
+        .query_metadata_for_ids(&corpus, &series_ids)
+        .await?;
+    let alpha = &metadata
+        .iter()
+        .find(|(id, _)| *id == series_ids[0])
+        .unwrap()
+        .1;
+    assert_eq!(
+        alpha.fields[&QueryField::WatchStatus].values,
+        vec![
+            QueryValue::Text("in_progress".into()),
+            QueryValue::Text("completed".into())
+        ]
+    );
+    let beta = &metadata
+        .iter()
+        .find(|(id, _)| *id == series_ids[1])
+        .unwrap()
+        .1;
+    assert_eq!(
+        beta.fields[&QueryField::WatchStatus].values,
+        vec![QueryValue::Text("unwatched".into())]
+    );
+    let expressive = CollectionBrowseQuery {
+        filters: MediaFilters {
+            library_ids: vec![lib.0],
+            media_type: Some(MediaTypeFilter::Series),
+            ..Default::default()
+        },
+        expression: Some(QueryExpression::All {
+            expressions: vec![QueryExpression::Predicate {
+                predicate: QueryPredicate::Equal {
+                    field: QueryField::WatchStatus,
+                    value: QueryValue::Text("completed".into()),
+                },
+            }],
+        }),
+        search: None,
+        sort: SortCriteria {
+            primary: SortBy::LastWatched,
+            order: SortOrder::Descending,
+            secondary: None,
+        },
+    };
+    let expressive_page = preview(
+        &repo,
+        user,
+        BrowseCollectionInput::Expression { query: expressive },
+    )
+    .await?;
+    assert_eq!(expressive_page.sample, vec![series_ids[0]]);
+    // Global reads did not manufacture another account's ordinary activity.
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>(
+            "SELECT count(*) FROM user_watch_progress WHERE user_id=$1"
+        )
+        .bind(user)
+        .fetch_one(&pool)
+        .await?,
+        1
     );
     Ok(())
 }

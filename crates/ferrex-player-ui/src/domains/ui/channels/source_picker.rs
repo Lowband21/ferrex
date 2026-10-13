@@ -1,0 +1,153 @@
+use super::{
+    Message, PersonalState,
+    model::*,
+    visual::{self, Context},
+};
+use iced::{
+    Element, Length,
+    widget::{column, container, row, scrollable, text_input},
+};
+
+pub(super) fn view<'a>(
+    state: &'a PersonalState,
+    c: Context<'a>,
+) -> Element<'a, Message> {
+    let p = c.palette;
+    let Some(draft) = &state.draft else {
+        return c.label("Open a channel to add sources.", 18.0).into();
+    };
+    let tab = state.presentation.picker_tab;
+    let query = match tab {
+        PickerTab::Series => &state.presentation.series_query,
+        PickerTab::Collections => &state.presentation.collections_query,
+    };
+    let page = state.picker_page();
+    let target = ReadTarget::Picker(draft.id, tab);
+    let busy = state.reads.in_flight(&target);
+    let mut results = column![].spacing(c.scale(8.0));
+    for item in &page.items {
+        let added = draft
+            .sources
+            .iter()
+            .any(|source| source.target == item.target);
+        let mut labels = column![c.label(&item.title, 18.0)]
+            .spacing(4)
+            .width(Length::Fill);
+        if let Some(subtitle) = &item.subtitle {
+            labels = labels.push(c.muted(subtitle, 12.0));
+        }
+        let mut result = row![labels]
+            .spacing(c.scale(16.0))
+            .align_y(iced::Alignment::Center);
+        if let Some(media) = item.target.media_id() {
+            result = row![
+                c.artwork(media, format!("personal-picker:{media:?}"), 64.0),
+                result
+            ]
+            .spacing(c.scale(16.0));
+        }
+        result = result.push(c.action(
+            if added { "Added" } else { "Add source" },
+            Message::Choose(item.clone()),
+            !added
+                && draft.sources.len()
+                    < state.limits.as_ref().map_or(0, |l| l.max_sources),
+            !added,
+        ));
+        results = results.push(
+            container(result)
+                .padding(c.scale(12.0))
+                .style(move |_| p.panel(p.panel)),
+        );
+    }
+    if let Some(error) = &page.error {
+        results = results.push(
+            row![
+                c.label(error, 15.0),
+                c.action("Retry", Message::PickerSearch, !busy, false)
+            ]
+            .spacing(12),
+        );
+    } else if busy {
+        results = results.push(c.muted(
+            if tab == PickerTab::Collections && !query.trim().is_empty() {
+                "Searching saved collections…"
+            } else {
+                "Loading sources…"
+            },
+            15.0,
+        ));
+    } else if page.loaded && page.items.is_empty() {
+        results = results.push(c.muted(
+            match tab {
+                PickerTab::Series => "No series found. Try another title.",
+                PickerTab::Collections if page.cursor.is_some() => "No matches in the collections searched so far. More collections remain.",
+                PickerTab::Collections if !query.trim().is_empty() => "No saved collections match this title.",
+                PickerTab::Collections => "No saved collections found.",
+            },
+            15.0,
+        ));
+    }
+    if page.cursor.is_some() {
+        results = results.push(c.action(
+            if tab == PickerTab::Collections && !query.trim().is_empty() {
+                "Search more collections"
+            } else {
+                "Show more"
+            },
+            Message::PickerMore,
+            !busy,
+            false,
+        ));
+    }
+    container(
+        column![
+            visual::header(c, "Add sources", true),
+            row![
+                c.choice(
+                    "Series",
+                    tab == PickerTab::Series,
+                    Message::PickerTab(PickerTab::Series),
+                    true
+                ),
+                c.choice(
+                    "Collections",
+                    tab == PickerTab::Collections,
+                    Message::PickerTab(PickerTab::Collections),
+                    true
+                ),
+            ]
+            .spacing(c.scale(8.0)),
+            text_input(
+                if tab == PickerTab::Series {
+                    "Search series"
+                } else {
+                    "Search saved collections"
+                },
+                query
+            )
+            .id(iced::widget::Id::from(format!(
+                "personal-picker:{:?}:{tab:?}",
+                draft.id
+            )))
+            .on_input(Message::PickerQuery)
+            .on_submit(Message::PickerSearch)
+            .padding(c.scale(12.0))
+            .size(c.scale(15.0)),
+            scrollable(results)
+                .id(iced::widget::Id::from(format!(
+                    "personal-picker-list:{:?}:{tab:?}",
+                    draft.id
+                )))
+                .on_scroll(|v| Message::PickerScrolled(v.absolute_offset().y))
+                .height(Length::Fill),
+            c.action("Done", Message::PickerDone, true, true),
+        ]
+        .spacing(c.scale(18.0)),
+    )
+    .padding(c.scale(28.0))
+    .width(Length::Fill)
+    .height(Length::Fill)
+    .style(move |_| p.panel(p.background))
+    .into()
+}

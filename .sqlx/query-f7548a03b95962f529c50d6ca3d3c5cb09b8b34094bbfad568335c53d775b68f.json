@@ -1,0 +1,125 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT viewing_id,canonical_media_key,media_id,progress_policy,channel_id,cursor_id,cursor_cycle,device_id,delivery_id,delivery_revision,server_generation,local_engine_generation,event_sequence,revision,position_ms,duration_ms,completion_recorded,playback_closed FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "viewing_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "canonical_media_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "media_id",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 3,
+        "name": "progress_policy",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "channel_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "cursor_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 6,
+        "name": "cursor_cycle",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "device_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 8,
+        "name": "delivery_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 9,
+        "name": "delivery_revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 10,
+        "name": "server_generation",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 11,
+        "name": "local_engine_generation",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 12,
+        "name": "event_sequence",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 13,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 14,
+        "name": "position_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 15,
+        "name": "duration_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 16,
+        "name": "completion_recorded",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 17,
+        "name": "playback_closed",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true,
+      true,
+      true,
+      true,
+      false,
+      false,
+      true,
+      true,
+      false,
+      false,
+      true,
+      false,
+      false
+    ]
+  },
+  "hash": "f7548a03b95962f529c50d6ca3d3c5cb09b8b34094bbfad568335c53d775b68f"
+}

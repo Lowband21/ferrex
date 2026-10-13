@@ -56,6 +56,8 @@ struct MovieCandidateRow {
     watch_duration: Option<f64>,
     last_watched: Option<i64>,
     completed_at: Option<i64>,
+    global_watched: Option<bool>,
+    global_any_watched: Option<bool>,
 }
 
 #[derive(Debug)]
@@ -88,6 +90,8 @@ struct EpisodeCandidateRow {
     watch_duration: Option<f64>,
     last_watched: Option<i64>,
     completed_at: Option<i64>,
+    global_watched: Option<bool>,
+    global_any_watched: Option<bool>,
 }
 
 #[derive(Debug, sqlx::FromRow)]
@@ -121,6 +125,8 @@ struct SeriesCandidateRow {
     completed_count: i64,
     in_progress_count: i64,
     available_episode_count: i64,
+    global_watched: Option<bool>,
+    global_any_watched: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -154,6 +160,8 @@ struct DynamicCollectionCandidate {
     watch_progress_percent: Option<f64>,
     last_watched: Option<i64>,
     watch_status: CollectionWatchStatus,
+    global_watched: Option<bool>,
+    global_any_watched: Option<bool>,
 }
 
 #[derive(Debug, Clone)]
@@ -470,11 +478,16 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 ) AS "director_tmdb_ids!",
                 uwp.position::double precision AS "watch_position?",
                 uwp.duration::double precision AS "watch_duration?",
-                uwp.last_watched AS "last_watched?",
-                ucm.completed_at AS "completed_at?"
+                CASE WHEN ctx.global_watch_ready THEN gw.last_completed_at ELSE uwp.last_watched END AS "last_watched?",
+                ucm.completed_at AS "completed_at?",
+                CASE WHEN ctx.global_watch_ready THEN coalesce(gw.is_watched,false) END AS "global_watched?",
+                CASE WHEN ctx.global_watch_ready THEN coalesce(gw.is_watched,false) END AS "global_any_watched?"
             FROM movie_references mr
             JOIN media_files mf ON mf.id = mr.file_id
             LEFT JOIN movie_metadata mm ON mm.movie_id = mr.id
+            LEFT JOIN catalog_index_watch_sequence ctx ON ctx.account_id=$1
+            LEFT JOIN user_global_watch_state gw ON gw.owner_id=$1 AND mr.tmdb_id>0
+              AND gw.canonical_media_key='v1:tmdb:movie:'||mr.tmdb_id
             LEFT JOIN user_watch_progress uwp
               ON $1::uuid IS NOT NULL
              AND uwp.user_id = $1
@@ -576,12 +589,25 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 ) AS "director_tmdb_ids!",
                 progress.position::double precision AS "watch_position?",
                 progress.duration::double precision AS "watch_duration?",
-                activity.last_watched AS "last_watched?",
+                CASE WHEN ctx.global_watch_ready THEN gw.last_completed_at ELSE activity.last_watched END AS "last_watched?",
+                CASE WHEN ctx.global_watch_ready THEN coalesce(gw.watched,false) END AS "global_watched?",
+                CASE WHEN ctx.global_watch_ready THEN coalesce(gw.any_watched,false) END AS "global_any_watched?",
                 activity.completed_count AS "completed_count!",
                 activity.in_progress_count AS "in_progress_count!",
                 availability.available_episode_count AS "available_episode_count!"
             FROM series s
             LEFT JOIN series_metadata sm ON sm.series_id = s.id
+            LEFT JOIN catalog_index_watch_sequence ctx ON ctx.account_id=$1
+            LEFT JOIN LATERAL (
+                SELECT bool_and(coalesce(state.is_watched,false)) watched,
+                  bool_or(coalesce(state.is_watched,false)) any_watched,max(state.last_completed_at) last_completed_at
+                FROM (SELECT DISTINCT CASE WHEN er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0
+                    THEN 'v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number END canonical_key
+                  FROM episode_references er JOIN media_files f ON f.id=er.file_id AND f.library_id=s.library_id
+                  WHERE er.series_id=s.id AND f.is_available AND f.tombstoned_at IS NULL
+                ) keys LEFT JOIN user_global_watch_state state ON state.owner_id=$1 AND state.canonical_media_key=keys.canonical_key
+                WHERE ctx.global_watch_ready
+            ) gw ON true
             LEFT JOIN LATERAL (
                 SELECT
                     COUNT(*) AS episode_count,
@@ -736,11 +762,17 @@ impl<'a> DynamicCollectionEvaluator<'a> {
                 ) AS "director_tmdb_ids!",
                 uwp.position::double precision AS "watch_position?",
                 uwp.duration::double precision AS "watch_duration?",
-                uwp.last_watched AS "last_watched?",
-                ucm.completed_at AS "completed_at?"
+                CASE WHEN ctx.global_watch_ready THEN gw.last_completed_at ELSE uwp.last_watched END AS "last_watched?",
+                ucm.completed_at AS "completed_at?",
+                CASE WHEN ctx.global_watch_ready THEN coalesce(gw.is_watched,false) END AS "global_watched?",
+                CASE WHEN ctx.global_watch_ready THEN coalesce(gw.is_watched,false) END AS "global_any_watched?"
             FROM episode_references er
             JOIN media_files mf ON mf.id = er.file_id
             LEFT JOIN episode_metadata em ON em.episode_id = er.id
+            LEFT JOIN catalog_index_watch_sequence ctx ON ctx.account_id=$1
+            LEFT JOIN user_global_watch_state gw ON gw.owner_id=$1
+              AND er.tmdb_series_id>0 AND er.season_number>=0 AND er.episode_number>=0
+              AND gw.canonical_media_key='v1:tmdb:episode:'||er.tmdb_series_id||':'||er.season_number||':'||er.episode_number
             LEFT JOIN user_watch_progress uwp
               ON $1::uuid IS NOT NULL
              AND uwp.user_id = $1
@@ -816,6 +848,8 @@ fn movie_candidate_from_row(
         last_watched: row.last_watched,
         completed_at: row.completed_at,
         watch_status: None,
+        global_watched: row.global_watched,
+        global_any_watched: row.global_any_watched,
     })
 }
 
@@ -864,6 +898,8 @@ fn series_candidate_from_row(
         last_watched: row.last_watched,
         completed_at: None,
         watch_status: Some(watch_status),
+        global_watched: row.global_watched,
+        global_any_watched: row.global_any_watched,
     })
 }
 
@@ -902,6 +938,8 @@ fn episode_candidate_from_row(
         last_watched: row.last_watched,
         completed_at: row.completed_at,
         watch_status: None,
+        global_watched: row.global_watched,
+        global_any_watched: row.global_any_watched,
     })
 }
 
@@ -936,6 +974,8 @@ struct CandidateParts {
     last_watched: Option<i64>,
     completed_at: Option<i64>,
     watch_status: Option<CollectionWatchStatus>,
+    global_watched: Option<bool>,
+    global_any_watched: Option<bool>,
 }
 
 fn candidate_from_parts(parts: CandidateParts) -> DynamicCollectionCandidate {
@@ -1006,6 +1046,8 @@ fn candidate_from_parts(parts: CandidateParts) -> DynamicCollectionCandidate {
         watch_progress_percent,
         last_watched: parts.last_watched,
         watch_status,
+        global_watched: parts.global_watched,
+        global_any_watched: parts.global_any_watched,
     }
 }
 
@@ -1863,6 +1905,21 @@ fn watch_status_matches(
         return false;
     };
     let contains = rule.statuses.iter().any(|status| {
+        if let Some(watched) = candidate.global_watched {
+            return match status {
+                CollectionWatchStatus::Watched
+                | CollectionWatchStatus::Completed => watched,
+                CollectionWatchStatus::InProgress => {
+                    candidate.watch_status == CollectionWatchStatus::InProgress
+                }
+                CollectionWatchStatus::Unwatched => {
+                    !candidate.global_any_watched.unwrap_or(false)
+                        && candidate.watch_status
+                            != CollectionWatchStatus::InProgress
+                }
+                _ => false,
+            };
+        }
         *status == candidate.watch_status
             || (matches!(status, CollectionWatchStatus::Watched)
                 && matches!(

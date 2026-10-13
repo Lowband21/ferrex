@@ -1,0 +1,53 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT occurrence_id,item_index,state,position_ms,duration_ms,ordinary_revision_at_suspend FROM channel_turn_item_states WHERE owner_id=$1 AND turn_id=$2 ORDER BY item_index",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "occurrence_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "item_index",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "state",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 3,
+        "name": "position_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "duration_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 5,
+        "name": "ordinary_revision_at_suspend",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "9977b0283f81478c99b2ca9a5e5cd22e048602bc8e6599901d833af1dd437f52"
+}

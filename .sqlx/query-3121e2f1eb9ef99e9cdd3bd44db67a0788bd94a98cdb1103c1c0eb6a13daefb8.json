@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO channel_shared_cursors(owner_id,cursor_id,channel_id,canonical_key,cycle,revision,initialized_from,initialization_provenance) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(owner_id,channel_id,canonical_key) DO NOTHING",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Int8",
+        "Int8",
+        "Text",
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "3121e2f1eb9ef99e9cdd3bd44db67a0788bd94a98cdb1103c1c0eb6a13daefb8"
+}

@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,undo_of,command_id) VALUES($1,$2,$3,$4,'undo',0,$5,$6)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Text",
+        "Jsonb",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4d7cd22de65bbf7c6b721c457084debabfd53a7e3f6a6fbdb744bbfb9e8bbc9d"
+}

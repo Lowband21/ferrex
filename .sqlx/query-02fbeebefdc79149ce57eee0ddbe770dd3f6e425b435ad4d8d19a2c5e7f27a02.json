@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT suspended_turn_id FROM channel_source_states WHERE owner_id=$1 AND channel_id=$2 AND source_id=$3",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "suspended_turn_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      true
+    ]
+  },
+  "hash": "02fbeebefdc79149ce57eee0ddbe770dd3f6e425b435ad4d8d19a2c5e7f27a02"
+}

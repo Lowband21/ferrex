@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT item_index,position_ms,duration_ms,ordinary_revision_at_suspend FROM channel_turn_item_states WHERE owner_id=$1 AND turn_id=$2 AND state='pending' ORDER BY item_index",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_index",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 1,
+        "name": "position_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "duration_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "ordinary_revision_at_suspend",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true
+    ]
+  },
+  "hash": "50654fd74420825f3e0181271e50b4b3f0564c8e84313e1c35b65c96c9e3b2e6"
+}

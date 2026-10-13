@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE channel_shared_cursors SET revision=revision+1 WHERE owner_id=$1 AND cursor_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "fd615c510d97294030845715acbbdfaf1fe985da0f2560e7ba44718d15a288ae"
+}

@@ -1,4 +1,8 @@
 //! Immutable authoring write identity. Restoration and playback authority stay separate.
+// The feature facade lives in desktop-owned leaves. The foundation still owns
+// its ChannelsState/message/route/effect registration; this does not enable it.
+#[path = "personal.rs"]
+pub mod personal;
 use super::*;
 use ferrex_player_auth::AuthenticationFlow;
 use std::sync::Arc;

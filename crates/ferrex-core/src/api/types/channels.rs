@@ -1,11 +1,13 @@
 //! Versioned private channels: authoring has no playback side effects.
 pub mod collection_source;
+pub mod personal;
 use super::collections::{CollectionId, DynamicCollectionRule};
 pub use collection_source::*;
 pub use ferrex_model::channels::{
     ChannelPlaybackObservation, ChannelPlaybackTicket,
 };
 use ferrex_model::{LibraryId, MediaID};
+pub use personal::*;
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
@@ -229,6 +231,8 @@ pub struct ChannelCapabilities {
     pub takeover_supported: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub collection_source: Option<CollectionSourceCapability>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub personal_channels: Option<PersonalChannelsCapability>,
 }
 impl Default for ChannelCapabilities {
     fn default() -> Self {
@@ -241,6 +245,7 @@ impl Default for ChannelCapabilities {
             multiple_active_devices: false,
             takeover_supported: false,
             collection_source: None,
+            personal_channels: None,
         }
     }
 }

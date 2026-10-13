@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE watch_viewings SET playback_closed=true,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "177e022c7fec0085bfd3a76b42192e2477a925c86ef1fb8a40b3927df39ac9e5"
+}

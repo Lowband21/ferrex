@@ -1,0 +1,983 @@
+//! Account-serialized identified watch ledger. Every helper uses the caller's
+//! transaction; independent observations never call the ordinary progress writer.
+use super::{
+    PostgresWatchStatusRepository,
+    progress::{self, PreparedProgress},
+};
+use crate::{
+    database::{
+        repositories::collections::channel_source::corpus_on,
+        repository_ports::watch_status::IdentifiedWatchStatusRepository,
+    },
+    domain::{content_access::AuthorizedCorpus, watch::*},
+    error::{MediaError, Result},
+};
+use async_trait::async_trait;
+use chrono::Utc;
+use ferrex_model::{EpisodeID, MediaID, MovieID, VideoMediaType};
+use serde::{Deserialize, Serialize};
+use serde_json::{Value, json};
+use sqlx::{Postgres, Transaction};
+use uuid::Uuid;
+
+type Tx<'a> = Transaction<'a, Postgres>;
+fn conflict(code: &str) -> MediaError {
+    MediaError::Conflict(code.into())
+}
+fn invalid(code: &str) -> MediaError {
+    MediaError::InvalidMedia(code.into())
+}
+pub(crate) fn signed(value: u64) -> Result<i64> {
+    i64::try_from(value).map_err(|_| conflict("watch_counter_exhausted"))
+}
+pub(crate) fn unsigned(value: i64) -> Result<u64> {
+    u64::try_from(value).map_err(|_| conflict("watch_invalid_counter"))
+}
+pub(super) fn prepared_media(prepared: &PreparedProgress) -> Result<MediaID> {
+    match prepared.progress.media_type {
+        VideoMediaType::Movie => {
+            Ok(MediaID::Movie(MovieID(prepared.progress.media_id)))
+        }
+        VideoMediaType::Episode => {
+            Ok(MediaID::Episode(EpisodeID(prepared.progress.media_id)))
+        }
+        _ => Err(invalid("watch_concrete_target_required")),
+    }
+}
+pub(crate) async fn resolve_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    media: MediaID,
+) -> Result<(MediaID, CanonicalMediaKey)> {
+    let prepared = prepare_target_on(tx, corpus, media).await?;
+    Ok((
+        prepared_media(&prepared)?,
+        prepared
+            .canonical_key
+            .ok_or_else(|| conflict("channel_source_identity_unavailable"))?,
+    ))
+}
+async fn prepare_target_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    media: MediaID,
+) -> Result<PreparedProgress> {
+    let kind = match media {
+        MediaID::Movie(_) => VideoMediaType::Movie,
+        MediaID::Episode(_) => VideoMediaType::Episode,
+        _ => return Err(invalid("watch_concrete_target_required")),
+    };
+    progress::prepare_on(
+        tx,
+        corpus,
+        &WatchProgressInput {
+            media_id: *media.as_uuid(),
+            media_type: Some(kind),
+            position: 0.0,
+            duration: 1.0,
+            last_media_uuid: None,
+            validation: WatchProgressValidation::ExistingStreaming,
+        },
+    )
+    .await
+}
+pub(crate) async fn watch_revision_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+) -> Result<u64> {
+    unsigned(sqlx::query_scalar!("SELECT sequence FROM catalog_index_watch_sequence WHERE account_id=$1" ,owner).fetch_one(&mut **tx).await?)
+}
+pub(crate) async fn require_ready_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+) -> Result<()> {
+    let ready=sqlx::query_scalar!("SELECT global_watch_ready FROM catalog_index_watch_sequence WHERE account_id=$1",owner).fetch_one(&mut **tx).await?;
+    if !ready {
+        return Err(conflict("watch_state_initialization_required"));
+    }
+    Ok(())
+}
+pub(crate) async fn bump_ordinary_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    key: CanonicalMediaKey,
+    action: Option<Uuid>,
+    viewing: Option<Uuid>,
+) -> Result<u64> {
+    unsigned(sqlx::query_scalar!("INSERT INTO watch_ordinary_mutations(owner_id,canonical_media_key,revision,last_action_id,last_viewing_id) VALUES($1,$2,1,$3,$4) ON CONFLICT(owner_id,canonical_media_key) DO UPDATE SET revision=watch_ordinary_mutations.revision+1,last_action_id=EXCLUDED.last_action_id,last_viewing_id=EXCLUDED.last_viewing_id RETURNING revision" ,owner,key.storage_key(),action,viewing).fetch_one(&mut **tx).await?)
+}
+pub(crate) async fn global_item_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    media: MediaID,
+    key: CanonicalMediaKey,
+) -> Result<GlobalWatchItem> {
+    let row=sqlx::query!("SELECT is_watched,completion_count,revision,last_completed_at FROM user_global_watch_state WHERE owner_id=$1 AND canonical_media_key=$2" ,owner,key.storage_key()).fetch_optional(&mut **tx).await?;
+    Ok(match row {
+        Some(r) => GlobalWatchItem {
+            media_id: media,
+            canonical_media_key: key,
+            is_watched: r.is_watched.clone(),
+            completion_count: unsigned(r.completion_count.clone())?,
+            revision: unsigned(r.revision.clone())?,
+            last_completed_at: r.last_completed_at.clone(),
+        },
+        None => GlobalWatchItem {
+            media_id: media,
+            canonical_media_key: key,
+            is_watched: false,
+            completion_count: 0,
+            revision: 0,
+            last_completed_at: None,
+        },
+    })
+}
+/// Rebuild only the affected canonical aggregate from non-undone contributions.
+/// This is compensation, so undoing A never overwrites a later B event.
+async fn project_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    key: CanonicalMediaKey,
+) -> Result<()> {
+    sqlx::query!(r#"INSERT INTO user_global_watch_state(owner_id,canonical_media_key,is_watched,completion_count,revision,latest_status_event_id,last_completed_at)
+        SELECT $1,$2,COALESCE((SELECT status_contribution FROM watch_events WHERE owner_id=$1 AND canonical_media_key=$2 AND undone_by IS NULL AND status_contribution IS NOT NULL ORDER BY event_order DESC LIMIT 1),false),
+        COALESCE(sum(count_contribution) FILTER(WHERE undone_by IS NULL),0),1,
+        (SELECT event_id FROM watch_events WHERE owner_id=$1 AND canonical_media_key=$2 AND undone_by IS NULL AND status_contribution IS NOT NULL ORDER BY event_order DESC LIMIT 1),
+        (max((extract(epoch FROM created_at)*1000)::bigint) FILTER(WHERE count_contribution=1 AND undone_by IS NULL))
+        FROM watch_events WHERE owner_id=$1 AND canonical_media_key=$2
+        ON CONFLICT(owner_id,canonical_media_key) DO UPDATE SET is_watched=EXCLUDED.is_watched,completion_count=EXCLUDED.completion_count,
+        revision=user_global_watch_state.revision+1,latest_status_event_id=EXCLUDED.latest_status_event_id,last_completed_at=EXCLUDED.last_completed_at"# ,owner,key.storage_key()).execute(&mut **tx).await?;
+    Ok(())
+}
+/// After deliberate setup, legacy unkeyed writes can establish a floor of one,
+/// never infer a rewatch. Before setup, only their ordinary tables are updated:
+/// a global row would consume the setup recipe's INSERT-absent baseline gate.
+/// A later retry after explicit unwatched also cannot re-arm this baseline.
+pub(crate) async fn legacy_status_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    media: MediaID,
+    key: CanonicalMediaKey,
+    watched: bool,
+) -> Result<()> {
+    // Every caller already holds the watch-account lock, shared with setup.
+    let ready=sqlx::query_scalar!("SELECT global_watch_ready FROM catalog_index_watch_sequence WHERE account_id=$1",owner).fetch_one(&mut **tx).await?;
+    if !ready {
+        return Ok(());
+    }
+    let state = global_item_on(tx, owner, media, key).await?;
+    if watched {
+        if state.completion_count > 0 {
+            if !state.is_watched {
+                sqlx::query!("INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution) VALUES($1,$2,$3,$4,'legacy_watched',0,true)" ,owner,Uuid::now_v7(),key.storage_key(),serde_json::to_value(media)?).execute(&mut **tx).await?;
+                project_on(tx, owner, key).await?;
+            }
+            return Ok(());
+        }
+        let inserted=sqlx::query!("INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution) VALUES($1,$2,$3,$4,'baseline',1,true) ON CONFLICT DO NOTHING" ,owner,Uuid::now_v7(),key.storage_key(),serde_json::to_value(media)?).execute(&mut **tx).await?.rows_affected();
+        if inserted > 0 {
+            project_on(tx, owner, key).await?;
+        }
+    } else {
+        sqlx::query!("INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution) VALUES($1,$2,$3,$4,'legacy_unwatched',0,false)" ,owner,Uuid::now_v7(),key.storage_key(),serde_json::to_value(media)?).execute(&mut **tx).await?;
+        project_on(tx, owner, key).await?;
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct OrdinarySnapshot {
+    progress: Vec<Value>,
+    completed: Vec<Value>,
+    episode: Option<Value>,
+}
+async fn snapshot_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    p: &PreparedProgress,
+) -> Result<OrdinarySnapshot> {
+    let progress=sqlx::query_scalar!("SELECT to_jsonb(r) AS \"snapshot!\" FROM user_watch_progress r WHERE user_id=$1 AND media_uuid=ANY($2)" ,owner,&p.cleanup_ids).fetch_all(&mut **tx).await?;
+    let completed=sqlx::query_scalar!("SELECT to_jsonb(r) AS \"snapshot!\" FROM user_completed_media r WHERE user_id=$1 AND media_uuid=ANY($2)" ,owner,&p.cleanup_ids).fetch_all(&mut **tx).await?;
+    let episode = if let Some(k) = p.progress.episode {
+        sqlx::query_scalar!("SELECT to_jsonb(r) AS \"snapshot!\" FROM user_episode_state r WHERE user_id=$1 AND tmdb_series_id=$2 AND season_number=$3 AND episode_number=$4" ,owner,signed(k.tmdb_series_id)?,i16::try_from(k.season_number).map_err(|_|invalid("watch_episode_bounds"))?,i16::try_from(k.episode_number).map_err(|_|invalid("watch_episode_bounds"))?).fetch_optional(&mut **tx).await?
+    } else {
+        None
+    };
+    Ok(OrdinarySnapshot {
+        progress,
+        completed,
+        episode,
+    })
+}
+async fn clear_ordinary_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    p: &PreparedProgress,
+) -> Result<()> {
+    sqlx::query!("DELETE FROM user_watch_progress WHERE user_id=$1 AND media_uuid=ANY($2)" ,owner,&p.cleanup_ids).execute(&mut **tx).await?;
+    sqlx::query!("DELETE FROM user_completed_media WHERE user_id=$1 AND media_uuid=ANY($2)" ,owner,&p.cleanup_ids).execute(&mut **tx).await?;
+    if let Some(k) = p.progress.episode {
+        sqlx::query!("DELETE FROM user_episode_state WHERE user_id=$1 AND tmdb_series_id=$2 AND season_number=$3 AND episode_number=$4" ,owner,signed(k.tmdb_series_id)?,k.season_number as i16,k.episode_number as i16).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+async fn mark_ordinary_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    p: &PreparedProgress,
+    position_ms: u64,
+    duration_ms: Option<u64>,
+) -> Result<()> {
+    clear_ordinary_on(tx, owner, p).await?;
+    let now = Utc::now().timestamp_millis();
+    sqlx::query!("INSERT INTO user_completed_media(user_id,media_uuid,media_type,completed_at) VALUES($1,$2,$3,$4)" ,owner,p.progress.media_id,p.progress.media_type as i16,now).execute(&mut **tx).await?;
+    if let Some(k) = p.progress.episode {
+        // Zero means unknown in the legacy identity projection; no invented runtime.
+        sqlx::query!("INSERT INTO user_episode_state(user_id,tmdb_series_id,season_number,episode_number,position,duration,last_watched,is_completed,last_media_uuid) VALUES($1,$2,$3,$4,$5,$6,$7,true,$8)" ,owner,signed(k.tmdb_series_id)?,k.season_number as i16,k.episode_number as i16,position_ms as f32/1000.,duration_ms.unwrap_or(0) as f32/1000.,now,p.progress.media_id).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+async fn restore_ordinary_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    p: &PreparedProgress,
+    snapshot: OrdinarySnapshot,
+) -> Result<()> {
+    clear_ordinary_on(tx, owner, p).await?;
+    for v in snapshot.progress {
+        sqlx::query!("INSERT INTO user_watch_progress SELECT (jsonb_populate_record(NULL::user_watch_progress,$1)).*" ,v).execute(&mut **tx).await?;
+    }
+    for v in snapshot.completed {
+        sqlx::query!("INSERT INTO user_completed_media SELECT (jsonb_populate_record(NULL::user_completed_media,$1)).*" ,v).execute(&mut **tx).await?;
+    }
+    if let Some(v) = snapshot.episode {
+        sqlx::query!("INSERT INTO user_episode_state SELECT (jsonb_populate_record(NULL::user_episode_state,$1)).*" ,v).execute(&mut **tx).await?;
+    }
+    Ok(())
+}
+
+pub(crate) async fn receipt_on<T: serde::de::DeserializeOwned>(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    id: Uuid,
+    request: &Value,
+) -> Result<Option<T>> {
+    let row=sqlx::query!("SELECT request,response FROM watch_command_receipts WHERE owner_id=$1 AND command_id=$2" ,owner,id).fetch_optional(&mut **tx).await?;
+    if let Some(row) = row {
+        if row.request.clone() != *request {
+            return Err(conflict("watch_command_id_reused"));
+        }
+        Ok(Some(serde_json::from_value(row.response.clone())?))
+    } else {
+        Ok(None)
+    }
+}
+async fn store_receipt_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    id: Uuid,
+    request: Value,
+    response: &impl Serialize,
+) -> Result<()> {
+    let hash = crate::application::channels::channel_content_hash(&request)
+        .map_err(|e| invalid(&e.to_string()))?;
+    sqlx::query!("INSERT INTO watch_command_receipts(owner_id,command_id,request,request_hash,response,policy_revision,corpus_revision) VALUES($1,$2,$3,$4,$5,$6,$7)" ,corpus.account_id(),id,request,hash,serde_json::to_value(response)?,corpus.policy_revision(),corpus.corpus_revision()).execute(&mut **tx).await?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, sqlx::FromRow)]
+pub(crate) struct ViewingRow {
+    pub viewing_id: Uuid,
+    pub canonical_media_key: String,
+    pub media_id: Value,
+    pub progress_policy: String,
+    pub channel_id: Option<Uuid>,
+    pub cursor_id: Option<Uuid>,
+    pub cursor_cycle: Option<i64>,
+    pub device_id: Option<Uuid>,
+    pub delivery_id: Option<Uuid>,
+    pub delivery_revision: i64,
+    pub server_generation: i64,
+    pub local_engine_generation: Option<i64>,
+    pub event_sequence: Option<i64>,
+    pub revision: i64,
+    pub position_ms: i64,
+    pub duration_ms: Option<i64>,
+    pub completion_recorded: bool,
+    pub playback_closed: bool,
+}
+pub(crate) async fn viewing_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    id: Uuid,
+) -> Result<ViewingRow> {
+    sqlx::query_as!(ViewingRow, "SELECT viewing_id,canonical_media_key,media_id,progress_policy,channel_id,cursor_id,cursor_cycle,device_id,delivery_id,delivery_revision,server_generation,local_engine_generation,event_sequence,revision,position_ms,duration_ms,completion_recorded,playback_closed FROM watch_viewings WHERE owner_id=$1 AND viewing_id=$2 FOR UPDATE" ,owner,id).fetch_optional(&mut **tx).await?.ok_or_else(||conflict("watch_viewing_unavailable"))
+}
+/// Immutable target supplied only after channel repository validation against
+/// the committed turn, not from a request's policy or canonical fields.
+pub(crate) struct ChannelViewingTarget {
+    pub viewing_id: Uuid,
+    pub media_id: MediaID,
+    pub canonical_key: CanonicalMediaKey,
+    pub policy: ChannelProgressPolicy,
+    pub channel_id: Uuid,
+    pub cursor_id: Option<Uuid>,
+    pub cursor_cycle: Option<u64>,
+    pub finite_identity: Option<(Uuid, Uuid, Uuid)>,
+}
+pub(crate) async fn bind_channel_viewing_on(
+    tx: &mut Tx<'_>,
+    owner: Uuid,
+    target: &ChannelViewingTarget,
+    device: Uuid,
+    delivery: Uuid,
+    generation: u64,
+) -> Result<()> {
+    sqlx::query!("INSERT INTO watch_viewings(owner_id,viewing_id,canonical_media_key,media_id,progress_policy,channel_id,cursor_id,cursor_cycle,finite_session_id,finite_lineup_id,finite_occurrence_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11) ON CONFLICT(owner_id,viewing_id) DO NOTHING" ,owner,target.viewing_id,target.canonical_key.storage_key(),serde_json::to_value(target.media_id)?,match target.policy {ChannelProgressPolicy::Ordinary=>"ordinary",ChannelProgressPolicy::Independent=>"independent"},target.channel_id,target.cursor_id,target.cursor_cycle.map(signed).transpose()?,target.finite_identity.map(|x|x.0),target.finite_identity.map(|x|x.1),target.finite_identity.map(|x|x.2)).execute(&mut **tx).await?;
+    let row = viewing_on(tx, owner, target.viewing_id).await?;
+    let policy = match target.policy {
+        ChannelProgressPolicy::Ordinary => "ordinary",
+        ChannelProgressPolicy::Independent => "independent",
+    };
+    if row.canonical_media_key != target.canonical_key.storage_key()
+        || row.progress_policy != policy
+        || row.channel_id != Some(target.channel_id)
+        || row.cursor_id != target.cursor_id
+        || row.cursor_cycle != target.cursor_cycle.map(signed).transpose()?
+        || row.playback_closed
+    {
+        return Err(conflict("watch_viewing_binding_changed"));
+    }
+    sqlx::query!("UPDATE watch_viewings SET device_id=$3,delivery_id=$4,server_generation=$5,local_engine_generation=NULL,event_sequence=NULL,media_id=$6 WHERE owner_id=$1 AND viewing_id=$2" ,owner,target.viewing_id,device,delivery,signed(generation)?,serde_json::to_value(target.media_id)?).execute(&mut **tx).await?;
+    Ok(())
+}
+pub(crate) struct ConfirmedObservation {
+    pub device_id: Uuid,
+    pub delivery_id: Uuid,
+    pub server_generation: u64,
+    pub local_engine_generation: u64,
+    pub event_sequence: u64,
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+    pub intent: WatchObservationIntent,
+}
+pub(crate) struct ObservationResult {
+    pub viewing_revision: u64,
+    pub ordinary_revision: u64,
+    pub completion_applied: bool,
+    pub playback_closed: bool,
+}
+/// Caller holds authority and watch account locks and has validated immutable
+/// policy binding. Invalid observation rolls back all state through the caller.
+pub(crate) async fn observe_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    viewing: Uuid,
+    observation: &ConfirmedObservation,
+) -> Result<ObservationResult> {
+    let owner = corpus.account_id();
+    let row = viewing_on(tx, owner, viewing).await?;
+    if row.playback_closed
+        || row.device_id != Some(observation.device_id)
+        || row.delivery_id != Some(observation.delivery_id)
+        || row.server_generation != signed(observation.server_generation)?
+        || row.local_engine_generation.is_some_and(|g| {
+            g != signed(observation.local_engine_generation).unwrap_or(-1)
+        })
+        || row.event_sequence.is_some_and(|seq| {
+            let incoming = signed(observation.event_sequence).unwrap_or(-1);
+            let same_control = matches!(
+                observation.intent,
+                WatchObservationIntent::Skip
+                    | WatchObservationIntent::Stop
+                    | WatchObservationIntent::Eof
+            ) && seq == incoming
+                && row.position_ms
+                    == signed(observation.position_ms).unwrap_or(-1)
+                && observation
+                    .duration_ms
+                    .map(signed)
+                    .transpose()
+                    .ok()
+                    .flatten()
+                    .is_none_or(|d| Some(d) == row.duration_ms);
+            seq > incoming || (seq == incoming && !same_control)
+        })
+    {
+        return Err(conflict("watch_stale_observation"));
+    }
+    signed(observation.position_ms)?;
+    signed(observation.local_engine_generation)?;
+    signed(observation.event_sequence)?;
+    if observation.duration_ms.is_some_and(|d| {
+        d == 0 || d > i64::MAX as u64 || observation.position_ms > d
+    }) {
+        return Err(invalid("watch_observation_bounds"));
+    }
+    let media: MediaID = serde_json::from_value(row.media_id.clone())?;
+    let (resolved, key) = resolve_on(tx, corpus, media).await?;
+    if key.storage_key() != row.canonical_media_key {
+        return Err(conflict("watch_identity_changed"));
+    }
+    let duration = observation
+        .duration_ms
+        .or(row.duration_ms.map(unsigned).transpose()?);
+    let completes = observation.intent.qualifies_completion(
+        observation.position_ms,
+        duration,
+        PostgresWatchStatusRepository::watch_policy(),
+    );
+    let mut ordinary_revision = 0;
+    if row.progress_policy == "ordinary" {
+        let mut prepared = prepare_target_on(tx, corpus, resolved).await?;
+        // Skip at a threshold cannot enter a legacy ratio-based projection.
+        let skip_threshold =
+            matches!(observation.intent, WatchObservationIntent::Skip)
+                && WatchObservationIntent::Heartbeat.qualifies_completion(
+                    observation.position_ms,
+                    duration,
+                    PostgresWatchStatusRepository::watch_policy(),
+                );
+        if !skip_threshold {
+            if completes || row.completion_recorded {
+                mark_ordinary_on(
+                    tx,
+                    owner,
+                    &prepared,
+                    observation.position_ms,
+                    duration,
+                )
+                .await?;
+            } else if let Some(duration) = duration {
+                prepared.progress.position =
+                    observation.position_ms as f32 / 1000.;
+                prepared.progress.duration = duration as f32 / 1000.;
+                PostgresWatchStatusRepository::apply_prepared_on(
+                    tx, owner, &prepared,
+                )
+                .await?;
+            }
+            ordinary_revision =
+                bump_ordinary_on(tx, owner, key, None, Some(viewing)).await?;
+        }
+    } else if row.progress_policy == "independent" {
+        let cursor = row
+            .cursor_id
+            .ok_or_else(|| conflict("watch_viewing_binding_changed"))?;
+        let cycle = row
+            .cursor_cycle
+            .ok_or_else(|| conflict("watch_viewing_binding_changed"))?;
+        sqlx::query!("INSERT INTO channel_item_progress(owner_id,cursor_id,cycle,canonical_media_key,viewing_id,position_ms,duration_ms,is_completed,revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8,1) ON CONFLICT(owner_id,cursor_id,cycle,canonical_media_key) DO UPDATE SET viewing_id=EXCLUDED.viewing_id,position_ms=EXCLUDED.position_ms,duration_ms=COALESCE(EXCLUDED.duration_ms,channel_item_progress.duration_ms),is_completed=channel_item_progress.is_completed OR EXCLUDED.is_completed,revision=channel_item_progress.revision+1" ,owner,cursor,cycle,key.storage_key(),viewing,signed(observation.position_ms)?,duration.map(signed).transpose()?,completes).execute(&mut **tx).await?;
+        sqlx::query!("UPDATE channel_shared_cursors SET revision=revision+1 WHERE owner_id=$1 AND cursor_id=$2" ,owner,cursor).execute(&mut **tx).await?;
+    } else {
+        return Err(conflict("watch_viewing_binding_changed"));
+    }
+    let mut applied = false;
+    if completes && !row.completion_recorded {
+        applied=sqlx::query!("INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution,viewing_id) VALUES($1,$2,$3,$4,'completion',1,true,$5) ON CONFLICT DO NOTHING" ,owner,Uuid::now_v7(),key.storage_key(),serde_json::to_value(media)?,viewing).execute(&mut **tx).await?.rows_affected()>0;
+        if applied {
+            project_on(tx, owner, key).await?;
+        }
+    }
+    let revision=sqlx::query_scalar!("UPDATE watch_viewings SET local_engine_generation=$3,event_sequence=$4,position_ms=$5,duration_ms=COALESCE($6,duration_ms),completion_recorded=completion_recorded OR $7,playback_closed=$8,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 RETURNING revision" ,owner,viewing,signed(observation.local_engine_generation)?,signed(observation.event_sequence)?,signed(observation.position_ms)?,duration.map(signed).transpose()?,completes,matches!(observation.intent,WatchObservationIntent::Eof | WatchObservationIntent::Stop)).fetch_one(&mut **tx).await?;
+    Ok(ObservationResult {
+        viewing_revision: unsigned(revision)?,
+        ordinary_revision,
+        completion_applied: applied,
+        playback_closed: matches!(
+            observation.intent,
+            WatchObservationIntent::Eof | WatchObservationIntent::Stop
+        ),
+    })
+}
+
+impl PostgresWatchStatusRepository {
+    async fn identified_tx(&self, corpus: &AuthorizedCorpus) -> Result<Tx<'_>> {
+        let mut tx = self.pool.begin().await?;
+        let current = corpus_on(&mut tx, corpus.account_id()).await?;
+        if current.policy_revision() != corpus.policy_revision()
+            || current.corpus_revision() != corpus.corpus_revision()
+            || current.library_ids() != corpus.library_ids()
+        {
+            return Err(MediaError::NotFound("content access changed".into()));
+        }
+        Self::lock_watch_account(&mut tx, corpus.account_id()).await?;
+        Ok(tx)
+    }
+}
+
+#[async_trait]
+impl IdentifiedWatchStatusRepository for PostgresWatchStatusRepository {
+    async fn query_global_watch_authorized(
+        &self,
+        corpus: &AuthorizedCorpus,
+        query: &GlobalWatchQuery,
+    ) -> Result<GlobalWatchResponse> {
+        if query.version != GLOBAL_WATCH_VERSION {
+            return Err(conflict("watch_upgrade_required"));
+        }
+        if query.media_ids.len() > GLOBAL_WATCH_MAX_TARGETS {
+            return Err(invalid("watch_target_limit_exceeded"));
+        }
+        let mut tx = self.identified_tx(corpus).await?;
+        require_ready_on(&mut tx, corpus.account_id()).await?;
+        let mut items = Vec::new();
+        for media in &query.media_ids {
+            let (media, key) = resolve_on(&mut tx, corpus, *media).await?;
+            items.push(
+                global_item_on(&mut tx, corpus.account_id(), media, key)
+                    .await?,
+            );
+        }
+        let response = GlobalWatchResponse {
+            version: GLOBAL_WATCH_VERSION,
+            items,
+            watch_revision: watch_revision_on(&mut tx, corpus.account_id())
+                .await?,
+        };
+        tx.commit().await?;
+        Ok(response)
+    }
+    async fn begin_ordinary_viewing_authorized(
+        &self,
+        corpus: &AuthorizedCorpus,
+        device: Uuid,
+        request: &BeginOrdinaryViewingRequest,
+    ) -> Result<OrdinaryViewingBinding> {
+        let mut tx = self.identified_tx(corpus).await?;
+        let (media, key) =
+            resolve_on(&mut tx, corpus, request.media_id).await?;
+        let input =
+            json!({"begin_ordinary_viewing":request,"device_id":device});
+        if let Some(response) = receipt_on::<OrdinaryViewingBinding>(
+            &mut tx,
+            corpus.account_id(),
+            request.command_id,
+            &input,
+        )
+        .await?
+        {
+            require_ready_on(&mut tx, corpus.account_id()).await?;
+            let current =
+                viewing_on(&mut tx, corpus.account_id(), response.viewing_id)
+                    .await?;
+            if current.delivery_id != Some(response.delivery_id)
+                || current.playback_closed
+            {
+                return Err(conflict("watch_receipt_reconcile_required"));
+            }
+            return Ok(response);
+        }
+        require_ready_on(&mut tx, corpus.account_id()).await?;
+        let owner = corpus.account_id();
+        if request.intent == OrdinaryViewingStartIntent::ReplayFromBeginning
+            && request.resume_viewing_id.is_some()
+        {
+            return Err(invalid("watch_replay_resume_conflict"));
+        }
+        let existing = if let Some(id) = request.resume_viewing_id {
+            let row = viewing_on(&mut tx, owner, id).await?;
+            if row.channel_id.is_some()
+                || row.progress_policy != "ordinary"
+                || row.canonical_media_key != key.storage_key()
+                || row.playback_closed
+            {
+                return Err(conflict("watch_viewing_resume_unavailable"));
+            }
+            Some(row.viewing_id)
+        } else {
+            sqlx::query_scalar!("SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND canonical_media_key=$2 AND device_id=$3 AND channel_id IS NULL AND NOT playback_closed FOR UPDATE" ,owner,key.storage_key(),device).fetch_optional(&mut *tx).await?
+        };
+        let existing = if request.intent
+            == OrdinaryViewingStartIntent::ReplayFromBeginning
+        {
+            if let Some(id) = existing {
+                let row = viewing_on(&mut tx, owner, id).await?;
+                if row.device_id.is_some_and(|id| id != device) {
+                    return Err(conflict(
+                        "watch_playback_owned_by_another_device",
+                    ));
+                }
+                sqlx::query!("UPDATE watch_viewings SET playback_closed=true,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2" ,owner,id).execute(&mut *tx).await?;
+            }
+            None
+        } else {
+            existing
+        };
+        if let Some(id) = existing {
+            let row = viewing_on(&mut tx, owner, id).await?;
+            if row.device_id.is_some_and(|id| id != device) {
+                return Err(conflict("watch_playback_owned_by_another_device"));
+            }
+        }
+        let viewing = existing.unwrap_or_else(Uuid::now_v7);
+        sqlx::query!("INSERT INTO watch_viewings(owner_id,viewing_id,canonical_media_key,media_id,progress_policy,device_id) VALUES($1,$2,$3,$4,'ordinary',$5) ON CONFLICT DO NOTHING" ,owner,viewing,key.storage_key(),serde_json::to_value(media)?,device).execute(&mut *tx).await?;
+        let delivery = Uuid::now_v7();
+        let revision=sqlx::query!("UPDATE watch_viewings SET media_id=$3,device_id=$4,delivery_id=$5,server_generation=server_generation+1,revision=revision+1,delivery_revision=revision+1,local_engine_generation=NULL,event_sequence=NULL WHERE owner_id=$1 AND viewing_id=$2 RETURNING server_generation,revision" ,owner,viewing,serde_json::to_value(media)?,device,delivery).fetch_one(&mut *tx).await?;
+        let response = OrdinaryViewingBinding {
+            version: 1,
+            viewing_id: viewing,
+            media_id: media,
+            canonical_media_key: key,
+            device_id: device,
+            delivery_id: delivery,
+            server_generation: unsigned(revision.server_generation.clone())?,
+            revision: unsigned(revision.revision.clone())?,
+            progress_policy: ChannelProgressPolicy::Ordinary,
+        };
+        store_receipt_on(&mut tx, corpus, request.command_id, input, &response)
+            .await?;
+        tx.commit().await?;
+        Ok(response)
+    }
+    async fn observe_ordinary_viewing_authorized(
+        &self,
+        corpus: &AuthorizedCorpus,
+        device: Uuid,
+        viewing: Uuid,
+        request: &OrdinaryViewingObservationRequest,
+    ) -> Result<OrdinaryViewingReceipt> {
+        let mut tx = self.identified_tx(corpus).await?;
+        let owner = corpus.account_id();
+        let input = json!({"ordinary_observation":request,"device_id":device,"viewing_id":viewing});
+        // Current authority must be checked even for a historical receipt.
+        let (_, key) =
+            resolve_on(&mut tx, corpus, request.binding.media_id).await?;
+        if let Some(response) =
+            receipt_on(&mut tx, owner, request.command_id, &input).await?
+        {
+            return Ok(response);
+        }
+        require_ready_on(&mut tx, owner).await?;
+        let row = viewing_on(&mut tx, owner, viewing).await?;
+        if request.binding.version != 1
+            || request.binding.progress_policy
+                != ChannelProgressPolicy::Ordinary
+            || row.channel_id.is_some()
+            || request.binding.viewing_id != viewing
+            || request.binding.device_id != device
+            || request.binding.canonical_media_key != key
+            || row.canonical_media_key != key.storage_key()
+            || request.binding.revision != unsigned(row.delivery_revision)?
+            || serde_json::to_value(request.binding.media_id)? != row.media_id
+            || request.expected_viewing_revision != unsigned(row.revision)?
+        {
+            return Err(conflict("watch_viewing_binding_changed"));
+        }
+        let result = observe_on(
+            &mut tx,
+            corpus,
+            viewing,
+            &ConfirmedObservation {
+                device_id: device,
+                delivery_id: request.binding.delivery_id,
+                server_generation: request.binding.server_generation,
+                local_engine_generation: request.local_engine_generation,
+                event_sequence: request.event_sequence,
+                position_ms: request.position_ms,
+                duration_ms: request.duration_ms,
+                intent: match request.terminal {
+                    OrdinaryViewingTerminal::Heartbeat => {
+                        WatchObservationIntent::Heartbeat
+                    }
+                    OrdinaryViewingTerminal::Eof => WatchObservationIntent::Eof,
+                    OrdinaryViewingTerminal::Stop => {
+                        WatchObservationIntent::Stop
+                    }
+                },
+            },
+        )
+        .await?;
+        let response = OrdinaryViewingReceipt {
+            command_id: request.command_id,
+            viewing_id: viewing,
+            accepted_event_sequence: request.event_sequence,
+            viewing_revision: result.viewing_revision,
+            ordinary_watch_revision: result.ordinary_revision,
+            global_watch_revision: watch_revision_on(&mut tx, owner).await?,
+            completion_applied: result.completion_applied,
+            playback_closed: result.playback_closed,
+        };
+        store_receipt_on(&mut tx, corpus, request.command_id, input, &response)
+            .await?;
+        tx.commit().await?;
+        Ok(response)
+    }
+    async fn apply_watch_command_authorized(
+        &self,
+        corpus: &AuthorizedCorpus,
+        request: &WatchCommandRequest,
+    ) -> Result<WatchCommandResponse> {
+        if request.version != WATCH_COMMAND_VERSION {
+            return Err(conflict("watch_upgrade_required"));
+        }
+        let mut tx = self.identified_tx(corpus).await?;
+        let owner = corpus.account_id();
+        let input = json!({"watch_command":request});
+        // Derive the locator from the original event for Undo, then authorize it.
+        let media = match request.command {
+            WatchCommand::MarkWatched { media_id, .. }
+            | WatchCommand::MarkUnwatched { media_id, .. } => media_id,
+            WatchCommand::Undo { action_id } => {
+                let value=sqlx::query_scalar!("SELECT media_id FROM watch_events WHERE owner_id=$1 AND event_id=$2 AND kind IN ('manual_watched','manual_unwatched')" ,owner,action_id).fetch_optional(&mut *tx).await?.ok_or_else(||conflict("watch_undo_unavailable"))?;
+                serde_json::from_value(value)?
+            }
+        };
+        let prepared = prepare_target_on(&mut tx, corpus, media).await?;
+        let key = prepared
+            .canonical_key
+            .ok_or_else(|| conflict("channel_source_identity_unavailable"))?;
+        if let Some(response) =
+            receipt_on(&mut tx, owner, request.command_id, &input).await?
+        {
+            return Ok(response);
+        }
+        require_ready_on(&mut tx, owner).await?;
+        let action = Uuid::now_v7();
+        let mut undone = None;
+        let count_delta;
+        let mut ordinary_revision = 0;
+        match request.command {
+            WatchCommand::MarkWatched {
+                expected_revision, ..
+            }
+            | WatchCommand::MarkUnwatched {
+                expected_revision, ..
+            } => {
+                let current =
+                    global_item_on(&mut tx, owner, media, key).await?;
+                if current.revision != expected_revision {
+                    return Err(conflict("watch_revision_changed"));
+                }
+                let watched =
+                    matches!(request.command, WatchCommand::MarkWatched { .. });
+                let before = snapshot_on(&mut tx, owner, &prepared).await?;
+                if watched {
+                    mark_ordinary_on(&mut tx, owner, &prepared, 0, None)
+                        .await?;
+                } else {
+                    clear_ordinary_on(&mut tx, owner, &prepared).await?;
+                }
+                ordinary_revision =
+                    bump_ordinary_on(&mut tx, owner, key, Some(action), None)
+                        .await?;
+                sqlx::query!("INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,status_contribution,command_id,ordinary_before,ordinary_after_revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)" ,owner,action,key.storage_key(),serde_json::to_value(media)?,if watched {"manual_watched"}else{"manual_unwatched"},if watched {1i16}else{0i16},watched,request.command_id,serde_json::to_value(before)?,signed(ordinary_revision)?).execute(&mut *tx).await?;
+                count_delta = if watched { 1 } else { 0 };
+            }
+            WatchCommand::Undo { action_id } => {
+                let original=sqlx::query!("SELECT kind,count_contribution,undone_by,ordinary_before,ordinary_after_revision FROM watch_events WHERE owner_id=$1 AND event_id=$2 FOR UPDATE" ,owner,action_id).fetch_one(&mut *tx).await?;
+                if let Some(already) = original.undone_by.clone() {
+                    // A distinct command can reconcile the one compensation, never apply it twice.
+                    let response = WatchCommandResponse {
+                        command_id: request.command_id,
+                        action_id: already,
+                        undone_action_id: Some(action_id),
+                        items: vec![
+                            global_item_on(&mut tx, owner, media, key).await?,
+                        ],
+                        ordinary_watch_revision: 0,
+                        count_delta: 0,
+                        committed: true,
+                    };
+                    store_receipt_on(
+                        &mut tx,
+                        corpus,
+                        request.command_id,
+                        input,
+                        &response,
+                    )
+                    .await?;
+                    tx.commit().await?;
+                    return Ok(response);
+                }
+                count_delta = -(original.count_contribution.clone() as i64);
+                undone = Some(action_id);
+                sqlx::query!("INSERT INTO watch_events(owner_id,event_id,canonical_media_key,media_id,kind,count_contribution,undo_of,command_id) VALUES($1,$2,$3,$4,'undo',0,$5,$6)" ,owner,action,key.storage_key(),serde_json::to_value(media)?,action_id,request.command_id).execute(&mut *tx).await?;
+                sqlx::query!("UPDATE watch_events SET undone_by=$3 WHERE owner_id=$1 AND event_id=$2" ,owner,action_id,action).execute(&mut *tx).await?;
+                let mutation=sqlx::query!("SELECT revision,last_action_id FROM watch_ordinary_mutations WHERE owner_id=$1 AND canonical_media_key=$2" ,owner,key.storage_key()).fetch_optional(&mut *tx).await?;
+                if mutation.is_some_and(|r| {
+                    r.last_action_id.clone() == Some(action_id)
+                        && Some(r.revision.clone())
+                            == original.ordinary_after_revision
+                }) {
+                    let before: OrdinarySnapshot = serde_json::from_value(
+                        original.ordinary_before.clone().ok_or_else(|| {
+                            conflict("watch_undo_snapshot_unavailable")
+                        })?,
+                    )?;
+                    restore_ordinary_on(&mut tx, owner, &prepared, before)
+                        .await?;
+                    ordinary_revision = bump_ordinary_on(
+                        &mut tx,
+                        owner,
+                        key,
+                        Some(action),
+                        None,
+                    )
+                    .await?;
+                }
+            }
+        }
+        project_on(&mut tx, owner, key).await?;
+        let response = WatchCommandResponse {
+            command_id: request.command_id,
+            action_id: action,
+            undone_action_id: undone,
+            items: vec![global_item_on(&mut tx, owner, media, key).await?],
+            ordinary_watch_revision: ordinary_revision,
+            count_delta,
+            committed: true,
+        };
+        store_receipt_on(&mut tx, corpus, request.command_id, input, &response)
+            .await?;
+        tx.commit().await?;
+        Ok(response)
+    }
+}
+
+/// Canonical status hook for legacy explicit actions. Availability is not a
+/// requirement for marking an authorized catalog item watched/unwatched.
+/// Missing provider identity keeps old ordinary behavior without guessing a key.
+pub(crate) async fn legacy_raw_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    raw: Uuid,
+    kind: Option<VideoMediaType>,
+    watched: Option<bool>,
+) -> Result<()> {
+    let libraries =
+        corpus.library_ids().iter().map(|l| l.0).collect::<Vec<_>>();
+    let rows=sqlx::query!(r#"WITH target AS(SELECT COALESCE(f.media_id,$1) id FROM (VALUES(1)) x(n) LEFT JOIN media_files f ON f.id=$1)
+        SELECT mr.id AS "id!",'movie'::text AS "kind!",mr.tmdb_id provider_id,0::smallint AS "season!",0::smallint AS "episode!" FROM movie_references mr JOIN target t ON t.id=mr.id
+        WHERE mr.library_id=ANY($2) AND ($3::text IS NULL OR $3='movie')
+        UNION ALL SELECT er.id,'episode',er.tmdb_series_id,er.season_number,er.episode_number FROM episode_references er JOIN target t ON t.id=er.id
+        JOIN series s ON s.id=er.series_id AND s.tmdb_id=er.tmdb_series_id
+        WHERE s.library_id=ANY($2) AND ($3::text IS NULL OR $3='episode')"# ,raw,&libraries,kind.map(|k|k.to_string().to_ascii_lowercase())).fetch_all(&mut **tx).await?;
+    if rows.len() != 1 {
+        return Ok(());
+    }
+    let r = &rows[0];
+    let id: Option<i64> = r.provider_id.clone();
+    let Some(id) = id.filter(|id| *id > 0) else {
+        return Ok(());
+    };
+    let season: i16 = r.season.clone();
+    let episode: i16 = r.episode.clone();
+    if season < 0 || episode < 0 {
+        return Ok(());
+    }
+    let (media, key) = if r.kind.clone() == "movie" {
+        (
+            MediaID::Movie(MovieID(r.id.clone())),
+            CanonicalMediaKey::Movie {
+                provider: ferrex_model::channels::CanonicalProvider::Tmdb,
+                movie_id: id as u64,
+            },
+        )
+    } else {
+        (
+            MediaID::Episode(EpisodeID(r.id.clone())),
+            CanonicalMediaKey::Episode {
+                provider: ferrex_model::channels::CanonicalProvider::Tmdb,
+                series_id: id as u64,
+                season_number: season as u16,
+                episode_number: episode as u16,
+            },
+        )
+    };
+    bump_ordinary_on(tx, corpus.account_id(), key, None, None).await?;
+    if let Some(watched) = watched {
+        legacy_status_on(tx, corpus.account_id(), media, key, watched).await?;
+    }
+    Ok(())
+}
+pub(crate) async fn legacy_episode_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    key: &EpisodeKey,
+    watched: Option<bool>,
+) -> Result<()> {
+    let libraries =
+        corpus.library_ids().iter().map(|l| l.0).collect::<Vec<_>>();
+    let media=sqlx::query_scalar!("SELECT er.id FROM episode_references er JOIN series s ON s.id=er.series_id AND s.tmdb_id=er.tmdb_series_id WHERE s.library_id=ANY($1) AND er.tmdb_series_id=$2 AND er.season_number=$3 AND er.episode_number=$4 ORDER BY er.id LIMIT 1" ,&libraries,signed(key.tmdb_series_id)?,i16::try_from(key.season_number).map_err(|_|invalid("watch_episode_bounds"))?,i16::try_from(key.episode_number).map_err(|_|invalid("watch_episode_bounds"))?).fetch_optional(&mut **tx).await?;
+    if let Some(id) = media {
+        legacy_raw_on(tx, corpus, id, Some(VideoMediaType::Episode), watched)
+            .await?;
+    }
+    Ok(())
+}
+pub(crate) async fn legacy_series_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    series: u64,
+    watched: bool,
+) -> Result<()> {
+    let libraries =
+        corpus.library_ids().iter().map(|l| l.0).collect::<Vec<_>>();
+    let ids=sqlx::query_scalar!("SELECT DISTINCT ON(er.tmdb_series_id,er.season_number,er.episode_number) er.id FROM episode_references er JOIN series s ON s.id=er.series_id AND s.tmdb_id=er.tmdb_series_id WHERE s.library_id=ANY($1) AND er.tmdb_series_id=$2 ORDER BY er.tmdb_series_id,er.season_number,er.episode_number,er.id LIMIT 100001" ,&libraries,signed(series)?).fetch_all(&mut **tx).await?;
+    if ids.len() > 100_000 {
+        return Err(conflict("watch_target_limit_exceeded"));
+    }
+    for id in ids {
+        legacy_raw_on(
+            tx,
+            corpus,
+            id,
+            Some(VideoMediaType::Episode),
+            Some(watched),
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+/// Finite Restart identity is its persisted lineup ID, not a retry or delivery.
+pub(crate) async fn finite_viewing_on(
+    tx: &mut Tx<'_>,
+    corpus: &AuthorizedCorpus,
+    session: &crate::api::types::channels::ChannelSession,
+    ticket: &ferrex_model::channels::ChannelPlaybackTicket,
+    device: Uuid,
+) -> Result<Option<Uuid>> {
+    let ready=sqlx::query_scalar!("SELECT global_watch_ready FROM catalog_index_watch_sequence WHERE account_id=$1",corpus.account_id()).fetch_one(&mut **tx).await?;
+    if !ready {
+        return Ok(None);
+    } // Preserve finite legacy playback without exact rewatch claims.
+    let prepared = prepare_target_on(tx, corpus, ticket.media_id).await?;
+    let Some(key) = prepared.canonical_key else {
+        return Ok(None);
+    };
+    let owner = corpus.account_id();
+    let id=sqlx::query_scalar!("SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND finite_session_id=$2 AND finite_lineup_id=$3 AND finite_occurrence_id=$4" ,owner,session.id,session.lineup.id,ticket.occurrence_id).fetch_optional(&mut **tx).await?.unwrap_or_else(Uuid::now_v7);
+    if let Ok(row) = viewing_on(tx, owner, id).await {
+        if row.delivery_id == Some(ticket.directive_id)
+            && row.server_generation == signed(ticket.server_generation)?
+            && !row.playback_closed
+        {
+            return Ok(Some(id));
+        }
+    }
+    bind_channel_viewing_on(
+        tx,
+        owner,
+        &ChannelViewingTarget {
+            viewing_id: id,
+            media_id: ticket.media_id,
+            canonical_key: key,
+            policy: ChannelProgressPolicy::Ordinary,
+            channel_id: session.channel_id,
+            cursor_id: None,
+            cursor_cycle: None,
+            finite_identity: Some((
+                session.id,
+                session.lineup.id,
+                ticket.occurrence_id,
+            )),
+        },
+        device,
+        ticket.directive_id,
+        ticket.server_generation,
+    )
+    .await?;
+    Ok(Some(id))
+}

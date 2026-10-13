@@ -205,6 +205,10 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         .route("/api/v1/channels/capabilities", get(channels::capabilities))
         .route("/api/v1/channels/preview", post(channels::preview))
         .route(v1::channels::COLLECTION_PREVIEW, post(channels::collection_preview))
+        .route(v1::channels::PERSONAL_PREVIEW, post(channels::personal_preview))
+        .route(v1::channels::FOLLOW, post(channels::follow))
+        .route(v1::channels::FOLLOWING, get(channels::following))
+        .route(v1::channels::FORECAST, get(channels::forecast))
         .route("/api/v1/channels/{id}", get(channels::get).put(channels::update))
         .route("/api/v1/channels/{id}/archive", post(channels::archive))
         .route("/api/v1/channels/{id}/session", get(channels::session))
@@ -296,6 +300,22 @@ fn create_protected_routes(state: AppState) -> Router<AppState> {
         )
         // Watch status endpoints
         //
+        .route(
+            v1::watch::GLOBAL_QUERY,
+            post(watch_status_handlers::watch_global_query_handler),
+        )
+        .route(
+            v1::watch::COMMANDS,
+            post(watch_status_handlers::watch_command_handler),
+        )
+        .route(
+            v1::watch::VIEWINGS,
+            post(watch_status_handlers::ordinary_viewing_begin_handler),
+        )
+        .route(
+            v1::watch::VIEWING_OBSERVATIONS,
+            post(watch_status_handlers::ordinary_viewing_observation_handler),
+        )
         .route(
             v1::watch::UPDATE_PROGRESS,
             post(watch_status_handlers::update_progress_handler),

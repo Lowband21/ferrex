@@ -1,0 +1,16 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE watch_events SET undone_by=$3 WHERE owner_id=$1 AND event_id=$2",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "ae24909179fa6fee0c3771636240f98940b07df6c3050c8b7ce1df8e88b6a40b"
+}

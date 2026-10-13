@@ -2016,6 +2016,7 @@ async fn dynamic_rule_materialization_uses_per_user_keys_for_watch_state(
     .execute(&pool)
     .await?;
 
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=false WHERE account_id=$1").bind(user_id).execute(&pool).await?;
     let movie_id = uuid("70000000-0000-7000-8000-000000000002");
     seed_movie(
         &pool,
@@ -2091,6 +2092,63 @@ async fn dynamic_rule_materialization_uses_per_user_keys_for_watch_state(
     assert_eq!(row.materialization_key, format!("user:{user_id}"));
     assert_eq!(row.user_id, Some(user_id));
 
+    let canonical_key =
+        format!("v1:tmdb:movie:{}", movie_id.as_u128() % 10_000_000);
+    sqlx::query("INSERT INTO user_global_watch_state(owner_id,canonical_media_key,is_watched,completion_count,last_completed_at) VALUES($1,$2,true,3,9000)").bind(user_id).bind(&canonical_key).execute(&pool).await?;
+    let completed_rule = all_rule(
+        vec![field_predicate(
+            CollectionRuleField::WatchStatus,
+            CollectionRuleOperator::In,
+            CollectionRuleValue::WatchStatus(CollectionWatchStatusRuleValue {
+                user_id,
+                statuses: vec![CollectionWatchStatus::Completed],
+            }),
+        )],
+        sort_by(CollectionSortField::Title, CollectionSortDirection::Asc),
+        CollectionLimitPolicy::default(),
+    );
+    let pending = repo
+        .preview_collection_rule(
+            PreviewCollectionRuleRequest {
+                rule: completed_rule.clone(),
+                page: Default::default(),
+            },
+            CollectionReadMode::Normal,
+        )
+        .await?;
+    assert!(
+        pending.items.is_empty(),
+        "pre-seed global facts are not authoritative"
+    );
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=true,sequence=sequence+1 WHERE account_id=$1").bind(user_id).execute(&pool).await?;
+    let completed = repo
+        .preview_collection_rule(
+            PreviewCollectionRuleRequest {
+                rule: completed_rule,
+                page: Default::default(),
+            },
+            CollectionReadMode::Normal,
+        )
+        .await?;
+    assert_eq!(completed.items.len(), 1);
+    assert_eq!(
+        completed.items[0].media_id,
+        MediaID::Movie(MovieID(movie_id))
+    );
+    let refreshed = repo
+        .refresh_collection_rule(
+            collection.summary.identity.id,
+            RefreshCollectionRuleRequest {
+                force: true,
+                expected_rule_hash: None,
+            },
+        )
+        .await?;
+    assert_eq!(
+        refreshed.materialization.visible_count, 1,
+        "ordinary partial still matches In Progress alongside global watched"
+    );
+    assert_eq!(sqlx::query_scalar::<_, f32>("SELECT position FROM user_watch_progress WHERE user_id=$1 AND media_uuid=$2").bind(user_id).bind(movie_id).fetch_one(&pool).await?, 50.0);
     Ok(())
 }
 

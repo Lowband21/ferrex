@@ -202,3 +202,51 @@ impl PostgresDatabase {
             .await
     }
 }
+
+impl PostgresDatabase {
+    pub async fn query_global_watch_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        request: &crate::domain::watch::GlobalWatchQuery,
+    ) -> Result<crate::domain::watch::GlobalWatchResponse> {
+        use crate::database::repository_ports::watch_status::IdentifiedWatchStatusRepository;
+        self.watch_status_repository()
+            .query_global_watch_authorized(corpus, request)
+            .await
+    }
+    pub async fn begin_ordinary_viewing_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        device: Uuid,
+        request: &crate::domain::watch::BeginOrdinaryViewingRequest,
+    ) -> Result<crate::domain::watch::OrdinaryViewingBinding> {
+        use crate::database::repository_ports::watch_status::IdentifiedWatchStatusRepository;
+        self.watch_status_repository()
+            .begin_ordinary_viewing_authorized(corpus, device, request)
+            .await
+    }
+    pub async fn observe_ordinary_viewing_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        device: Uuid,
+        viewing: Uuid,
+        request: &crate::domain::watch::OrdinaryViewingObservationRequest,
+    ) -> Result<crate::domain::watch::OrdinaryViewingReceipt> {
+        use crate::database::repository_ports::watch_status::IdentifiedWatchStatusRepository;
+        self.watch_status_repository()
+            .observe_ordinary_viewing_authorized(
+                corpus, device, viewing, request,
+            )
+            .await
+    }
+    pub async fn apply_watch_command_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        request: &crate::domain::watch::WatchCommandRequest,
+    ) -> Result<crate::domain::watch::WatchCommandResponse> {
+        use crate::database::repository_ports::watch_status::IdentifiedWatchStatusRepository;
+        self.watch_status_repository()
+            .apply_watch_command_authorized(corpus, request)
+            .await
+    }
+}

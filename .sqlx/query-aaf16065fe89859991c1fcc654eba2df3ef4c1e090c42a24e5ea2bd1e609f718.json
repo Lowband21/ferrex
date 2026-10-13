@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT kind,count_contribution,undone_by,ordinary_before,ordinary_after_revision FROM watch_events WHERE owner_id=$1 AND event_id=$2 FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "kind",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 1,
+        "name": "count_contribution",
+        "type_info": "Int2"
+      },
+      {
+        "ordinal": 2,
+        "name": "undone_by",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 3,
+        "name": "ordinary_before",
+        "type_info": "Jsonb"
+      },
+      {
+        "ordinal": 4,
+        "name": "ordinary_after_revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      true,
+      true,
+      true
+    ]
+  },
+  "hash": "aaf16065fe89859991c1fcc654eba2df3ef4c1e090c42a24e5ea2bd1e609f718"
+}

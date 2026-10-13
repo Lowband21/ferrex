@@ -1,0 +1,23 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT media_id FROM watch_events WHERE owner_id=$1 AND event_id=$2 AND kind IN ('manual_watched','manual_unwatched')",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "media_id",
+        "type_info": "Jsonb"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "1dd8c1b8697cc248307b1f563920e0df7cc73c9edf56012ec15a9a6dc3ce0000"
+}

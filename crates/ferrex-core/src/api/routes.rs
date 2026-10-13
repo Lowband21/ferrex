@@ -9,6 +9,11 @@ pub mod v1 {
     pub mod channels {
         pub const COLLECTION_PREVIEW: &str =
             "/api/v1/channels/collection-preview";
+        pub const PERSONAL_PREVIEW: &str =
+            v1_path!("/channels/personal-preview");
+        pub const FORECAST: &str = v1_path!("/channels/{id}/forecast");
+        pub const FOLLOW: &str = v1_path!("/channels/follow");
+        pub const FOLLOWING: &str = v1_path!("/channels/following");
     }
     pub mod home {
         pub const READ_ROWS: &str = v1_path!("/home/rows:read");
@@ -217,6 +222,11 @@ pub mod v1 {
     }
 
     pub mod watch {
+        pub const GLOBAL_QUERY: &str = v1_path!("/watch/global/query");
+        pub const COMMANDS: &str = v1_path!("/watch/commands");
+        pub const VIEWINGS: &str = v1_path!("/watch/viewings");
+        pub const VIEWING_OBSERVATIONS: &str =
+            v1_path!("/watch/viewings/{viewing_id}/observations");
         pub const UPDATE_PROGRESS: &str = v1_path!("/watch/progress");
         pub const STATE: &str = v1_path!("/watch/state");
         pub const CONTINUE: &str = v1_path!("/watch/continue");

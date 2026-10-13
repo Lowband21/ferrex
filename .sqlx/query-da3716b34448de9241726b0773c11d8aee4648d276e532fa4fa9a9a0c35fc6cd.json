@@ -1,0 +1,41 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT is_watched,completion_count,revision,last_completed_at FROM user_global_watch_state WHERE owner_id=$1 AND canonical_media_key=$2",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "is_watched",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 1,
+        "name": "completion_count",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 2,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "last_completed_at",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      true
+    ]
+  },
+  "hash": "da3716b34448de9241726b0773c11d8aee4648d276e532fa4fa9a9a0c35fc6cd"
+}

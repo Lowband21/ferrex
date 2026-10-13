@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "DELETE FROM user_completed_media WHERE user_id=$1 AND media_uuid=ANY($2)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "UuidArray"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f9979006e0a0ea36557dc337f092d9e6fe46cc8cadbba3d594e1b80d77b09951"
+}

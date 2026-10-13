@@ -1,0 +1,78 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT p.*,COALESCE(NOT v.playback_closed,false) AS \"viewing_open!\" FROM channel_item_progress p LEFT JOIN watch_viewings v ON v.owner_id=p.owner_id AND v.viewing_id=p.viewing_id WHERE p.owner_id=$1 AND p.cursor_id=$2 AND p.cycle=$3 ORDER BY p.canonical_media_key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "owner_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "cursor_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 2,
+        "name": "cycle",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "canonical_media_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 4,
+        "name": "viewing_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 5,
+        "name": "position_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 6,
+        "name": "duration_ms",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 7,
+        "name": "is_completed",
+        "type_info": "Bool"
+      },
+      {
+        "ordinal": 8,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 9,
+        "name": "viewing_open!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      true,
+      false,
+      true,
+      false,
+      false,
+      null
+    ]
+  },
+  "hash": "5a311075835b92605d71c9e65f92b30f571fb65c6d0aa213839e57aa77275037"
+}

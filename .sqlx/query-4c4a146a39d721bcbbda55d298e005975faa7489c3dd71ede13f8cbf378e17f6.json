@@ -1,0 +1,15 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_global_watch_state(owner_id,canonical_media_key,is_watched,completion_count,revision,latest_status_event_id,last_completed_at)\n        SELECT $1,$2,COALESCE((SELECT status_contribution FROM watch_events WHERE owner_id=$1 AND canonical_media_key=$2 AND undone_by IS NULL AND status_contribution IS NOT NULL ORDER BY event_order DESC LIMIT 1),false),\n        COALESCE(sum(count_contribution) FILTER(WHERE undone_by IS NULL),0),1,\n        (SELECT event_id FROM watch_events WHERE owner_id=$1 AND canonical_media_key=$2 AND undone_by IS NULL AND status_contribution IS NOT NULL ORDER BY event_order DESC LIMIT 1),\n        (max((extract(epoch FROM created_at)*1000)::bigint) FILTER(WHERE count_contribution=1 AND undone_by IS NULL))\n        FROM watch_events WHERE owner_id=$1 AND canonical_media_key=$2\n        ON CONFLICT(owner_id,canonical_media_key) DO UPDATE SET is_watched=EXCLUDED.is_watched,completion_count=EXCLUDED.completion_count,\n        revision=user_global_watch_state.revision+1,latest_status_event_id=EXCLUDED.latest_status_event_id,last_completed_at=EXCLUDED.last_completed_at",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "4c4a146a39d721bcbbda55d298e005975faa7489c3dd71ede13f8cbf378e17f6"
+}

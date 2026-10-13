@@ -70,5 +70,19 @@ pub(super) async fn facts_on(
             }
         }
     }
+    if super::super::global_watch_projection::is_ready_on(
+        connection,
+        corpus.account_id(),
+    )
+    .await?
+    {
+        let global = super::super::global_watch_projection::read_on(
+            connection, corpus, ids,
+        )
+        .await?;
+        for (id, facts) in &mut out {
+            facts.watched = global.get(id).and_then(|f| f.last_completed_at);
+        }
+    }
     Ok(out)
 }

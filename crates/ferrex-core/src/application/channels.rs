@@ -504,3 +504,441 @@ fn transition(
         watch_observation: watch,
     })
 }
+
+/// Durable scheduler input/state. Repository resolution supplies complete,
+/// authorized canonical members; the scheduler never trusts a forecast as input.
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct PersonalProgrammingItem {
+    pub item: ForecastItem,
+    pub ordinary_completed: bool,
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct PersonalProgrammingMember {
+    pub canonical_key: String,
+    pub items: Vec<PersonalProgrammingItem>,
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct PersonalProgrammingSource {
+    pub entry: SourceEntry,
+    pub evidence: SourceEvidence,
+    pub members: Vec<PersonalProgrammingMember>,
+}
+#[derive(
+    Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq,
+)]
+pub struct PersonalTraversal {
+    pub revision: u64,
+    pub member_keys: Vec<String>,
+    pub next_member: usize,
+}
+#[derive(
+    Debug, Clone, Default, serde::Serialize, serde::Deserialize, PartialEq, Eq,
+)]
+pub struct PersonalItemProgress {
+    pub position_ms: u64,
+    pub duration_ms: Option<u64>,
+    pub completed: bool,
+    pub viewing_id: Option<Uuid>,
+    pub viewing_open: bool,
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct PersonalCursorSnapshot {
+    pub cursor_id: Uuid,
+    pub canonical_key: String,
+    pub cycle: u64,
+    pub revision: u64,
+    pub initialized_from: IndependentStart,
+    pub items: std::collections::BTreeMap<String, PersonalItemProgress>,
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ScheduledPersonalItem {
+    pub item: ForecastItem,
+    pub member_key: String,
+    pub cursor_id: Option<Uuid>,
+    pub cursor_cycle: Option<u64>,
+    pub existing_viewing_id: Option<Uuid>,
+    pub traversal_after: PersonalTraversal,
+}
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct ScheduledPersonalTurn {
+    pub source_id: Uuid,
+    pub items: Vec<ScheduledPersonalItem>,
+    pub repeat_keys: Vec<String>,
+    pub partial: bool,
+}
+
+pub fn validate_personal_draft(
+    draft: &PersonalChannelDraft,
+) -> Result<(), ChannelContractError> {
+    if draft.title.trim().is_empty()
+        || draft.title.len() > 200
+        || draft.sources.is_empty()
+        || draft.sources.len() > PERSONAL_MAX_SOURCES
+    {
+        return Err(invalid("channel_personal_definition_invalid"));
+    }
+    match draft.turn_length {
+        TurnLength::EpisodeCount { episodes }
+            if episodes == 0 || episodes as usize > PERSONAL_MAX_TURN_ITEMS =>
+        {
+            return Err(invalid("channel_turn_limit_exceeded"));
+        }
+        TurnLength::ApproximateTime { target_ms }
+            if target_ms == 0 || target_ms > i64::MAX as u64 =>
+        {
+            return Err(invalid("channel_turn_limit_exceeded"));
+        }
+        _ => {}
+    }
+    let mut ids = HashSet::new();
+    for source in &draft.sources {
+        if source.source_id.is_nil() || !ids.insert(source.source_id) {
+            return Err(invalid("channel_duplicate_source_id"));
+        }
+        if matches!(source.source,PersonalChannelSource::Series{media_id} if !matches!(media_id,ferrex_model::MediaID::Series(_)))
+        {
+            return Err(invalid("channel_source_series_required"));
+        }
+        if source.progress_policy == ChannelProgressPolicy::Ordinary
+            && (source.independent_start.is_some()
+                || source.caught_up == CaughtUpBehavior::Repeat)
+        {
+            return Err(invalid("channel_ordinary_repeat_unsupported"));
+        }
+    }
+    Ok(())
+}
+fn scheduler_increment(value: u64) -> Result<u64, ChannelContractError> {
+    value
+        .checked_add(1)
+        .filter(|v| *v <= i64::MAX as u64)
+        .ok_or_else(|| conflict("channel_revision_exhausted"))
+}
+fn shuffle_sources(ids: &mut [Uuid]) {
+    use rand::seq::SliceRandom;
+    ids.shuffle(&mut rand::rng());
+}
+pub fn new_personal_round(
+    sources: &[SourceEntry],
+    order: SourceOrder,
+    number: u64,
+) -> RoundState {
+    let mut source_ids =
+        sources.iter().map(|s| s.source_id).collect::<Vec<_>>();
+    if order == SourceOrder::ShuffledRounds {
+        shuffle_sources(&mut source_ids);
+    }
+    RoundState {
+        round_id: Uuid::now_v7(),
+        number,
+        source_ids,
+        next_index: 0,
+        visited_source_ids: Vec::new(),
+    }
+}
+/// Applied once in the accepted edit transaction. The visited set and active
+/// whole turn survive. Policy-only edits preserve surviving future order.
+pub fn reconcile_personal_round(
+    round: &mut RoundState,
+    old: &PersonalChannelDefinitionV2,
+    new: &PersonalChannelDefinitionV2,
+) {
+    let authored = new.sources.iter().map(|s| s.source_id).collect::<Vec<_>>();
+    let old_authored =
+        old.sources.iter().map(|s| s.source_id).collect::<Vec<_>>();
+    let visited = round
+        .visited_source_ids
+        .iter()
+        .copied()
+        .collect::<HashSet<_>>();
+    let mut remainder = round
+        .source_ids
+        .iter()
+        .skip(round.next_index as usize)
+        .copied()
+        .filter(|id| authored.contains(id) && !visited.contains(id))
+        .collect::<Vec<_>>();
+    for id in &authored {
+        if !visited.contains(id) && !remainder.contains(id) {
+            remainder.push(*id);
+        }
+    }
+    if old.source_order != new.source_order || old_authored != authored {
+        if new.source_order == SourceOrder::Ordered {
+            remainder.sort_by_key(|id| authored.iter().position(|x| x == id));
+        } else {
+            shuffle_sources(&mut remainder);
+        }
+    }
+    let mut prefix = round
+        .visited_source_ids
+        .iter()
+        .copied()
+        .filter(|id| authored.contains(id))
+        .collect::<Vec<_>>();
+    round.next_index = prefix.len() as u16;
+    prefix.extend(remainder);
+    round.source_ids = prefix;
+}
+pub fn reconcile_personal_traversal(
+    traversal: &mut PersonalTraversal,
+    source: &PersonalProgrammingSource,
+) -> Result<(), ChannelContractError> {
+    let current = traversal.member_keys.get(traversal.next_member).cloned();
+    let keys = source
+        .members
+        .iter()
+        .map(|m| m.canonical_key.clone())
+        .collect::<Vec<_>>();
+    let mut reconciled = traversal
+        .member_keys
+        .iter()
+        .filter(|k| keys.contains(k))
+        .cloned()
+        .collect::<Vec<_>>();
+    for key in keys {
+        if !reconciled.contains(&key) {
+            reconciled.push(key);
+        }
+    }
+    if reconciled != traversal.member_keys {
+        traversal.member_keys = reconciled;
+        traversal.next_member = current
+            .and_then(|k| traversal.member_keys.iter().position(|x| *x == k))
+            .unwrap_or(0);
+        traversal.revision = scheduler_increment(traversal.revision)?;
+    }
+    Ok(())
+}
+fn effective_item(
+    item: &PersonalProgrammingItem,
+    policy: ChannelProgressPolicy,
+    cursors: &std::collections::BTreeMap<String, PersonalCursorSnapshot>,
+    simulated: &HashSet<String>,
+) -> Option<(ForecastItem, Option<Uuid>, Option<u64>, Option<Uuid>)> {
+    let key = item.item.canonical_media_key.storage_key();
+    if simulated.contains(&key) {
+        return None;
+    }
+    if policy == ChannelProgressPolicy::Ordinary {
+        return (!item.ordinary_completed)
+            .then(|| (item.item.clone(), None, None, None));
+    }
+    let cursor = cursors.get(&item.item.canonical_media_key.cursor_key())?;
+    let state = cursor.items.get(&key);
+    if state.is_some_and(|p| p.completed && !p.viewing_open) {
+        return None;
+    }
+    let mut forecast = item.item.clone();
+    forecast.resume_position_ms = state.map_or(0, |p| p.position_ms);
+    forecast.duration_ms =
+        state.and_then(|p| p.duration_ms).or(forecast.duration_ms);
+    Some((
+        forecast,
+        Some(cursor.cursor_id),
+        Some(cursor.cycle),
+        state.and_then(|p| p.viewing_id),
+    ))
+}
+/// Plan a whole turn on copies. Only item completion later applies its captured
+/// traversal transition; Skip leaves the unfinished item/traversal untouched.
+pub fn schedule_personal_turn(
+    source: &PersonalProgrammingSource,
+    traversal: &PersonalTraversal,
+    cursors: &std::collections::BTreeMap<String, PersonalCursorSnapshot>,
+    length: TurnLength,
+) -> Result<Option<ScheduledPersonalTurn>, ChannelContractError> {
+    let mut next = traversal.clone();
+    reconcile_personal_traversal(&mut next, source)?;
+    if next.member_keys.is_empty() {
+        return Ok(None);
+    }
+    let mut simulated = HashSet::new();
+    let mut cursors = cursors.clone();
+    let mut repeat_keys = Vec::new();
+    let has_eligible = source.members.iter().any(|m| {
+        m.items.iter().any(|i| {
+            effective_item(
+                i,
+                source.entry.progress_policy,
+                &cursors,
+                &simulated,
+            )
+            .is_some()
+        })
+    });
+    if !has_eligible
+        && source.entry.caught_up == CaughtUpBehavior::Repeat
+        && source.entry.progress_policy == ChannelProgressPolicy::Independent
+    {
+        for member in &source.members {
+            if let Some(cursor) = cursors.get_mut(&member.canonical_key) {
+                if !member.items.is_empty()
+                    && !cursor.items.values().any(|p| p.viewing_open)
+                {
+                    cursor.cycle = scheduler_increment(cursor.cycle)?;
+                    cursor.items.clear();
+                    repeat_keys.push(member.canonical_key.clone());
+                }
+            }
+        }
+    }
+    let mut selected: Vec<ScheduledPersonalItem> = Vec::new();
+    let mut remaining_total = 0u64;
+    let mut crossed = false;
+    let requested = match length {
+        TurnLength::OneItem => 1,
+        TurnLength::EpisodeCount { episodes } => episodes as usize,
+        TurnLength::ApproximateTime { .. } => PERSONAL_MAX_TURN_ITEMS + 1,
+    };
+    let mut fixed_member: Option<String> = None;
+    for _ in 0..requested {
+        let mut found = None;
+        for offset in 0..next.member_keys.len() {
+            let at = (next.next_member + offset) % next.member_keys.len();
+            let member_key = &next.member_keys[at];
+            if fixed_member.as_ref().is_some_and(|key| key != member_key) {
+                continue;
+            }
+            let Some(member) = source
+                .members
+                .iter()
+                .find(|m| m.canonical_key == *member_key)
+            else {
+                continue;
+            };
+            if let Some(item) = member.items.iter().find_map(|i| {
+                effective_item(
+                    i,
+                    source.entry.progress_policy,
+                    &cursors,
+                    &simulated,
+                )
+            }) {
+                found = Some((at, member_key.clone(), item));
+                break;
+            }
+        }
+        let Some((
+            at,
+            member_key,
+            (item, cursor_id, cursor_cycle, existing_viewing_id),
+        )) = found
+        else {
+            break;
+        };
+        let movie =
+            matches!(item.canonical_media_key, CanonicalMediaKey::Movie { .. });
+        if !selected.is_empty()
+            && matches!(length, TurnLength::EpisodeCount { .. })
+            && movie
+        {
+            break;
+        }
+        if !selected.is_empty()
+            && matches!(length, TurnLength::ApproximateTime { .. })
+            && item.duration_ms.is_none()
+        {
+            break;
+        }
+        let remaining = item
+            .duration_ms
+            .map(|d| d.saturating_sub(item.resume_position_ms));
+        let key = item.canonical_media_key.storage_key();
+        simulated.insert(key);
+        next.next_member = at;
+        match source.entry.collection_processing {
+            CollectionProcessing::AfterEpisode => {
+                next.next_member = (at + 1) % next.member_keys.len()
+            }
+            CollectionProcessing::AfterTurn => {
+                fixed_member = Some(member_key.clone())
+            }
+            CollectionProcessing::AfterSeries => {
+                let member = source
+                    .members
+                    .iter()
+                    .find(|m| m.canonical_key == member_key)
+                    .expect("resolved member");
+                if !member.items.iter().any(|i| {
+                    effective_item(
+                        i,
+                        source.entry.progress_policy,
+                        &cursors,
+                        &simulated,
+                    )
+                    .is_some()
+                }) {
+                    next.next_member = (at + 1) % next.member_keys.len();
+                }
+            }
+        }
+        next.revision = scheduler_increment(next.revision)?;
+        selected.push(ScheduledPersonalItem {
+            item,
+            member_key,
+            cursor_id,
+            cursor_cycle,
+            existing_viewing_id,
+            traversal_after: next.clone(),
+        });
+        if movie && matches!(length, TurnLength::EpisodeCount { .. }) {
+            break;
+        }
+        if let TurnLength::ApproximateTime { target_ms } = length {
+            let Some(remaining) = remaining else {
+                crossed = true;
+                break;
+            };
+            let previous = remaining_total;
+            remaining_total = remaining_total
+                .checked_add(remaining)
+                .ok_or_else(|| invalid("channel_turn_limit_exceeded"))?;
+            if remaining_total >= target_ms {
+                crossed = true;
+                if selected.len() > 1
+                    && target_ms.abs_diff(previous)
+                        <= target_ms.abs_diff(remaining_total)
+                {
+                    selected.pop();
+                }
+                break;
+            }
+        }
+    }
+    if selected.is_empty() {
+        return Ok(None);
+    }
+    if selected.len() > PERSONAL_MAX_TURN_ITEMS
+        || (!crossed && selected.len() == PERSONAL_MAX_TURN_ITEMS + 1)
+    {
+        return Err(invalid("channel_turn_limit_exceeded"));
+    }
+    if source.entry.collection_processing == CollectionProcessing::AfterTurn {
+        let last = selected.last_mut().expect("nonempty");
+        let at = last
+            .traversal_after
+            .member_keys
+            .iter()
+            .position(|k| k == &last.member_key)
+            .unwrap_or(0);
+        last.traversal_after.next_member =
+            (at + 1) % last.traversal_after.member_keys.len();
+    }
+    let partial = match length {
+        TurnLength::EpisodeCount { episodes } => {
+            selected.len() < episodes as usize
+                && !matches!(
+                    selected[0].item.canonical_media_key,
+                    CanonicalMediaKey::Movie { .. }
+                )
+        }
+        _ => false,
+    };
+    Ok(Some(ScheduledPersonalTurn {
+        source_id: source.entry.source_id,
+        items: selected,
+        repeat_keys,
+        partial,
+    }))
+}

@@ -1,9 +1,11 @@
 //! Authenticated channel transport; owner identity never comes from a payload.
 use crate::infra::{app_state::AppState, errors::AppError};
+use axum::response::{IntoResponse, Response};
 use axum::{
     Extension, Json,
     extract::{Path, Query, State},
 };
+use ferrex_core::error::MediaError;
 use ferrex_core::{
     api::{ApiResponse, types::channels::*},
     database::repositories::{
@@ -11,6 +13,7 @@ use ferrex_core::{
     },
     domain::users::user::User,
 };
+use serde_json::{Value, json};
 use uuid::Uuid;
 fn repo(state: &AppState) -> PostgresChannelRepository {
     PostgresChannelRepository::new(state.postgres().pool().clone())
@@ -22,28 +25,104 @@ pub async fn capabilities() -> Json<ApiResponse<ChannelCapabilities>> {
         ..ChannelCapabilities::default()
     }))
 }
+fn validate_negotiation(
+    n: ChannelNegotiation,
+) -> Result<(), ChannelTransportError> {
+    if n.personal_channels_version
+        .is_some_and(|v| v != PERSONAL_CHANNELS_VERSION)
+    {
+        return Err(
+            AppError::conflict("channel_personal_upgrade_required").into()
+        );
+    }
+    if n.collection_source_version
+        .is_some_and(|v| v != COLLECTION_SOURCE_VERSION)
+    {
+        return Err(
+            AppError::conflict("channel_source_upgrade_required").into()
+        );
+    }
+    Ok(())
+}
+fn wire(
+    value: impl serde::Serialize,
+) -> Result<Json<ApiResponse<Value>>, ChannelTransportError> {
+    Ok(Json(ApiResponse::success(
+        serde_json::to_value(value)
+            .map_err(|e| AppError::internal(e.to_string()))?,
+    )))
+}
+#[derive(Debug)]
+pub(crate) struct ChannelTransportError(pub AppError);
+impl From<AppError> for ChannelTransportError {
+    fn from(e: AppError) -> Self {
+        Self(e)
+    }
+}
+impl From<MediaError> for ChannelTransportError {
+    fn from(e: MediaError) -> Self {
+        Self(e.into())
+    }
+}
+impl IntoResponse for ChannelTransportError {
+    fn into_response(self) -> Response {
+        let e = self.0;
+        let code = if e.message.starts_with("channel_")
+            || e.message.starts_with("watch_")
+        {
+            e.message.as_str()
+        } else {
+            match e.status.as_u16() {
+                400 => "channel_request_invalid",
+                401 => "channel_authentication_required",
+                403 => "channel_access_denied",
+                404 => "channel_target_unavailable",
+                409 => "channel_reconcile_required",
+                429 => "channel_rate_limited",
+                _ => "channel_request_uncertain",
+            }
+        };
+        (e.status, Json(json!({"error":{"code":code,"message":e.message,"status":e.status.as_u16(),"delivery":if e.status.is_client_error(){"rejected"}else{"uncertain"}}}))).into_response()
+    }
+}
 pub async fn list(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-    Query(negotiation): Query<CollectionSourceNegotiation>,
-) -> Result<Json<ApiResponse<Vec<ChannelDefinition>>>, AppError> {
-    Ok(Json(ApiResponse::success(
-        repo(&state)
-            .list_qualified(user.id, negotiation.collection_source_version)
-            .await?,
-    )))
+    Query(n): Query<ChannelNegotiation>,
+) -> Result<Json<ApiResponse<Value>>, ChannelTransportError> {
+    validate_negotiation(n)?;
+    let repo = repo(&state);
+    if n.personal_channels_version.is_some() {
+        wire(repo.list_negotiated(user.id, n).await?)
+    } else {
+        wire(
+            repo.list_qualified(user.id, n.collection_source_version)
+                .await?,
+        )
+    }
 }
 pub async fn get(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-    Query(negotiation): Query<CollectionSourceNegotiation>,
+    Query(n): Query<ChannelNegotiation>,
     Path(id): Path<Uuid>,
-) -> Result<Json<ApiResponse<ChannelDefinition>>, AppError> {
-    Ok(Json(ApiResponse::success(
-        repo(&state)
-            .get_qualified(user.id, id, negotiation.collection_source_version)
-            .await?,
-    )))
+) -> Result<Json<ApiResponse<Value>>, ChannelTransportError> {
+    validate_negotiation(n)?;
+    let repo = repo(&state);
+    if repo.is_personal_channel(user.id, id).await? {
+        wire(ChannelDocument::Personal(
+            repo.personal_get(user.id, id, n).await?,
+        ))
+    } else {
+        let definition = repo
+            .get_qualified(user.id, id, n.collection_source_version)
+            .await?;
+        if n.personal_channels_version.is_some() {
+            wire(ChannelDocument::Finite(definition))
+        } else {
+            wire(definition)
+        }
+    }
 }
 pub async fn preview(
     State(state): State<AppState>,
@@ -92,114 +171,279 @@ pub async fn preview(
 pub async fn save(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-    Query(negotiation): Query<CollectionSourceNegotiation>,
+    Query(n): Query<ChannelNegotiation>,
     Json(request): Json<SaveChannelRequest>,
-) -> Result<Json<ApiResponse<ChannelDefinition>>, AppError> {
-    Ok(Json(ApiResponse::success(
-        repo(&state)
-            .save_qualified(
-                user.id,
-                request,
-                negotiation.collection_source_version,
-            )
-            .await?,
-    )))
+) -> Result<Json<ApiResponse<Value>>, ChannelTransportError> {
+    validate_negotiation(n)?;
+    let repo = repo(&state);
+    if repo
+        .is_personal_preview(user.id, request.preview_id, request.command_id)
+        .await?
+    {
+        wire(ChannelDocument::Personal(
+            repo.save_personal(user.id, request, n).await?,
+        ))
+    } else {
+        let definition = repo
+            .save_qualified(user.id, request, n.collection_source_version)
+            .await?;
+        if n.personal_channels_version.is_some() {
+            wire(ChannelDocument::Finite(definition))
+        } else {
+            wire(definition)
+        }
+    }
 }
 pub async fn update(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-    Query(negotiation): Query<CollectionSourceNegotiation>,
+    Query(n): Query<ChannelNegotiation>,
     Path(id): Path<Uuid>,
     Json(request): Json<UpdateChannelRequest>,
-) -> Result<Json<ApiResponse<ChannelDefinition>>, AppError> {
-    Ok(Json(ApiResponse::success(
-        repo(&state)
-            .update_qualified(
-                user.id,
-                id,
-                request,
-                negotiation.collection_source_version,
-            )
-            .await?,
-    )))
+) -> Result<Json<ApiResponse<Value>>, ChannelTransportError> {
+    validate_negotiation(n)?;
+    let repo = repo(&state);
+    if repo.is_personal_channel(user.id, id).await? {
+        wire(ChannelDocument::Personal(
+            repo.update_personal(user.id, id, request, n).await?,
+        ))
+    } else {
+        let definition = repo
+            .update_qualified(user.id, id, request, n.collection_source_version)
+            .await?;
+        if n.personal_channels_version.is_some() {
+            wire(ChannelDocument::Finite(definition))
+        } else {
+            wire(definition)
+        }
+    }
 }
 pub async fn archive(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-    Query(negotiation): Query<CollectionSourceNegotiation>,
+    Query(n): Query<ChannelNegotiation>,
     Path(id): Path<Uuid>,
     Json(request): Json<ArchiveChannelRequest>,
-) -> Result<Json<ApiResponse<serde_json::Value>>, AppError> {
-    let value = if negotiation.collection_source_version.is_some() {
-        serde_json::to_value(
-            repo(&state)
-                .archive_qualified(
-                    user.id,
-                    id,
-                    request,
-                    negotiation.collection_source_version,
-                )
-                .await?,
+) -> Result<Json<ApiResponse<Value>>, ChannelTransportError> {
+    validate_negotiation(n)?;
+    let repo = repo(&state);
+    if repo.is_personal_channel(user.id, id).await? {
+        wire(repo.archive_personal(user.id, id, request, n).await?)
+    } else if n.collection_source_version.is_some() {
+        wire(
+            repo.archive_qualified(
+                user.id,
+                id,
+                request,
+                n.collection_source_version,
+            )
+            .await?,
         )
     } else {
-        serde_json::to_value(repo(&state).archive(user.id, id, request).await?)
+        wire(repo.archive(user.id, id, request).await?)
     }
-    .map_err(|e| AppError::internal(e.to_string()))?;
-    Ok(Json(ApiResponse::success(value)))
 }
 pub async fn mode(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-) -> Result<Json<ApiResponse<ChannelModeResponse>>, AppError> {
-    Ok(Json(ApiResponse::success(
-        repo(&state).mode(user.id).await?,
-    )))
+    Query(n): Query<ChannelNegotiation>,
+) -> Result<Json<ApiResponse<Value>>, ChannelTransportError> {
+    validate_negotiation(n)?;
+    let repo = repo(&state);
+    if n.personal_channels_version.is_some() {
+        wire(repo.mode_negotiated(user.id, n).await?)
+    } else {
+        wire(repo.mode(user.id).await?)
+    }
 }
 pub async fn session(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
+    Query(n): Query<ChannelNegotiation>,
     Path(id): Path<Uuid>,
-) -> Result<Json<ApiResponse<ChannelSession>>, AppError> {
-    Ok(Json(ApiResponse::success(
-        repo(&state).session(user.id, id).await?,
-    )))
+) -> Result<Json<ApiResponse<Value>>, ChannelTransportError> {
+    validate_negotiation(n)?;
+    let repo = repo(&state);
+    if repo.is_personal_channel(user.id, id).await? {
+        wire(ChannelSessionDocument::Personal(
+            repo.personal_session(user.id, id, n).await?,
+        ))
+    } else {
+        let session = repo.session(user.id, id).await?;
+        if n.personal_channels_version.is_some() {
+            wire(ChannelSessionDocument::Finite(session))
+        } else {
+            wire(session)
+        }
+    }
+}
+/// Resolve the client ID from the authenticated registration, never a payload.
+pub(crate) async fn authenticated_client_device(
+    state: &AppState,
+    user: &User,
+    device_session_id: Option<Uuid>,
+) -> Result<Uuid, ChannelTransportError> {
+    let id = device_session_id.ok_or_else(|| {
+        AppError::bad_request("channel_registered_device_required")
+    })?;
+    let device = state
+        .auth_facade()
+        .get_device_by_id(id)
+        .await
+        .map_err(crate::handlers::users::map_auth_facade_error)?;
+    if device.user_id() != user.id {
+        return Err(
+            AppError::forbidden("device belongs to another user").into()
+        );
+    }
+    device
+        .metadata()
+        .get("device_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok())
+        .ok_or_else(|| {
+            AppError::bad_request("channel_registered_device_required").into()
+        })
+}
+fn has_viewing_binding(value: &Value) -> bool {
+    match value {
+        Value::Object(o) => {
+            o.contains_key("viewing_binding")
+                || o.values().any(has_viewing_binding)
+        }
+        Value::Array(a) => a.iter().any(has_viewing_binding),
+        _ => false,
+    }
 }
 pub async fn command(
     State(state): State<AppState>,
     Extension(user): Extension<User>,
-    Query(negotiation): Query<CollectionSourceNegotiation>,
+    Query(n): Query<ChannelNegotiation>,
     Extension(device_session_id): Extension<Option<Uuid>>,
-    Json(request): Json<ChannelCommandRequest>,
-) -> Result<Json<ApiResponse<ChannelCommandResponse>>, AppError> {
-    let session_id = device_session_id.ok_or_else(|| AppError::bad_request(
-        "Channel playback requires a registered device; sign in again on this device."))?;
-    let device = state
-        .auth_facade()
-        .get_device_by_id(session_id)
-        .await
-        .map_err(crate::handlers::users::map_auth_facade_error)?;
-    if device.user_id() != user.id {
-        return Err(AppError::forbidden("device belongs to another user"));
+    Json(value): Json<Value>,
+) -> Result<Json<ApiResponse<Value>>, ChannelTransportError> {
+    validate_negotiation(n)?;
+    let repo = repo(&state);
+    let device =
+        authenticated_client_device(&state, &user, device_session_id).await?;
+    let target = value
+        .pointer("/command/channel_id")
+        .and_then(|v| v.as_str())
+        .and_then(|s| Uuid::parse_str(s).ok());
+    let mut personal = repo.command_targets_personal(user.id, target).await?;
+    if !personal {
+        if let Some(id) = value
+            .get("command_id")
+            .and_then(Value::as_str)
+            .and_then(|v| Uuid::parse_str(v).ok())
+        {
+            personal = repo.has_personal_command_receipt(user.id, id).await?;
+        }
     }
-    let client_device_id = device.metadata().get("device_id").and_then(|v| v.as_str())
-        .and_then(|value| Uuid::parse_str(value).ok()).ok_or_else(|| AppError::bad_request(
-            "Channel playback requires current device registration; sign in again on this device."))?;
-    if client_device_id != request.device_id {
-        return Err(AppError::forbidden(
-            "channel command device does not match the authenticated device",
-        ));
+    if personal && n.personal_channels_version != Some(1) {
+        return Err(
+            AppError::conflict("channel_personal_upgrade_required").into()
+        );
     }
+    if has_viewing_binding(&value)
+        && (!personal || n.personal_channels_version != Some(1))
+    {
+        return Err(
+            AppError::conflict("channel_personal_binding_required").into()
+        );
+    }
+    if personal {
+        let request: PersonalChannelCommandRequest =
+            serde_json::from_value(value)
+                .map_err(|e| AppError::bad_request(e.to_string()))?;
+        if request.device_id != device {
+            return Err(AppError::forbidden("channel command device does not match the authenticated device").into());
+        }
+        let response = repo.personal_command(user.id, request, n).await?;
+        wire(NegotiatedChannelCommandResponse {
+            mode: response.mode,
+            session: response.session.map(ChannelSessionDocument::Personal),
+            directive: response
+                .directive
+                .map(ChannelPlaybackDirective::Personal),
+            receipt: response.receipt,
+        })
+    } else {
+        let request: ChannelCommandRequest = serde_json::from_value(value)
+            .map_err(|e| AppError::bad_request(e.to_string()))?;
+        if request.device_id != device {
+            return Err(AppError::forbidden("channel command device does not match the authenticated device").into());
+        }
+        let command_id = request.command_id;
+        let response = repo
+            .command_qualified(user.id, request, n.collection_source_version)
+            .await?;
+        if n.personal_channels_version.is_some() {
+            wire(NegotiatedChannelCommandResponse {
+                receipt: ChannelCommandReceipt {
+                    command_id,
+                    mode_revision: response.mode.revision,
+                    session_revision: response
+                        .session
+                        .as_ref()
+                        .map(|s| s.revision),
+                    replayed: false,
+                    directive_current: true,
+                },
+                mode: response.mode,
+                session: response.session.map(ChannelSessionDocument::Finite),
+                directive: response
+                    .directive
+                    .map(ChannelPlaybackDirective::Finite),
+            })
+        } else {
+            wire(response)
+        }
+    }
+}
+pub async fn personal_preview(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(n): Query<ChannelNegotiation>,
+    Json(request): Json<PersonalChannelPreviewRequest>,
+) -> Result<Json<ApiResponse<PersonalChannelPreviewV2>>, ChannelTransportError>
+{
+    validate_negotiation(n)?;
     Ok(Json(ApiResponse::success(
-        repo(&state)
-            .command_qualified(
-                user.id,
-                request,
-                negotiation.collection_source_version,
-            )
-            .await?,
+        repo(&state).personal_preview(user.id, request, n).await?,
     )))
 }
-
+pub async fn forecast(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(query): Query<ChannelForecastQuery>,
+    Path(id): Path<Uuid>,
+) -> Result<Json<ApiResponse<ChannelForecastV2>>, ChannelTransportError> {
+    Ok(Json(ApiResponse::success(
+        repo(&state).personal_forecast(user.id, id, query).await?,
+    )))
+}
+pub async fn follow(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(n): Query<ChannelNegotiation>,
+    Json(request): Json<FollowChannelRequest>,
+) -> Result<Json<ApiResponse<FollowChannelResponse>>, ChannelTransportError> {
+    validate_negotiation(n)?;
+    Ok(Json(ApiResponse::success(
+        repo(&state).follow_series(user.id, request, n).await?,
+    )))
+}
+pub async fn following(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Query(n): Query<ChannelNegotiation>,
+) -> Result<Json<ApiResponse<FollowingResponse>>, ChannelTransportError> {
+    validate_negotiation(n)?;
+    Ok(Json(ApiResponse::success(
+        repo(&state).following(user.id, n).await?,
+    )))
+}
 pub async fn collection_preview(
     State(state): State<AppState>,
     Extension(user): Extension<User>,

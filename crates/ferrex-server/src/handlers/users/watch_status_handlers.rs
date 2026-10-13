@@ -684,3 +684,88 @@ async fn authorize_watch_id(
     }
     Ok(())
 }
+
+/// Global badges/counts are never decoded into ordinary completed/progress.
+pub async fn watch_global_query_handler(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Json(request): Json<ferrex_core::domain::watch::GlobalWatchQuery>,
+) -> Result<
+    Json<ApiResponse<ferrex_core::domain::watch::GlobalWatchResponse>>,
+    crate::handlers::channels::ChannelTransportError,
+> {
+    Ok(Json(ApiResponse::success(
+        state
+            .postgres()
+            .query_global_watch_authorized(&corpus, &request)
+            .await?,
+    )))
+}
+pub async fn watch_command_handler(
+    State(state): State<AppState>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Json(request): Json<ferrex_core::domain::watch::WatchCommandRequest>,
+) -> Result<
+    Json<ApiResponse<ferrex_core::domain::watch::WatchCommandResponse>>,
+    crate::handlers::channels::ChannelTransportError,
+> {
+    Ok(Json(ApiResponse::success(
+        state
+            .postgres()
+            .apply_watch_command_authorized(&corpus, &request)
+            .await?,
+    )))
+}
+pub async fn ordinary_viewing_begin_handler(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(device_session_id): Extension<Option<Uuid>>,
+    Json(request): Json<
+        ferrex_core::domain::watch::BeginOrdinaryViewingRequest,
+    >,
+) -> Result<
+    Json<ApiResponse<ferrex_core::domain::watch::OrdinaryViewingBinding>>,
+    crate::handlers::channels::ChannelTransportError,
+> {
+    let device = crate::handlers::channels::authenticated_client_device(
+        &state,
+        &user,
+        device_session_id,
+    )
+    .await?;
+    Ok(Json(ApiResponse::success(
+        state
+            .postgres()
+            .begin_ordinary_viewing_authorized(&corpus, device, &request)
+            .await?,
+    )))
+}
+pub async fn ordinary_viewing_observation_handler(
+    State(state): State<AppState>,
+    Extension(user): Extension<User>,
+    Extension(corpus): Extension<AuthorizedCorpus>,
+    Extension(device_session_id): Extension<Option<Uuid>>,
+    Path(viewing): Path<Uuid>,
+    Json(request): Json<
+        ferrex_core::domain::watch::OrdinaryViewingObservationRequest,
+    >,
+) -> Result<
+    Json<ApiResponse<ferrex_core::domain::watch::OrdinaryViewingReceipt>>,
+    crate::handlers::channels::ChannelTransportError,
+> {
+    let device = crate::handlers::channels::authenticated_client_device(
+        &state,
+        &user,
+        device_session_id,
+    )
+    .await?;
+    Ok(Json(ApiResponse::success(
+        state
+            .postgres()
+            .observe_ordinary_viewing_authorized(
+                &corpus, device, viewing, &request,
+            )
+            .await?,
+    )))
+}

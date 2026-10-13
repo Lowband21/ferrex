@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT COALESCE((SELECT document->>'kind'='personal' FROM channel_previews WHERE owner_id=$1 AND id=$2),(SELECT response->>'schema_version'='2' FROM channel_receipts WHERE owner_id=$1 AND command_id=$3),false) AS \"personal!\"",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "personal!",
+        "type_info": "Bool"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      null
+    ]
+  },
+  "hash": "d69f68d259e89530374f1c44206da5e760691ddbb8238298856dc5f1fe66c1b8"
+}

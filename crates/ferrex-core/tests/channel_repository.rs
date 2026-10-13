@@ -1541,3 +1541,180 @@ async fn collection_media_revocation_allows_fenced_exit_without_disclosure(
     );
     Ok(())
 }
+
+#[sqlx::test(
+    migrator = "ferrex_core::MIGRATOR",
+    fixtures(path = "../fixtures", scripts("test_libraries"))
+)]
+async fn m2_finite_deliberate_restart_counts_new_lineup_but_retry_exit_and_resume_keep_viewing_identity(
+    pool: PgPool,
+) -> Result<()> {
+    use ferrex_core::{
+        database::{
+            repositories::{
+                content_access::PostgresContentAccessRepository,
+                watch_status::PostgresWatchStatusRepository,
+            },
+            repository_ports::{
+                content_access::ContentAccessRepository,
+                watch_status::IdentifiedWatchStatusRepository,
+            },
+        },
+        domain::watch::GlobalWatchQuery,
+    };
+    let user = owner(&pool).await?;
+    let item = media(&pool, true).await?;
+    let repo = PostgresChannelRepository::new(pool.clone());
+    let watch = PostgresWatchStatusRepository::new(pool.clone());
+    let corpus = PostgresContentAccessRepository::new(pool.clone())
+        .resolve_corpus(user)
+        .await?;
+    let definition = create(&repo, user, vec![item]).await?;
+    let device = Uuid::now_v7();
+    let mut response = repo
+        .command(
+            user,
+            command(
+                &ChannelMode::default(),
+                &repo.session(user, definition.id).await?,
+                device,
+                ChannelCommand::Start {
+                    channel_id: definition.id,
+                },
+            ),
+        )
+        .await?;
+    let first_lineup = response.session.as_ref().unwrap().lineup.id;
+    let first_ticket = response.directive.clone().unwrap();
+    response = repo
+        .command(
+            user,
+            command(
+                &response.mode,
+                response.session.as_ref().unwrap(),
+                device,
+                ChannelCommand::Checkpoint {
+                    observation: observed(first_ticket.clone(), 575_000, 1),
+                },
+            ),
+        )
+        .await?;
+    let count = watch
+        .query_global_watch_authorized(
+            &corpus,
+            &GlobalWatchQuery {
+                version: 2,
+                media_ids: vec![item],
+            },
+        )
+        .await?
+        .items[0]
+        .completion_count;
+    assert_eq!(count, 1);
+    response = repo
+        .command(
+            user,
+            command(
+                &response.mode,
+                response.session.as_ref().unwrap(),
+                device,
+                ChannelCommand::Resume {
+                    channel_id: definition.id,
+                },
+            ),
+        )
+        .await?;
+    let ticket = response.directive.clone().unwrap();
+    response = repo
+        .command(
+            user,
+            command(
+                &response.mode,
+                response.session.as_ref().unwrap(),
+                device,
+                ChannelCommand::Advance {
+                    ticket: ticket.clone(),
+                    reason: ChannelAdvanceReason::Eof,
+                    observation: Some(observed(ticket, 600_000, 1)),
+                },
+            ),
+        )
+        .await?;
+    assert_eq!(
+        response.session.as_ref().unwrap().status,
+        ChannelSessionStatus::Exhausted
+    );
+    let restart = command(
+        &response.mode,
+        response.session.as_ref().unwrap(),
+        device,
+        ChannelCommand::Start {
+            channel_id: definition.id,
+        },
+    );
+    response = repo.command(user, restart.clone()).await?;
+    assert_ne!(response.session.as_ref().unwrap().lineup.id, first_lineup);
+    assert_eq!(repo.command(user, restart.clone()).await?, response);
+    let second_lineup = response.session.as_ref().unwrap().lineup.id;
+    response = repo
+        .command(
+            user,
+            command(
+                &response.mode,
+                response.session.as_ref().unwrap(),
+                device,
+                ChannelCommand::Exit { observation: None },
+            ),
+        )
+        .await?;
+    let session = repo.session(user, definition.id).await?;
+    response = repo
+        .command(
+            user,
+            command(
+                &response.mode,
+                &session,
+                device,
+                ChannelCommand::Resume {
+                    channel_id: definition.id,
+                },
+            ),
+        )
+        .await?;
+    assert_eq!(response.session.as_ref().unwrap().lineup.id, second_lineup);
+    let viewings:i64=sqlx::query_scalar("SELECT count(*) FROM watch_viewings WHERE owner_id=$1 AND finite_session_id IS NOT NULL").bind(user).fetch_one(&pool).await?;
+    assert_eq!(viewings, 2);
+    assert!(
+        repo.command(user, restart).await.is_err(),
+        "obsolete restart receipt cannot issue a fresh permit"
+    );
+    let ticket = response.directive.clone().unwrap();
+    let _ = repo
+        .command(
+            user,
+            command(
+                &response.mode,
+                response.session.as_ref().unwrap(),
+                device,
+                ChannelCommand::Advance {
+                    ticket: ticket.clone(),
+                    reason: ChannelAdvanceReason::Eof,
+                    observation: Some(observed(ticket, 600_000, 1)),
+                },
+            ),
+        )
+        .await?;
+    let count = watch
+        .query_global_watch_authorized(
+            &corpus,
+            &GlobalWatchQuery {
+                version: 2,
+                media_ids: vec![item],
+            },
+        )
+        .await?
+        .items[0]
+        .completion_count;
+    assert_eq!(count, 2);
+    Ok(())
+}

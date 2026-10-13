@@ -7,6 +7,7 @@ pub mod file_watch;
 pub mod folder_inventory;
 mod fuzzy_title_search;
 mod global_search;
+mod global_watch_projection;
 pub mod images;
 pub mod indices;
 pub mod intelligence;

@@ -150,3 +150,33 @@ pub trait WatchStatusRepository: Send + Sync {
         key: &EpisodeKey,
     ) -> Result<()>;
 }
+
+/// Identified playback/manual protocol. Implementations must keep receipts,
+/// ordinary progress, global contributions and viewing fences in one transaction.
+/// This separate required port avoids accidental fallback to unkeyed progress.
+#[async_trait]
+pub trait IdentifiedWatchStatusRepository: Send + Sync {
+    async fn query_global_watch_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        query: &crate::domain::watch::GlobalWatchQuery,
+    ) -> Result<crate::domain::watch::GlobalWatchResponse>;
+    async fn begin_ordinary_viewing_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        device_id: Uuid,
+        request: &crate::domain::watch::BeginOrdinaryViewingRequest,
+    ) -> Result<crate::domain::watch::OrdinaryViewingBinding>;
+    async fn observe_ordinary_viewing_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        device_id: Uuid,
+        viewing_id: Uuid,
+        request: &crate::domain::watch::OrdinaryViewingObservationRequest,
+    ) -> Result<crate::domain::watch::OrdinaryViewingReceipt>;
+    async fn apply_watch_command_authorized(
+        &self,
+        corpus: &crate::domain::content_access::AuthorizedCorpus,
+        request: &crate::domain::watch::WatchCommandRequest,
+    ) -> Result<crate::domain::watch::WatchCommandResponse>;
+}

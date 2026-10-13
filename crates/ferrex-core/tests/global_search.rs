@@ -44,12 +44,15 @@ async fn grouped_search_does_not_pad_descendants_or_starve_exact_works(
     let account = Uuid::new_v4();
     let library = Uuid::new_v4();
     let hidden = Uuid::new_v4();
+    let copies = Uuid::new_v4();
     sqlx::query("INSERT INTO users(id,username,display_name) VALUES($1,$2,'Search fixture')").bind(account).bind(format!("search-{account}")).execute(&pool).await.unwrap();
-    for id in [library, hidden] {
+    for id in [library, hidden, copies] {
         sqlx::query("INSERT INTO libraries(id,name,library_type,paths) VALUES($1,$2,'movies',ARRAY['/tmp'])").bind(id).bind(id.to_string()).execute(&pool).await.unwrap();
     }
     sqlx::query("UPDATE account_content_policies SET all_libraries=false WHERE account_id=$1").bind(account).execute(&pool).await.unwrap();
-    sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2)").bind(account).bind(library).execute(&pool).await.unwrap();
+    sqlx::query("INSERT INTO account_library_grants(account_id,library_id) VALUES($1,$2),($1,$3)").bind(account).bind(library).bind(copies).execute(&pool).await.unwrap();
+    // This fixture starts as an existing account awaiting the deliberate seed.
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=false WHERE account_id=$1").bind(account).execute(&pool).await.unwrap();
     let signal = movie(&pool, library, "Signal", 10, true).await;
     movie(&pool, library, "Signal Returns", 11, true).await;
     let flood_movie = movie(&pool, library, "Flood", 12, true).await;
@@ -400,6 +403,131 @@ async fn grouped_search_does_not_pad_descendants_or_starve_exact_works(
             .media_id,
         MediaID::Episode(EpisodeID(exact_episode))
     );
+    // Global projection authority switches once; ordinary playback state does
+    // not change with it. Duplicate concrete copies share one canonical fact.
+    let flood_copy = movie(&pool, copies, "Flood Copy", 12, true).await;
+    movie(&pool, hidden, "Flood Hidden Copy", 12, true).await;
+    sqlx::query("INSERT INTO user_global_watch_state(owner_id,canonical_media_key,is_watched,completion_count,last_completed_at) VALUES($1,'v1:tmdb:movie:12',true,3,$2),($1,'v1:tmdb:episode:100:1:2',true,3,$2),($1,'v1:tmdb:movie:10',false,2,$2)")
+        .bind(account).bind(chrono::Utc::now().timestamp_millis()).execute(&pool).await.unwrap();
+    watch
+        .update_watch_progress(
+            account,
+            &ferrex_core::domain::watch::UpdateProgressRequest {
+                media_id: exact_episode,
+                media_type: VideoMediaType::Episode,
+                position: 400.0,
+                duration: 1000.0,
+                episode: None,
+                last_media_uuid: Some(exact_episode),
+            },
+        )
+        .await
+        .unwrap();
+    let ordinary_before = serde_json::to_value(
+        watch.get_user_watch_state(account).await.unwrap(),
+    )
+    .unwrap();
+    let next_before = serde_json::to_value(
+        watch.get_next_episode(account, 100).await.unwrap(),
+    )
+    .unwrap();
+    let mut global_query = GlobalSearchRequest::new("Flood");
+    global_query.group_type = Some(GlobalSearchGroupType::Movie);
+    global_query.filters.watch_status = Some(WatchStatusFilter::Completed);
+    assert_eq!(
+        repository
+            .global_search(&global_query, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        0,
+        "global rows are not authoritative before setup"
+    );
+    query.filters.watch_status = Some(WatchStatusFilter::Completed);
+    assert_eq!(
+        repository
+            .global_search(&query, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        1,
+        "existing watched titles survive the pre-seed interval"
+    );
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=true,sequence=sequence+1 WHERE account_id=$1").bind(account).execute(&pool).await.unwrap();
+    let global_page = repository
+        .global_search(&global_query, &corpus)
+        .await
+        .unwrap();
+    assert_eq!(global_page.total_groups, 2);
+    assert_eq!(global_page.group_type, Some(GlobalSearchGroupType::Movie));
+    assert!(
+        global_page
+            .groups
+            .iter()
+            .any(|g| g.card.media_id == MediaID::Movie(MovieID(flood_copy)))
+    );
+    assert!(global_page.groups.iter().all(|g| {
+        [LibraryId(library), LibraryId(copies)].contains(&g.card.library_id)
+    }));
+    assert_eq!(
+        repository
+            .global_search(&query, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        0,
+        "global false wins even with a nonzero lifetime count"
+    );
+    for filter in [WatchStatusFilter::Completed, WatchStatusFilter::InProgress]
+    {
+        episode_query.filters.watch_status = Some(filter);
+        let result = repository
+            .global_search(&episode_query, &corpus)
+            .await
+            .unwrap();
+        assert_eq!(
+            result.total_groups, 1,
+            "global watched and ordinary partial are independent facts"
+        );
+        assert_eq!(
+            result.groups[0].episodes[0].card.media_id,
+            MediaID::Episode(EpisodeID(exact_episode))
+        );
+    }
+    global_query.filters.watch_status =
+        Some(WatchStatusFilter::RecentlyWatched { days: 1 });
+    assert_eq!(
+        repository
+            .global_search(&global_query, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        2
+    );
+    sqlx::query("UPDATE user_global_watch_state SET last_completed_at=$2 WHERE owner_id=$1 AND canonical_media_key='v1:tmdb:movie:12'").bind(account).bind(chrono::Utc::now().timestamp_millis()-2*86_400_000).execute(&pool).await.unwrap();
+    assert_eq!(
+        repository
+            .global_search(&global_query, &corpus)
+            .await
+            .unwrap()
+            .total_groups,
+        0
+    );
+    assert_eq!(
+        serde_json::to_value(
+            watch.get_user_watch_state(account).await.unwrap()
+        )
+        .unwrap(),
+        ordinary_before
+    );
+    assert_eq!(
+        serde_json::to_value(
+            watch.get_next_episode(account, 100).await.unwrap()
+        )
+        .unwrap(),
+        next_before
+    );
+    assert_eq!(sqlx::query_scalar::<_, i64>("SELECT completion_count FROM user_global_watch_state WHERE owner_id=$1 AND canonical_media_key='v1:tmdb:movie:12'").bind(account).fetch_one(&pool).await.unwrap(), 3);
     query.filters.watch_status = None;
     query.filters.library_ids = vec![hidden];
     assert_eq!(

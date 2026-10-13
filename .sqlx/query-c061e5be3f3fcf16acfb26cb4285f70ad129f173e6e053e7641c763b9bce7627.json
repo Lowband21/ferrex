@@ -1,0 +1,29 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "UPDATE watch_viewings SET local_engine_generation=$3,event_sequence=$4,position_ms=$5,duration_ms=COALESCE($6,duration_ms),completion_recorded=completion_recorded OR $7,playback_closed=$8,revision=revision+1 WHERE owner_id=$1 AND viewing_id=$2 RETURNING revision",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "revision",
+        "type_info": "Int8"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Int8",
+        "Bool",
+        "Bool"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "c061e5be3f3fcf16acfb26cb4285f70ad129f173e6e053e7641c763b9bce7627"
+}

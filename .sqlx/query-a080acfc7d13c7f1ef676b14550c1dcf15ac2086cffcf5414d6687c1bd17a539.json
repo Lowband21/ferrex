@@ -1,0 +1,21 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO channel_item_progress(owner_id,cursor_id,cycle,canonical_media_key,viewing_id,position_ms,duration_ms,is_completed,revision) VALUES($1,$2,$3,$4,$5,$6,$7,$8,1) ON CONFLICT(owner_id,cursor_id,cycle,canonical_media_key) DO UPDATE SET viewing_id=EXCLUDED.viewing_id,position_ms=EXCLUDED.position_ms,duration_ms=COALESCE(EXCLUDED.duration_ms,channel_item_progress.duration_ms),is_completed=channel_item_progress.is_completed OR EXCLUDED.is_completed,revision=channel_item_progress.revision+1",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Text",
+        "Uuid",
+        "Int8",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "a080acfc7d13c7f1ef676b14550c1dcf15ac2086cffcf5414d6687c1bd17a539"
+}

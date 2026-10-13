@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT item_index FROM channel_turn_item_states WHERE owner_id=$1 AND turn_id=$2 AND item_index>$3 AND state='pending' ORDER BY item_index LIMIT 1",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "item_index",
+        "type_info": "Int2"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int2"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "a614c6e0635da0425acb99deb7805c87f75d490ce4c1fd1b0a68a5ea7ef3753a"
+}

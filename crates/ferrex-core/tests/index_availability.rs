@@ -124,6 +124,18 @@ async fn create_minimal_index_schema(pool: &PgPool) -> Result<()> {
             media_type smallint NOT NULL,
             completed_at bigint NOT NULL
         );
+
+        CREATE TABLE public.catalog_index_watch_sequence (
+            account_id uuid PRIMARY KEY,
+            global_watch_ready boolean NOT NULL DEFAULT false
+        );
+        CREATE TABLE public.user_global_watch_state (
+            owner_id uuid NOT NULL,
+            canonical_media_key text NOT NULL,
+            is_watched boolean NOT NULL,
+            last_completed_at bigint,
+            PRIMARY KEY (owner_id, canonical_media_key)
+        );
         "#,
     )
     .await?;

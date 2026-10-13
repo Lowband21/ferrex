@@ -1,0 +1,47 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT cursor_id,canonical_key,cycle,revision,initialized_from FROM channel_shared_cursors WHERE owner_id=$1 AND channel_id=$2 ORDER BY canonical_key",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "cursor_id",
+        "type_info": "Uuid"
+      },
+      {
+        "ordinal": 1,
+        "name": "canonical_key",
+        "type_info": "Text"
+      },
+      {
+        "ordinal": 2,
+        "name": "cycle",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 3,
+        "name": "revision",
+        "type_info": "Int8"
+      },
+      {
+        "ordinal": 4,
+        "name": "initialized_from",
+        "type_info": "Text"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false,
+      false,
+      false,
+      false,
+      false
+    ]
+  },
+  "hash": "6ae49e5db4beede8ce7fa8cf7f759c982cd4390645e12a44c97be8b43d3f16b8"
+}

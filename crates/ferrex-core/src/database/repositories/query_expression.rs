@@ -23,7 +23,7 @@ struct AuthorizedQueryRow {
     created: i64,
     payload: Option<Value>,
     resolution: Option<i32>,
-    watch_status: String,
+    watch_status: Vec<String>,
 }
 impl AuthorizedQueryRow {
     fn media_id(&self) -> MediaID {
@@ -54,7 +54,11 @@ impl AuthorizedQueryRow {
         }
         metadata.known(
             QueryField::WatchStatus,
-            vec![QueryValue::Text(self.watch_status.clone())],
+            self.watch_status
+                .iter()
+                .cloned()
+                .map(QueryValue::Text)
+                .collect(),
         );
         Ok(metadata)
     }
@@ -76,7 +80,7 @@ async fn authorized_window(
     }
     let after_kind = after.map(|v| v.0);
     let after_id = after.map(|v| v.1);
-    let rows=sqlx::query_as!(AuthorizedQueryRow,r#"
+    let mut rows=sqlx::query_as!(AuthorizedQueryRow,r#"
         WITH visible AS MATERIALIZED (
           (SELECT mr.id,'movie'::text kind,mr.title,EXTRACT(EPOCH FROM mr.discovered_at)::bigint discovered,EXTRACT(EPOCH FROM mr.created_at)::bigint created,(mf.technical_metadata->>'height')::int resolution,ARRAY[mr.id] watch_ids
           FROM movie_references mr JOIN media_files mf ON mf.id=mr.file_id AND mf.library_id=mr.library_id
@@ -97,14 +101,45 @@ async fn authorized_window(
         )
         SELECT v.id AS "id!",v.kind AS "kind!",v.title AS "title!",COALESCE(v.discovered,0) AS "discovered!",COALESCE(v.created,0) AS "created!",v.resolution AS "resolution?",
           snap.payload AS "payload?",
-          CASE WHEN EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=v.id)
+          ARRAY[CASE WHEN EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=v.id)
             OR (cardinality(v.watch_ids)>0 AND NOT EXISTS(SELECT 1 FROM unnest(v.watch_ids) wid WHERE NOT EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=wid))) THEN 'completed'
           WHEN EXISTS(SELECT 1 FROM user_watch_progress p WHERE p.user_id=$2 AND p.media_uuid=ANY(v.watch_ids) AND p.position>0)
             OR EXISTS(SELECT 1 FROM user_completed_media c WHERE c.user_id=$2 AND c.media_uuid=ANY(v.watch_ids)) THEN 'in_progress'
-          ELSE 'unwatched' END AS "watch_status!"
+          ELSE 'unwatched' END] AS "watch_status!"
         FROM visible v LEFT JOIN media_metadata_snapshots snap ON snap.media_kind=v.kind AND snap.media_id=v.id
         WHERE ($4::text IS NULL OR (v.kind,v.id)>($4,$5::uuid)) ORDER BY v.kind,v.id LIMIT 256
-    "#,&libraries,corpus.account_id(),ids,after_kind,after_id).fetch_all(connection).await?;
+    "#,&libraries,corpus.account_id(),ids,after_kind,after_id).fetch_all(&mut *connection).await?;
+    if super::global_watch_projection::is_ready_on(
+        connection,
+        corpus.account_id(),
+    )
+    .await?
+    {
+        let ids = rows
+            .iter()
+            .map(AuthorizedQueryRow::media_id)
+            .collect::<Vec<_>>();
+        let global =
+            super::global_watch_projection::read_on(connection, corpus, &ids)
+                .await?;
+        for row in &mut rows {
+            let ordinary_partial = row
+                .watch_status
+                .iter()
+                .any(|status| status == "in_progress");
+            let facts = global.get(&row.media_id());
+            row.watch_status.clear();
+            if ordinary_partial {
+                row.watch_status.push("in_progress".into());
+            }
+            if facts.is_some_and(|f| f.watched) {
+                row.watch_status.push("completed".into());
+            }
+            if !ordinary_partial && !facts.is_some_and(|f| f.any_watched) {
+                row.watch_status.push("unwatched".into());
+            }
+        }
+    }
     Ok(rows)
 }
 /// Exact authorized IDs, projected on the caller's transaction connection. This
@@ -186,13 +221,15 @@ impl PostgresQueryRepository {
         corpus: &AuthorizedCorpus,
     ) -> Result<Vec<MediaWithStatus>> {
         let mut tx = self.pool.begin().await?;
-        sqlx::query!("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
-            .execute(&mut *tx).await?;
+        sqlx::query!(
+            "SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"
+        )
+        .execute(&mut *tx)
+        .await?;
         let results = connection::evaluate_on(&mut tx, query, corpus).await?;
         tx.commit().await?;
         Ok(results)
     }
-
 }
 
 impl PostgresQueryRepository {

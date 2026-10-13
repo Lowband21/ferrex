@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO channel_item_progress(owner_id,cursor_id,cycle,canonical_media_key,position_ms,duration_ms,is_completed) VALUES($1,$2,$3,$4,$5,$6,$7)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Text",
+        "Int8",
+        "Int8",
+        "Bool"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "f8b6ff651c9e34f6fe1de1456cd1b3a599909bc09c8687077c9274e8de226107"
+}

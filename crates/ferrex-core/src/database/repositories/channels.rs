@@ -1,5 +1,7 @@
 //! Private durable channels. One owner row lock serializes switches and watch writes.
 mod collection_source;
+mod personal;
+mod personal_source;
 use crate::database::repositories::content_access::PostgresContentAccessRepository;
 use crate::database::repository_ports::content_access::ContentAccessRepository;
 use crate::{
@@ -345,6 +347,13 @@ impl PostgresChannelRepository {
         self.get_qualified(owner, id, None).await
     }
     pub async fn mode(&self, owner: Uuid) -> Result<ChannelModeResponse> {
+        self.finite_mode(owner, false).await
+    }
+    async fn finite_mode(
+        &self,
+        owner: Uuid,
+        personal_negotiated: bool,
+    ) -> Result<ChannelModeResponse> {
         // Read only: opening the app never acquires a device or starts a player.
         let mut mode: ChannelMode = sqlx::query_scalar!(
             "SELECT document FROM channel_modes WHERE owner_id=$1",
@@ -355,6 +364,13 @@ impl PostgresChannelRepository {
         .map(serde_json::from_value)
         .transpose()?
         .unwrap_or_default();
+        if !personal_negotiated {
+            if let Some(id) = mode.active_channel_id {
+                if self.is_personal_channel(owner, id).await? {
+                    return Err(conflict("channel_personal_upgrade_required"));
+                }
+            }
+        }
         let sessions: Vec<ChannelSession> = self
             .load_all(owner, None)
             .await?
@@ -535,6 +551,14 @@ impl PostgresChannelRepository {
         owner: Uuid,
         request: ChannelCommandRequest,
     ) -> Result<ChannelCommandResponse> {
+        let mode = self.lock_mode(owner, tx).await?;
+        if let Some(id) = mode.active_channel_id {
+            if Self::personal_kind_on(tx, owner, id).await? {
+                return Err(conflict(
+                    "channel_personal_companion_upgrade_required",
+                ));
+            }
+        }
         self.command_with_source_in_transaction(tx, owner, request, None)
             .await
     }
@@ -547,6 +571,17 @@ impl PostgresChannelRepository {
         source_version: Option<u16>,
     ) -> Result<ChannelCommandResponse> {
         let mut mode = self.lock_mode(owner, tx).await?;
+        let target = match request.command {
+            ChannelCommand::Start { channel_id }
+            | ChannelCommand::Resume { channel_id }
+            | ChannelCommand::Switch { channel_id, .. } => Some(channel_id),
+            _ => mode.active_channel_id,
+        };
+        for id in [target, mode.active_channel_id].into_iter().flatten() {
+            if Self::personal_kind_on(tx, owner, id).await? {
+                return Err(conflict("channel_personal_upgrade_required"));
+            }
+        }
         let request_value = json!({"command":request});
         if let Some(response) =
             receipt(owner, request.command_id, &request_value, tx).await?
@@ -662,15 +697,31 @@ impl PostgresChannelRepository {
             }
         }
         if let Some(observation) = &transition.watch_observation {
-            let observed_duration = observation.duration_ms.or_else(|| {
-                stored
-                    .iter()
-                    .find(|item| {
-                        item.session.id == observation.ticket.session_id
-                    })
-                    .and_then(|item| item.session.duration_ms)
-            });
-            if let Some(duration) = observed_duration.filter(|d| *d > 0) {
+            let previous = stored
+                .iter()
+                .find(|c| c.session.id == observation.ticket.session_id)
+                .ok_or_else(not_found)?;
+            let corpus=crate::database::repositories::collections::channel_source::corpus_on(tx,owner).await?;
+            PostgresWatchStatusRepository::lock_watch_account(tx, owner)
+                .await?;
+            let duration =
+                observation.duration_ms.or(previous.session.duration_ms);
+            let viewing=crate::database::repositories::watch_status::ledger::finite_viewing_on(tx,&corpus,&previous.session,&observation.ticket,request.device_id).await?;
+            if let Some(viewing) = viewing {
+                use crate::database::repositories::watch_status::ledger::{
+                    ConfirmedObservation, observe_on,
+                };
+                let eof = matches!(
+                    request.command,
+                    ChannelCommand::Advance {
+                        reason: ChannelAdvanceReason::Eof,
+                        ..
+                    }
+                );
+                observe_on(tx,&corpus,viewing,&ConfirmedObservation {device_id:request.device_id,delivery_id:observation.ticket.directive_id,server_generation:observation.ticket.server_generation,
+                    local_engine_generation:observation.local_engine_generation,event_sequence:observation.event_sequence,position_ms:observation.position_ms,duration_ms:duration,
+                    intent:if eof {crate::domain::watch::WatchObservationIntent::Eof}else{crate::domain::watch::WatchObservationIntent::Heartbeat}}).await?;
+            } else if let Some(duration) = duration.filter(|d| *d > 0) {
                 let media_type = match observation.ticket.media_id {
                     MediaID::Movie(_) => VideoMediaType::Movie,
                     MediaID::Episode(_) => VideoMediaType::Episode,
@@ -687,14 +738,24 @@ impl PostgresChannelRepository {
                         &UpdateProgressRequest {
                             media_id: *observation.ticket.media_id.as_uuid(),
                             media_type,
-                            position: observation.position_ms as f32 / 1000.0,
-                            duration: duration as f32 / 1000.0,
+                            position: observation.position_ms as f32 / 1000.,
+                            duration: duration as f32 / 1000.,
                             episode: None,
                             last_media_uuid: None,
                         },
                     )
                     .await?;
             }
+        }
+        if let Some(ticket) = &transition.response.directive {
+            let session = sessions
+                .iter()
+                .find(|s| s.id == ticket.session_id)
+                .ok_or_else(not_found)?;
+            let corpus=crate::database::repositories::collections::channel_source::corpus_on(tx,owner).await?;
+            PostgresWatchStatusRepository::lock_watch_account(tx, owner)
+                .await?;
+            crate::database::repositories::watch_status::ledger::finite_viewing_on(tx,&corpus,session,ticket,request.device_id).await?;
         }
         for (item, session) in stored.iter_mut().zip(sessions) {
             if item.session != session {
@@ -724,6 +785,13 @@ impl PostgresChannelRepository {
         owner: Uuid,
     ) -> Result<(ChannelMode, ChannelSession)> {
         let mode = self.lock_mode(owner, tx).await?;
+        if let Some(id) = mode.active_channel_id {
+            if Self::personal_kind_on(tx, owner, id).await? {
+                return Err(conflict(
+                    "channel_personal_companion_upgrade_required",
+                ));
+            }
+        }
         let stored = self.load_all(owner, Some(tx)).await?;
         let session = stored
             .into_iter()
@@ -782,6 +850,9 @@ impl PostgresChannelRepository {
                 .ok_or_else(|| conflict("session revision exhausted"))?;
             self.store(owner, item, tx).await?;
         }
+        if let Some(id) = mode.active_channel_id {
+            self.release_personal_on(tx, owner, id).await?;
+        }
         mode.active_channel_id = None;
         mode.device_id = None;
         mode.generation = mode
@@ -826,7 +897,7 @@ impl PostgresChannelRepository {
         tx: Option<&mut Transaction<'_, Postgres>>,
     ) -> Result<Vec<StoredChannel>> {
         let query = sqlx::query_scalar!(
-            r#"SELECT document FROM channels WHERE owner_id=$1 AND content_account_can_read_channel_preview($1, document->'definition'->'preview') AND content_account_can_read_entries($1, document->'session'->'lineup'->'entries') ORDER BY created_at,id"#,
+            r#"SELECT document FROM channels WHERE owner_id=$1 AND COALESCE(document->>'kind','finite')='finite' AND content_account_can_read_channel_preview($1, document->'definition'->'preview') AND content_account_can_read_entries($1, document->'session'->'lineup'->'entries') ORDER BY created_at,id"#,
             owner
         );
         let values = match tx {
@@ -885,11 +956,11 @@ async fn receipt(
     match row {
         Some(row) => {
             if row.request != *request {
-                return Err(conflict(
-                    "command ID was already used with a different payload",
-                ));
+                return Err(conflict("channel_command_id_reused"));
             }
-            row.response.map(Some).ok_or_else(|| conflict("Content access changed; reload the channel before issuing a new command"))
+            row.response
+                .map(Some)
+                .ok_or_else(|| conflict("channel_receipt_reconcile_required"))
         }
         None => Ok(None),
     }

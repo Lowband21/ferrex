@@ -1,0 +1,72 @@
+WITH target AS MATERIALIZED (
+    SELECT $1::uuid AS raw_id, COALESCE(f.media_id,$1) AS logical_id,
+        COALESCE(f.media_type::text,$2::text,
+            CASE WHEN EXISTS(SELECT 1 FROM movie_references WHERE id=$1) THEN 'movie'
+                 WHEN EXISTS(SELECT 1 FROM episode_references WHERE id=$1) THEN 'episode' END) AS kind,
+        f.id IS NOT NULL AS is_alias, f.is_available AS input_available
+    FROM (VALUES(1)) v(n) LEFT JOIN media_files f ON f.id=$1
+), inputs AS MATERIALIZED (
+    SELECT 0::integer AS slot,t.* FROM target t
+    UNION ALL
+    SELECT 1,$3::uuid,COALESCE(f.media_id,$3),COALESCE(f.media_type::text,t.kind),
+        f.id IS NOT NULL,f.is_available
+    FROM target t LEFT JOIN media_files f ON f.id=$3
+    WHERE $3::uuid IS NOT NULL AND $3<>t.raw_id AND $3<>t.logical_id
+), ownership AS MATERIALIZED (
+    SELECT i.*, er.tmdb_series_id,er.season_number,er.episode_number,
+        mr.tmdb_id AS tmdb_movie_id, es.tmdb_id AS resolved_series_id,
+        COALESCE(eps.series_id=es.id AND eps.library_id=es.library_id
+            AND eps.season_number=er.season_number AND eps.tmdb_series_id=er.tmdb_series_id,false) AS episode_identity_consistent,
+        COALESCE((NOT i.is_alias OR i.input_available) AND CASE i.kind
+            WHEN 'movie' THEN mr.id IS NOT NULL AND mr.library_id=ANY($4::uuid[])
+                AND cf.id=mr.file_id AND cf.media_id=mr.id AND cf.media_type='movie'
+                AND cf.library_id=mr.library_id AND cf.is_available
+                AND (NOT i.is_alias OR cf.id=i.raw_id)
+            WHEN 'episode' THEN er.id IS NOT NULL AND es.library_id=ANY($4::uuid[])
+                AND cf.id=er.file_id AND cf.media_id=er.id AND cf.media_type='episode'
+                AND cf.library_id=es.library_id AND cf.is_available
+
+                AND (NOT i.is_alias OR cf.id=i.raw_id)
+            WHEN 'series' THEN sr.id IS NOT NULL AND sr.library_id=ANY($4::uuid[])
+            WHEN 'season' THEN se.id IS NOT NULL AND se.library_id=ANY($4::uuid[])
+                AND se.library_id=ss.library_id
+            ELSE false END,false) AS owned
+    FROM inputs i
+    LEFT JOIN movie_references mr ON i.kind='movie' AND mr.id=i.logical_id
+    LEFT JOIN episode_references er ON i.kind='episode' AND er.id=i.logical_id
+    LEFT JOIN series es ON es.id=er.series_id
+    LEFT JOIN season_references eps ON eps.id=er.season_id
+    LEFT JOIN series sr ON i.kind='series' AND sr.id=i.logical_id
+    LEFT JOIN season_references se ON i.kind='season' AND se.id=i.logical_id
+    LEFT JOIN series ss ON ss.id=se.series_id
+    LEFT JOIN media_files cf ON cf.id=COALESCE(mr.file_id,er.file_id)
+), cleanup AS MATERIALIZED (
+    SELECT i.slot,c.id FROM ownership i CROSS JOIN LATERAL (
+        SELECT i.logical_id AS id
+        UNION ALL
+        SELECT f.id FROM media_files f WHERE f.media_id=i.logical_id AND f.id<>i.logical_id
+        LIMIT $6::bigint
+    ) c WHERE i.owned
+)
+SELECT i.slot AS "slot!",i.logical_id AS "logical_id!",i.kind AS "kind?",i.is_alias AS "is_alias!",i.owned AS "owned!",
+    EXISTS(SELECT 1 FROM media_files f WHERE f.id=i.logical_id
+        AND (f.media_id<>i.logical_id OR f.media_type::text<>i.kind))
+    OR EXISTS(
+        SELECT 1 FROM cleanup c JOIN movie_references r ON r.id=c.id
+            WHERE c.slot=i.slot AND (c.id<>i.logical_id OR i.kind<>'movie')
+        UNION ALL SELECT 1 FROM cleanup c JOIN episode_references r ON r.id=c.id
+            WHERE c.slot=i.slot AND (c.id<>i.logical_id OR i.kind<>'episode')
+        UNION ALL SELECT 1 FROM cleanup c JOIN series r ON r.id=c.id
+            WHERE c.slot=i.slot AND (c.id<>i.logical_id OR i.kind<>'series')
+        UNION ALL SELECT 1 FROM cleanup c JOIN season_references r ON r.id=c.id
+            WHERE c.slot=i.slot AND (c.id<>i.logical_id OR i.kind<>'season')
+    ) AS "ambiguous!",
+    (SELECT count(*) FROM cleanup c WHERE c.slot=i.slot)>$5::bigint AS "overflow!",
+    CASE WHEN i.slot=0 AND i.owned
+        AND (SELECT count(*) FROM cleanup c WHERE c.slot=i.slot)<=$5::bigint
+        THEN ARRAY(SELECT c.id FROM cleanup c WHERE c.slot=i.slot)
+        ELSE NULL::uuid[] END AS "cleanup_ids?",
+    i.tmdb_series_id AS "tmdb_series_id?",i.tmdb_movie_id AS "tmdb_movie_id?",
+    i.resolved_series_id AS "resolved_series_id?",i.season_number AS "season_number?",
+    i.episode_number AS "episode_number?",i.episode_identity_consistent AS "episode_identity_consistent!"
+FROM ownership i ORDER BY i.slot

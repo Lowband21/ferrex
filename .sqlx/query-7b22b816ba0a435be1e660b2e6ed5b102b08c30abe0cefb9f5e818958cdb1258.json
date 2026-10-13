@@ -1,0 +1,24 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "SELECT viewing_id FROM watch_viewings WHERE owner_id=$1 AND canonical_media_key=$2 AND device_id=$3 AND channel_id IS NULL AND NOT playback_closed FOR UPDATE",
+  "describe": {
+    "columns": [
+      {
+        "ordinal": 0,
+        "name": "viewing_id",
+        "type_info": "Uuid"
+      }
+    ],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Text",
+        "Uuid"
+      ]
+    },
+    "nullable": [
+      false
+    ]
+  },
+  "hash": "7b22b816ba0a435be1e660b2e6ed5b102b08c30abe0cefb9f5e818958cdb1258"
+}

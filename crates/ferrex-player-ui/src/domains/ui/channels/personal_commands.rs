@@ -1,0 +1,1175 @@
+//! Concrete DTO adapter. No source expansion, scheduler or ordinary watch writes.
+use super::{
+    Effect, ManualAction, Message, ReadRequest, ReadResponse, WritePayload,
+    WriteResponse, model::*,
+};
+use ferrex_core::query::types::SearchField;
+use ferrex_core::{api::types::channels as wire, domain::watch};
+use ferrex_model::{MediaID, channels::ChannelProgressPolicy};
+use ferrex_player_api::{
+    channels::{
+        PersonalChannelApi, PersonalChannelError, PersonalDelivery,
+        PersonalResult, PreparedPersonal,
+    },
+    services::api::ApiService,
+};
+use ferrex_player_search::SearchService;
+use futures::StreamExt;
+use iced::Task;
+use std::{collections::HashMap, sync::Arc};
+use uuid::Uuid;
+
+#[derive(Debug, Clone)]
+enum PreparedWrite {
+    Save(PreparedPersonal<wire::ChannelDocument>),
+    Manual(PreparedPersonal<watch::WatchCommandResponse>),
+    Follow(PreparedPersonal<wire::FollowChannelResponse>),
+}
+/// The foundation binds one captured API handle before async dispatch. The
+/// feature owns preparation; the shared root retains playback/navigation effects.
+#[derive(Debug)]
+pub struct Io {
+    pub authority: Authority,
+    api: PersonalChannelApi,
+    service: Arc<dyn ApiService>,
+    search: Arc<SearchService>,
+    prepared: HashMap<Uuid, PreparedWrite>,
+    labels: HashMap<SourceTarget, String>,
+}
+impl Io {
+    pub fn new(
+        authority: Authority,
+        api: PersonalChannelApi,
+        service: Arc<dyn ApiService>,
+        search: Arc<SearchService>,
+    ) -> Self {
+        Self {
+            authority,
+            api,
+            service,
+            search,
+            prepared: HashMap::new(),
+            labels: HashMap::new(),
+        }
+    }
+    /// Returns shared-owner effects untouched. No playback command is sent here.
+    pub fn dispatch(
+        &mut self,
+        effect: Effect,
+    ) -> Result<Task<Message>, Effect> {
+        match effect {
+            Effect::Read { key, request } => {
+                if key.authority != self.authority {
+                    return Ok(Task::none());
+                }
+                let api = self.api.clone();
+                let service = self.service.clone();
+                let search = self.search.clone();
+                let account_id = self.authority.account_id;
+                let reply = key.clone();
+                Ok(Task::perform(
+                    read(api, service, search, request, account_id),
+                    move |result| Message::ReadCompleted {
+                        key: reply.clone(),
+                        result,
+                    },
+                ))
+            }
+            Effect::Write {
+                authority,
+                command_id,
+                payload,
+            } => {
+                if authority != self.authority {
+                    return Ok(Task::none());
+                }
+                if let WritePayload::Save { draft, .. } = &payload {
+                    for source in &draft.sources {
+                        self.labels.insert(
+                            source.target.clone(),
+                            source.title.clone(),
+                        );
+                    }
+                }
+                let prepared = self
+                    .prepared
+                    .get(&command_id)
+                    .cloned()
+                    .map(Ok)
+                    .unwrap_or_else(|| {
+                        prepare(&self.api, command_id, &payload)
+                    });
+                let prepared = match prepared {
+                    Ok(prepared) => {
+                        self.prepared.insert(command_id, prepared.clone());
+                        prepared
+                    }
+                    Err(error) => {
+                        return Ok(Task::done(Message::WriteCompleted {
+                            authority,
+                            command_id,
+                            result: Err(error),
+                        }));
+                    }
+                };
+                let api = self.api.clone();
+                let labels = self.labels.clone();
+                Ok(Task::perform(
+                    write(api, command_id, payload, prepared, labels),
+                    move |result| Message::WriteCompleted {
+                        authority: authority.clone(),
+                        command_id,
+                        result,
+                    },
+                ))
+            }
+            other => Err(other),
+        }
+    }
+    pub fn settled(&mut self, state: &super::PersonalState) {
+        self.prepared.retain(|id, _| {
+            state.writes.get(id).is_some_and(|a| a.unresolved())
+        });
+    }
+}
+fn protocol(mutation: bool) -> PersonalChannelError {
+    PersonalChannelError::protocol(if mutation {
+        PersonalDelivery::Uncertain
+    } else {
+        PersonalDelivery::ReadOnly
+    })
+}
+fn read_error(_: impl std::fmt::Display) -> PersonalChannelError {
+    protocol(false)
+}
+
+pub fn limits(cap: &wire::PersonalChannelsCapability) -> Option<Limits> {
+    if cap.version != 1
+        || cap.definition_schema_version != 2
+        || cap.session_schema_version != 2
+        || !cap.identified_ordinary_viewings
+        || !cap
+            .progress_policies
+            .contains(&ChannelProgressPolicy::Ordinary)
+        || !cap
+            .progress_policies
+            .contains(&ChannelProgressPolicy::Independent)
+        || !cap
+            .independent_start
+            .contains(&wire::IndependentStart::FromOrdinary)
+        || !cap
+            .independent_start
+            .contains(&wire::IndependentStart::Beginning)
+        || !cap.turn_lengths.iter().any(|v| v == "one_item")
+        || cap.max_sources == 0
+        || cap.max_sources > 50
+        || cap.max_turn_items == 0
+        || cap.max_turn_items > 50
+        || cap.max_forecast_items == 0
+        || cap.max_forecast_items > 50
+        || cap.refresh_after_ms == 0
+    {
+        return None;
+    }
+    let processing: Vec<_> = cap
+        .collection_processing
+        .iter()
+        .copied()
+        .map(processing)
+        .collect();
+    let source_orders: Vec<_> =
+        cap.source_orders.iter().copied().map(order).collect();
+    if processing.is_empty()
+        || source_orders.is_empty()
+        || !cap.caught_up.contains(&wire::CaughtUpBehavior::Wait)
+    {
+        return None;
+    }
+    Some(Limits {
+        max_sources: usize::from(cap.max_sources),
+        max_turn_items: cap.max_turn_items,
+        max_forecast_items: cap.max_forecast_items,
+        processing,
+        source_orders,
+        turn_kinds: cap
+            .turn_lengths
+            .iter()
+            .filter_map(|v| match v.as_str() {
+                "one_item" => Some(TurnKind::OneItem),
+                "episode_count" => Some(TurnKind::EpisodeCount),
+                "approximate_time" => Some(TurnKind::ApproximateTime),
+                _ => None,
+            })
+            .collect(),
+        caught_up: cap
+            .caught_up
+            .iter()
+            .map(|v| match v {
+                wire::CaughtUpBehavior::Wait => CaughtUp::Wait,
+                wire::CaughtUpBehavior::Repeat => CaughtUp::Repeat,
+            })
+            .collect(),
+        refresh_seconds: cap.refresh_after_ms.div_ceil(1000),
+        manual_watch: cap.manual_watch_commands,
+        undo: cap.undo,
+        follow: cap.follow,
+    })
+}
+pub fn draft_request(
+    draft: &Draft,
+) -> PersonalResult<wire::PersonalChannelPreviewRequest> {
+    let length = match draft.turn_kind {
+        TurnKind::OneItem => wire::TurnLength::OneItem,
+        TurnKind::EpisodeCount => wire::TurnLength::EpisodeCount {
+            episodes: draft
+                .episode_input
+                .trim()
+                .parse()
+                .ok()
+                .filter(|n| (1..=50).contains(n))
+                .ok_or_else(|| protocol(false))?,
+        },
+        TurnKind::ApproximateTime => wire::TurnLength::ApproximateTime {
+            target_ms: draft
+                .approximate_time_ms()
+                .ok_or_else(|| protocol(false))?,
+        },
+    };
+    Ok(wire::PersonalChannelPreviewRequest {
+        channel_id: draft.editing.map(|v| v.0),
+        expected_definition_revision: draft.editing.map(|v| v.1),
+        draft: wire::PersonalChannelDraft {
+            title: draft.title.trim().into(),
+            source_order: match draft.source_order {
+                SourceOrder::Ordered => wire::SourceOrder::Ordered,
+                SourceOrder::ShuffledRounds => {
+                    wire::SourceOrder::ShuffledRounds
+                }
+            },
+            turn_length: length,
+            sources: draft
+                .sources
+                .iter()
+                .map(|s| wire::SourceEntryDraft {
+                    source_id: s.id,
+                    source: match s.target {
+                        SourceTarget::Collection(collection_id) => {
+                            wire::PersonalChannelSource::Collection {
+                                collection_id,
+                            }
+                        }
+                        SourceTarget::Series(id) => {
+                            wire::PersonalChannelSource::Series {
+                                media_id: MediaID::Series(id),
+                            }
+                        }
+                    },
+                    collection_processing: match s.processing {
+                        Processing::AfterEpisode => {
+                            wire::CollectionProcessing::AfterEpisode
+                        }
+                        Processing::AfterTurn => {
+                            wire::CollectionProcessing::AfterTurn
+                        }
+                        Processing::AfterSeries => {
+                            wire::CollectionProcessing::AfterSeries
+                        }
+                    },
+                    progress_policy: match s.progress {
+                        Progress::Ordinary => ChannelProgressPolicy::Ordinary,
+                        Progress::Independent => {
+                            ChannelProgressPolicy::Independent
+                        }
+                    },
+                    independent_start: s.start.map(|v| match v {
+                        StartAt::FromOrdinary => {
+                            wire::IndependentStart::FromOrdinary
+                        }
+                        StartAt::Beginning => wire::IndependentStart::Beginning,
+                    }),
+                    caught_up: match s.caught_up {
+                        CaughtUp::Wait => wire::CaughtUpBehavior::Wait,
+                        CaughtUp::Repeat => wire::CaughtUpBehavior::Repeat,
+                    },
+                })
+                .collect(),
+        },
+    })
+}
+async fn read(
+    api: PersonalChannelApi,
+    service: Arc<dyn ApiService>,
+    search: Arc<SearchService>,
+    request: ReadRequest,
+    account_id: Uuid,
+) -> PersonalResult<ReadResponse> {
+    api.check_current()?;
+    match request {
+        ReadRequest::Directory => {
+            let capabilities = match api.capabilities().await {
+                Ok(capabilities) => capabilities,
+                Err(error) if error.status == Some(404) => {
+                    wire::ChannelCapabilities::default()
+                }
+                Err(error) => return Err(error),
+            };
+            let ready =
+                capabilities.personal_channels.as_ref().and_then(limits);
+            let channels = if ready.is_some() {
+                api.list()
+                    .await?
+                    .into_iter()
+                    .map(|d| match d {
+                        wire::ChannelDocument::Finite(d) => ChannelRow {
+                            id: d.id,
+                            title: d.preview.request.title,
+                            personal: false,
+                            archived: d.archived,
+                        },
+                        wire::ChannelDocument::Personal(d) => ChannelRow {
+                            id: d.id,
+                            title: d.title,
+                            personal: true,
+                            archived: d.archived,
+                        },
+                    })
+                    .collect()
+            } else {
+                service
+                    .list_channels()
+                    .await
+                    .map_err(read_error)?
+                    .into_iter()
+                    .map(|d| ChannelRow {
+                        id: d.id,
+                        title: d.preview.request.title,
+                        personal: false,
+                        archived: d.archived,
+                    })
+                    .collect()
+            };
+            api.check_current()?;
+            Ok(ReadResponse::Directory {
+                limits: ready,
+                channels,
+            })
+        }
+        ReadRequest::Session(id) => {
+            let (definition, session) =
+                futures::try_join!(api.definition(id), api.session(id))?;
+            match (definition, session) {
+                (
+                    wire::ChannelDocument::Personal(d),
+                    wire::ChannelSessionDocument::Personal(s),
+                ) if d.id == id && s.channel_id == id => {
+                    let labels = source_labels(&api, account_id, &d).await?;
+                    Ok(ReadResponse::Board(board(&d, Some(&s), &labels)?))
+                }
+                _ => Err(protocol(false)),
+            }
+        }
+        ReadRequest::Forecast {
+            channel_id,
+            limit,
+            source_titles,
+        } => {
+            let value = api.forecast(channel_id, limit).await?;
+            Ok(ReadResponse::Forecast {
+                channel_id,
+                forecast: forecast(&value, &source_titles),
+            })
+        }
+        ReadRequest::Preview(draft) => {
+            let request = draft_request(&draft)?;
+            let value = api.preview(&request).await?;
+            if value.schema_version != 2
+                || value.draft != request.draft
+                || value.channel_id != request.channel_id
+                || value.expected_definition_revision
+                    != request.expected_definition_revision
+                || value.preview_id.is_nil()
+                || value.content_hash.is_empty()
+            {
+                return Err(protocol(false));
+            }
+            let mut initialization = HashMap::new();
+            for row in &value.initialization {
+                if !draft.sources.iter().any(|s| s.id == row.source_id) {
+                    return Err(protocol(false));
+                }
+                let next = match row.disposition {
+                    wire::InitializationDisposition::RequiresChoice => {
+                        InitializationHint::RequiresChoice
+                    }
+                    wire::InitializationDisposition::RetainExisting => {
+                        InitializationHint::RetainExisting
+                    }
+                    wire::InitializationDisposition::Initialize => {
+                        InitializationHint::Initialize
+                    }
+                };
+                initialization
+                    .entry(row.source_id)
+                    .and_modify(|old| {
+                        *old = if *old == InitializationHint::RequiresChoice
+                            || next == InitializationHint::RequiresChoice
+                        {
+                            InitializationHint::RequiresChoice
+                        } else if *old != next {
+                            InitializationHint::Mixed
+                        } else {
+                            next
+                        };
+                    })
+                    .or_insert(next);
+            }
+            let names = draft
+                .sources
+                .iter()
+                .map(|s| (s.id, s.title.clone()))
+                .collect();
+            Ok(ReadResponse::Preview(Preview {
+                id: value.preview_id,
+                expires_at: value.expires_at,
+                content_hash: value.content_hash,
+                draft_id: draft.id,
+                generation: draft.generation,
+                initialization,
+                forecast: forecast(&value.forecast, &names),
+            }))
+        }
+        ReadRequest::Picker { tab, query, cursor } => {
+            let append = cursor.is_some();
+            match tab {
+                PickerTab::Collections => {
+                    let (items, next_cursor) =
+                        search_collection_pages(&query, cursor, |cursor| {
+                            let api = &api;
+                            async move {
+                                let value = api
+                                    .source_collections(cursor.as_deref())
+                                    .await?;
+                                Ok((
+                                    value
+                                        .collections
+                                        .into_iter()
+                                        .map(|c| PickerItem {
+                                            target: SourceTarget::Collection(
+                                                c.identity.id,
+                                            ),
+                                            title: c.title,
+                                            subtitle: Some(format!(
+                                                "{} items",
+                                                c.item_count
+                                            )),
+                                        })
+                                        .collect(),
+                                    value.page.next_cursor,
+                                ))
+                            }
+                        })
+                        .await?;
+                    api.check_current()?;
+                    Ok(ReadResponse::Picker {
+                        items,
+                        next_cursor,
+                        append,
+                    })
+                }
+                PickerTab::Series => {
+                    let value = search.search_page_with_filters(query.trim(), &[SearchField::Title], None,
+                        ferrex_core::query::types::MediaFilters { media_type: Some(ferrex_core::query::types::MediaTypeFilter::Series), ..Default::default() },
+                        true, 50, cursor).await.map_err(read_error)?;
+                    let items = value
+                        .results
+                        .into_iter()
+                        .filter_map(|r| {
+                            let ferrex_core::player_prelude::Media::Series(
+                                series,
+                            ) = r.media_ref?
+                            else {
+                                return None;
+                            };
+                            if r.library_id != Some(series.library_id) {
+                                return None;
+                            }
+                            Some(PickerItem {
+                                target: SourceTarget::Series(series.id),
+                                title: r.title,
+                                subtitle: r.subtitle,
+                            })
+                        })
+                        .collect();
+                    api.check_current()?;
+                    Ok(ReadResponse::Picker {
+                        items,
+                        next_cursor: value.next_cursor,
+                        append,
+                    })
+                }
+            }
+        }
+        ReadRequest::Watch(media) => {
+            let value = api.global_watch(vec![media]).await?;
+            if value.version != 2
+                || value
+                    .items
+                    .iter()
+                    .any(|i| !i.canonical_media_key.is_valid())
+            {
+                return Err(protocol(false));
+            }
+            Ok(ReadResponse::Watch(
+                value.items.into_iter().map(global).collect(),
+            ))
+        }
+        ReadRequest::Following => {
+            let capabilities = match api.capabilities().await {
+                Ok(value) => value,
+                Err(error) if error.status == Some(404) => {
+                    wire::ChannelCapabilities::default()
+                }
+                Err(error) => return Err(error),
+            };
+            let ready =
+                capabilities.personal_channels.as_ref().and_then(limits);
+            let members = if ready.as_ref().is_some_and(|l| l.follow) {
+                let value = api.following().await?;
+                if value.members.len() > 50 {
+                    return Err(protocol(false));
+                }
+                let mut seen = std::collections::HashSet::new();
+                value
+                    .members
+                    .into_iter()
+                    .map(|m| {
+                        if !m.canonical_series_key.is_valid()
+                            || m.channel_id.is_nil()
+                            || m.source_id.is_nil()
+                            || !seen.insert(m.canonical_series_key)
+                        {
+                            return Err(protocol(false));
+                        }
+                        Ok(FollowMembership {
+                            canonical_series_key: m.canonical_series_key,
+                            channel_id: m.channel_id,
+                            source_id: m.source_id,
+                        })
+                    })
+                    .collect::<PersonalResult<_>>()?
+            } else {
+                Vec::new()
+            };
+            api.check_current()?;
+            Ok(ReadResponse::Following {
+                limits: ready,
+                members,
+            })
+        }
+    }
+}
+const COLLECTION_SEARCH_PAGES: usize = 8;
+async fn search_collection_pages<F, Fut>(
+    query: &str,
+    mut cursor: Option<String>,
+    mut fetch: F,
+) -> PersonalResult<(Vec<PickerItem>, Option<String>)>
+where
+    F: FnMut(Option<String>) -> Fut,
+    Fut: std::future::Future<
+            Output = PersonalResult<(Vec<PickerItem>, Option<String>)>,
+        >,
+{
+    let query = query.trim().to_lowercase();
+    let pages = if query.is_empty() {
+        1
+    } else {
+        COLLECTION_SEARCH_PAGES
+    };
+    let mut items = Vec::new();
+    let mut cursors = std::collections::HashSet::new();
+    let deadline =
+        tokio::time::Instant::now() + std::time::Duration::from_secs(8);
+    if let Some(cursor) = &cursor {
+        cursors.insert(cursor.clone());
+    }
+    for _ in 0..pages {
+        let (page, next) = match tokio::time::timeout_at(
+            deadline,
+            fetch(cursor.clone()),
+        )
+        .await
+        {
+            Ok(result) => result?,
+            Err(_) if cursor.is_some() => return Ok((items, cursor)),
+            Err(_) => return Err(PersonalChannelError {
+                code:
+                    ferrex_player_api::channels::PersonalChannelCode::Transport,
+                delivery: PersonalDelivery::ReadOnly,
+                status: None,
+            }),
+        };
+        if page.len() > 50 {
+            return Err(protocol(false));
+        }
+        for item in page {
+            if (query.is_empty() || item.title.to_lowercase().contains(&query))
+                && !items
+                    .iter()
+                    .any(|old: &PickerItem| old.target == item.target)
+            {
+                items.push(item);
+            }
+        }
+        cursor = next;
+        let Some(next) = &cursor else {
+            break;
+        };
+        if !cursors.insert(next.clone()) {
+            return Err(protocol(false));
+        }
+        if items.len() >= 50 {
+            break;
+        }
+    }
+    Ok((items, cursor))
+}
+
+async fn source_labels(
+    api: &PersonalChannelApi,
+    account_id: Uuid,
+    definition: &wire::PersonalChannelDefinitionV2,
+) -> PersonalResult<HashMap<SourceTarget, String>> {
+    if definition.sources.len() > 50 {
+        return Err(protocol(false));
+    }
+    let mut labels = HashMap::new();
+    let mut collections = std::collections::HashSet::new();
+    let mut series = std::collections::HashSet::new();
+    for source in &definition.sources {
+        match source.source {
+            wire::PersonalChannelSource::Collection { collection_id } => {
+                collections.insert(collection_id);
+                labels.insert(
+                    SourceTarget::Collection(collection_id),
+                    "Collection name unavailable".into(),
+                );
+            }
+            wire::PersonalChannelSource::Series {
+                media_id: MediaID::Series(id),
+            } => {
+                series.insert(MediaID::Series(id));
+                labels.insert(
+                    SourceTarget::Series(id),
+                    "Series name unavailable".into(),
+                );
+            }
+            _ => return Err(protocol(false)),
+        }
+    }
+    let mut collection_labels = HashMap::new();
+    let collection_reads = async {
+        let mut reads = futures::stream::iter(collections)
+            .map(|id| async move { (id, api.source_collection(id).await) })
+            .buffer_unordered(4);
+        while let Some((id, result)) = reads.next().await {
+            if let Ok(value) = result {
+                let summary = value.collection.summary;
+                if summary.identity.id == id && !summary.title.trim().is_empty()
+                {
+                    collection_labels
+                        .insert(SourceTarget::Collection(id), summary.title);
+                }
+            }
+        }
+    };
+    let series_reads = async {
+        if series.is_empty() {
+            return HashMap::new();
+        }
+        let Ok(response) = api
+            .source_series_names(account_id, series.into_iter().collect())
+            .await
+        else {
+            return HashMap::new();
+        };
+        response
+            .items
+            .into_iter()
+            .filter_map(|item| {
+                let MediaID::Series(id) = item.media_id else {
+                    return None;
+                };
+                let summary = item.summary?;
+                (!summary.title.trim().is_empty())
+                    .then_some((SourceTarget::Series(id), summary.title))
+            })
+            .collect()
+    };
+    // A slow/unavailable metadata source must not hold the whole Board forever.
+    // Completed authorized names survive the deadline; missing names stay explicit.
+    let (_, series_labels) = futures::join!(
+        tokio::time::timeout(
+            std::time::Duration::from_secs(8),
+            collection_reads
+        ),
+        tokio::time::timeout(std::time::Duration::from_secs(8), series_reads),
+    );
+    labels.extend(collection_labels);
+    if let Ok(series_labels) = series_labels {
+        labels.extend(series_labels);
+    }
+    api.check_current()?;
+    Ok(labels)
+}
+fn prepare(
+    api: &PersonalChannelApi,
+    id: Uuid,
+    payload: &WritePayload,
+) -> PersonalResult<PreparedWrite> {
+    match payload {
+        WritePayload::Save { draft, preview } => {
+            if !preview.can_save(draft, super::now_ms()) {
+                return Err(PersonalChannelError::protocol(
+                    PersonalDelivery::NotDispatched,
+                ));
+            }
+            match draft.editing {
+                Some((channel, expected_revision)) => api
+                    .prepare_update(
+                        channel,
+                        &wire::UpdateChannelRequest {
+                            preview_id: preview.id,
+                            command_id: id,
+                            expected_revision,
+                        },
+                    )
+                    .map(PreparedWrite::Save),
+                None => api
+                    .prepare_save(&wire::SaveChannelRequest {
+                        preview_id: preview.id,
+                        command_id: id,
+                    })
+                    .map(PreparedWrite::Save),
+            }
+        }
+        WritePayload::Manual {
+            media_id,
+            expected_revision,
+            action,
+        } => api
+            .prepare_watch(&watch::WatchCommandRequest {
+                version: 1,
+                command_id: id,
+                command: match action {
+                    ManualAction::Watched => watch::WatchCommand::MarkWatched {
+                        media_id: *media_id,
+                        expected_revision: *expected_revision,
+                    },
+                    ManualAction::Unwatched => {
+                        watch::WatchCommand::MarkUnwatched {
+                            media_id: *media_id,
+                            expected_revision: *expected_revision,
+                        }
+                    }
+                    ManualAction::Undo { action_id } => {
+                        watch::WatchCommand::Undo {
+                            action_id: *action_id,
+                        }
+                    }
+                },
+            })
+            .map(PreparedWrite::Manual),
+        WritePayload::Follow { series_id, .. } => api
+            .prepare_follow(&wire::FollowChannelRequest {
+                command_id: id,
+                media_id: MediaID::Series(*series_id),
+            })
+            .map(PreparedWrite::Follow),
+    }
+}
+async fn write(
+    api: PersonalChannelApi,
+    id: Uuid,
+    payload: WritePayload,
+    prepared: PreparedWrite,
+    labels: HashMap<SourceTarget, String>,
+) -> PersonalResult<WriteResponse> {
+    match (payload, prepared) {
+        (WritePayload::Save { draft, .. }, PreparedWrite::Save(prepared)) => {
+            let wire::ChannelDocument::Personal(definition) =
+                api.execute(&prepared).await?
+            else {
+                return Err(protocol(true));
+            };
+            let expected = draft_request(&draft)?.draft;
+            let revision =
+                draft.editing.map_or(Some(1), |(_, rev)| rev.checked_add(1));
+            if definition.schema_version != 2
+                || definition.id.is_nil()
+                || definition.archived
+                || draft.editing.is_some_and(|(id, _)| definition.id != id)
+                || Some(definition.revision) != revision
+                || definition.title != expected.title
+                || definition.sources != expected.sources
+                || definition.source_order != expected.source_order
+                || definition.turn_length != expected.turn_length
+            {
+                return Err(protocol(true));
+            }
+            Ok(WriteResponse::Saved {
+                board: board(&definition, None, &labels)?,
+            })
+        }
+        (
+            WritePayload::Manual {
+                media_id, action, ..
+            },
+            PreparedWrite::Manual(prepared),
+        ) => {
+            let response = api.execute(&prepared).await?;
+            if response.command_id != id
+                || !response.committed
+                || response.action_id.is_nil()
+                || response
+                    .items
+                    .iter()
+                    .any(|i| !i.canonical_media_key.is_valid())
+                || !response.items.iter().any(|i| i.media_id == media_id)
+                || match action {
+                    ManualAction::Undo { action_id } => {
+                        response.undone_action_id != Some(action_id)
+                    }
+                    _ => response.undone_action_id.is_some(),
+                }
+            {
+                return Err(protocol(true));
+            }
+            Ok(WriteResponse::Manual {
+                media_id,
+                action_id: response.action_id,
+                items: response.items.into_iter().map(global).collect(),
+                undoable: !matches!(action, ManualAction::Undo { .. }),
+            })
+        }
+        (
+            WritePayload::Follow { series_id, .. },
+            PreparedWrite::Follow(prepared),
+        ) => {
+            let value = api.execute(&prepared).await?;
+            if value.channel.id.is_nil()
+                || value.source_id.is_nil()
+                || !value.canonical_series_key.is_valid()
+                || value.channel.follow_role
+                    != Some(wire::ChannelFollowRole::NormalPersonal)
+                || !value.channel.sources.iter().any(|s| {
+                    s.source_id == value.source_id
+                        && s.progress_policy == ChannelProgressPolicy::Ordinary
+                })
+            {
+                return Err(protocol(true));
+            }
+            Ok(WriteResponse::Followed {
+                series_id,
+                canonical_series_key: value.canonical_series_key,
+                channel_id: value.channel.id,
+                source_id: value.source_id,
+                definition_revision: value.channel.revision,
+            })
+        }
+        _ => Err(protocol(true)),
+    }
+}
+fn progress(value: ChannelProgressPolicy) -> Progress {
+    match value {
+        ChannelProgressPolicy::Ordinary => Progress::Ordinary,
+        ChannelProgressPolicy::Independent => Progress::Independent,
+    }
+}
+fn processing(value: wire::CollectionProcessing) -> Processing {
+    match value {
+        wire::CollectionProcessing::AfterEpisode => Processing::AfterEpisode,
+        wire::CollectionProcessing::AfterTurn => Processing::AfterTurn,
+        wire::CollectionProcessing::AfterSeries => Processing::AfterSeries,
+    }
+}
+fn order(value: wire::SourceOrder) -> SourceOrder {
+    match value {
+        wire::SourceOrder::Ordered => SourceOrder::Ordered,
+        wire::SourceOrder::ShuffledRounds => SourceOrder::ShuffledRounds,
+    }
+}
+fn subtitle(key: wire::CanonicalMediaKey) -> Option<String> {
+    match key {
+        wire::CanonicalMediaKey::Episode {
+            season_number,
+            episode_number,
+            ..
+        } => Some(format!("S{season_number:02} E{episode_number:02}")),
+        _ => None,
+    }
+}
+fn forecast(
+    value: &wire::ChannelForecastV2,
+    names: &HashMap<Uuid, String>,
+) -> ForecastView {
+    ForecastView {
+        revision: value.forecast_revision.clone(),
+        definition_revision: value.definition_revision,
+        scheduler_revision: value.scheduler_revision,
+        watch_revision: value.watch_revision,
+        policy_revision: value.policy_revision,
+        corpus_revision: value.corpus_revision,
+        evaluated_at: value.evaluated_at,
+        stale: value.stale,
+        turns: value
+            .turns
+            .iter()
+            .map(|t| TurnView {
+                key: t.preview_turn_key.clone(),
+                source_id: t.source_id,
+                source_title: names
+                    .get(&t.source_id)
+                    .cloned()
+                    .unwrap_or_else(|| "Source".into()),
+                progress: progress(t.progress_policy),
+                partial: t.partial,
+                items: t
+                    .items
+                    .iter()
+                    .map(|i| ItemView {
+                        media_id: i.media_id,
+                        title: i.title.clone(),
+                        subtitle: subtitle(i.canonical_media_key),
+                        duration_ms: i.duration_ms,
+                        position_ms: i.resume_position_ms,
+                        occurrence_id: None,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        notices: value
+            .notices
+            .iter()
+            .map(|n| SourceNoticeView {
+                source_id: n.source_id,
+                message: n.message.clone(),
+                state: match n.state {
+                    wire::SourceReadiness::Ready => SourceAvailability::Ready,
+                    wire::SourceReadiness::Waiting => {
+                        SourceAvailability::Waiting
+                    }
+                    wire::SourceReadiness::Unavailable => {
+                        SourceAvailability::Unavailable
+                    }
+                    wire::SourceReadiness::NeedsStartingPoint => {
+                        SourceAvailability::NeedsStartingPoint
+                    }
+                },
+            })
+            .collect(),
+        has_more: value.has_more,
+    }
+}
+pub fn board(
+    definition: &wire::PersonalChannelDefinitionV2,
+    session: Option<&wire::PersonalChannelSessionV2>,
+    labels: &HashMap<SourceTarget, String>,
+) -> PersonalResult<Board> {
+    if definition.schema_version != 2
+        || definition.id.is_nil()
+        || definition.archived
+        || session.is_some_and(|s| {
+            s.schema_version != 2
+                || s.channel_id != definition.id
+                || s.definition_revision > definition.revision
+                || s.current_turn
+                    .as_ref()
+                    .is_some_and(|t| usize::from(s.item_index) >= t.items.len())
+        })
+    {
+        return Err(protocol(false));
+    }
+    let sources: Vec<_> = definition
+        .sources
+        .iter()
+        .map(|s| {
+            let target = match s.source {
+                wire::PersonalChannelSource::Collection { collection_id } => {
+                    SourceTarget::Collection(collection_id)
+                }
+                wire::PersonalChannelSource::Series {
+                    media_id: MediaID::Series(id),
+                } => SourceTarget::Series(id),
+                _ => return Err(protocol(false)),
+            };
+            Ok(DraftSource {
+                id: s.source_id,
+                title: labels.get(&target).cloned().unwrap_or_else(|| {
+                    match target {
+                        SourceTarget::Collection(_) => {
+                            "Saved collection".into()
+                        }
+                        _ => "Series".into(),
+                    }
+                }),
+                target,
+                progress: progress(s.progress_policy),
+                start: s.independent_start.map(|v| match v {
+                    wire::IndependentStart::FromOrdinary => {
+                        StartAt::FromOrdinary
+                    }
+                    wire::IndependentStart::Beginning => StartAt::Beginning,
+                }),
+                processing: processing(s.collection_processing),
+                caught_up: match s.caught_up {
+                    wire::CaughtUpBehavior::Wait => CaughtUp::Wait,
+                    wire::CaughtUpBehavior::Repeat => CaughtUp::Repeat,
+                },
+            })
+        })
+        .collect::<PersonalResult<_>>()?;
+    let names: HashMap<_, _> =
+        sources.iter().map(|s| (s.id, s.title.clone())).collect();
+    let current = session.and_then(|s| {
+        s.current_turn.as_ref().map(|t| TurnView {
+            key: t.turn_id.to_string(),
+            source_id: t.source_id,
+            source_title: names
+                .get(&t.source_id)
+                .cloned()
+                .unwrap_or_else(|| "Current source".into()),
+            progress: progress(t.progress_policy),
+            partial: false,
+            items: t
+                .items
+                .iter()
+                .enumerate()
+                .map(|(index, i)| ItemView {
+                    media_id: i.media_id,
+                    title: i.title.clone(),
+                    subtitle: subtitle(i.canonical_media_key),
+                    duration_ms: if index == usize::from(s.item_index) {
+                        s.duration_ms.or(i.duration_ms)
+                    } else {
+                        i.duration_ms
+                    },
+                    position_ms: if index == usize::from(s.item_index) {
+                        s.position_ms
+                    } else {
+                        i.initial_position_ms
+                    },
+                    occurrence_id: Some(i.occurrence_id),
+                })
+                .collect(),
+        })
+    });
+    Ok(Board {
+        channel_id: definition.id,
+        definition_revision: definition.revision,
+        session_revision: session.map_or(0, |s| s.revision),
+        title: definition.title.clone(),
+        sources,
+        source_order: order(definition.source_order),
+        turn_size: match definition.turn_length {
+            wire::TurnLength::OneItem => TurnSize::OneItem,
+            wire::TurnLength::EpisodeCount { episodes } => {
+                TurnSize::EpisodeCount(episodes)
+            }
+            wire::TurnLength::ApproximateTime { target_ms } => {
+                TurnSize::ApproximateTime(target_ms)
+            }
+        },
+        status: match session.map(|s| s.status) {
+            Some(wire::PersonalSessionStatus::Playing) => {
+                PlaybackStatus::Playing
+            }
+            Some(wire::PersonalSessionStatus::Waiting) => {
+                PlaybackStatus::Waiting
+            }
+            Some(wire::PersonalSessionStatus::NeedsAttention) => {
+                PlaybackStatus::NeedsAttention
+            }
+            _ if current.is_some() => PlaybackStatus::Paused,
+            _ => PlaybackStatus::Ready,
+        },
+        has_started: current.is_some(),
+        current,
+        item_index: session.map_or(0, |s| usize::from(s.item_index)),
+        future: session.map_or_else(ForecastView::default, |s| {
+            forecast(&s.future, &names)
+        }),
+    })
+}
+fn global(item: watch::GlobalWatchItem) -> GlobalItem {
+    GlobalItem {
+        media_id: item.media_id,
+        canonical_key: item.canonical_media_key.storage_key(),
+        watched: item.is_watched,
+        completion_count: item.completion_count,
+        revision: item.revision,
+    }
+}
+
+#[cfg(test)]
+mod source_successor_tests {
+    use super::*;
+    fn collection(id: u128, title: &str) -> PickerItem {
+        PickerItem {
+            target: SourceTarget::Collection(
+                ferrex_core::api::types::collections::CollectionId(
+                    Uuid::from_u128(id),
+                ),
+            ),
+            title: title.into(),
+            subtitle: None,
+        }
+    }
+    #[tokio::test]
+    async fn personal_source_search_finds_named_collection_after_first_page() {
+        let mut pages = std::collections::VecDeque::from([
+            (vec![collection(1, "Other")], Some("second-page".into())),
+            (vec![collection(2, "Saved Favorites")], None),
+        ]);
+        let mut cursors = Vec::new();
+        let (items, next) =
+            search_collection_pages("favorites", None, |cursor| {
+                cursors.push(cursor);
+                std::future::ready(Ok(pages.pop_front().unwrap()))
+            })
+            .await
+            .unwrap();
+        assert_eq!(items.len(), 1);
+        assert_eq!(items[0].title, "Saved Favorites");
+        assert_eq!(cursors, vec![None, Some("second-page".into())]);
+        assert!(next.is_none());
+    }
+    #[tokio::test]
+    async fn personal_source_search_retains_continuation_at_bounded_scan_limit()
+    {
+        let mut reads = 0;
+        let (items, next) = search_collection_pages("unseen", None, |_| {
+            reads += 1;
+            std::future::ready(Ok((
+                vec![collection(reads as u128, "Other")],
+                Some(format!("page-{reads}")),
+            )))
+        })
+        .await
+        .unwrap();
+        assert_eq!(reads, COLLECTION_SEARCH_PAGES);
+        assert!(items.is_empty());
+        assert_eq!(next, Some(format!("page-{COLLECTION_SEARCH_PAGES}")));
+    }
+    #[tokio::test]
+    async fn personal_source_search_refuses_cursor_cycle() {
+        let mut reads = 0;
+        let result = search_collection_pages("unseen", None, |_| {
+            reads += 1;
+            std::future::ready(Ok((Vec::new(), Some("repeated".into()))))
+        })
+        .await;
+        assert!(result.is_err());
+        assert_eq!(reads, 2);
+    }
+}

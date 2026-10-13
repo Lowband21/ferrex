@@ -1855,3 +1855,77 @@ async fn home_rows_fifty_thousand_counts_windows_and_set_based_continue_stay_bou
     println!("HOME_ROWS_50K_EVIDENCE {}", evidence);
     Ok(())
 }
+
+#[sqlx::test(migrator = "ferrex_core::MIGRATOR")]
+async fn home_global_watch_filters_switch_only_after_setup_and_keep_continue(
+    pool: PgPool,
+) -> Result<()> {
+    let (server, state, _temp, owner, auth) =
+        app(&pool, "home_global_projection").await?;
+    let libs = Libraries::new();
+    fixture::seed(&pool, libs, 3, 1, false).await?;
+    permit(&state, owner, libs).await?;
+    // Existing accounts wait for deliberate setup; newly created accounts use
+    // schema051's true default without operator work.
+    assert!(sqlx::query_scalar::<_,bool>("SELECT global_watch_ready FROM catalog_index_watch_sequence WHERE account_id=$1").bind(owner).fetch_one(&pool).await?);
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=false WHERE account_id=$1").bind(owner).execute(&pool).await?;
+    fixture::movie_progress(&pool, owner, id(1), 400.0, 1000.0, 100, 0).await?;
+    fixture::refresh(&pool).await?;
+    let mut completed = library(libs.movies, HomeLibraryMediaKind::Movie, 5);
+    completed.query = Some(query(SortBy::Title, SortOrder::Ascending));
+    completed.query.as_mut().unwrap().filters.watch_status =
+        Some(WatchStatusFilter::Completed);
+    let before = read(
+        &server,
+        &auth,
+        &request(vec![
+            completed.clone(),
+            window(HomeRowKey::ContinueWatching, 0, 5),
+        ]),
+    )
+    .await;
+    assert_eq!(before.windows[0].total, Some(0));
+    assert_eq!(before.windows[1].members.len(), 1);
+    let continue_before = serde_json::to_value(&before.windows[1].members)?;
+    sqlx::query("INSERT INTO user_global_watch_state(owner_id,canonical_media_key,is_watched,completion_count,last_completed_at) VALUES($1,'v1:tmdb:movie:1',true,3,$2),($1,'v1:tmdb:movie:900000',true,5,$2)").bind(owner).bind(chrono::Utc::now().timestamp_millis()).execute(&pool).await?;
+    assert_eq!(
+        read(&server, &auth, &request(vec![completed.clone()]))
+            .await
+            .windows[0]
+            .total,
+        Some(0)
+    );
+    sqlx::query("UPDATE catalog_index_watch_sequence SET global_watch_ready=true,sequence=sequence+1 WHERE account_id=$1").bind(owner).execute(&pool).await?;
+    let after = read(
+        &server,
+        &auth,
+        &request(vec![
+            completed.clone(),
+            window(HomeRowKey::ContinueWatching, 0, 5),
+        ]),
+    )
+    .await;
+    assert_eq!(after.windows[0].total, Some(1));
+    assert_eq!(after.windows[0].members[0].media_id, movie(1));
+    assert_eq!(
+        serde_json::to_value(&after.windows[1].members)?,
+        continue_before
+    );
+    assert!(after.stamp.watch_sequence > before.stamp.watch_sequence);
+    for (filter, count) in [
+        (WatchStatusFilter::InProgress, 1),
+        (WatchStatusFilter::RecentlyWatched { days: 1 }, 1),
+        (WatchStatusFilter::Unwatched, 2),
+    ] {
+        completed.query.as_mut().unwrap().filters.watch_status = Some(filter);
+        assert_eq!(
+            read(&server, &auth, &request(vec![completed.clone()]))
+                .await
+                .windows[0]
+                .total,
+            Some(count)
+        );
+    }
+    assert_eq!(sqlx::query_scalar::<_,f32>("SELECT position FROM user_watch_progress WHERE user_id=$1 AND media_uuid=$2").bind(owner).bind(id(1)).fetch_one(&pool).await?,400.0);
+    Ok(())
+}

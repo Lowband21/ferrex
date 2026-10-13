@@ -1,0 +1,20 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO channel_turn_item_states(owner_id,turn_id,occurrence_id,viewing_id,item_index,position_ms,duration_ms) VALUES($1,$2,$3,$4,$5,$6,$7)",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int2",
+        "Int8",
+        "Int8"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "b12e242ffe7aed451461bf5a36d9f3957f01542f139fe88660b150a92ad3364b"
+}

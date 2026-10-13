@@ -1,0 +1,19 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO channel_source_states(owner_id,channel_id,source_id,revision,traversal,suspended_turn_id) VALUES($1,$2,$3,$4,$5,$6) ON CONFLICT(owner_id,channel_id,source_id) DO UPDATE SET revision=EXCLUDED.revision,traversal=EXCLUDED.traversal,suspended_turn_id=EXCLUDED.suspended_turn_id",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Uuid",
+        "Uuid",
+        "Uuid",
+        "Int8",
+        "Jsonb",
+        "Uuid"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "c81cdc2c6cc6cb147127c93ae59bb5bfab1461ca2365212b9900f20a544efe26"
+}

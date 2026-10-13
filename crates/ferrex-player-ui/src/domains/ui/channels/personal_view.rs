@@ -1,0 +1,295 @@
+//! Approved personal-channel visual roles through native semantic tokens.
+use super::{Message, PersonalState, model::*};
+use crate::{
+    domains::ui::{theme, widgets::image_for::image_for},
+    infra::design_tokens::surfaces::SurfaceTokens,
+    state::State,
+};
+use ferrex_model::{ImageSize, MediaID, SeriesID};
+use iced::{
+    Border, Color, Element, Font, Length, Theme,
+    widget::{self, button, column, container, row, text},
+};
+use rkyv::option::ArchivedOption;
+
+#[derive(Debug, Clone, Copy)]
+pub struct Palette {
+    pub background: Color,
+    pub panel: Color,
+    pub raised: Color,
+    pub ink: Color,
+    pub muted: Color,
+    pub accent: Color,
+    pub line: Color,
+}
+impl Palette {
+    pub fn panel(self, fill: Color) -> container::Style {
+        container::Style {
+            background: Some(fill.into()),
+            text_color: Some(self.ink),
+            ..Default::default()
+        }
+    }
+}
+#[derive(Clone, Copy)]
+pub struct Context<'a> {
+    pub root: &'a State,
+    pub palette: Palette,
+}
+impl<'a> Context<'a> {
+    pub fn new(root: &'a State) -> Self {
+        let tokens =
+            SurfaceTokens::from_sizes(&root.domains.ui.state.size_provider);
+        Self {
+            root,
+            palette: Palette {
+                background: tokens.background(Color::from_rgb8(10, 17, 23)),
+                panel: tokens.surface(Color::from_rgb8(20, 35, 42)),
+                raised: tokens.surface_hover(Color::from_rgb8(34, 52, 59)),
+                ink: tokens.primary(Color::from_rgb8(242, 242, 235)),
+                muted: tokens.secondary(Color::from_rgb8(179, 192, 194)),
+                accent: theme::design_accent(),
+                line: tokens.border(Color::from_rgb8(57, 79, 86)),
+            },
+        }
+    }
+    pub fn scale(self, value: f32) -> f32 {
+        self.root.domains.ui.state.size_provider.scale(value)
+    }
+    pub fn label(
+        self,
+        value: impl text::IntoFragment<'a>,
+        size: f32,
+    ) -> widget::Text<'a> {
+        text(value)
+            .font(Font::DEFAULT)
+            .size(self.root.domains.ui.state.size_provider.scale_font(size))
+            .color(self.palette.ink)
+    }
+    pub fn muted(
+        self,
+        value: impl text::IntoFragment<'a>,
+        size: f32,
+    ) -> widget::Text<'a> {
+        self.label(value, size).color(self.palette.muted)
+    }
+    pub fn action(
+        self,
+        title: impl text::IntoFragment<'a>,
+        message: Message,
+        enabled: bool,
+        primary: bool,
+    ) -> Element<'a, Message> {
+        let p = self.palette;
+        let event = message.clone();
+        let action_id = super::action_id(&event);
+        let control = button(self.label(title, 15.0))
+            .padding([self.scale(9.0), self.scale(13.0)])
+            .on_press_maybe(enabled.then_some(message))
+            .style(move |_: &Theme, status| {
+                let disabled = status == button::Status::Disabled;
+                button::Style {
+                    background: Some(
+                        if disabled {
+                            p.panel
+                        } else if primary {
+                            p.accent
+                        } else if status == button::Status::Hovered {
+                            p.raised
+                        } else {
+                            p.panel
+                        }
+                        .into(),
+                    ),
+                    text_color: if disabled {
+                        Color { a: 0.45, ..p.muted }
+                    } else if primary {
+                        Color::BLACK
+                    } else {
+                        p.ink
+                    },
+                    border: Border {
+                        color: if primary { p.accent } else { p.line },
+                        width: 1.0,
+                        radius: 4.0.into(),
+                    },
+                    ..Default::default()
+                }
+            });
+        if enabled {
+            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+                control, event, self.scale(1.0), action_id)
+        } else {
+            control.into()
+        }
+    }
+    pub fn choice(
+        self,
+        title: impl text::IntoFragment<'a>,
+        selected: bool,
+        message: Message,
+        enabled: bool,
+    ) -> Element<'a, Message> {
+        let p = self.palette;
+        let event = message.clone();
+        let action_id = super::action_id(&event);
+        let control = button(self.label(title, 15.0))
+            .padding(self.scale(12.0))
+            .width(Length::Fill)
+            .on_press_maybe(enabled.then_some(message))
+            .style(move |_: &Theme, status| button::Style {
+                background: Some(
+                    if selected || status == button::Status::Hovered {
+                        p.raised
+                    } else {
+                        p.panel
+                    }
+                    .into(),
+                ),
+                text_color: if status == button::Status::Disabled {
+                    Color { a: 0.45, ..p.muted }
+                } else {
+                    p.ink
+                },
+                border: Border {
+                    color: if selected { p.accent } else { p.line },
+                    width: if selected { 2.0 } else { 1.0 },
+                    radius: 4.0.into(),
+                },
+                ..Default::default()
+            });
+        if enabled {
+            crate::domains::ui::widgets::keyboard_action::keyboard_action_with_id(
+                control, event, self.scale(1.0), action_id)
+        } else {
+            control.into()
+        }
+    }
+    pub fn artwork(
+        self,
+        media: MediaID,
+        identity: String,
+        width: f32,
+    ) -> Element<'a, Message> {
+        let accessor = &self.root.domains.ui.state.repo_accessor;
+        let art_media = match media {
+            MediaID::Episode(_) => accessor
+                .get_episode_yoke(&media)
+                .ok()
+                .map(|y| MediaID::Series(SeriesID(y.get().series_id.0)))
+                .unwrap_or(media),
+            _ => media,
+        };
+        let iid = match art_media {
+            MediaID::Movie(_) => accessor
+                .get_movie_yoke(&art_media)
+                .ok()
+                .and_then(|y| match y.get().details.primary_poster_iid {
+                    ArchivedOption::Some(id) => Some(id),
+                    _ => None,
+                }),
+            MediaID::Series(_) => accessor
+                .get_series_yoke(&art_media)
+                .ok()
+                .and_then(|y| match y.get().details.primary_poster_iid {
+                    ArchivedOption::Some(id) => Some(id),
+                    _ => None,
+                }),
+            _ => None,
+        };
+        // Existing authenticated artwork component, with all media actions off.
+        // Selection/play/watch actions belong to the adjacent typed controls.
+        let art: Element<'a, crate::domains::ui::messages::UiMessage> =
+            image_for(*art_media.as_uuid())
+                .iid(iid)
+                .skip_request(iid.is_none())
+                .context_menu(false)
+                .hover_scale_enabled(false)
+                .request_size(ImageSize::Poster(
+                    self.root.domains.settings.display.library_poster_quality,
+                ))
+                .display_size(self.scale(width), self.scale(width * 1.5))
+                .tight_bounds()
+                .item_identity(identity)
+                .into();
+        art.map(|_| Message::Noop)
+    }
+}
+
+pub fn duration(ms: Option<u64>) -> String {
+    ms.map(|v| format!("{} min", v.div_ceil(60_000)))
+        .unwrap_or_else(|| "Duration unknown".into())
+}
+pub fn progress_label(progress: Progress) -> &'static str {
+    match progress {
+        Progress::Ordinary => "Usual viewing",
+        Progress::Independent => "Channel progress",
+    }
+}
+pub fn order_label(order: SourceOrder) -> &'static str {
+    match order {
+        SourceOrder::Ordered => "Follow source order",
+        SourceOrder::ShuffledRounds => "Shuffle each round",
+    }
+}
+pub fn turn_label(size: TurnSize) -> String {
+    match size {
+        TurnSize::OneItem => "One episode or movie".into(),
+        TurnSize::EpisodeCount(n) => format!("{n} episodes per turn"),
+        TurnSize::ApproximateTime(ms) => {
+            format!("About {} minutes per turn", ms / 60_000)
+        }
+    }
+}
+pub fn header<'a>(
+    c: Context<'a>,
+    title: impl text::IntoFragment<'a>,
+    back: bool,
+) -> Element<'a, Message> {
+    let mut content = row![c.label(title, 28.0)]
+        .spacing(c.scale(16.0))
+        .align_y(iced::Alignment::Center);
+    if back {
+        content = content.push(c.action("Back", Message::Back, true, false));
+    }
+    content.into()
+}
+pub fn errors<'a>(
+    state: &'a PersonalState,
+    c: Context<'a>,
+) -> Element<'a, Message> {
+    let mut content = column![].spacing(c.scale(8.0));
+    if let Some(error) = &state.error {
+        content = content.push(
+            row![
+                c.label(error, 15.0),
+                c.action("Reload", Message::Refresh, true, false)
+            ]
+            .spacing(12),
+        );
+    }
+    for (id, attempt) in &state.writes {
+        let relevant = match &attempt.payload {
+            super::WritePayload::Save { draft, .. } => {
+                state.draft.as_ref().is_some_and(|d| d.id == draft.id)
+            }
+            super::WritePayload::Manual { media_id, .. } => {
+                matches!(state.presentation.route, Route::WatchRecord(id) if id == *media_id)
+            }
+            super::WritePayload::Follow { .. } => false,
+        };
+        if !relevant || attempt.phase == WritePhase::Committed {
+            continue;
+        }
+        let status: Element<'a, Message> = match attempt.phase {
+            WritePhase::Pending => c.muted("Saving…", 15.0).into(),
+            _ => row![
+                c.label(if attempt.was_uncertain { "This action isn’t confirmed. Retry uses the same request." }
+                    else { "Couldn’t complete this action." }, 15.0),
+                c.action("Retry", Message::RetryWrite(*id), true, true),
+            ].spacing(12).into(),
+        };
+        content = content.push(status);
+    }
+    content.into()
+}

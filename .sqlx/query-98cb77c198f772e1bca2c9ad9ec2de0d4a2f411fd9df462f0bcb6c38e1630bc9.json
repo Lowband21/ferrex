@@ -1,0 +1,14 @@
+{
+  "db_name": "PostgreSQL",
+  "query": "INSERT INTO user_completed_media SELECT (jsonb_populate_record(NULL::user_completed_media,$1)).*",
+  "describe": {
+    "columns": [],
+    "parameters": {
+      "Left": [
+        "Jsonb"
+      ]
+    },
+    "nullable": []
+  },
+  "hash": "98cb77c198f772e1bca2c9ad9ec2de0d4a2f411fd9df462f0bcb6c38e1630bc9"
+}

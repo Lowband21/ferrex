@@ -699,6 +699,10 @@ impl IndicesRepository for PostgresIndicesRepository {
                 ON ucm.media_uuid = mr.id
                AND ucm.media_type = 0
                AND ucm.user_id = $10
+              LEFT JOIN catalog_index_watch_sequence ctx ON ctx.account_id=$10
+              LEFT JOIN user_global_watch_state global_watch
+                ON global_watch.owner_id=$10 AND mr.tmdb_id>0
+               AND global_watch.canonical_media_key='v1:tmdb:movie:'||mr.tmdb_id
              WHERE mf.is_available = TRUE
                AND mr.library_id = $1
                AND msp.library_id = $1
@@ -718,9 +722,9 @@ impl IndicesRepository for PostgresIndicesRepository {
                AND (
                     $11::int2 = 0
                     OR ($11::int2 = 1 AND uwp.media_uuid IS NOT NULL)
-                    OR ($11::int2 = 2 AND ucm.media_uuid IS NOT NULL)
-                    OR ($11::int2 = 3 AND uwp.media_uuid IS NULL AND ucm.media_uuid IS NULL)
-                    OR ($11::int2 = 4 AND GREATEST(COALESCE(uwp.last_watched, 0), COALESCE(ucm.completed_at, 0)) >= $12)
+                    OR ($11::int2 = 2 AND CASE WHEN ctx.global_watch_ready THEN coalesce(global_watch.is_watched,false) ELSE ucm.media_uuid IS NOT NULL END)
+                    OR ($11::int2 = 3 AND uwp.media_uuid IS NULL AND CASE WHEN ctx.global_watch_ready THEN NOT coalesce(global_watch.is_watched,false) ELSE ucm.media_uuid IS NULL END)
+                    OR ($11::int2 = 4 AND (CASE WHEN ctx.global_watch_ready THEN global_watch.last_completed_at ELSE GREATEST(COALESCE(uwp.last_watched, 0), COALESCE(ucm.completed_at, 0)) END)/1000 >= $12)
                )
              ORDER BY CASE WHEN COALESCE(mm.poster_path, '') = '' THEN 1 ELSE 0 END,
                CASE WHEN $13::int2 = 0 THEN msp.title_pos END ASC,
@@ -747,8 +751,8 @@ impl IndicesRepository for PostgresIndicesRepository {
                CASE WHEN $13::int2 = 21 THEN msp.resolution_pos_desc END ASC,
                CASE WHEN $13::int2 = 22 THEN CASE WHEN uwp.duration > 0 THEN (uwp.position::FLOAT8 / NULLIF(uwp.duration::FLOAT8, 0)) ELSE NULL END END ASC NULLS LAST,
                CASE WHEN $13::int2 = 23 THEN CASE WHEN uwp.duration > 0 THEN (uwp.position::FLOAT8 / NULLIF(uwp.duration::FLOAT8, 0)) ELSE NULL END END DESC NULLS LAST,
-               CASE WHEN $13::int2 = 24 THEN GREATEST(COALESCE(uwp.last_watched, 0), COALESCE(ucm.completed_at, 0)) END ASC NULLS LAST,
-               CASE WHEN $13::int2 = 25 THEN GREATEST(COALESCE(uwp.last_watched, 0), COALESCE(ucm.completed_at, 0)) END DESC NULLS LAST,
+               CASE WHEN $13::int2 = 24 THEN (CASE WHEN ctx.global_watch_ready THEN global_watch.last_completed_at ELSE GREATEST(COALESCE(uwp.last_watched, 0), COALESCE(ucm.completed_at, 0)) END) END ASC NULLS LAST,
+               CASE WHEN $13::int2 = 25 THEN (CASE WHEN ctx.global_watch_ready THEN global_watch.last_completed_at ELSE GREATEST(COALESCE(uwp.last_watched, 0), COALESCE(ucm.completed_at, 0)) END) END DESC NULLS LAST,
                msp.title_pos ASC
             "#,
             params.library_id,
