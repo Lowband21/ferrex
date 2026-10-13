@@ -17,7 +17,7 @@ use ferrex_player_playback::{
 use futures::StreamExt;
 use std::time::Duration;
 
-fn playing() -> (State, ChannelPlaybackTicket) {
+pub(super) fn playing() -> (State, ChannelPlaybackTicket) {
     let device = Uuid::new_v4();
     let channel = Uuid::new_v4();
     let mut sessions = vec![ChannelSession {

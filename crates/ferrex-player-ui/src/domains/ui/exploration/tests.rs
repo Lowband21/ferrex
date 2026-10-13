@@ -907,6 +907,8 @@ async fn mismatched_considered_revision_and_late_pages_cannot_supply_save_member
 mod inline_considered;
 #[path = "tests/presentation_state.rs"]
 mod presentation_state;
+#[path = "tests/why_view.rs"]
+mod why_view;
 
 mod mandatory_pipeline;
 #[path = "tests/model_recovery.rs"]

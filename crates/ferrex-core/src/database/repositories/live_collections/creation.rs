@@ -179,12 +179,12 @@ impl LiveCollectionRepository {
             serde_json::from_value(proposal_payload)?;
         let original: DiscoveryRequest =
             serde_json::from_value(stored.request)?;
-        let context: Option<DiscoveryRefinementContext> =
+        let context: Option<crate::application::discovery_plan_edit::DiscoveryStoredRefinementContext> =
             stored.refinement.map(serde_json::from_value).transpose()?;
         let comparison: Option<DiscoveryComparisonContext> =
             stored.comparison.map(serde_json::from_value).transpose()?;
         let rule = context
-            .map(|c| c.rule)
+            .map(|c| c.rule().clone())
             .or_else(|| comparison.map(|c| c.rule))
             .unwrap_or_else(|| DiscoveryRule::from_request(&original))
             .with_eligibility(&proposal);

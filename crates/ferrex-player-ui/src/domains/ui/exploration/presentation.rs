@@ -130,6 +130,16 @@ pub(super) fn update(
                 .presentation
                 .why
                 .interact(target.clone(), action);
+            if matches!(action, why::WhyAction::Close) {
+                let session = target.binding.run.session.session_id;
+                return crate::common::input_focus::search(
+                    state,
+                    super::view::why::trigger_id(&target),
+                )
+                .map(move |m| {
+                    crate::domains::ui::search_sessions::bind(session, m)
+                });
+            }
             if let Some(generation) = effect {
                 let (scope, _) = authority(state).unwrap();
                 let session = target.binding.run.session.session_id;

@@ -999,6 +999,12 @@ impl ApiService for ApiClientAdapter {
             .map_err(|e| RepositoryError::QueryFailed(e.to_string()))
     }
 
+    fn personal_channel_api(
+        &self,
+    ) -> crate::channels::PersonalResult<crate::channels::PersonalChannelApi> {
+        self.client.personal_channel_api()
+    }
+
     async fn channel_capabilities(
         &self,
     ) -> RepositoryResult<ChannelCapabilities> {

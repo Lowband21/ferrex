@@ -208,6 +208,21 @@ fn view_content(
     };
 
     // Pair preview composes below all production search/Save overlays.
+    let content = if !state.interface_mode.is_tenfoot()
+        && state.ordinary_playback.retry_available()
+    {
+        column![
+            container(column![
+                text("The playback action is not confirmed."),
+                button("Retry original action").on_press(DomainMessage::Ui(
+                    crate::domains::ui::playback_ui::PlaybackMessage::Ordinary(
+                        crate::domains::ui::playback_ui::ordinary::Message::Retry,
+                    ).into(),
+                )),
+            ].spacing(8)).padding(12),
+            content,
+        ].into()
+    } else { content };
     let content = crate::domains::ui::views::pair::compose(state, content);
     let content = crate::domains::ui::views::collection_continuation::compose(
         state, content,

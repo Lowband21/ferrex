@@ -39,6 +39,7 @@ pub(crate) struct PlaybackOrigin {
     detail: TenFootDetailState,
     home: TenFootHomeState,
     scroll: Option<(Id, f32)>,
+    personal: Option<super::super::channels::authoring::personal::model::GuardedReturn>,
 }
 
 fn account(state: &State) -> Option<Account> {
@@ -123,6 +124,11 @@ pub(crate) fn capture(state: &mut State) {
         detail: ui.tenfoot_detail.clone(),
         home: ui.tenfoot_home.clone(),
         scroll,
+        personal: (matches!(ui.view, ViewState::Channels)
+            && !state.interface_mode.is_tenfoot()
+            && !ui.channels.personal_finite)
+            .then(|| ui.channels.personal.presentation_return())
+            .flatten(),
     };
     state.domains.ui.state.playback_origin = Some(origin);
 }
@@ -135,6 +141,14 @@ pub(crate) fn restore(state: &mut State) -> Task<DomainMessage> {
     if account(state).as_ref() != Some(&origin.account) {
         return Task::none();
     }
+    let personal_restore = if let Some(saved) = &origin.personal {
+        if !state.domains.ui.state.channels.personal.restore_presentation(saved) {
+            return Task::none();
+        }
+        super::super::channels::personal_root::restore(&saved.token)
+    } else {
+        Task::none()
+    };
     let ui = &mut state.domains.ui.state;
     origin.navigation.restore(ui, &mut state.tab_manager);
     ui.background_shader_state = origin.background;
@@ -154,10 +168,11 @@ pub(crate) fn restore(state: &mut State) -> Task<DomainMessage> {
         state.window_size.height,
         ui.scope.lib_id().map(|id| id.to_uuid()),
     );
-    origin
+    let scroll = origin
         .scroll
         .map(|(id, y)| scroll_to(id, AbsoluteOffset { x: 0.0, y }))
-        .unwrap_or_else(Task::none)
+        .unwrap_or_else(Task::none);
+    Task::batch([scroll, personal_restore])
 }
 
 /// Explicit navigation abandons a pending launch. It must not leave a delayed

@@ -88,6 +88,11 @@ pub fn update(
         }
         message = *inner;
     }
+    if let DomainMessage::Media(crate::domains::media::messages::MediaMessage::SendProgressUpdateWithData(media, ..)) = &message
+        && crate::domains::ui::playback_ui::ordinary::refuses_unkeyed_progress(state, *media)
+    {
+        return Task::none();
+    }
     let collection_before = match &state.domains.ui.state.view {
         crate::domains::ui::types::ViewState::CollectionDetail {
             collection_id,
@@ -103,6 +108,12 @@ pub fn update(
             | DomainMessage::Media(_)
             | DomainMessage::Search(_)
             | DomainMessage::Focus(_)
+    );
+    let refresh_personal = personal_sources_changed(&message) || matches!(
+        &message,
+        DomainMessage::Event(crate::common::messages::CrossDomainEvent::LibraryUpdated
+            | crate::common::messages::CrossDomainEvent::MediaListChanged)
+            | DomainMessage::Media(crate::domains::media::messages::MediaMessage::ProgressUpdateSent(..))
     );
 
     if matches!(
@@ -386,6 +397,11 @@ pub fn update(
     }
 
     tasks.push(crate::domains::library::startup::reconcile(state));
+    tasks.push(crate::domains::ui::channels::personal_root::synchronize(state));
+    tasks.push(crate::domains::ui::playback_ui::ordinary::synchronize(state));
+    if refresh_personal {
+        tasks.push(crate::domains::ui::channels::personal_root::invalidate(state));
+    }
     crate::domains::ui::views::browse_controls::synchronize(state);
     tasks.push(
         crate::domains::ui::views::library_surface::card_summaries::reconcile(
@@ -451,4 +467,24 @@ pub fn update(
     } else {
         tasks
     }
+}
+
+fn personal_sources_changed(message: &DomainMessage) -> bool {
+    use crate::domains::ui::{collections::CollectionsMessage as C, messages::UiMessage};
+    fn completed(value: &C) -> bool {
+        match value {
+            C::RequestCompleted { completion, .. } => completed(completion),
+            C::CreateCompleted(Ok(_))
+            | C::MetadataSaved { result: Ok(_), .. }
+            | C::ArchiveCompleted { result: Ok(_), .. }
+            | C::PickerItemAdded { result: Ok(_), .. }
+            | C::ItemRemoved { result: Ok(_), .. }
+            | C::ItemReordered { result: Ok(_), .. } => true,
+            C::EditsCompleted { result: Ok(outcome), .. }
+            | C::BrowseSaveCompleted { result: Ok(outcome), .. } => matches!(outcome.result,
+                crate::domains::ui::collections::authoring::WriteResult::Saved(_)),
+            _ => false,
+        }
+    }
+    matches!(message, DomainMessage::Ui(UiMessage::Collections(value)) if completed(value))
 }

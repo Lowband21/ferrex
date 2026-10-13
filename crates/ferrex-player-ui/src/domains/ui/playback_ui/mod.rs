@@ -1,3 +1,4 @@
+pub mod ordinary;
 pub(crate) mod origin;
 pub mod update;
 
@@ -8,6 +9,7 @@ pub use update::update_playback_ui;
 
 #[derive(Clone)]
 pub enum PlaybackMessage {
+    Ordinary(ordinary::Message),
     PreparedOverlay {
         attempt: u64,
     },
@@ -49,6 +51,7 @@ impl From<PlaybackMessage> for UiMessage {
 impl PlaybackMessage {
     pub fn name(&self) -> &'static str {
         match self {
+            Self::Ordinary(_) => "UI::IdentifiedOrdinary",
             Self::PreparedOverlay { .. } => "UI::PreparedOverlay",
             Self::NoPlayableEpisode { .. } => "UI::NoPlayableEpisode",
             Self::ResolvedOrdinary { .. } => "UI::ResolvedOrdinary",
@@ -69,6 +72,10 @@ impl PlaybackMessage {
 impl std::fmt::Debug for PlaybackMessage {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Ordinary(value) => f
+                .debug_tuple("UI::IdentifiedOrdinary")
+                .field(value)
+                .finish(),
             Self::PreparedOverlay { attempt } => {
                 write!(f, "UI::PreparedOverlay({attempt})")
             }

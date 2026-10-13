@@ -79,24 +79,47 @@ fn workspace_button_style(
         }
     }
 }
-fn workspace_input_style(
-    surfaces: SurfaceTokens,
-) -> impl Fn(&iced::Theme, text_input::Status) -> text_input::Style + Copy {
-    move |theme, status| {
-        let mut style = text_input::default(theme, status);
-        style.background = surfaces.background(INK).into();
-        style.value = surfaces.primary(WHITE);
-        style.placeholder = surfaces.secondary(MUTED);
-        style.selection = surfaces.focus(FOCUS);
-        style.border.color =
-            if matches!(status, text_input::Status::Focused { .. }) {
-                surfaces.focus(FOCUS)
-            } else {
-                surfaces.border(LINE)
-            };
-        style.border.radius = surfaces.control_radius(6.0).into();
-        style
-    }
+/// Fresh entry and result workspaces retain one native query editor. Context
+/// actions keep their existing IDs and routes while the strip owns its measure.
+pub(crate) fn query_strip<'a>(
+    state: &'a State,
+    leading: Element<'a, Message>,
+    actions: Element<'a, Message>,
+) -> Element<'a, Message> {
+    let scale = state.domains.ui.state.size_provider.scale;
+    let surfaces =
+        SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
+    let query = &state.domains.search.state.query;
+    let input = text_input("Titles, people, or an idea…", query)
+        .id(SEARCH_WINDOW_INPUT_ID)
+        .on_input(|value| Message::Search(SearchMessage::UpdateQuery(value)))
+        .on_submit(Message::Search(SearchMessage::ExecuteSearch))
+        .padding([12.0 * scale, 4.0 * scale])
+        .size(20.0 * scale)
+        .font(iced::Font::with_name("Inter"))
+        .style(move |theme, status| {
+            let mut style = text_input::default(theme, status);
+            style.background = Color::TRANSPARENT.into();
+            style.border.width = 0.0;
+            style.value = surfaces.primary(WHITE);
+            style.placeholder = surfaces.secondary(MUTED);
+            style.selection = surfaces.focus(FOCUS);
+            style
+        });
+    let input = crate::common::editable_input::editable(
+        input,
+        query,
+        iced::widget::Id::from(SEARCH_WINDOW_INPUT_ID),
+    );
+    container(
+        row![leading, input, actions]
+            .spacing(12.0 * scale)
+            .align_y(Alignment::Center),
+    )
+    .padding([12.0 * scale, 24.0 * scale])
+    .height(74.0 * scale)
+    .width(Length::Fill)
+    .into()
 }
 
 pub(crate) fn view(state: &State, detached: bool) -> Element<'_, Message> {
@@ -114,27 +137,7 @@ fn workspace(
         SurfaceTokens::from_sizes(&state.domains.ui.state.size_provider);
     let pad = (16.0 * scale).min(bounds.width * 0.04);
     let discovery = search.discovery.is_some() || search.is_discovering;
-    let input = text_input("Search titles, people, or ideas…", &search.query)
-        .id(iced::widget::Id::new(SEARCH_WINDOW_INPUT_ID))
-        .on_input(|value| {
-            Message::Ui(UiShellMessage::UpdateSearchQuery(value).into())
-        })
-        .on_submit(Message::Ui(UiShellMessage::ExecuteSearch.into()))
-        .padding(Padding {
-            top: 12.0 * scale,
-            right: 88.0 * scale,
-            bottom: 12.0 * scale,
-            left: 12.0 * scale,
-        })
-        .size(17.0 * scale)
-        .font(iced::Font::with_name("Inter"))
-        .style(workspace_input_style(surfaces));
-    let input = crate::common::editable_input::editable(
-        input,
-        &search.query,
-        iced::widget::Id::from(SEARCH_WINDOW_INPUT_ID),
-    );
-    let field_actions = row![
+    let mut field_actions = row![
         input_action(
             Icon::Search,
             "Search · Enter",
@@ -170,22 +173,8 @@ fn workspace(
     ]
     .spacing(4.0 * scale)
     .align_y(Alignment::Center);
-    // The text input reserves the action gutter, so long queries cannot pass
-    // underneath either button. Stacking retains its native focus/IME behavior.
-    let field = Stack::new().push(input).push(
-        container(field_actions)
-            .align_x(iced::alignment::Horizontal::Right)
-            .align_y(iced::alignment::Vertical::Center)
-            .width(Length::Fill)
-            .height(Length::Fill)
-            .padding(Padding {
-                right: 8.0 * scale,
-                ..Padding::ZERO
-            }),
-    );
-    let mut entry = row![field].spacing(4.0 * scale).align_y(Alignment::Center);
     if !detached {
-        entry = entry.push(input_action(
+        field_actions = field_actions.push(input_action(
             Icon::ExternalLink,
             "Pop out",
             "search-pop-out-action",
@@ -195,7 +184,7 @@ fn workspace(
             surfaces,
         ));
     }
-    entry = entry.push(input_action(
+    field_actions = field_actions.push(input_action(
         Icon::X,
         "Close · Esc",
         "search-close-action",
@@ -204,6 +193,8 @@ fn workspace(
         scale,
         surfaces,
     ));
+    let entry =
+        query_strip(state, Space::new().width(0).into(), field_actions.into());
     let status = if state.domains.ui.state.exploration.pending().is_some() {
         None
     } else if search.is_discovering {
@@ -302,17 +293,33 @@ fn workspace(
             summary.push(label)
         };
     }
-    let control_content = column![entry, summary].spacing(8.0 * scale);
-    let controls = container(control_content)
-        .padding(pad)
-        .width(Length::Fill)
-        .style(move |_| container::Style {
-            background: Some(surfaces.surface(TEAL).into()),
-            ..Default::default()
-        });
+    let control_content = column![
+        entry,
+        container(summary).padding([8.0 * scale, 24.0 * scale])
+    ];
+    let controls =
+        container(control_content)
+            .width(Length::Fill)
+            .style(move |_| container::Style {
+                background: Some(surfaces.surface(TEAL).into()),
+                ..Default::default()
+            });
 
-    let inspector =
-        crate::domains::ui::exploration::view::inspector(state, scale);
+    let inline_discovery = discovery && !state.interface_mode.is_tenfoot();
+    let inline_draft = inline_discovery
+        && state
+            .domains
+            .ui
+            .state
+            .exploration
+            .journal
+            .as_ref()
+            .is_some_and(|journal| journal.draft.is_some());
+    let inspector = if inline_draft {
+        None
+    } else {
+        crate::domains::ui::exploration::view::inspector(state, scale)
+    };
     let aside_width = if inspector.is_some() && bounds.width >= 1280.0 * scale {
         304.0 * scale + pad
     } else {
@@ -349,7 +356,13 @@ fn workspace(
     {
         body = body.push(controls);
     }
-    if let Some(interpretation) =
+    if inline_discovery {
+        if let Some(review) =
+            crate::domains::ui::exploration::view::inline_review(state, scale)
+        {
+            body = body.push(review);
+        }
+    } else if let Some(interpretation) =
         crate::domains::ui::exploration::view::interpretation(state, scale)
     {
         body = body.push(interpretation);
@@ -831,8 +844,10 @@ fn result_card<'a>(
         .as_deref()
         .filter(|s| s.contains("matching episode"));
     let has_episode_section = has_episodes || episode_count.is_some();
-    let can_explain =
-        discovery && state.domains.search.state.discovery.is_some();
+    let typed_why = discovery && !state.interface_mode.is_tenfoot();
+    let can_explain = !typed_why
+        && discovery
+        && state.domains.search.state.discovery.is_some();
     let expanded = can_explain
         && state.domains.search.state.explanation_id.as_ref()
             == Some(&result.group_id);
@@ -1309,6 +1324,20 @@ fn result_card<'a>(
                     }),
             )
             .into()
+    } else {
+        content
+    };
+    let content = if typed_why {
+        let media_id = considered_id
+            .or_else(|| crate::domains::ui::exploration::row_id(state, result))
+            .or_else(|| result.media_ref.as_ref().and_then(search_media_id));
+        if let Some(media_id) = media_id {
+            crate::domains::ui::exploration::view::why::card(
+                state, media_id, content, scale,
+            )
+        } else {
+            content
+        }
     } else {
         content
     };

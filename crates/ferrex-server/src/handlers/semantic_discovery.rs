@@ -1,4 +1,5 @@
 //! Explicit discovery transport. Ordinary search never calls these endpoints.
+pub mod plan_edit;
 use crate::infra::{
     app_state::AppState,
     errors::{AppError, AppResult},
@@ -343,6 +344,8 @@ pub async fn pipeline_capabilities(
         classifier_available: enabled,
         max_evaluated_candidates: 100_000,
         max_requested_count: 10_000,
+        // Held until shared routes and the complete compatible slice are reviewed.
+        plan_edit_v1: false,
     })))
 }
 

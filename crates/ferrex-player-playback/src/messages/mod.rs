@@ -14,6 +14,23 @@ use std::time::Duration;
 
 #[derive(Clone)]
 pub enum PlayerMessage {
+    /// Foundation must pass only the current acknowledged executable delivery.
+    PlayPersonalChannelDirective {
+        ticket: crate::channel_mode::PersonalChannelPlaybackTicket,
+        media: MediaFile,
+    },
+    PlayIdentifiedOrdinary {
+        binding: crate::channel_mode::OrdinaryViewingBinding,
+        media: MediaFile,
+    },
+    OrdinaryViewingAcknowledged {
+        request: crate::channel_mode::OrdinaryViewingObservationRequest,
+        receipt: crate::channel_mode::OrdinaryViewingReceipt,
+    },
+    /// The shell retains typed delivery failures; uncertain requests retry exactly.
+    RetryOrdinaryViewingObservation {
+        delivery_id: uuid::Uuid,
+    },
     /// Load an acknowledged channel directive; ordinary entry points stay separate.
     PlayChannelDirective {
         ticket: crate::channel_mode::ChannelPlaybackTicket,
@@ -168,6 +185,22 @@ impl fmt::Debug for PlayerMessage {
         // Using write! macro directly is more efficient than the derived version
         // which builds up intermediate structures
         match self {
+            PlayerMessage::PlayPersonalChannelDirective { ticket, .. } => {
+                write!(
+                    f,
+                    "PlayPersonalChannelDirective({})",
+                    ticket.ticket.directive_id
+                )
+            }
+            PlayerMessage::PlayIdentifiedOrdinary { binding, .. } => {
+                write!(f, "PlayIdentifiedOrdinary({})", binding.delivery_id)
+            }
+            PlayerMessage::OrdinaryViewingAcknowledged { receipt, .. } => {
+                write!(f, "OrdinaryViewingAcknowledged({})", receipt.command_id)
+            }
+            PlayerMessage::RetryOrdinaryViewingObservation { delivery_id } => {
+                write!(f, "RetryOrdinaryViewingObservation({delivery_id})")
+            }
             PlayerMessage::PlayChannelDirective { ticket, .. } => {
                 write!(f, "PlayChannelDirective({})", ticket.directive_id)
             }

@@ -828,6 +828,14 @@ impl ApiService for TestApiService {
                 )
             })
     }
+    fn personal_channel_api(
+        &self,
+    ) -> crate::channels::PersonalResult<crate::channels::PersonalChannelApi> {
+        // The finite fixture does not authorize personal progress or playback.
+        // The channel owner must explicitly supply a personal fixture handle.
+        Err(crate::channels::PersonalChannelError::unsupported())
+    }
+
     async fn channel_capabilities(
         &self,
     ) -> RepositoryResult<ChannelCapabilities> {
@@ -1704,7 +1712,7 @@ impl ApiService for TestApiService {
                 detail: "Fixture capabilities unavailable".into(),
             });
         }
-        Ok(self.inner.read().unwrap().pipeline_capabilities.clone().unwrap_or(ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities{version:1,enabled:false,profiles:Vec::new(),classifier_available:false,max_evaluated_candidates:100_000,max_requested_count:10_000}))
+        Ok(self.inner.read().unwrap().pipeline_capabilities.clone().unwrap_or(ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities{version:1,enabled:false,plan_edit_v1:false,profiles:Vec::new(),classifier_available:false,max_evaluated_candidates:100_000,max_requested_count:10_000}))
     }
     async fn start_discovery(
         &self,

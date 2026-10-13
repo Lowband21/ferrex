@@ -3999,18 +3999,22 @@ impl IntelligenceRepository for PostgresIntelligenceRepository {
             internal_err(format!("begin stale run transaction failed: {e}"))
         })?;
 
-        let run_ids: Vec<Uuid> = sqlx::query_scalar!(
+        let run_ids: Vec<Uuid> = sqlx::query_scalar::<_, Uuid>(
             r#"
             UPDATE intelligence_runs
             SET status = 'failed',
                 error_excerpt = $1,
                 finished_at = COALESCE(finished_at, now()),
+                metadata = CASE WHEN metadata->'request_metadata' ? 'semantic_discovery' THEN
+                    jsonb_set(metadata, '{discovery_interrupted_at_epoch_ms}',
+                        to_jsonb((extract(epoch FROM now()) * 1000)::bigint), true)
+                    ELSE metadata END,
                 updated_at = now()
             WHERE status IN ('queued', 'running')
-            RETURNING id AS "id!"
-            "#,
-            &reason
+            RETURNING id
+            "#
         )
+        .bind(&reason)
         .fetch_all(&mut *tx)
         .await
         .map_err(|e| {

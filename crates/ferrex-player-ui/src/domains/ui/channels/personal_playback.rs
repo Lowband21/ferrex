@@ -1,0 +1,968 @@
+//! Foundation queue and receipt projection above the retained playback bridge.
+use super::{authoring::personal, playback_bridge::personal as bridge, *};
+use ferrex_player_api::channels::{
+    PersonalChannelApi, PersonalChannelError, PersonalDelivery, PersonalResult,
+};
+use std::collections::{HashMap, VecDeque};
+
+#[derive(Debug, Clone)]
+pub struct Context {
+    mode: NegotiatedChannelModeResponse,
+    definition: PersonalChannelDefinitionV2,
+    device_id: Uuid,
+}
+#[derive(Debug, Clone)]
+pub enum Message {
+    Engine(PersonalChannelCommand),
+    Context(Uuid, PersonalResult<Context>),
+    Completed(bridge::Completion),
+    Retry,
+}
+#[derive(Debug, Clone)]
+struct Queued {
+    capture: bridge::Capture,
+    target: Uuid,
+    checkpoint: bool,
+    ticket: Option<PersonalChannelPlaybackTicket>,
+    intent: Option<personal::PlaybackIntent>,
+}
+#[derive(Debug, Clone)]
+enum Transition {
+    Personal {
+        authority: personal::model::Authority,
+        id: Uuid,
+        intent: personal::PlaybackIntent,
+    },
+    Finite(ChannelCommand),
+    Ordinary(crate::domains::ui::playback_ui::PlaybackMessage),
+}
+#[derive(Debug, Clone)]
+struct ContinuationFence {
+    scope: authoring::Scope,
+    attempt: u64,
+    focus_generation: u64,
+}
+impl ContinuationFence {
+    fn capture(state: &State) -> Self {
+        Self {
+            scope: authoring::Scope::capture(state),
+            attempt: state.domains.player.state.playback_attempt,
+            focus_generation: state.focus.input_generation(),
+        }
+    }
+    fn matches(&self, state: &State) -> bool {
+        self.scope == authoring::Scope::capture(state)
+            && self.attempt == state.domains.player.state.playback_attempt
+            && self.focus_generation == state.focus.input_generation()
+    }
+}
+#[derive(Debug, Default)]
+pub(crate) struct Controller {
+    api: Option<PersonalChannelApi>,
+    queue: VecDeque<Queued>,
+    preparing: Option<Queued>,
+    pending: Option<bridge::Pending>,
+    pending_target: Option<Uuid>,
+    mode: ChannelMode,
+    device_id: Uuid,
+    context_valid: bool,
+    sessions: HashMap<Uuid, PersonalChannelSessionV2>,
+    definitions: HashMap<Uuid, PersonalChannelDefinitionV2>,
+    sending: bool,
+    transition: Option<Transition>,
+    finite_exit_id: Option<Uuid>,
+    finite_exit_ack: Option<(Uuid, u64)>,
+    finite_exit_expected_mode: Option<u64>,
+    continuation_fence: Option<ContinuationFence>,
+    pub error: Option<PersonalChannelError>,
+}
+impl Controller {
+    pub fn new(api: PersonalChannelApi) -> Self {
+        Self {
+            api: Some(api),
+            ..Default::default()
+        }
+    }
+    pub(super) fn waiting_finite_exit(&self) -> bool {
+        self.finite_exit_id.is_some()
+    }
+    pub(super) fn api(&self) -> Option<PersonalChannelApi> {
+        self.api.clone()
+    }
+    pub(super) fn retry_available(&self) -> bool {
+        self.pending.is_some()
+            || self.preparing.is_some()
+            || self.finite_exit_id.is_some()
+    }
+}
+fn invalid() -> PersonalChannelError {
+    PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
+}
+fn target(intent: personal::PlaybackIntent) -> Uuid {
+    match intent {
+        personal::PlaybackIntent::Play(id)
+        | personal::PlaybackIntent::Resume(id)
+        | personal::PlaybackIntent::NextTurn(id)
+        | personal::PlaybackIntent::Exit(id)
+        | personal::PlaybackIntent::Retry(id) => id,
+    }
+}
+fn result(
+    state: &mut State,
+    id: Uuid,
+    value: PersonalResult<personal::model::Board>,
+) -> Task<DomainMessage> {
+    let Some(authority) =
+        state.domains.ui.state.channels.personal.authority.clone()
+    else {
+        return Task::none();
+    };
+    super::personal_root::update(
+        state,
+        personal::Message::PlaybackCompleted {
+            authority,
+            intent_id: id,
+            result: value,
+        },
+    )
+}
+pub(crate) fn control(
+    state: &mut State,
+    authority: personal::model::Authority,
+    id: Uuid,
+    intent: personal::PlaybackIntent,
+) -> Task<DomainMessage> {
+    if state.domains.ui.state.channels.personal.authority.as_ref()
+        != Some(&authority)
+    {
+        return Task::none();
+    }
+    if let Some(task) = super::super::playback_ui::ordinary::before_personal(
+        state,
+        authority.clone(),
+        id,
+        intent,
+    ) {
+        return task;
+    }
+    if state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .finite_exit_id
+        .is_some()
+    {
+        return update(state, Message::Retry);
+    }
+    if bridge::retained_ticket(state).is_none()
+        && matches!(
+            intent,
+            personal::PlaybackIntent::Play(_)
+                | personal::PlaybackIntent::Resume(_)
+        )
+        && state
+            .domains
+            .ui
+            .state
+            .channels
+            .mode
+            .mode
+            .active_channel_id
+            .is_some()
+        && matches!(
+            state.domains.player.state.playback_context,
+            ferrex_player_playback::channel_mode::PlaybackContext::Channel(_)
+        )
+    {
+        return exit_finite(state, authority, id, intent);
+    }
+    if state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .pending
+        .as_ref()
+        .is_some_and(|p| p.command_id() == id)
+    {
+        return update(state, Message::Retry);
+    }
+    if state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .preparing
+        .as_ref()
+        .is_some_and(|q| q.capture.command_id == id)
+    {
+        return update(state, Message::Retry);
+    }
+    super::super::playback_ui::origin::capture(state);
+    let ticket = bridge::retained_ticket(state).cloned();
+    let capture = match bridge::Capture::intent(state, id, intent) {
+        Ok(capture) => capture,
+        Err(error) => return result(state, id, Err(error)),
+    };
+    // Old finite command responses cannot deliver behind a personal transition.
+    let channels = &mut state.domains.ui.state.channels;
+    channels.commands = Default::default();
+    channels.queued_commands.clear();
+    channels.terminal_binding = None;
+    channels.ordinary_selected = true;
+    enqueue(
+        state,
+        Queued {
+            capture,
+            target: target(intent),
+            checkpoint: false,
+            ticket,
+            intent: Some(intent),
+        },
+    )
+}
+
+fn exit_finite(
+    state: &mut State,
+    authority: personal::model::Authority,
+    id: Uuid,
+    intent: personal::PlaybackIntent,
+) -> Task<DomainMessage> {
+    super::super::playback_ui::origin::capture(state);
+    state.domains.ui.state.channels.personal_playback.transition =
+        Some(Transition::Personal {
+            authority,
+            id,
+            intent,
+        });
+    state.domains.ui.state.channels.ordinary_selected = false;
+    let observation = super::playback_bridge::outgoing_observation(state);
+    super::playback_bridge::pause_engine(state);
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .continuation_fence = Some(ContinuationFence::capture(state));
+    super::send_command(state, ChannelCommand::Exit { observation })
+}
+
+pub(super) fn before_finite_retire(state: &mut State) -> Task<DomainMessage> {
+    let c = &state.domains.ui.state.channels.personal_playback;
+    if matches!(c.transition, Some(Transition::Personal { .. }))
+        && c.continuation_fence
+            .as_ref()
+            .is_some_and(|f| !f.matches(state))
+    {
+        let Some(Transition::Personal { id, .. }) = state
+            .domains
+            .ui
+            .state
+            .channels
+            .personal_playback
+            .transition
+            .take()
+        else {
+            return Task::none();
+        };
+        return result(state, id, Err(invalid()));
+    }
+    Task::none()
+}
+
+pub(super) fn finite_submitted(
+    state: &mut ChannelsState,
+    command_id: Uuid,
+    exit: bool,
+) {
+    if exit
+        && matches!(
+            state.personal_playback.transition,
+            Some(Transition::Personal { .. })
+        )
+        && state.personal_playback.finite_exit_id.is_none()
+    {
+        state.personal_playback.finite_exit_id = Some(command_id);
+        state.personal_playback.finite_exit_expected_mode = state
+            .commands
+            .pending
+            .as_ref()
+            .map(|request| request.expected_mode_revision);
+    }
+}
+
+pub(super) fn finite_acknowledged(state: &mut State) -> Task<DomainMessage> {
+    let channels = &mut state.domains.ui.state.channels;
+    let Some(id) = channels.personal_playback.finite_exit_id else {
+        return Task::none();
+    };
+    if channels.commands.pending.is_some()
+        || channels.mode.mode.active_channel_id.is_some()
+        || channels.personal_playback.finite_exit_ack
+            != Some((id, channels.mode.mode.revision))
+    {
+        return Task::none();
+    }
+    channels.personal_playback.finite_exit_id = None;
+    channels.personal_playback.finite_exit_ack = None;
+    channels.personal_playback.context_valid = false;
+    let Some(Transition::Personal {
+        authority,
+        id,
+        intent,
+    }) = channels.personal_playback.transition.take()
+    else {
+        return Task::none();
+    };
+    control(state, authority, id, intent)
+}
+
+pub(super) fn finite_received(
+    channels: &mut ChannelsState,
+    id: Uuid,
+    response: &ChannelCommandResponse,
+) {
+    if channels.personal_playback.finite_exit_id == Some(id)
+        && channels
+            .personal_playback
+            .finite_exit_expected_mode
+            .is_some_and(|revision| response.mode.revision > revision)
+        && response.mode.active_channel_id.is_none()
+        && response.directive.is_none()
+    {
+        channels.personal_playback.finite_exit_ack =
+            Some((id, response.mode.revision));
+    }
+}
+
+pub(super) fn start_finite(
+    state: &mut State,
+    command: ChannelCommand,
+) -> Task<DomainMessage> {
+    let Some(ticket) = bridge::retained_ticket(state).cloned() else {
+        return Task::none();
+    };
+    let Some(authority) =
+        state.domains.ui.state.channels.personal.authority.clone()
+    else {
+        return Task::none();
+    };
+    if state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .transition
+        .is_some()
+    {
+        return update(state, Message::Retry);
+    }
+    state.domains.ui.state.channels.personal_playback.transition =
+        Some(Transition::Finite(command));
+    let task = control(
+        state,
+        authority,
+        Uuid::new_v4(),
+        personal::PlaybackIntent::Exit(ticket.ticket.channel_id),
+    );
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .continuation_fence = Some(ContinuationFence::capture(state));
+    task
+}
+fn enqueue(state: &mut State, queued: Queued) -> Task<DomainMessage> {
+    let controller = &mut state.domains.ui.state.channels.personal_playback;
+    if queued.checkpoint
+        && controller
+            .queue
+            .back()
+            .is_some_and(|q| q.checkpoint && q.ticket == queued.ticket)
+    {
+        controller.queue.pop_back();
+    }
+    if controller.queue.len() >= 32 {
+        return result(state, queued.capture.command_id, Err(invalid()));
+    }
+    controller.queue.push_back(queued);
+    drain(state)
+}
+pub(crate) fn start_ordinary(
+    state: &mut State,
+    message: crate::domains::ui::playback_ui::PlaybackMessage,
+) -> Task<DomainMessage> {
+    let Some(ticket) = bridge::retained_ticket(state).cloned() else {
+        return Task::none();
+    };
+    let Some(authority) =
+        state.domains.ui.state.channels.personal.authority.clone()
+    else {
+        return Task::none();
+    };
+    if state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .transition
+        .is_some()
+    {
+        return update(state, Message::Retry);
+    }
+    state.domains.ui.state.channels.personal_playback.transition =
+        Some(Transition::Ordinary(message));
+    let task = control(
+        state,
+        authority,
+        Uuid::new_v4(),
+        personal::PlaybackIntent::Exit(ticket.ticket.channel_id),
+    );
+    state
+        .domains
+        .ui
+        .state
+        .channels
+        .personal_playback
+        .continuation_fence = Some(ContinuationFence::capture(state));
+    task
+}
+fn drain(state: &mut State) -> Task<DomainMessage> {
+    let channels = &mut state.domains.ui.state.channels;
+    let c = &mut channels.personal_playback;
+    if c.pending.is_some() || c.preparing.is_some() {
+        return Task::none();
+    }
+    let Some(queued) = c.queue.pop_front() else {
+        return Task::none();
+    };
+    let id = queued.capture.command_id;
+    if !queued.capture.is_current(state) {
+        let done = if queued.capture.is_user_intent() {
+            result(state, id, Err(invalid()))
+        } else {
+            Task::none()
+        };
+        return Task::batch([done, drain(state)]);
+    }
+    let c = &mut state.domains.ui.state.channels.personal_playback;
+    c.preparing = Some(queued);
+    c.sending = true;
+    context_task(state)
+}
+fn context_task(state: &State) -> Task<DomainMessage> {
+    let channels = &state.domains.ui.state.channels;
+    let c = &channels.personal_playback;
+    let (Some(api), Some(queued)) = (c.api.clone(), &c.preparing) else {
+        return Task::none();
+    };
+    let id = queued.capture.command_id;
+    let target = queued.target;
+    if c.context_valid
+        && !c.device_id.is_nil()
+        && let Some(definition) = c.definitions.get(&target).filter(|d| {
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal
+                .boards
+                .get(&target)
+                .is_none_or(|b| b.definition_revision <= d.revision)
+        })
+    {
+        return Task::done(DomainMessage::Ui(
+            ChannelsMessage::Scoped(
+                channels.epoch,
+                Box::new(ChannelsMessage::PersonalPlayback(Message::Context(
+                    id,
+                    Ok(Context {
+                        mode: NegotiatedChannelModeResponse {
+                            mode: c.mode.clone(),
+                            sessions: c
+                                .sessions
+                                .values()
+                                .cloned()
+                                .map(ChannelSessionDocument::Personal)
+                                .collect(),
+                        },
+                        definition: definition.clone(),
+                        device_id: c.device_id,
+                    }),
+                ))),
+            )
+            .into(),
+        ));
+    }
+    let auth = state.domains.auth.state.auth_service.clone();
+    super::task(
+        channels.epoch,
+        async move {
+            let (mode, definition) =
+                futures::try_join!(api.mode(), api.definition(target))?;
+            let ChannelDocument::Personal(definition) = definition else {
+                return Err(invalid());
+            };
+            if definition.id != target {
+                return Err(invalid());
+            }
+            let device_id =
+                auth.current_device_id().await.map_err(|_| invalid())?;
+            if device_id.is_nil() {
+                return Err(invalid());
+            }
+            api.check_current()?;
+            Ok(Context {
+                mode,
+                definition,
+                device_id,
+            })
+        },
+        move |context| {
+            ChannelsMessage::PersonalPlayback(Message::Context(id, context))
+        },
+    )
+}
+pub(crate) fn update(
+    state: &mut State,
+    message: Message,
+) -> Task<DomainMessage> {
+    match message {
+        Message::Engine(command) => {
+            let Some(ticket) = bridge::retained_ticket(state).cloned() else {
+                return Task::none();
+            };
+            let checkpoint =
+                matches!(command, PersonalChannelCommand::Checkpoint { .. });
+            let capture =
+                match bridge::Capture::engine(state, Uuid::new_v4(), command) {
+                    Ok(capture) => capture,
+                    Err(error) => {
+                        state
+                            .domains
+                            .ui
+                            .state
+                            .channels
+                            .personal_playback
+                            .error = Some(error);
+                        return Task::none();
+                    }
+                };
+            enqueue(
+                state,
+                Queued {
+                    capture,
+                    target: ticket.ticket.channel_id,
+                    checkpoint,
+                    ticket: Some(ticket),
+                    intent: None,
+                },
+            )
+        }
+        Message::Context(id, context) => {
+            let current_capture = state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_playback
+                .preparing
+                .as_ref()
+                .is_some_and(|q| {
+                    q.capture.command_id == id && q.capture.is_current(state)
+                });
+            let channels = &mut state.domains.ui.state.channels;
+            let c = &mut channels.personal_playback;
+            if c.preparing
+                .as_ref()
+                .is_none_or(|q| q.capture.command_id != id)
+            {
+                return Task::none();
+            }
+            let queued = c.preparing.take().unwrap();
+            c.sending = false;
+            let context = match context {
+                Ok(context) => context,
+                Err(error) => {
+                    c.error = Some(error.clone());
+                    let user_intent = queued.capture.is_user_intent();
+                    c.preparing = Some(queued);
+                    let done = if user_intent {
+                        result(state, id, Err(error))
+                    } else {
+                        Task::none()
+                    };
+                    return Task::batch([done, drain(state)]);
+                }
+            };
+            if !current_capture {
+                return result(state, id, Err(invalid()));
+            }
+            let finite_active = context.mode.mode.active_channel_id.is_some_and(|id| context.mode.sessions.iter().any(|s| matches!(s, ChannelSessionDocument::Finite(s) if s.channel_id == id)));
+            if finite_active && queued.capture.is_user_intent() {
+                let Some(
+                    intent @ (personal::PlaybackIntent::Play(_)
+                    | personal::PlaybackIntent::Resume(_)),
+                ) = queued.intent
+                else {
+                    return result(state, id, Err(invalid()));
+                };
+                let channels = &mut state.domains.ui.state.channels;
+                channels.mode = ChannelModeResponse {
+                    mode: context.mode.mode,
+                    sessions: context
+                        .mode
+                        .sessions
+                        .into_iter()
+                        .filter_map(|s| match s {
+                            ChannelSessionDocument::Finite(s) => Some(s),
+                            _ => None,
+                        })
+                        .collect(),
+                };
+                channels.device_id = context.device_id;
+                let Some(authority) = channels.personal.authority.clone()
+                else {
+                    return Task::none();
+                };
+                return exit_finite(state, authority, id, intent);
+            }
+            if context.mode.mode.revision < c.mode.revision {
+                return result(state, id, Err(invalid()));
+            }
+            c.mode = context.mode.mode;
+            c.device_id = context.device_id;
+            c.context_valid = true;
+            c.sessions = context
+                .mode
+                .sessions
+                .into_iter()
+                .filter_map(|s| match s {
+                    ChannelSessionDocument::Personal(s) => {
+                        Some((s.channel_id, s))
+                    }
+                    _ => None,
+                })
+                .collect();
+            let session_revision = c
+                .mode
+                .active_channel_id
+                .and_then(|id| c.sessions.get(&id))
+                .or_else(|| c.sessions.get(&queued.target))
+                .map(|s| s.revision);
+            let active_ticket = c
+                .mode
+                .active_channel_id
+                .and_then(|id| c.sessions.get(&id))
+                .and_then(|s| s.ticket.clone());
+            let definition_revision = Some(context.definition.revision);
+            c.definitions.insert(queued.target, context.definition);
+            let Some(runtime) = &mut channels.personal_runtime else {
+                return result(state, id, Err(invalid()));
+            };
+            let pending = match queued.capture.prepare(
+                runtime,
+                bridge::Context {
+                    device_id: context.device_id,
+                    mode: c.mode.clone(),
+                    session_revision,
+                    definition_revision,
+                    active_ticket,
+                },
+            ) {
+                Ok(pending) => pending,
+                Err(error) => {
+                    c.error = Some(error.clone());
+                    return result(state, id, Err(error));
+                }
+            };
+            c.pending_target = Some(queued.target);
+            c.pending = Some(pending);
+            update(state, Message::Retry)
+        }
+        Message::Retry => {
+            if let Some(id) = state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_playback
+                .finite_exit_id
+            {
+                if state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .commands
+                    .pending
+                    .as_ref()
+                    .is_some_and(|r| r.command_id == id)
+                {
+                    return super::retry_command(state);
+                }
+                return Task::none();
+            }
+            let channels = &mut state.domains.ui.state.channels;
+            let c = &mut channels.personal_playback;
+            if c.sending {
+                return Task::none();
+            }
+            if c.preparing.is_some() {
+                c.sending = true;
+                return context_task(state);
+            }
+            let (Some(pending), Some(runtime)) =
+                (&c.pending, &channels.personal_runtime)
+            else {
+                return drain(state);
+            };
+            c.sending = true;
+            let epoch = channels.epoch;
+            pending.submit(runtime).map(move |completion| {
+                DomainMessage::Ui(
+                    ChannelsMessage::Scoped(
+                        epoch,
+                        Box::new(ChannelsMessage::PersonalPlayback(
+                            Message::Completed(completion),
+                        )),
+                    )
+                    .into(),
+                )
+            })
+        }
+        Message::Completed(completion) => complete(state, completion),
+    }
+}
+fn complete(
+    state: &mut State,
+    completion: bridge::Completion,
+) -> Task<DomainMessage> {
+    let channels = &mut state.domains.ui.state.channels;
+    let c = &mut channels.personal_playback;
+    let Some(pending) = c
+        .pending
+        .clone()
+        .filter(|p| p.command_id() == completion.command_id)
+    else {
+        return Task::none();
+    };
+    c.sending = false;
+    let Some(mut runtime) = channels.personal_runtime.take() else {
+        return Task::none();
+    };
+    let acknowledged = match &completion.result {
+        Ok(response) => pending.acknowledge(
+            &mut runtime,
+            state,
+            response.clone(),
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_playback
+                .mode
+                .revision,
+        ),
+        Err(error) => {
+            pending.failed(&mut runtime, &completion);
+            Err(error.clone())
+        }
+    };
+    if let Err(error) = &acknowledged {
+        runtime.failed(error);
+    }
+    let still_pending = runtime.commands.pending.is_some();
+    state.domains.ui.state.channels.personal_runtime = Some(runtime);
+    let c = &mut state.domains.ui.state.channels.personal_playback;
+    match acknowledged {
+        Err(error) => {
+            c.error = Some(error.clone());
+            c.context_valid = false;
+            if !still_pending {
+                c.pending = None;
+                c.pending_target = None;
+            }
+            let done = if pending.is_user_intent() {
+                result(state, completion.command_id, Err(error))
+            } else {
+                Task::none()
+            };
+            Task::batch([done, drain(state)])
+        }
+        Ok(None) => {
+            c.error = Some(PersonalChannelError::protocol(
+                PersonalDelivery::Uncertain,
+            ));
+            Task::none()
+        }
+        Ok(Some(ack)) => {
+            c.pending = None;
+            c.error = None;
+            let target = c.pending_target.take();
+            if !ack.may_apply(state) {
+                let done = if pending.is_user_intent() {
+                    target
+                        .and_then(|id| {
+                            state
+                                .domains
+                                .ui
+                                .state
+                                .channels
+                                .personal
+                                .boards
+                                .get(&id)
+                                .cloned()
+                        })
+                        .map_or_else(Task::none, |board| {
+                            result(state, completion.command_id, Ok(board))
+                        })
+                } else {
+                    Task::none()
+                };
+                return Task::batch([done, drain(state)]);
+            }
+            if let Some(ticket) = &ack.response.directive {
+                super::super::playback_ui::ordinary::retain_identified_item(state, ticket.ticket.media_id);
+            }
+            let c = &mut state.domains.ui.state.channels.personal_playback;
+            c.mode = ack.response.mode.clone();
+            if let Some(session) = &ack.response.session {
+                c.sessions.insert(session.channel_id, session.clone());
+            }
+            let session = target.and_then(|id| c.sessions.get(&id)).cloned();
+            let definition =
+                target.and_then(|id| c.definitions.get(&id)).cloned();
+            let mode = c.mode.clone();
+            state.domains.ui.state.channels.mode.mode = mode.clone();
+            let board = definition.as_ref().map(|definition| {
+                let labels = state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal
+                    .boards
+                    .get(&definition.id)
+                    .map(|b| {
+                        b.sources
+                            .iter()
+                            .map(|s| (s.target.clone(), s.title.clone()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                personal::commands::board(definition, session.as_ref(), &labels)
+            });
+            state.domains.ui.state.channels.ordinary_selected = false;
+            let projection = match board {
+                Some(board) if pending.is_user_intent() => {
+                    result(state, completion.command_id, board)
+                }
+                Some(Ok(board)) => {
+                    let authority = state
+                        .domains
+                        .ui
+                        .state
+                        .channels
+                        .personal
+                        .authority
+                        .clone()
+                        .unwrap();
+                    super::personal_root::update(
+                        state,
+                        personal::Message::RuntimeSnapshot { authority, board },
+                    )
+                }
+                _ => Task::none(),
+            };
+            let continue_kind = state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_playback
+                .continuation_fence
+                .as_ref()
+                .is_some_and(|f| f.matches(state));
+            let (applied, load_failure) =
+                ack.apply(state, &mode, session.as_ref());
+            let mut tasks = vec![projection, applied.task];
+            for event in applied.events {
+                tasks.push(
+                    crate::common::messages::cross_domain::handle_event(
+                        state, event,
+                    ),
+                );
+            }
+            if let Some(capture) = load_failure {
+                tasks.push(enqueue(
+                    state,
+                    Queued {
+                        capture,
+                        target: target.unwrap(),
+                        checkpoint: false,
+                        ticket: session.as_ref().and_then(|s| s.ticket.clone()),
+                        intent: None,
+                    },
+                ));
+            }
+            tasks.push(drain(state));
+            if !continue_kind && mode.active_channel_id.is_none() {
+                state.domains.ui.state.channels.personal_playback.transition =
+                    None;
+                state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal_playback
+                    .continuation_fence = None;
+            }
+            if continue_kind && mode.active_channel_id.is_none() {
+                let next = match state
+                    .domains
+                    .ui
+                    .state
+                    .channels
+                    .personal_playback
+                    .transition
+                    .take()
+                {
+                    Some(Transition::Finite(command)) => {
+                        Some(DomainMessage::Ui(
+                            ChannelsMessage::Command(command).into(),
+                        ))
+                    }
+                    Some(Transition::Ordinary(message)) => {
+                        Some(DomainMessage::Ui(message.into()))
+                    }
+                    transition => {
+                        state
+                            .domains
+                            .ui
+                            .state
+                            .channels
+                            .personal_playback
+                            .transition = transition;
+                        None
+                    }
+                };
+                if let Some(next) = next {
+                    tasks.push(Task::done(next));
+                }
+            }
+            Task::batch(tasks)
+        }
+    }
+}

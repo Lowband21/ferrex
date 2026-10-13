@@ -3,6 +3,9 @@ use super::*;
 use ferrex_core::player_prelude::{EpisodeLike, Media, MovieLike};
 use ferrex_player_playback::channel_mode as engine;
 
+#[path = "personal_playback_bridge.rs"]
+pub(crate) mod personal;
+
 fn wire(ticket: engine::ChannelPlaybackTicket) -> ChannelPlaybackTicket {
     ChannelPlaybackTicket {
         directive_id: ticket.directive_id,
@@ -34,6 +37,9 @@ fn confirmed(
     state: &State,
     ticket: &ChannelPlaybackTicket,
 ) -> Option<ChannelPlaybackObservation> {
+    if !local_ticket_matches(state, ticket) {
+        return None;
+    }
     let observation =
         ferrex_player_playback::update::confirmed_channel_observation(
             &state.domains.player.state,
@@ -52,6 +58,9 @@ fn confirmed(
 /// Controls carry the completed sample captured before local suspension.
 /// Reject malformed bindings instead of downgrading them to an unobserved exit.
 fn local_ticket_matches(state: &State, ticket: &ChannelPlaybackTicket) -> bool {
+    if personal::retained_ticket(state).is_some() {
+        return false;
+    }
     matches!(&state.domains.player.state.playback_context,
         engine::PlaybackContext::Channel(current) if wire(current.clone()) == *ticket)
 }
@@ -181,6 +190,9 @@ pub(super) fn accepts_observed_command(
     state: &State,
     command: &ChannelCommand,
 ) -> bool {
+    if personal::retained_ticket(state).is_some() {
+        return false;
+    }
     let observation = match command {
         ChannelCommand::Checkpoint { observation }
         | ChannelCommand::Pause { observation } => Some(observation),
@@ -207,6 +219,9 @@ pub(super) fn switch(
     state: &mut State,
     channel_id: Uuid,
 ) -> Task<DomainMessage> {
+    if personal::retained_ticket(state).is_some() {
+        return Task::none();
+    }
     let observation =
         active_ticket(state).and_then(|ticket| confirmed(state, &ticket));
     pause_engine(state);
@@ -219,6 +234,9 @@ pub(super) fn switch(
     )
 }
 pub(super) fn next(state: &mut State) -> Task<DomainMessage> {
+    if personal::retained_ticket(state).is_some() {
+        return Task::none();
+    }
     let Some(ticket) = active_ticket(state) else {
         return Task::none();
     };
@@ -252,6 +270,9 @@ fn skip_with_checkpoint(
     Task::batch([checkpoint, advance])
 }
 pub(super) fn exit(state: &mut State) -> Task<DomainMessage> {
+    if personal::retained_ticket(state).is_some() {
+        return Task::none();
+    }
     let observation =
         active_ticket(state).and_then(|ticket| confirmed(state, &ticket));
     pause_engine(state);
@@ -266,6 +287,9 @@ pub(super) fn command(
     state: &mut State,
     command: engine::ChannelCommand,
 ) -> Task<DomainMessage> {
+    if personal::retained_ticket(state).is_some() {
+        return Task::none();
+    }
     if !accepts_channel_delivery(&state.domains.ui.state.channels) {
         return Task::none();
     }
@@ -385,6 +409,9 @@ pub(super) fn command(
     send_command(state, command)
 }
 pub(super) fn deliver(state: &mut State) -> Task<DomainMessage> {
+    if personal::retained_ticket(state).is_some() {
+        return Task::none();
+    }
     if !accepts_channel_delivery(&state.domains.ui.state.channels) {
         return Task::none();
     }
@@ -405,7 +432,8 @@ pub(super) fn play_acknowledged(
     state: &mut State,
     ticket: ChannelPlaybackTicket,
 ) -> DomainUpdateResult {
-    if !accepts_channel_delivery(&state.domains.ui.state.channels)
+    if personal::retained_ticket(state).is_some()
+        || !accepts_channel_delivery(&state.domains.ui.state.channels)
         || active_ticket(state).as_ref() != Some(&ticket)
     {
         return DomainUpdateResult::task(Task::none());

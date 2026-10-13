@@ -3,8 +3,8 @@ use crate::{
     api::types::{
         history::*,
         semantic_discovery::{
-            DiscoveryComparisonContext, DiscoveryProposal,
-            DiscoveryRefinementContext, DiscoveryRequest, DiscoveryRule,
+            DiscoveryComparisonContext, DiscoveryProposal, DiscoveryRequest,
+            DiscoveryRule,
         },
     },
     application::{
@@ -268,12 +268,12 @@ impl HistoryRepository {
                 }
                 let request: DiscoveryRequest =
                     serde_json::from_value(row.request)?;
-                let refinement: Option<DiscoveryRefinementContext> =
+                let refinement: Option<crate::application::discovery_plan_edit::DiscoveryStoredRefinementContext> =
                     row.refinement.map(serde_json::from_value).transpose()?;
                 let comparison: Option<DiscoveryComparisonContext> =
                     row.comparison.map(serde_json::from_value).transpose()?;
                 let rule = refinement
-                    .map(|r| r.rule)
+                    .map(|r| r.rule().clone())
                     .or_else(|| comparison.map(|r| r.rule))
                     .unwrap_or_else(|| DiscoveryRule::from_request(&request));
                 let proposal: Option<DiscoveryProposal> =

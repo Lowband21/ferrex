@@ -2,6 +2,8 @@
 pub mod authoring;
 pub(crate) mod ordinary_transition;
 pub(crate) mod playback_bridge;
+pub(crate) mod personal_root;
+pub(crate) mod personal_playback;
 mod presentation;
 mod text_probe;
 pub mod upcoming;
@@ -42,6 +44,15 @@ pub struct ChannelsState {
     pub save_command_id: Option<Uuid>,
     pub save_attempt: Option<authoring::SaveAttempt>,
     pub authoring_scope: Option<authoring::Scope>,
+    pub personal: authoring::personal::PersonalState,
+    pub(crate) personal_io: Option<authoring::personal::Io>,
+    pub(crate) personal_runtime: Option<authoring::personal::runtime::Runtime>,
+    pub(crate) personal_content: Option<crate::common::messages::ContentTaskAuthority>,
+    pub(crate) personal_scope: Option<personal_root::Scope>,
+    pub(crate) personal_parent: Option<(authoring::personal::model::Authority, Uuid, super::shell_ui::return_point::NavigationReturnPoint)>,
+    /// A tagged finite definition continues through its existing authoring path.
+    pub(crate) personal_finite: bool,
+    pub(crate) personal_playback: personal_playback::Controller,
     pub preview_request: Option<Uuid>,
     pub refresh_request: Option<Uuid>,
     pub archive_request: Option<Uuid>,
@@ -137,6 +148,9 @@ impl ChannelDraft {
 }
 #[derive(Debug, Clone)]
 pub enum ChannelsMessage {
+    PersonalPlayback(personal_playback::Message),
+    Personal(authoring::personal::Message),
+    PersonalDirectory,
     Engine(ferrex_player_playback::channel_mode::ChannelCommand),
     PlayAcknowledged(ChannelPlaybackTicket),
     OrdinaryReconciled(Result<(ChannelModeResponse, Uuid), String>),
@@ -258,6 +272,7 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
         state.domains.ui.state.channels.epoch = Uuid::new_v4();
     }
     let api = state.api_service.clone();
+    let personal_api = state.domains.ui.state.channels.personal_playback.api();
     let auth = state.domains.auth.state.auth_service.clone();
     let request_id = Uuid::new_v4();
     state.domains.ui.state.channels.authoring_scope =
@@ -277,7 +292,18 @@ fn refresh(state: &mut State) -> Task<DomainMessage> {
             }
             let definitions =
                 api.list_channels().await.map_err(|e| e.to_string())?;
-            let mode = api.channel_mode().await.map_err(|e| e.to_string())?;
+            let mode = if let Some(personal) = personal_api {
+                let mode = personal.mode().await.map_err(|e| e.to_string())?;
+                ChannelModeResponse {
+                    mode: mode.mode,
+                    sessions: mode.sessions.into_iter().filter_map(|session| match session {
+                        ChannelSessionDocument::Finite(session) => Some(session),
+                        ChannelSessionDocument::Personal(_) => None,
+                    }).collect(),
+                }
+            } else {
+                api.channel_mode().await.map_err(|e| e.to_string())?
+            };
             let device_id =
                 auth.current_device_id().await.map_err(|e| e.to_string())?;
             Ok((definitions, mode, device_id))
@@ -289,6 +315,20 @@ fn send_command(
     state: &mut State,
     command: ChannelCommand,
 ) -> Task<DomainMessage> {
+    if matches!(&command, ChannelCommand::Start { .. } | ChannelCommand::Resume { .. } | ChannelCommand::Switch { .. })
+        && let Some(task) = super::playback_ui::ordinary::before_finite(state, command.clone())
+    {
+        return task;
+    }
+    if matches!(&command, ChannelCommand::Start { .. } | ChannelCommand::Resume { .. } | ChannelCommand::Switch { .. })
+        && playback_bridge::personal::retained_ticket(state).is_some()
+    {
+        let command = match command {
+            ChannelCommand::Switch { channel_id, .. } => ChannelCommand::Start { channel_id },
+            command => command,
+        };
+        return personal_playback::start_finite(state, command);
+    }
     if !playback_bridge::accepts_observed_command(state, &command) {
         return Task::none();
     }
@@ -408,10 +448,13 @@ fn send_command(
     if let Some(binding) = terminal_binding.as_mut() {
         binding.command_id = request.command_id;
     }
+    let command_id = request.command_id;
+    let exiting = matches!(request.command, ChannelCommand::Exit { .. });
     if let Err(error) = s.commands.begin(request) {
         s.error = Some(error.into());
         return Task::none();
     }
+    personal_playback::finite_submitted(s, command_id, exiting);
     s.terminal_binding = terminal_binding;
     s.upcoming_apply = upcoming_apply;
     retry_command(state)
@@ -477,6 +520,11 @@ fn verify_save_task(
 /// Activate data for a route already committed by the shell, preserving the
 /// existing account/epoch checks and busy-authoring refresh guard.
 pub(crate) fn activate(state: &mut State) -> DomainUpdateResult {
+    if !state.interface_mode.is_tenfoot() {
+        state.domains.ui.state.channels.personal_parent = None;
+        state.domains.ui.state.channels.personal_finite = false;
+        return DomainUpdateResult::task(personal_root::synchronize(state));
+    }
     update(state, ChannelsMessage::Refresh)
 }
 
@@ -517,6 +565,16 @@ pub fn update(
             ),
         );
     }
+    if let ChannelsMessage::Personal(message) = message {
+        return DomainUpdateResult::task(personal_root::update(state, message));
+    }
+    if let ChannelsMessage::PersonalPlayback(message) = message {
+        return DomainUpdateResult::task(personal_playback::update(state, message));
+    }
+    if matches!(message, ChannelsMessage::PersonalDirectory) {
+        state.domains.ui.state.channels.personal_finite = false;
+        return DomainUpdateResult::task(personal_root::synchronize(state));
+    }
     let runtime_failure = matches!(&message, ChannelsMessage::CommandCompleted(id, Err(_))
         if state.domains.ui.state.channels.commands.pending.as_ref().is_some_and(|request|
             request.command_id == *id && !matches!(request.command, ChannelCommand::ApplyUpcoming { .. })));
@@ -541,6 +599,9 @@ pub fn update(
         }
         ChannelsMessage::Switch => {
             if let Some(id) = state.domains.ui.state.channels.selected {
+                if playback_bridge::personal::retained_ticket(state).is_some() {
+                    return DomainUpdateResult::task(personal_playback::start_finite(state, ChannelCommand::Start { channel_id: id }));
+                }
                 return DomainUpdateResult::task(playback_bridge::switch(
                     state, id,
                 ));
@@ -571,6 +632,9 @@ pub fn update(
     }
     match message {
         ChannelsMessage::Scoped(..)
+        | ChannelsMessage::Personal(_)
+        | ChannelsMessage::PersonalPlayback(_)
+        | ChannelsMessage::PersonalDirectory
         | ChannelsMessage::Engine(_)
         | ChannelsMessage::PlayAcknowledged(_)
         | ChannelsMessage::OrdinaryReconciled(_) => unreachable!(),
@@ -1205,6 +1269,9 @@ pub fn update(
         }
         ChannelsMessage::RetryCommand => work = retry_command(state),
         ChannelsMessage::Recover => {
+            if s.personal_playback.waiting_finite_exit() {
+                return DomainUpdateResult::task(retry_command(state));
+            }
             if s.busy {
                 return DomainUpdateResult::task(Task::none());
             }
@@ -1225,6 +1292,7 @@ pub fn update(
                     if response.mode.revision < s.mode.mode.revision {
                         response.directive = None;
                         if s.commands.acknowledge(id, &response) {
+                            personal_playback::finite_received(s, id, &response);
                             s.terminal_binding = None;
                             complete_upcoming_apply(s, id);
                         }
@@ -1237,6 +1305,7 @@ pub fn update(
                                 )
                             });
                         if s.commands.acknowledge(id, &response) {
+                            personal_playback::finite_received(s, id, &response);
                             completed_terminal = s
                                 .terminal_binding
                                 .take()
@@ -1266,6 +1335,9 @@ pub fn update(
                     }
                 }
                 Err(e) => {
+                    if s.personal_playback.waiting_finite_exit() {
+                        s.personal_playback.error = Some(ferrex_player_api::channels::PersonalChannelError::protocol(ferrex_player_api::channels::PersonalDelivery::Uncertain));
+                    }
                     s.error = Some(
                         if s.commands.pending.as_ref().is_some_and(|request| {
                             matches!(
@@ -1351,8 +1423,10 @@ pub fn update(
     {
         playback_bridge::pause_engine(state);
     }
+    let cancelled_transition = personal_playback::before_finite_retire(state);
     let retired = playback_bridge::retire_completed(state, completed_terminal);
-    work = Task::batch([work, retired.task, playback_bridge::after_ack(state)]);
+    let transition = personal_playback::finite_acknowledged(state);
+    work = Task::batch([work, retired.task, playback_bridge::after_ack(state), cancelled_transition, transition]);
     if state.domains.ui.state.channels.commands.pending.is_none() {
         while let Some(command) =
             state.domains.ui.state.channels.queued_commands.pop_front()
@@ -1430,7 +1504,30 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
     if !crate::domains::ui::views::library_surface::catalogue_bootstrap::poster_ready(state) {
         return crate::domains::ui::views::library_surface::catalogue_bootstrap::loading(state);
     }
+    if !state.interface_mode.is_tenfoot()
+        && !state.domains.ui.state.channels.personal_finite
+    {
+        let view = authoring::personal::view(
+            &state.domains.ui.state.channels.personal,
+            state,
+        )
+        .map(|message| ChannelsMessage::Personal(message).into());
+        let playback = &state.domains.ui.state.channels.personal_playback;
+        if playback.error.is_some() && playback.retry_available() {
+            return column![
+                row![text("The playback action is not confirmed."), button("Retry original action").on_press(ChannelsMessage::PersonalPlayback(personal_playback::Message::Retry).into())].spacing(12),
+                view,
+            ].height(Length::Fill).into();
+        }
+        return view;
+    }
     if let Some(view) = presentation::view(state) {
+        if !state.interface_mode.is_tenfoot() && state.domains.ui.state.channels.personal_finite {
+            return column![
+                button("All channels").on_press(ChannelsMessage::PersonalDirectory.into()),
+                view,
+            ].into();
+        }
         return view;
     }
     use super::theme;
@@ -1486,12 +1583,15 @@ pub fn view(state: &State) -> Element<'_, UiMessage> {
             })
             .on_press_maybe(enabled.then(|| message.into()))
     };
-    let heading = row![
+    let mut heading = row![
         text("Your channels").size(30).width(Length::Fill),
         action("Refresh", ChannelsMessage::Refresh)
     ]
     .align_y(iced::Alignment::Center)
     .spacing(20);
+    if !state.interface_mode.is_tenfoot() && s.personal_finite {
+        heading = heading.push(action("All channels", ChannelsMessage::PersonalDirectory));
+    }
     let mut body = column![].spacing(14).width(Length::Fill);
     let mut sidebar = column![text("Choose a channel").size(18)].spacing(10);
     for attempt in &s.unresolved_saves {

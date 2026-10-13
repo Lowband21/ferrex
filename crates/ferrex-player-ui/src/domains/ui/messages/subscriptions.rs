@@ -72,6 +72,7 @@ pub fn subscription_with_keyboard(
                 state,
             ));
     let mut subscriptions = vec![];
+    subscriptions.push(crate::domains::ui::channels::personal_root::subscription(state));
     let mut needs_frame_tick = false;
     let search_open = state.domains.search.state.presentation.is_open();
     let tenfoot_home_active = is_tenfoot_home_route(state);

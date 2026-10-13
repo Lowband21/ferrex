@@ -29,6 +29,9 @@ pub(in crate::database::repositories) fn require_context_pipelines(
 ) -> Result<()> {
     if let Some(refinement) = refinement {
         require_pipeline(&refinement["rule"])?;
+        if refinement.get("kind").is_some() {
+            serde_json::from_value::<crate::application::discovery_plan_edit::DiscoveryStoredRefinementContext>(refinement.clone())?;
+        }
     }
     if let Some(comparison) = comparison {
         require_pipeline(&comparison["rule"])?;

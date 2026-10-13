@@ -330,13 +330,25 @@ pub fn order_refinement_choices(
     choices: &mut Vec<DiscoveryChoice>,
     context: &DiscoveryRefinementContext,
 ) {
+    order_reviewed_choices(
+        choices,
+        &context.base_order,
+        &context.retained_media_ids,
+    );
+}
+
+pub fn order_reviewed_choices(
+    choices: &mut Vec<DiscoveryChoice>,
+    base_order: &[MediaID],
+    retained_media_ids: &[MediaID],
+) {
     let mut remaining = std::mem::take(choices);
-    for id in &context.base_order {
-        let index = if context.retained_media_ids.contains(id) {
+    for id in base_order {
+        let index = if retained_media_ids.contains(id) {
             remaining.iter().position(|choice| choice.media_id == *id)
         } else {
             remaining.iter().position(|choice| {
-                !context.retained_media_ids.contains(&choice.media_id)
+                !retained_media_ids.contains(&choice.media_id)
             })
         };
         if let Some(index) = index {

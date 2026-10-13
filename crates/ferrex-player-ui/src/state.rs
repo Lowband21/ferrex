@@ -89,6 +89,7 @@ impl InterfaceMode {
 /// Application state - refactored to use domain-driven architecture
 #[derive(Debug)]
 pub struct State {
+    pub(crate) ordinary_playback: crate::domains::ui::playback_ui::ordinary::Controller,
     pub background:
         crate::domains::settings::sections::theme::background::Background,
     /// Opt-in development fixture session; absent in ordinary player startup.
@@ -410,6 +411,7 @@ impl State {
             runtime_config: RuntimeConfig::new(),
             interface_mode,
             design_preview: None,
+            ordinary_playback: Default::default(),
         }
     }
 

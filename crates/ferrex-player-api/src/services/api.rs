@@ -486,7 +486,7 @@ pub trait ApiService: Send + Sync + Debug {
         ))
     }
     async fn discovery_pipeline_capabilities(&self) -> RepositoryResult<ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities>{
-        Ok(ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities{version:1,enabled:false,profiles:Vec::new(),classifier_available:false,max_evaluated_candidates:100_000,max_requested_count:10_000})
+        Ok(ferrex_core::api::types::semantic_discovery::DiscoveryPipelineCapabilities{version:1,enabled:false,plan_edit_v1:false,profiles:Vec::new(),classifier_available:false,max_evaluated_candidates:100_000,max_requested_count:10_000})
     }
 
     async fn start_discovery(
@@ -538,6 +538,14 @@ pub trait ApiService: Send + Sync + Debug {
         &self,
         query: MediaQuery,
     ) -> RepositoryResult<Vec<MediaWithStatus>>;
+
+    /// Capture synchronously before queueing any personal-channel effect.
+    /// The handle fences every later read and immutable write to this login.
+    fn personal_channel_api(
+        &self,
+    ) -> crate::channels::PersonalResult<crate::channels::PersonalChannelApi> {
+        Err(crate::channels::PersonalChannelError::unsupported())
+    }
 
     async fn channel_capabilities(
         &self,

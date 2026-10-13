@@ -488,7 +488,7 @@ impl<T> PreparedPersonal<T> {
 impl ApiClient {
     pub fn personal_channel_api(&self) -> PersonalResult<PersonalChannelApi> {
         let lineage = self
-            .capture_native_lineage()
+            .capture_personal_lineage()
             .map_err(personal_lineage_error)?;
         Ok(PersonalChannelApi {
             client: self.clone(),
@@ -550,7 +550,7 @@ impl PersonalChannelApi {
         query: &[(&str, String)],
     ) -> PersonalResult<T> {
         self.client
-            .native_request(
+            .personal_request(
                 &self.lineage,
                 reqwest::Method::GET,
                 path,
@@ -559,7 +559,6 @@ impl PersonalChannelApi {
                 false,
             )
             .await
-            .map_err(personal_lineage_error)
     }
     /// Authorized collection browsing retains the same captured login lineage.
     pub async fn source_collections(
@@ -628,7 +627,7 @@ impl PersonalChannelApi {
         })?;
         let wire = self
             .client
-            .native_request_bounded(
+            .personal_request_bounded(
                 &self.lineage,
                 reqwest::Method::POST,
                 ferrex_core::api::routes::v1::media::RESOLVE_CARDS,
@@ -637,8 +636,7 @@ impl PersonalChannelApi {
                 false,
                 MEDIA_CARDS_MAX_RESPONSE_BYTES,
             )
-            .await
-            .map_err(personal_lineage_error)?;
+            .await?;
         let response = crate::media_cards::CardSummaryResponse {
             wire,
             session_fence: None,
@@ -691,7 +689,7 @@ impl PersonalChannelApi {
             });
         }
         self.client
-            .native_request(
+            .personal_request(
                 &prepared.lineage,
                 prepared.method.clone(),
                 &prepared.path,
@@ -703,7 +701,6 @@ impl PersonalChannelApi {
                 true,
             )
             .await
-            .map_err(personal_lineage_error)
     }
     pub async fn capabilities(&self) -> PersonalResult<ChannelCapabilities> {
         self.read("/api/v1/channels/capabilities", false).await
@@ -751,7 +748,7 @@ impl PersonalChannelApi {
             PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
         })?;
         self.client
-            .native_request(
+            .personal_request(
                 &self.lineage,
                 reqwest::Method::POST,
                 "/api/v1/channels/personal-preview",
@@ -760,7 +757,6 @@ impl PersonalChannelApi {
                 false,
             )
             .await
-            .map_err(personal_lineage_error)
     }
     pub fn prepare_save(
         &self,
@@ -821,7 +817,7 @@ impl PersonalChannelApi {
             PersonalChannelError::protocol(PersonalDelivery::NotDispatched)
         })?;
         self.client
-            .native_request(
+            .personal_request(
                 &self.lineage,
                 reqwest::Method::POST,
                 "/api/v1/watch/global/query",
@@ -830,7 +826,6 @@ impl PersonalChannelApi {
                 false,
             )
             .await
-            .map_err(personal_lineage_error)
     }
     pub fn prepare_watch(
         &self,

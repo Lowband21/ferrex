@@ -13,7 +13,6 @@ use crate::{
                 },
                 search_workspace,
             },
-            windows::focus::SEARCH_WINDOW_INPUT_ID,
         },
     },
     infra::shader_widgets::material::{
@@ -23,9 +22,7 @@ use crate::{
 };
 use iced::{
     Alignment, Color, Element, Length, Rectangle, Size,
-    widget::{
-        self, Space, column, container, responsive, row, scrollable, text_input,
-    },
+    widget::{self, Space, column, container, responsive, row, scrollable},
 };
 use lucide_icons::Icon;
 use std::sync::OnceLock;
@@ -305,38 +302,17 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
         .width(Length::Fill)
         .into()
     } else {
-        let query = &state.domains.search.state.query;
-        let input = text_input("Titles, people, or an idea…", query)
-            .id(SEARCH_WINDOW_INPUT_ID)
-            .on_input(|v| DomainMessage::Search(SearchMessage::UpdateQuery(v)))
-            .on_submit(DomainMessage::Search(SearchMessage::ExecuteSearch))
-            .padding([12.0 * scale, 4.0 * scale])
-            .size(20.0 * scale)
-            .font(iced::Font::with_name("Inter"))
-            .style(|theme, status| {
-                let mut style = text_input::default(theme, status);
-                style.background = Color::TRANSPARENT.into();
-                style.border.width = 0.0;
-                style.value = Color::from_rgb8(242, 242, 235);
-                style.placeholder = Color::from_rgb8(179, 192, 194);
-                style
-            });
-        let input = crate::common::editable_input::editable(
-            input,
-            query,
-            iced::widget::Id::new(SEARCH_WINDOW_INPUT_ID),
-        );
-        let available = !query.trim().is_empty();
-        container(
+        let available = !state.domains.search.state.query.trim().is_empty();
+        search_workspace::query_strip(
+            state,
+            icon(
+                state,
+                Focus::Back,
+                Icon::ArrowLeft,
+                "Back",
+                activation(&Focus::Back),
+            ),
             row![
-                icon(
-                    state,
-                    Focus::Back,
-                    Icon::ArrowLeft,
-                    "Back",
-                    activation(&Focus::Back)
-                ),
-                input,
                 icon(
                     state,
                     Focus::Lookup,
@@ -354,14 +330,12 @@ fn entry(state: &State, bounds: Size) -> Element<'_, DomainMessage> {
                     available.then(|| DomainMessage::Search(
                         SearchMessage::Discover
                     ))
-                )
+                ),
             ]
             .spacing(12.0 * scale)
-            .align_y(Alignment::Center),
+            .align_y(Alignment::Center)
+            .into(),
         )
-        .padding([12.0 * scale, 24.0 * scale])
-        .width(Length::Fill)
-        .into()
     };
     let content = column![
         material_surface(toolbar, material(MaterialStyle::search(scale))),

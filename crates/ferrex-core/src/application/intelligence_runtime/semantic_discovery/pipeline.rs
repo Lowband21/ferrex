@@ -1587,6 +1587,11 @@ impl IntelligenceRunManager {
                 .revalidate_refinement_parent(&run.corpus, context)
                 .await?;
         }
+        if let Some(accepted) = &run.plan_edit {
+            run.repository
+                .revalidate_plan_edit_parent(&run.corpus, accepted)
+                .await?;
+        }
         target_binding::revalidate_references(run, references).await?;
         let recovery_request = request.output_recovery;
         // The owning stage checks uniqueness, cap and dispatch ordinal. Repeat
@@ -1635,12 +1640,37 @@ impl IntelligenceRunManager {
         let diagnostic_call = Uuid::now_v7();
         let diagnostic_started = Instant::now();
         run.diagnostics.record("provider_request", || json!({"call_id":diagnostic_call,"request":diagnostics::chat_request(&request)}));
-        let response = time::timeout(
+        let progress_stage = if selection_stage {
+            DiscoveryProgressStage::Picks
+        } else {
+            DiscoveryProgressStage::Interpretation
+        };
+        let retry = if recovery_request {
+            Some(DiscoveryProgressRetry::OutputRecovery)
+        } else if correction_ordinal.is_some() {
+            Some(DiscoveryProgressRetry::SelectionCorrection)
+        } else {
+            None
+        };
+        let provider_activity =
+            run.progress.provider(self, progress_stage, retry).await?;
+        let timed_response = time::timeout(
             controls.timeout.unwrap(),
             provider.chat(request, controls),
         )
-        .await
-        .map_err(|_| {
+        .await;
+        run.progress
+            .provider_finished(
+                self,
+                provider_activity,
+                if matches!(&timed_response, Ok(Ok(_))) {
+                    DiscoveryProgressOutcome::Finished
+                } else {
+                    DiscoveryProgressOutcome::Failed
+                },
+            )
+            .await;
+        let response = timed_response.map_err(|_| {
             run.diagnostics.record("provider_error", || json!({"call_id":diagnostic_call,"code":"timeout","latency_ms":diagnostic_started.elapsed().as_millis()}));
             run.usage_known
                 .store(false, std::sync::atomic::Ordering::Relaxed);
@@ -1885,6 +1915,26 @@ impl IntelligenceRunManager {
         references: &[DiscoveryEvidence],
         deadline: Instant,
     ) -> Result<(DiscoveryQueryPlan, String, bool)> {
+        if let Some(accepted) = &run.plan_edit {
+            accepted
+                .validate()
+                .map_err(|e| MediaError::Conflict(e.message))?;
+            run.repository
+                .revalidate_plan_edit_parent(&run.corpus, accepted)
+                .await?;
+            let plan = planning::validate_plan(
+                accepted.preview.canonical_plan.clone(),
+                &run.request,
+            )?;
+            if canonical_hash(&plan)?
+                != canonical_hash(&accepted.preview.canonical_plan)?
+            {
+                return Err(MediaError::Conflict(
+                    "Accepted discovery plan changed".into(),
+                ));
+            }
+            return Ok((plan, "accepted_plan_v1".into(), false));
+        }
         if let Some(context) = &run.refinement
             && context.request.continue_evaluation
         {
@@ -2495,10 +2545,12 @@ impl IntelligenceRunManager {
                                 let identity = format!("planning:{}",run.proposal_id);
                                 let binding = canonical_hash(&(run.proposal_id,"planning_clarification"))?;
                                 let started = Instant::now();
+                                let provider_activity = run.progress.provider(self, DiscoveryProgressStage::Interpretation, None).await?;
                                 let response = provider.research(DiscoveryResearchRequest {
                                     identity, evidence_hash:binding.clone(),criteria:Vec::new(),
                                     state:json!({"version":1,"operation_id":run.proposal_id,"operation_search_limit":provider.evaluation_policy().research_requests_per_operation,"binding_hash":binding,"objective":call.arguments["question"],"search_queries":call.arguments["search_queries"]}),
                                 },evidence_options(run,deadline)?).await;
+                                run.progress.provider_finished(self, provider_activity, if response.is_ok() { DiscoveryProgressOutcome::Finished } else { DiscoveryProgressOutcome::Failed }).await;
                                 match response {
                                     Ok(response)=> {
                                         run.diagnostics.record("planning_clarification", || json!({"binding_hash":binding,"sources":response.sources,"cache_hit":response.cached,"receipt":diagnostics::research_usage(&response.usage),"latency_ms":started.elapsed().as_millis()}));
@@ -2690,6 +2742,11 @@ impl IntelligenceRunManager {
                 .revalidate_refinement_parent(&run.corpus, context)
                 .await?;
         }
+        if let Some(accepted) = &run.plan_edit {
+            run.repository
+                .revalidate_plan_edit_parent(&run.corpus, accepted)
+                .await?;
+        }
         let ids: Vec<_> =
             evidence.iter().map(|e| e.metadata.media_id).collect();
         for chunk in ids.chunks(256) {
@@ -2840,12 +2897,27 @@ impl IntelligenceRunManager {
         {
             return Ok(candidate);
         }
-        let response = time::timeout(
+        let provider_activity = run
+            .progress
+            .provider(self, DiscoveryProgressStage::Evidence, None)
+            .await?;
+        let timed_response = time::timeout(
             controls.timeout.unwrap(),
             provider.classify_prepared(prepared, controls),
         )
-        .await
-        .map_err(|_| {
+        .await;
+        run.progress
+            .provider_finished(
+                self,
+                provider_activity,
+                if matches!(&timed_response, Ok(Ok(_))) {
+                    DiscoveryProgressOutcome::Finished
+                } else {
+                    DiscoveryProgressOutcome::Failed
+                },
+            )
+            .await;
+        let response = timed_response.map_err(|_| {
             run.diagnostics.record("classifier_error", || json!({"call_id":diagnostic_call,"code":"timeout","latency_ms":diagnostic_started.elapsed().as_millis()}));
             invalid(format!(
                 "{EVIDENCE_UNAVAILABLE}classifier stage deadline reached"
@@ -3171,7 +3243,18 @@ impl IntelligenceRunManager {
                 state: json!({"version":1,"binding_hash":binding_hash,"operation_id":run.proposal_id,"operation_search_limit":operation_search_limit,"objective":objective,"search_queries":search_queries,"cache_only":!new_attempt || shared_cache_only}),
             };
             run.diagnostics.record("research_request", || json!({"media_id":candidate.evidence.metadata.media_id,"binding_revision":query_hash,"request":research_request}));
+            let provider_activity = run
+                .progress
+                .provider(self, DiscoveryProgressStage::Evidence, None)
+                .await?;
             let response_result = time::timeout(controls.timeout.unwrap(),provider.research(research_request,controls)).await.map_err(|_| invalid(format!("{EVIDENCE_UNAVAILABLE}research outcome unknown; attempt retained"))).and_then(|r|r.map_err(research_provider_error));
+            run.progress
+                .provider_finished(
+                    self,
+                    provider_activity,
+                    runtime_progress::outcome(&response_result),
+                )
+                .await;
             let response = match response_result {
                 Ok(response) => response,
                 Err(error) => {
@@ -3450,13 +3533,47 @@ impl IntelligenceRunManager {
         for (index, evidence) in references.iter_mut().enumerate() {
             evidence.reference = format!("R{}.{}", run.run_id, index + 1);
         }
-        let (plan, planner_model, general_research_attempted) = self
+        let interpretation = run
+            .progress
+            .begin(
+                self,
+                DiscoveryProgressStage::Interpretation,
+                if run.plan_edit.is_some() {
+                    DiscoveryProgressActivity::ValidatingExactPlan
+                } else if run
+                    .refinement
+                    .as_ref()
+                    .is_some_and(|c| c.request.continue_evaluation)
+                {
+                    DiscoveryProgressActivity::ReusingPlan
+                } else {
+                    DiscoveryProgressActivity::Planning
+                },
+            )
+            .await?;
+        let plan_result = self
             .plan_discovery(
                 run,
                 provider.as_ref(),
                 settings,
                 &references,
                 deadline,
+            )
+            .await;
+        run.progress
+            .end(
+                self,
+                interpretation,
+                runtime_progress::outcome(&plan_result),
+            )
+            .await?;
+        let (plan, planner_model, general_research_attempted) = plan_result?;
+        let evidence_activity = run
+            .progress
+            .begin(
+                self,
+                DiscoveryProgressStage::Evidence,
+                DiscoveryProgressActivity::RetrievingAndEvaluating,
             )
             .await?;
         let plan_revision = run
@@ -3500,20 +3617,18 @@ impl IntelligenceRunManager {
         let mut notices = Vec::new();
         // Retained decisions are seeded before the full corpus scan so an
         // interruption cannot lose a Keep or an accepted manual addition.
-        let retained_choices = if let Some(context) = &run.refinement {
-            run.repository
-                .operation_for_proposal(
-                    &run.corpus,
-                    context.request.base_proposal_id,
-                )
-                .await?
-                .record
-                .proposal
-                .map(|proposal| proposal.choices)
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let retained_choices =
+            if let Some(base_proposal_id) = run.reviewed_parent_id() {
+                run.repository
+                    .operation_for_proposal(&run.corpus, base_proposal_id)
+                    .await?
+                    .record
+                    .proposal
+                    .map(|proposal| proposal.choices)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
         let mut seed_pins = run
             .repository
             .evidence_for_ids(
@@ -4200,6 +4315,17 @@ impl IntelligenceRunManager {
                 }
             }
         }
+        run.progress
+            .end(self, evidence_activity, DiscoveryProgressOutcome::Finished)
+            .await?;
+        let picks_activity = run
+            .progress
+            .begin(
+                self,
+                DiscoveryProgressStage::Picks,
+                DiscoveryProgressActivity::Selecting,
+            )
+            .await?;
         if let Some(logic) = &plan.logic {
             request.target_count = logic
                 .result_limit
@@ -4230,20 +4356,18 @@ impl IntelligenceRunManager {
         }
         let mut choices = Vec::new();
         let mut chosen_evidence = Vec::new();
-        let retained_rationales = if let Some(context) = &run.refinement {
-            run.repository
-                .operation_for_proposal(
-                    &run.corpus,
-                    context.request.base_proposal_id,
-                )
-                .await?
-                .record
-                .proposal
-                .map(|proposal| proposal.choices)
-                .unwrap_or_default()
-        } else {
-            Vec::new()
-        };
+        let retained_rationales =
+            if let Some(base_proposal_id) = run.reviewed_parent_id() {
+                run.repository
+                    .operation_for_proposal(&run.corpus, base_proposal_id)
+                    .await?
+                    .record
+                    .proposal
+                    .map(|proposal| proposal.choices)
+                    .unwrap_or_default()
+            } else {
+                Vec::new()
+            };
         for id in &request.pinned_media_ids {
             let c = pins
                 .iter()
@@ -4387,6 +4511,13 @@ impl IntelligenceRunManager {
                 context,
             );
         }
+        if let Some(accepted) = &run.plan_edit {
+            crate::application::discovery_refinement::order_reviewed_choices(
+                &mut choices,
+                &accepted.request.preview_request.reviewed_media_ids,
+                &accepted.preview.retained_media_ids,
+            );
+        }
         self.revalidate_pipeline_evidence(run, &request, &chosen_evidence)
             .await?;
         selection::hydrate_choices(self, run, &mut choices, &chosen_evidence)
@@ -4411,6 +4542,9 @@ impl IntelligenceRunManager {
             notices.push(format!("{} of {} requested picks supplied; all stored eligible candidates remain available in Also considered",choices.len(),request.target_count));
         }
         notices.push("Recommendations and caveats are model-authored. Jev estimates are uncalibrated advice; stored alternatives remain available under Also considered".into());
+        run.progress
+            .end(self, picks_activity, DiscoveryProgressOutcome::Finished)
+            .await?;
         Ok(DiscoveryProposal {
             selection_contract_version: Some(5),
             eligibility: Some(DiscoveryEligibility {

@@ -1,4 +1,6 @@
 use super::{Message, discovery_label, journal::Command, message};
+mod inline;
+pub mod why;
 use crate::{
     common::messages::DomainMessage,
     domains::ui::{messages::UiMessage, shell_ui::UiShellMessage},
@@ -16,6 +18,7 @@ use iced::{
         button, checkbox, column, container, row, scrollable, text_input,
     },
 };
+pub use inline::inline_review;
 
 pub const REFINEMENT_INPUT: &str = "exploration-refinement-input";
 pub const SAVE_TITLE_INPUT: &str = "exploration-save-title-input";
@@ -246,29 +249,36 @@ pub fn interpretation(
     state: &State,
     scale: f32,
 ) -> Option<Element<'_, DomainMessage>> {
+    interpretation_content(state, scale, true)
+}
+fn interpretation_content(
+    state: &State,
+    scale: f32,
+    editable: bool,
+) -> Option<Element<'_, DomainMessage>> {
     let e = &state.domains.ui.state.exploration;
     let proposal = e.displayed()?.record.proposal.as_ref()?;
     let plan = proposal
         .query_plan
         .as_ref()
         .filter(|p| matches!(p.version, 1 | 2 | 3 | 4))?;
-    let mut content = column![
-        row![
-            text("Working interpretation")
-                .size(15.0 * scale)
-                .color(FOCUS),
-            action(
-                "Edit",
-                Message::EditInterpretation,
-                e.can_edit(),
-                false,
-                scale
-            )
-        ]
-        .spacing(12.0 * scale)
-        .align_y(Alignment::Center)
+    let mut heading = row![
+        text("Working interpretation")
+            .size(if editable { 15.0 } else { 20.0 } * scale)
+            .color(if editable { FOCUS } else { WHITE })
     ]
-    .spacing(6.0 * scale);
+    .spacing(12.0 * scale)
+    .align_y(Alignment::Center);
+    if editable {
+        heading = heading.push(action(
+            "Edit",
+            Message::EditInterpretation,
+            e.can_edit(),
+            false,
+            scale,
+        ));
+    }
+    let mut content = column![heading].spacing(6.0 * scale);
     let constraints = ferrex_player_search::types::describe_discovery_filters(
         &plan.hard_filters,
     );
@@ -1139,6 +1149,30 @@ pub fn inspector(
     state: &State,
     scale: f32,
 ) -> Option<Element<'_, DomainMessage>> {
+    let content = inspector_content(state, scale)?;
+    Some(
+        container(scrollable(content).height(Length::Fill))
+            .id("exploration-inspector")
+            .padding(16.0 * scale)
+            .height(Length::Fill)
+            .width(Length::Fill)
+            .style(|_| container::Style {
+                background: Some(PLUM.into()),
+                text_color: Some(WHITE),
+                border: Border {
+                    color: Color::from_rgb8(75, 70, 82),
+                    width: 1.0,
+                    radius: 6.0.into(),
+                },
+                ..Default::default()
+            })
+            .into(),
+    )
+}
+fn inspector_content(
+    state: &State,
+    scale: f32,
+) -> Option<iced::widget::Column<'_, DomainMessage>> {
     if !is_showing(state) {
         return None;
     }
@@ -1478,22 +1512,5 @@ pub fn inspector(
     } else {
         return None;
     }
-    Some(
-        container(scrollable(content).height(Length::Fill))
-            .id("exploration-inspector")
-            .padding(16.0 * scale)
-            .height(Length::Fill)
-            .width(Length::Fill)
-            .style(|_| container::Style {
-                background: Some(PLUM.into()),
-                text_color: Some(WHITE),
-                border: Border {
-                    color: Color::from_rgb8(75, 70, 82),
-                    width: 1.0,
-                    radius: 6.0.into(),
-                },
-                ..Default::default()
-            })
-            .into(),
-    )
+    Some(content)
 }

@@ -28,6 +28,11 @@ struct Operation {
 }
 fn channel_error(error: MediaError) -> CompanionError {
     match error {
+        MediaError::Conflict(reason)
+            if reason == PERSONAL_CHANNEL_UPGRADE_REQUIRED =>
+        {
+            CompanionError::Conflict(PERSONAL_CHANNEL_UPGRADE_REQUIRED)
+        }
         MediaError::NotFound(_) => CompanionError::NotFound,
         MediaError::Conflict(_) | MediaError::InvalidMedia(_) => {
             CompanionError::Conflict("channel_context_changed")
@@ -35,11 +40,40 @@ fn channel_error(error: MediaError) -> CompanionError {
         other => CompanionError::Channel(other),
     }
 }
+fn require_finite_pause_document(document: &Value) -> Result<()> {
+    if document.get("kind").is_some_and(|kind| kind != "finite")
+        || document
+            .pointer("/definition/schema_version")
+            .and_then(Value::as_u64)
+            .is_some_and(|version| version != 1)
+    {
+        return Err(CompanionError::Conflict(
+            PERSONAL_CHANNEL_UPGRADE_REQUIRED,
+        ));
+    }
+    Ok(())
+}
+
 fn digest(value: &Value) -> Result<String> {
     Ok(hex::encode(Sha256::digest(serde_json::to_vec(value)?)))
 }
 
 impl PostgresCompanionRepository {
+    /// `begin` already holds this user's FOR UPDATE lock, which excludes the
+    /// owner-before-mode channel writer. Inspect the active document before the
+    /// finite context decoder or reducer can erase its personal binding.
+    async fn require_finite_pause_context(
+        tx: &mut Tx<'_>,
+        owner: Uuid,
+    ) -> Result<()> {
+        let document = sqlx::query_scalar::<_, Value>(
+            "SELECT c.document FROM channel_modes m JOIN channels c ON c.owner_id=m.owner_id AND c.id::text=m.document->>'active_channel_id' WHERE m.owner_id=$1"
+        ).bind(owner).fetch_optional(&mut **tx).await?;
+        if let Some(document) = document {
+            require_finite_pause_document(&document)?;
+        }
+        Ok(())
+    }
     pub fn pause_service_capabilities() -> PauseServiceCapabilities {
         PauseServiceCapabilities {
             protocol_version: 2,
@@ -175,6 +209,7 @@ impl PostgresCompanionRepository {
             return Err(CompanionError::Conflict("receiver_unavailable"));
         }
         let (_, epoch) = Self::protocol(tx, owner, inc).await?;
+        Self::require_finite_pause_context(tx, owner).await?;
         let (mode, session) = PostgresChannelRepository::new(self.pool.clone())
             .companion_context(tx, owner)
             .await
@@ -559,6 +594,7 @@ impl PostgresCompanionRepository {
         let receiver =
             Self::authority(&mut tx, actor.owner_id, actor.auth_session_id)
                 .await?;
+        Self::require_finite_pause_context(&mut tx, actor.owner_id).await?;
         let (mut mode, session) =
             PostgresChannelRepository::new(self.pool.clone())
                 .companion_context(&mut tx, actor.owner_id)
@@ -760,5 +796,38 @@ impl PostgresCompanionRepository {
         }
         Self::finish(tx, actor).await?;
         Ok(epoch)
+    }
+}
+
+#[cfg(test)]
+mod personal_refusal_tests {
+    use super::*;
+
+    #[test]
+    fn personal_pause_refuses_before_finite_context_and_preserves_stable_code()
+    {
+        for document in [
+            serde_json::json!({"kind":"personal","definition":{"schema_version":2}}),
+            serde_json::json!({"definition":{"schema_version":2}}),
+        ] {
+            assert!(matches!(
+                require_finite_pause_document(&document),
+                Err(CompanionError::Conflict(
+                    PERSONAL_CHANNEL_UPGRADE_REQUIRED
+                ))
+            ));
+        }
+        assert!(
+            require_finite_pause_document(
+                &serde_json::json!({"definition":{"schema_version":1}})
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            channel_error(MediaError::Conflict(
+                PERSONAL_CHANNEL_UPGRADE_REQUIRED.into()
+            )),
+            CompanionError::Conflict(PERSONAL_CHANNEL_UPGRADE_REQUIRED)
+        ));
     }
 }

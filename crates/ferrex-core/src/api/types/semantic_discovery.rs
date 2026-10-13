@@ -5,10 +5,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
 mod failure;
+mod plan_edit;
+mod runtime_progress;
 pub use failure::{
     DiscoveryFailure, DiscoveryFailureDetails, DiscoveryFailureKind,
     DiscoveryFailureReason, DiscoveryFailureStage,
 };
+pub use plan_edit::*;
+pub use runtime_progress::*;
 
 pub const NEMOTRON_MODEL: &str = "nvidia/nemotron-3-super-120b-a12b:free";
 pub const NEMOTRON_PROVIDER: &str = "nvidia";
@@ -279,6 +283,15 @@ pub struct DiscoveryOperation {
     pub rule: DiscoveryRule,
     pub refinement: Option<DiscoveryRefinementRequest>,
     pub comparison: Option<DiscoveryComparisonResult>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan_edit: Option<DiscoveryPlanEditAccepted>,
+    /// Absent for historical runs or unavailable/unsupported progress data.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "runtime_progress::deserialize_optional_progress"
+    )]
+    pub progress: Option<DiscoveryProgressReadback>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
@@ -673,6 +686,8 @@ pub struct DiscoveryPipelineCapabilities {
     pub classifier_available: bool,
     pub max_evaluated_candidates: usize,
     pub max_requested_count: usize,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub plan_edit_v1: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

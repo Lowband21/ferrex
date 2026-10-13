@@ -77,6 +77,42 @@ struct PlayerPlaybackPort;
 
 impl PlaybackUpdatePort for PlayerPlaybackPort {
     type AppMessage = DomainMessage;
+    fn supports_identified_playback() -> bool {
+        true
+    }
+    fn personal_channel_command(
+        command: ferrex_player_playback::channel_mode::PersonalChannelCommand,
+    ) -> iced::Task<Self::AppMessage> {
+        iced::Task::done(DomainMessage::Ui(
+            crate::domains::ui::channels::ChannelsMessage::PersonalPlayback(
+                crate::domains::ui::channels::personal_playback::Message::Engine(command),
+            ).into(),
+        ))
+    }
+    fn ordinary_viewing_observation(
+        request: ferrex_core::domain::watch::OrdinaryViewingObservationRequest,
+    ) -> iced::Task<Self::AppMessage> {
+        iced::Task::done(DomainMessage::Ui(
+            PlaybackMessage::Ordinary(
+                crate::domains::ui::playback_ui::ordinary::Message::Observe(
+                    request,
+                ),
+            )
+            .into(),
+        ))
+    }
+    fn ordinary_viewing_recovery(
+        binding: ferrex_core::domain::watch::OrdinaryViewingBinding,
+    ) -> iced::Task<Self::AppMessage> {
+        iced::Task::done(DomainMessage::Ui(
+            PlaybackMessage::Ordinary(
+                crate::domains::ui::playback_ui::ordinary::Message::Recover(
+                    binding,
+                ),
+            )
+            .into(),
+        ))
+    }
     fn supports_channels() -> bool {
         true
     }
@@ -202,9 +238,9 @@ pub fn update_player(
         state.domains.media.state.pending_resume_position = None;
     }
     let starts = match &message {
-        PlayerMessage::PlayMediaWithId(_, _) | PlayerMessage::PlayMedia(_) => {
-            true
-        }
+        PlayerMessage::PlayMediaWithId(_, _)
+        | PlayerMessage::PlayMedia(_)
+        | PlayerMessage::PlayIdentifiedOrdinary { .. } => true,
         PlayerMessage::ContinueMediaIfCurrent { attempt, .. }
         | PlayerMessage::ContinueMediaExternallyIfCurrent { attempt, .. } => {
             *attempt == state.domains.player.state.playback_attempt
@@ -217,6 +253,8 @@ pub fn update_player(
         }
         state.domains.ui.state.set_loading_video_view(String::new());
     }
+    let legacy_progress =
+        crate::domains::ui::playback_ui::ordinary::legacy::capture(state);
     let navigator = PlayerEpisodeNavigator {
         accessor: state.domains.ui.state.repo_accessor.clone(),
     };
@@ -247,6 +285,15 @@ pub fn update_player(
         )
     };
 
+    crate::domains::ui::playback_ui::ordinary::legacy::after_player_update(
+        state,
+    );
+    let task = result.task.map(move |message| {
+        crate::domains::ui::playback_ui::ordinary::legacy::wrap(
+            legacy_progress.clone(),
+            message,
+        )
+    });
     let events = result
         .events
         .into_iter()
@@ -269,5 +316,5 @@ pub fn update_player(
         })
         .collect();
 
-    DomainUpdateResult::with_events(result.task, events)
+    DomainUpdateResult::with_events(task, events)
 }

@@ -225,6 +225,14 @@ pub fn evidence(state: &State) -> Option<WhyEvidence<'_>> {
         .presentation
         .why
         .target()?;
+    evidence_for_target(state, target)
+}
+
+/// The card and its overlay use the same qualified evidence projection.
+pub fn evidence_for_target<'a>(
+    state: &'a State,
+    target: &'a WhyTarget,
+) -> Option<WhyEvidence<'a>> {
     if !target_is_current(state, target) {
         return None;
     }

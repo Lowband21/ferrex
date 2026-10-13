@@ -565,6 +565,8 @@ fn reviewed_fixture() -> State {
         steering: vec![],
     };
     let op = DiscoveryOperation {
+        plan_edit: None,
+        progress: None,
         request_id,
         authority: grant.clone(),
         record: DiscoveryRunRecord {
@@ -650,6 +652,7 @@ fn terminal_failure_fixture() -> State {
     // Luna. The production view must offer an explicit fresh retry.
     state.domains.ui.state.exploration.pipeline_capabilities =
         Some(DiscoveryPipelineCapabilities {
+            plan_edit_v1: false,
             version: 1,
             enabled: true,
             profiles: vec![DiscoveryPipelineProfile::Luna],
@@ -2585,6 +2588,7 @@ fn native_reliability_reviewed_membership() {
     state.domains.search.state.discovery = current.record.proposal.clone();
     state.domains.ui.state.exploration.pipeline_capabilities =
         Some(DiscoveryPipelineCapabilities {
+            plan_edit_v1: false,
             version: 1,
             enabled: true,
             profiles: vec![

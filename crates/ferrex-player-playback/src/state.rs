@@ -44,6 +44,17 @@ pub struct PlayerDomainState {
     pub delivered_eof: Option<(u64, SessionGeneration)>,
     pub channel_suspended: bool,
     pub playback_context: crate::channel_mode::PlaybackContext,
+    pub identified_playback:
+        Option<crate::channel_mode::IdentifiedPlaybackBinding>,
+    pub pending_identified_playback:
+        Option<crate::channel_mode::IdentifiedPlaybackBinding>,
+    /// Outgoing deliveries survive reset/replacement until their matching receipt.
+    pub ordinary_observations: std::collections::HashMap<
+        uuid::Uuid,
+        crate::channel_mode::OrdinaryObservationQueue,
+    >,
+    pub accepted_ordinary_deliveries: std::collections::HashSet<uuid::Uuid>,
+    pub ordinary_recovery_pending: bool,
     pub accepted_channel_directives: std::collections::HashSet<uuid::Uuid>,
     pub pending_channel_ticket:
         Option<crate::channel_mode::ChannelPlaybackTicket>,
@@ -255,6 +266,11 @@ impl Default for PlayerDomainState {
             delivered_eof: None,
             channel_suspended: false,
             playback_context: Default::default(),
+            identified_playback: None,
+            pending_identified_playback: None,
+            ordinary_observations: Default::default(),
+            accepted_ordinary_deliveries: Default::default(),
+            ordinary_recovery_pending: false,
             accepted_channel_directives: Default::default(),
             pending_channel_ticket: None,
             channel_seek_after: None,
@@ -346,6 +362,9 @@ impl PlayerDomainState {
         self.last_finished_attempt = Some(finished);
         self.channel_suspended = false;
         self.playback_context = Default::default();
+        self.identified_playback = None;
+        self.pending_identified_playback = None;
+        self.ordinary_recovery_pending = false;
         self.pending_channel_ticket = None;
         self.channel_seek_after = None;
         self.current_media = None;

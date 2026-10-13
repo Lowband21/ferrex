@@ -1,4 +1,5 @@
 //! Durable scoped discovery proposals, keyset corpus windows and spend reservations.
+use crate::application::discovery_plan_edit::DiscoveryStoredRefinementContext;
 use crate::{
     api::types::{
         lab::{ProposalStatus, SnapshotRow},
@@ -17,7 +18,9 @@ use uuid::Uuid;
 #[cfg(feature = "discovery-diagnostics")]
 mod diagnostic_export;
 mod evaluation;
+mod plan_edit;
 mod progress;
+mod runtime_progress;
 pub use progress::DiscoveryProgress;
 mod failure;
 mod stored_pipeline;
@@ -98,12 +101,33 @@ impl SemanticDiscoveryRepository {
         comparison: Option<&DiscoveryComparisonContext>,
     ) -> Result<()> {
         let mut tx = self.pool.begin().await?;
-        let policy=sqlx::query!("SELECT background_enabled,monthly_token_budget,monthly_request_budget FROM semantic_discovery_budget WHERE singleton=true FOR UPDATE").fetch_one(&mut *tx).await?;
+        let context = refinement.map(serde_json::to_value).transpose()?;
+        self.reserve_operation_on(
+            &mut tx, id, run_id, corpus, request, background, context,
+            comparison,
+        )
+        .await?;
+        tx.commit().await?;
+        Ok(())
+    }
+
+    async fn reserve_operation_on(
+        &self,
+        connection: &mut PgConnection,
+        id: Uuid,
+        run_id: Uuid,
+        corpus: &AuthorizedCorpus,
+        request: &DiscoveryRequest,
+        background: bool,
+        refinement: Option<serde_json::Value>,
+        comparison: Option<&DiscoveryComparisonContext>,
+    ) -> Result<()> {
+        let policy=sqlx::query!("SELECT background_enabled,monthly_token_budget,monthly_request_budget FROM semantic_discovery_budget WHERE singleton=true FOR UPDATE").fetch_one(&mut *connection).await?;
         // Worst-case bounded prompts + three 2500-token generations. Unknown
         // provider usage remains reserved rather than being recorded as zero.
         let reserved_tokens = DISCOVERY_RESERVED_TOKENS;
         if background {
-            let interactive = sqlx::query!("SELECT EXISTS(SELECT 1 FROM semantic_discovery_runs WHERE NOT background AND status IN ('queued','running')) AS \"active!\"").fetch_one(&mut *tx).await?;
+            let interactive = sqlx::query!("SELECT EXISTS(SELECT 1 FROM semantic_discovery_runs WHERE NOT background AND status IN ('queued','running')) AS \"active!\"").fetch_one(&mut *connection).await?;
             if interactive.active {
                 return Err(MediaError::ConcurrencyLimit(
                     "Interactive discovery takes priority over background work"
@@ -113,7 +137,7 @@ impl SemanticDiscoveryRepository {
             if !policy.background_enabled {
                 return Err(MediaError::InvalidMedia("Background discovery is disabled until an administrator sets a budget".into()));
             }
-            let used=sqlx::query!(r#"SELECT COALESCE(SUM(CASE WHEN status IN ('queued','running') OR NOT usage_known THEN GREATEST(reserved_tokens,accounted_tokens) ELSE accounted_tokens END),0)::bigint AS "tokens!", COALESCE(SUM(CASE WHEN status IN ('queued','running') THEN 9 ELSE charged_requests END),0)::bigint AS "requests!" FROM semantic_discovery_runs WHERE background AND created_at>=date_trunc('month',now())"#).fetch_one(&mut *tx).await?;
+            let used=sqlx::query!(r#"SELECT COALESCE(SUM(CASE WHEN status IN ('queued','running') OR NOT usage_known THEN GREATEST(reserved_tokens,accounted_tokens) ELSE accounted_tokens END),0)::bigint AS "tokens!", COALESCE(SUM(CASE WHEN status IN ('queued','running') THEN 9 ELSE charged_requests END),0)::bigint AS "requests!" FROM semantic_discovery_runs WHERE background AND created_at>=date_trunc('month',now())"#).fetch_one(&mut *connection).await?;
             if used.tokens.saturating_add(reserved_tokens)
                 > policy.monthly_token_budget
                 || used.requests.saturating_add(DISCOVERY_RESERVED_REQUESTS)
@@ -125,16 +149,14 @@ impl SemanticDiscoveryRepository {
             }
         }
         let payload = serde_json::to_value(request)?;
-        let refinement = refinement.map(serde_json::to_value).transpose()?;
         let comparison = comparison.map(serde_json::to_value).transpose()?;
-        let inserted=sqlx::query!("INSERT INTO semantic_discovery_runs(id,run_id,owner_id,request_id,policy_revision,corpus_revision,request,status,background,reserved_tokens,server_id,refinement,comparison) VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,$10,$11,$12)",id,run_id,corpus.account_id(),request.request_id,corpus.policy_revision(),corpus.corpus_revision(),payload,background,reserved_tokens,corpus.server_id(),refinement,comparison).execute(&mut *tx).await;
+        let inserted=sqlx::query!("INSERT INTO semantic_discovery_runs(id,run_id,owner_id,request_id,policy_revision,corpus_revision,request,status,background,reserved_tokens,server_id,refinement,comparison) VALUES($1,$2,$3,$4,$5,$6,$7,'queued',$8,$9,$10,$11,$12)",id,run_id,corpus.account_id(),request.request_id,corpus.policy_revision(),corpus.corpus_revision(),payload,background,reserved_tokens,corpus.server_id(),refinement,comparison).execute(&mut *connection).await;
         if let Err(sqlx::Error::Database(error)) = &inserted {
             if error.is_unique_violation() {
                 return Err(MediaError::ConcurrencyLimit("A discovery request is already active, or this request was already submitted".into()));
             }
         }
         inserted?;
-        tx.commit().await?;
         Ok(())
     }
     /// Mark a provider request before dispatch. A crash, timeout or missing usage
@@ -334,13 +356,13 @@ impl SemanticDiscoveryRepository {
             row.comparison.as_ref(),
         )?;
         let request: DiscoveryRequest = serde_json::from_value(row.request)?;
-        let context: Option<DiscoveryRefinementContext> =
+        let context: Option<DiscoveryStoredRefinementContext> =
             row.refinement.map(serde_json::from_value).transpose()?;
         let comparison: Option<DiscoveryComparisonContext> =
             row.comparison.map(serde_json::from_value).transpose()?;
         let rule = context
             .as_ref()
-            .map(|c| c.rule.clone())
+            .map(|c| c.rule().clone())
             .or_else(|| comparison.as_ref().map(|c| c.rule.clone()))
             .unwrap_or_else(|| DiscoveryRule::from_request(&request));
         let rule = record
@@ -373,6 +395,9 @@ impl SemanticDiscoveryRepository {
             usage_known: row.usage_known,
             provider_requests: i64::from(row.charged_requests),
         });
+        let progress = self
+            .runtime_progress(corpus, id, row.request_id, record.run_id)
+            .await?;
         Ok(DiscoveryOperation {
             request_id: row.request_id,
             authority: DiscoveryAuthority {
@@ -384,8 +409,18 @@ impl SemanticDiscoveryRepository {
             record,
             proposal_revision,
             rule,
-            refinement: context.map(|c| c.request),
+            refinement: context.as_ref().and_then(|c| match c {
+                DiscoveryStoredRefinementContext::Legacy(c) => {
+                    Some(c.request.clone())
+                }
+                DiscoveryStoredRefinementContext::PlanEdit(_) => None,
+            }),
+            plan_edit: context.and_then(|c| match c {
+                DiscoveryStoredRefinementContext::PlanEdit(c) => Some(c),
+                DiscoveryStoredRefinementContext::Legacy(_) => None,
+            }),
             comparison,
+            progress,
         })
     }
 
@@ -453,11 +488,14 @@ impl SemanticDiscoveryRepository {
         )?;
         let parent_comparison: Option<DiscoveryComparisonContext> =
             row.comparison.map(serde_json::from_value).transpose()?;
-        let retained_order = row
-            .refinement
-            .map(serde_json::from_value)
-            .transpose()?
-            .or_else(|| parent_comparison.and_then(|c| c.retained_order));
+        let retained_order = match row.refinement
+            .map(serde_json::from_value::<DiscoveryStoredRefinementContext>)
+            .transpose()? {
+                Some(DiscoveryStoredRefinementContext::Legacy(c)) => Some(c),
+                Some(DiscoveryStoredRefinementContext::PlanEdit(_)) => return Err(MediaError::Conflict(
+                    "Comparison of typed plan edits is not supported; reviewed results remain available".into())),
+                None => parent_comparison.and_then(|c| c.retained_order),
+            };
         let mut packet = serde_json::json!({"intent":base.request.prompt,"filters":base.request.filters,"target_count":base.request.target_count,"retained":base.request.pinned_media_ids,"candidates":base.candidates,"references":base.reference_context,"coverage":base.coverage});
         if let Some(eligibility) = &base.eligibility {
             packet["eligibility"] = serde_json::to_value(eligibility)?;
@@ -550,8 +588,14 @@ impl SemanticDiscoveryRepository {
         };
         self.read_record(corpus, row.id, false).await?;
         require_context_pipelines(row.refinement.as_ref(), None)?;
-        let context: Option<DiscoveryRefinementContext> =
-            row.refinement.map(serde_json::from_value).transpose()?;
+        let context = match row.refinement
+            .map(serde_json::from_value::<DiscoveryStoredRefinementContext>)
+            .transpose()? {
+                Some(DiscoveryStoredRefinementContext::Legacy(c)) => Some(c),
+                Some(DiscoveryStoredRefinementContext::PlanEdit(_)) => return Err(MediaError::Conflict(
+                    "Discovery request identity was used with a different command".into())),
+                None => None,
+            };
         if row.background
             || context
                 .as_ref()

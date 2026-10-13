@@ -4,7 +4,12 @@
 //! navigation, persistence, and window effects outside this crate.
 
 use crate::channel_mode::{
-    ChannelCommand, ChannelObservation, ChannelObservationKind, PlaybackContext,
+    ChannelCommand, ChannelObservation, ChannelObservationKind,
+    IdentifiedPlaybackBinding, OrdinaryEngineObservation,
+    OrdinaryObservationQueue, OrdinaryViewingObservationRequest,
+    OrdinaryViewingTerminal, PersonalChannelCommand,
+    PersonalChannelPlaybackObservation, PersonalCompletionReason,
+    PlaybackContext,
 };
 use crate::{
     constants::player_controls,
@@ -87,6 +92,28 @@ pub trait PlaybackUpdatePort {
         false
     }
     fn channel_command(_command: ChannelCommand) -> Task<Self::AppMessage> {
+        Task::none()
+    }
+    /// Explicit opt-in only after foundation composes the typed reporter/bridge.
+    fn supports_identified_playback() -> bool {
+        false
+    }
+    fn personal_channel_command(
+        _command: PersonalChannelCommand,
+    ) -> Task<Self::AppMessage> {
+        Task::none()
+    }
+    fn ordinary_viewing_observation(
+        _request: OrdinaryViewingObservationRequest,
+    ) -> Task<Self::AppMessage> {
+        Task::none()
+    }
+    /// Foundation drains/reconciles this viewing's pending writes, then issues
+    /// BeginOrdinaryViewing(Resume) with the same viewing ID and a stable begin
+    /// command ID. Only its fresh acknowledged binding can reload the engine.
+    fn ordinary_viewing_recovery(
+        _binding: crate::channel_mode::OrdinaryViewingBinding,
+    ) -> Task<Self::AppMessage> {
         Task::none()
     }
 
@@ -463,6 +490,17 @@ where
         return Some(channel_snapshot_task::<P>(state, snapshot, kind));
     }
 
+    if snapshot.state == PlaybackState::Failed
+        && snapshot.target.backend == BackendKind::Mpv
+        && matches!(
+            state.identified_playback,
+            Some(IdentifiedPlaybackBinding::Ordinary(_))
+        )
+    {
+        state.backend_request = mpv_runtime_failure_fallback_request();
+        return Some(request_ordinary_recovery::<P>(state));
+    }
+
     match snapshot.state {
         PlaybackState::Ended => match snapshot.end_reason {
             Some(EndReason::Eof) => Some(Task::done(P::playback_message(
@@ -499,9 +537,9 @@ where
             let progress = final_progress.map_or_else(
                 Task::none,
                 |(media_id, position, duration)| {
-                    Task::done(P::send_progress_update(
-                        media_id, position, duration,
-                    ))
+                    reported_progress_task::<P>(
+                        media_id, position, duration, state,
+                    )
                 },
             );
             if let Some((_, position, _)) = final_progress
@@ -526,9 +564,9 @@ where
                 .unwrap_or_else(|| "Playback backend failed".to_string());
             let progress = final_snapshot_progress(state, snapshot)
                 .map_or_else(Task::none, |(media_id, position, duration)| {
-                    Task::done(P::send_progress_update(
-                        media_id, position, duration,
-                    ))
+                    reported_progress_task::<P>(
+                        media_id, position, duration, state,
+                    )
                 });
             close_video(state);
             ui.set_video_error(message);
@@ -585,6 +623,42 @@ where
     let state: &mut PlayerDomainState = context.playback;
     let window_size = context.window_size;
 
+    if matches!(
+        state.identified_playback,
+        Some(IdentifiedPlaybackBinding::Ordinary(_))
+    ) {
+        if matches!(message, PlayerMessage::Reload) {
+            return DomainUpdateResult::task(request_ordinary_recovery::<P>(
+                state,
+            ));
+        }
+        if matches!(
+            message,
+            PlayerMessage::PlayExternal
+                | PlayerMessage::PlayExternalIfCurrent(_)
+        ) {
+            context.ui.set_video_error("Identified external playback is not supported by this reporter".into());
+            return DomainUpdateResult::task(Task::none());
+        }
+        if matches!(
+            message,
+            PlayerMessage::SeekRelease
+                | PlayerMessage::SeekTo(_)
+                | PlayerMessage::SeekRelative(_)
+        ) {
+            state.channel_seek_after =
+                state.playback_snapshot().and_then(|s| s.last_sequence);
+        }
+    }
+    if let Some(IdentifiedPlaybackBinding::PersonalChannel(ticket)) =
+        state.identified_playback.clone()
+        && matches!(message, PlayerMessage::Reload)
+    {
+        suspend_channel_control(state);
+        return DomainUpdateResult::task(P::personal_channel_command(
+            PersonalChannelCommand::RetryCurrent { ticket },
+        ));
+    }
     if let PlaybackContext::Channel(ticket) = state.playback_context.clone() {
         let command = match &message {
             PlayerMessage::NextEpisode => Some(ChannelCommand::Skip {
@@ -648,7 +722,9 @@ where
                 _ => {}
             }
             suspend_channel_control(state);
-            return DomainUpdateResult::task(P::channel_command(command));
+            return DomainUpdateResult::task(bound_channel_command_task::<P>(
+                state, command,
+            ));
         }
         if matches!(
             message,
@@ -677,6 +753,98 @@ where
     }
 
     match message {
+        PlayerMessage::PlayPersonalChannelDirective { ticket, media } => {
+            if !P::supports_identified_playback()
+                || !P::supports_channels()
+                || ticket.viewing_binding.version != 1
+                || !ticket.viewing_binding.canonical_media_key.is_valid()
+                || ticket.ticket.media_id != media.media_id
+                || !matches!(
+                    ticket.ticket.media_id,
+                    MediaID::Movie(_) | MediaID::Episode(_)
+                )
+                || state
+                    .accepted_channel_directives
+                    .contains(&ticket.ticket.directive_id)
+            {
+                context.ui.set_video_error("Personal playback requires a current acknowledged binding and connected reporter".into());
+                return DomainUpdateResult::task(Task::none());
+            }
+            let finite = ticket.ticket.clone().into();
+            state.pending_identified_playback =
+                Some(IdentifiedPlaybackBinding::PersonalChannel(ticket));
+            update_player::<P>(
+                context,
+                PlayerMessage::PlayChannelDirective {
+                    ticket: finite,
+                    media,
+                },
+            )
+        }
+        PlayerMessage::PlayIdentifiedOrdinary { binding, media } => {
+            if !P::supports_identified_playback() || binding.version != 1
+                || binding.progress_policy != ferrex_core::domain::watch::ChannelProgressPolicy::Ordinary
+                || !binding.canonical_media_key.is_valid()
+                || binding.media_id != media.media_id
+                || !matches!(binding.media_id, MediaID::Movie(_) | MediaID::Episode(_))
+            {
+                context.ui.set_video_error("Ordinary playback requires a current acknowledged viewing and connected reporter".into());
+                return DomainUpdateResult::task(Task::none());
+            }
+            if !state
+                .accepted_ordinary_deliveries
+                .insert(binding.delivery_id)
+            {
+                return DomainUpdateResult::task(Task::none());
+            }
+            state.ordinary_observations.insert(
+                binding.delivery_id,
+                OrdinaryObservationQueue::new(binding.clone()),
+            );
+            let media_id = binding.media_id;
+            state.pending_identified_playback =
+                Some(IdentifiedPlaybackBinding::Ordinary(binding));
+            state.pending_channel_ticket = None;
+            update_player::<P>(
+                context,
+                PlayerMessage::PlayMediaWithId(media, media_id),
+            )
+        }
+        PlayerMessage::OrdinaryViewingAcknowledged { request, receipt } => {
+            let Some(queue) = state
+                .ordinary_observations
+                .get_mut(&request.binding.delivery_id)
+            else {
+                return DomainUpdateResult::task(Task::none());
+            };
+            if !queue.acknowledge(&request, &receipt) {
+                return DomainUpdateResult::task(Task::none());
+            }
+            if let Some(IdentifiedPlaybackBinding::Ordinary(binding)) =
+                &mut state.identified_playback
+                && binding.delivery_id == request.binding.delivery_id
+            {
+                *binding = queue.binding().clone();
+            }
+            let closed = queue.is_closed();
+            let next = queue
+                .dispatch()
+                .map_or_else(Task::none, P::ordinary_viewing_observation);
+            if closed {
+                state
+                    .ordinary_observations
+                    .remove(&request.binding.delivery_id);
+            }
+            DomainUpdateResult::task(next)
+        }
+        PlayerMessage::RetryOrdinaryViewingObservation { delivery_id } => {
+            let retry = state
+                .ordinary_observations
+                .get_mut(&delivery_id)
+                .and_then(|queue| queue.pending().cloned())
+                .map_or_else(Task::none, P::ordinary_viewing_observation);
+            DomainUpdateResult::task(retry)
+        }
         PlayerMessage::PlayChannelDirective { ticket, media } => {
             if !P::supports_channels() {
                 context.ui.set_video_error(
@@ -753,25 +921,36 @@ where
                 state.playback_context.clone()
             {
                 state.delivered_eof = Some((attempt, generation));
-                return DomainUpdateResult::task(P::channel_command(
-                    ChannelCommand::Observation(ChannelObservation {
-                        ticket,
-                        local_engine_generation: generation.get(),
-                        event_sequence: sequence,
-                        kind: ChannelObservationKind::Eof,
-                        position_ms: snapshot
-                            .position
-                            .as_millis()
-                            .min(u64::MAX as u128)
-                            as u64,
-                        duration_ms: snapshot.duration.map(|v| {
-                            v.as_millis().min(u64::MAX as u128) as u64
+                return DomainUpdateResult::task(
+                    bound_channel_command_task::<P>(
+                        state,
+                        ChannelCommand::Observation(ChannelObservation {
+                            ticket,
+                            local_engine_generation: generation.get(),
+                            event_sequence: sequence,
+                            kind: ChannelObservationKind::Eof,
+                            position_ms: snapshot
+                                .position
+                                .as_millis()
+                                .min(u64::MAX as u128)
+                                as u64,
+                            duration_ms: snapshot.duration.map(|v| {
+                                v.as_millis().min(u64::MAX as u128) as u64
+                            }),
                         }),
-                    }),
-                ));
+                    ),
+                );
             }
             state.delivered_eof = Some((attempt, generation));
-            update_player::<P>(context, PlayerMessage::EndOfStream)
+            let final_sample = ordinary_snapshot_task::<P>(
+                state,
+                &snapshot,
+                OrdinaryViewingTerminal::Eof,
+            );
+            let mut result =
+                update_player::<P>(context, PlayerMessage::EndOfStream);
+            result.task = sequence_tasks([final_sample, result.task]);
+            result
         }
         PlayerMessage::ResetAttempt(attempt) => {
             if attempt != state.playback_attempt {
@@ -853,9 +1032,13 @@ where
             // Every completed exit path funnels through this message, so one
             // idempotent shell event also restores a dedicated native-player
             // host for stop, EOF, close, back, and home navigation.
+            let final_sample = ordinary_current_task::<P>(
+                state,
+                OrdinaryViewingTerminal::Stop,
+            );
             state.reset();
             DomainUpdateResult::with_events(
-                Task::none(),
+                final_sample,
                 vec![PlaybackWindowEvent::PlaybackExited],
             )
         }
@@ -944,12 +1127,11 @@ where
                     return DomainUpdateResult::task(Task::none());
                 }
                 // Send progress update after seek completes
-                return DomainUpdateResult::task(Task::done(
-                    P::send_progress_update(
-                        media_id,
-                        state.last_valid_position,
-                        state.last_valid_duration,
-                    ),
+                return DomainUpdateResult::task(reported_progress_task::<P>(
+                    media_id,
+                    state.last_valid_position,
+                    state.last_valid_duration,
+                    state,
                 ));
             }
             DomainUpdateResult::task(Task::none())
@@ -997,11 +1179,12 @@ where
                     return DomainUpdateResult::task(Task::none());
                 }
                 // Send progress update after seek completes
-                DomainUpdateResult::task(Task::done(P::send_progress_update(
+                DomainUpdateResult::task(reported_progress_task::<P>(
                     media_id,
                     video_pos,
                     state.last_valid_duration,
-                )))
+                    state,
+                ))
             } else {
                 debug!("SeekDone: Clearing seeking flag (no video)");
                 DomainUpdateResult::task(Task::none())
@@ -1170,6 +1353,17 @@ where
         }
 
         PlayerMessage::EndOfStream => {
+            // Uncorrelated legacy EOF messages cannot close an identified viewing.
+            if matches!(
+                state.identified_playback,
+                Some(IdentifiedPlaybackBinding::Ordinary(_))
+            ) && !state.playback_snapshot().is_some_and(|snapshot| {
+                snapshot.generation == state.playback_generation
+                    && snapshot.state == PlaybackState::Ended
+                    && snapshot.end_reason == Some(EndReason::Eof)
+            }) {
+                return DomainUpdateResult::task(Task::none());
+            }
             info!("End of stream - finalizing playback");
 
             // Capture position and duration for final progress update
@@ -1185,11 +1379,12 @@ where
                         // Persist final progress, then retain the selected
                         // backend for the next episode.
                         let tasks = sequence_tasks([
-                            Task::done(P::send_progress_update(
+                            reported_progress_task::<P>(
                                 MediaID::Episode(current_ep),
                                 position,
                                 duration,
-                            )),
+                                state,
+                            ),
                             Task::done(P::continue_media(
                                 MediaID::Episode(next_ep),
                                 mode,
@@ -1202,9 +1397,9 @@ where
 
                 // Fallback: no next episode -> reset and navigate back
                 let tasks = sequence_tasks([
-                    Task::done(P::send_progress_update(
-                        media_id, position, duration,
-                    )),
+                    reported_progress_task::<P>(
+                        media_id, position, duration, state,
+                    ),
                     Task::done(P::playback_message(
                         PlayerMessage::ResetAttempt(state.playback_attempt),
                     )),
@@ -1841,7 +2036,7 @@ where
 
             if let Some(next_ep_id) = next_opt {
                 let progress_task = if let Some(mid) = mid_opt {
-                    Task::done(P::send_progress_update(mid, pos, dur))
+                    reported_progress_task::<P>(mid, pos, dur, state)
                 } else {
                     Task::none()
                 };
@@ -1898,7 +2093,7 @@ where
 
                 if let Some(prev_ep_id) = prev_opt {
                     let progress_task = if let Some(mid) = mid_opt {
-                        Task::done(P::send_progress_update(mid, p, d))
+                        reported_progress_task::<P>(mid, p, d, state)
                     } else {
                         Task::none()
                     };
@@ -1968,6 +2163,30 @@ where
             )
         }
         PlayerMessage::PlayMediaWithId(media, media_id) => {
+            if state.identified_playback.is_some()
+                && state.pending_identified_playback.is_none()
+                && state.pending_channel_ticket.is_none()
+            {
+                // An unkeyed retry must not replace an identified viewing after
+                // refusal/uncertainty. A new acknowledged delivery sets its
+                // pending binding (or an explicit finite channel ticket) first.
+                context.ui.set_video_error(
+                    "Playback is waiting for an acknowledged start. Retry the original request.".into(),
+                );
+                return DomainUpdateResult::task(Task::none());
+            }
+            let outgoing = match state.identified_playback {
+                Some(IdentifiedPlaybackBinding::Ordinary(_)) => {
+                    ordinary_current_task::<P>(
+                        state,
+                        OrdinaryViewingTerminal::Stop,
+                    )
+                }
+                Some(IdentifiedPlaybackBinding::PersonalChannel(_)) => {
+                    progress_checkpoint_task::<P>(state)
+                }
+                None => Task::none(),
+            };
             let Some(attempt) = state.begin_playback_attempt() else {
                 context.ui.set_video_error(
                     "Playback request identity exhausted".into(),
@@ -1979,6 +2198,9 @@ where
             state.is_loading_video = false;
             state.pending_source_attempt = Some(attempt);
             state.channel_suspended = false;
+            state.identified_playback =
+                state.pending_identified_playback.take();
+            state.ordinary_recovery_pending = false;
             state.playback_context = state
                 .pending_channel_ticket
                 .take()
@@ -2029,19 +2251,24 @@ where
             let server_url = context.server_url.to_string();
             let media_id_string = media.id.to_string();
             let api = Arc::clone(&context.api_service);
-            DomainUpdateResult::task(Task::perform(
-                resolve_playback_stream_source(
-                    api,
-                    server_url,
-                    media_id_string,
+            DomainUpdateResult::task(Task::batch([
+                outgoing,
+                Task::perform(
+                    resolve_playback_stream_source(
+                        api,
+                        server_url,
+                        media_id_string,
+                    ),
+                    move |result| {
+                        P::playback_message(
+                            PlayerMessage::StreamSourceResolved {
+                                attempt,
+                                result,
+                            },
+                        )
+                    },
                 ),
-                move |result| {
-                    P::playback_message(PlayerMessage::StreamSourceResolved {
-                        attempt,
-                        result,
-                    })
-                },
-            ))
+            ]))
         }
 
         // External MPV player messages
@@ -2117,11 +2344,12 @@ where
                 (media_id, next_episode)
             {
                 let tasks = sequence_tasks([
-                    Task::done(P::send_progress_update(
+                    reported_progress_task::<P>(
                         MediaID::Episode(current),
                         final_position,
                         final_duration,
-                    )),
+                        state,
+                    ),
                     Task::done(P::continue_media(
                         MediaID::Episode(next),
                         PlaybackStartMode::External,
@@ -2135,11 +2363,12 @@ where
             }
 
             let tasks = sequence_tasks([
-                Task::done(P::send_progress_update(
+                reported_progress_task::<P>(
                     media_id,
                     final_position,
                     final_duration,
-                )),
+                    state,
+                ),
                 Task::done(P::playback_message(PlayerMessage::ResetAttempt(
                     state.playback_attempt,
                 ))),
@@ -2191,13 +2420,23 @@ where
                     ChannelObservationKind::ConfirmedPosition,
                 ));
             }
+            if matches!(
+                state.identified_playback,
+                Some(IdentifiedPlaybackBinding::Ordinary(_))
+            ) {
+                return DomainUpdateResult::task(ordinary_snapshot_task::<P>(
+                    state,
+                    &snapshot,
+                    OrdinaryViewingTerminal::Heartbeat,
+                ));
+            }
             if let Some((media_id, position, duration)) =
                 final_snapshot_progress(state, &snapshot)
                 && position > 0.0
                 && duration > 0.0
             {
-                return DomainUpdateResult::task(Task::done(
-                    P::send_progress_update(media_id, position, duration),
+                return DomainUpdateResult::task(reported_progress_task::<P>(
+                    media_id, position, duration, state,
                 ));
             }
             DomainUpdateResult::task(Task::none())
@@ -2262,18 +2501,21 @@ where
 
         PlayerMessage::StreamUrlResolutionFailed(message) => {
             let channel_failure = match state.playback_context.clone() {
-                PlaybackContext::Channel(ticket) => P::channel_command(
-                    ChannelCommand::Observation(ChannelObservation {
-                        ticket,
-                        local_engine_generation: state
-                            .playback_generation
-                            .get(),
-                        event_sequence: 0,
-                        kind: ChannelObservationKind::LoadFailed,
-                        position_ms: 0,
-                        duration_ms: None,
-                    }),
-                ),
+                PlaybackContext::Channel(ticket) => {
+                    bound_channel_command_task::<P>(
+                        state,
+                        ChannelCommand::Observation(ChannelObservation {
+                            ticket,
+                            local_engine_generation: state
+                                .playback_generation
+                                .get(),
+                            event_sequence: 0,
+                            kind: ChannelObservationKind::LoadFailed,
+                            position_ms: 0,
+                            duration_ms: None,
+                        }),
+                    )
+                }
                 PlaybackContext::Ordinary => Task::none(),
             };
             state.current_url = None;
@@ -2319,8 +2561,9 @@ where
             {
                 return DomainUpdateResult::task(Task::batch([
                     load,
-                    P::channel_command(ChannelCommand::Observation(
-                        ChannelObservation {
+                    bound_channel_command_task::<P>(
+                        state,
+                        ChannelCommand::Observation(ChannelObservation {
                             ticket,
                             local_engine_generation: state
                                 .playback_generation
@@ -2329,8 +2572,8 @@ where
                             kind: ChannelObservationKind::LoadFailed,
                             position_ms: 0,
                             duration_ms: None,
-                        },
-                    )),
+                        }),
+                    ),
                 ]));
             }
             DomainUpdateResult::task(load)
@@ -2344,6 +2587,271 @@ fn has_current_playback_source(state: &PlayerDomainState) -> bool {
         && state.pending_source_attempt.is_none()
         && !state.is_resolving_stream_url
         && !state.stream_url_resolution_failed
+}
+
+/// Translate only an observation/control bound to the retained acknowledged
+/// personal ticket. Completion counting remains server-owned; position samples
+/// always checkpoint, and only a confirmed EOF advances an item.
+pub fn personal_command_from_engine(
+    state: &PlayerDomainState,
+    command: ChannelCommand,
+) -> Option<PersonalChannelCommand> {
+    let Some(IdentifiedPlaybackBinding::PersonalChannel(ticket)) =
+        &state.identified_playback
+    else {
+        return None;
+    };
+    let expected: crate::channel_mode::ChannelPlaybackTicket =
+        ticket.ticket.clone().into();
+    if !matches!(&state.playback_context, PlaybackContext::Channel(active) if active == &expected)
+        || state.current_media_id != Some(expected.media_id)
+    {
+        return None;
+    }
+
+    let sample = |sample: ChannelObservation| {
+        (sample.ticket == expected
+            && (sample.kind == ChannelObservationKind::LoadFailed
+                || sample.event_sequence > 0)
+            && sample.local_engine_generation
+                == state.playback_generation.get())
+        .then(|| PersonalChannelPlaybackObservation {
+            ticket: ticket.clone(),
+            local_engine_generation: sample.local_engine_generation,
+            event_sequence: sample.event_sequence,
+            position_ms: sample.position_ms,
+            duration_ms: sample.duration_ms,
+        })
+    };
+    match command {
+        ChannelCommand::Observation(observed) => {
+            let kind = observed.kind;
+            let observation = sample(observed)?;
+            Some(match kind {
+                ChannelObservationKind::ConfirmedPosition => {
+                    PersonalChannelCommand::Checkpoint { observation }
+                }
+                ChannelObservationKind::Eof => {
+                    PersonalChannelCommand::CompleteItem {
+                        ticket: ticket.clone(),
+                        observation,
+                        reason: PersonalCompletionReason::Eof,
+                    }
+                }
+                ChannelObservationKind::LoadFailed => {
+                    PersonalChannelCommand::LoadFailed {
+                        ticket: ticket.clone(),
+                    }
+                }
+            })
+        }
+        ChannelCommand::Skip {
+            ticket: t,
+            observation,
+        } if t == expected => Some(PersonalChannelCommand::SkipTurn {
+            ticket: ticket.clone(),
+            observation: match observation {
+                Some(o) => Some(sample(o)?),
+                None => None,
+            },
+        }),
+        ChannelCommand::Pause {
+            ticket: t,
+            observation: Some(observation),
+        } if t == expected => Some(PersonalChannelCommand::Pause {
+            observation: sample(observation)?,
+        }),
+        ChannelCommand::Exit {
+            ticket: t,
+            observation,
+        } if t == expected => Some(PersonalChannelCommand::Exit {
+            observation: match observation {
+                Some(o) => Some(sample(o)?),
+                None => None,
+            },
+        }),
+        ChannelCommand::Resume { ticket: t } if t == expected => {
+            Some(PersonalChannelCommand::Resume {
+                channel_id: ticket.ticket.channel_id,
+            })
+        }
+        _ => None,
+    }
+}
+
+fn bound_channel_command_task<P: PlaybackUpdatePort + 'static>(
+    state: &PlayerDomainState,
+    command: ChannelCommand,
+) -> Task<P::AppMessage> {
+    if matches!(
+        state.identified_playback,
+        Some(IdentifiedPlaybackBinding::PersonalChannel(_))
+    ) {
+        return personal_command_from_engine(state, command)
+            .map_or_else(Task::none, P::personal_channel_command);
+    }
+    P::channel_command(command)
+}
+
+pub fn confirmed_personal_channel_observation(
+    state: &PlayerDomainState,
+) -> Option<PersonalChannelPlaybackObservation> {
+    match personal_command_from_engine(
+        state,
+        ChannelCommand::Observation(confirmed_channel_observation(state)?),
+    )? {
+        PersonalChannelCommand::Checkpoint { observation } => Some(observation),
+        _ => None,
+    }
+}
+
+fn ordinary_snapshot_task<P: PlaybackUpdatePort + 'static>(
+    state: &mut PlayerDomainState,
+    snapshot: &PlaybackSnapshot,
+    terminal: OrdinaryViewingTerminal,
+) -> Task<P::AppMessage> {
+    let Some(IdentifiedPlaybackBinding::Ordinary(binding)) =
+        &state.identified_playback
+    else {
+        return Task::none();
+    };
+    if snapshot.generation != state.playback_generation
+        || state.current_media_id != Some(binding.media_id)
+    {
+        return Task::none();
+    }
+    let position_sequence = snapshot.last_position_sequence;
+    let seek_confirmed = state.channel_seek_after.is_none_or(|after| {
+        position_sequence.is_some_and(|position| position > after)
+            && (!snapshot.capabilities.correlated_seek
+                || snapshot.last_seek_completion_sequence.is_some_and(
+                    |completed| {
+                        completed > after
+                            && position_sequence
+                                .is_some_and(|position| position >= completed)
+                    },
+                ))
+    });
+    let position_confirmed = position_sequence.is_some()
+        && seek_confirmed
+        && !matches!(
+            snapshot.state,
+            PlaybackState::Idle
+                | PlaybackState::Loading
+                | PlaybackState::Seeking
+        );
+    if terminal == OrdinaryViewingTerminal::Heartbeat
+        && (!position_confirmed
+            || !matches!(
+                snapshot.state,
+                PlaybackState::Playing | PlaybackState::Paused
+            ))
+    {
+        return Task::none();
+    }
+    if terminal == OrdinaryViewingTerminal::Eof
+        && !(snapshot.state == PlaybackState::Ended
+            && snapshot.end_reason == Some(EndReason::Eof))
+    {
+        return Task::none();
+    }
+    let Some(queue) = state.ordinary_observations.get_mut(&binding.delivery_id)
+    else {
+        return Task::none();
+    };
+    let sample =
+        if terminal == OrdinaryViewingTerminal::Stop && !position_confirmed {
+            // A pending seek/load cannot turn a requested cursor into evidence.
+            // Closure can still carry this delivery's last captured actual sample.
+            let Some(mut sample) = queue.last_sample().cloned() else {
+                return Task::none();
+            };
+            sample.terminal = OrdinaryViewingTerminal::Stop;
+            sample
+        } else {
+            let sequence = if terminal == OrdinaryViewingTerminal::Eof {
+                snapshot.last_sequence.or(position_sequence)
+            } else {
+                position_sequence
+            };
+            let Some(sequence) = sequence else {
+                return Task::none();
+            };
+            OrdinaryEngineObservation {
+                local_engine_generation: snapshot.generation.get(),
+                event_sequence: sequence.get(),
+                position_ms: snapshot.position.as_millis().min(u64::MAX as u128)
+                    as u64,
+                duration_ms: snapshot
+                    .duration
+                    .map(|d| d.as_millis().min(u64::MAX as u128) as u64),
+                terminal,
+            }
+        };
+    let was_pending = queue.pending().is_some();
+    if !queue.capture(sample) || was_pending {
+        return Task::none();
+    }
+    queue
+        .dispatch()
+        .map_or_else(Task::none, P::ordinary_viewing_observation)
+}
+
+fn ordinary_current_task<P: PlaybackUpdatePort + 'static>(
+    state: &mut PlayerDomainState,
+    terminal: OrdinaryViewingTerminal,
+) -> Task<P::AppMessage> {
+    if let Some(video) = state.video_opt.as_mut() {
+        video.synchronize_snapshot();
+    }
+    let snapshot = state.playback_snapshot().cloned();
+    snapshot.map_or_else(Task::none, |snapshot| {
+        ordinary_snapshot_task::<P>(state, &snapshot, terminal)
+    })
+}
+
+fn request_ordinary_recovery<P: PlaybackUpdatePort + 'static>(
+    state: &mut PlayerDomainState,
+) -> Task<P::AppMessage> {
+    if state.ordinary_recovery_pending {
+        return Task::none();
+    }
+    let Some(IdentifiedPlaybackBinding::Ordinary(binding)) =
+        state.identified_playback.clone()
+    else {
+        return Task::none();
+    };
+    let progress =
+        ordinary_current_task::<P>(state, OrdinaryViewingTerminal::Heartbeat);
+    state.ordinary_recovery_pending = true;
+    state.begin_playback_attempt();
+    close_video(state);
+    state.clear_external_playback();
+    state.current_source = None;
+    state.current_url = None;
+    state.is_loading_video = false;
+    state.is_resolving_stream_url = false;
+    sequence_tasks([progress, P::ordinary_viewing_recovery(binding)])
+}
+
+fn reported_progress_task<P: PlaybackUpdatePort + 'static>(
+    media_id: MediaID,
+    position: f64,
+    duration: f64,
+    state: &mut PlayerDomainState,
+) -> Task<P::AppMessage> {
+    match state.identified_playback {
+        Some(IdentifiedPlaybackBinding::Ordinary(_)) => {
+            ordinary_current_task::<P>(
+                state,
+                OrdinaryViewingTerminal::Heartbeat,
+            )
+        }
+        Some(IdentifiedPlaybackBinding::PersonalChannel(_)) => Task::none(),
+        None => {
+            Task::done(P::send_progress_update(media_id, position, duration))
+        }
+    }
 }
 
 /// Requested resume/seek offsets are UI hints, not evidence that playback
@@ -2395,7 +2903,13 @@ fn observed_ordinary_exit_progress(
 fn begin_ordinary_exit<P: PlaybackUpdatePort + 'static>(
     state: &mut PlayerDomainState,
 ) -> Task<P::AppMessage> {
-    let progress = observed_ordinary_exit_progress(state);
+    let identified =
+        ordinary_current_task::<P>(state, OrdinaryViewingTerminal::Stop);
+    let progress = if state.identified_playback.is_none() {
+        observed_ordinary_exit_progress(state)
+    } else {
+        None
+    };
     state.begin_playback_attempt();
     state.current_source = None;
     state.current_url = None;
@@ -2403,24 +2917,35 @@ fn begin_ordinary_exit<P: PlaybackUpdatePort + 'static>(
     state.is_loading_video = false;
     close_video(state);
     state.clear_external_playback();
-    progress.map_or_else(Task::none, |(media_id, position, duration)| {
-        Task::done(P::send_progress_update(media_id, position, duration))
-    })
+    Task::batch([
+        identified,
+        progress.map_or_else(Task::none, |(media_id, position, duration)| {
+            reported_progress_task::<P>(media_id, position, duration, state)
+        }),
+    ])
 }
 
 fn finish_terminated_playback<P>(
-    state: &PlayerDomainState,
+    state: &mut PlayerDomainState,
     snapshot: &crate::contract::PlaybackSnapshot,
 ) -> Task<P::AppMessage>
 where
     P: PlaybackUpdatePort + 'static,
 {
-    let progress = final_snapshot_progress(state, snapshot).map_or_else(
-        Task::none,
-        |(media_id, position, duration)| {
-            Task::done(P::send_progress_update(media_id, position, duration))
-        },
-    );
+    let progress = if state.identified_playback.is_some() {
+        ordinary_snapshot_task::<P>(
+            state,
+            snapshot,
+            OrdinaryViewingTerminal::Stop,
+        )
+    } else {
+        final_snapshot_progress(state, snapshot).map_or_else(
+            Task::none,
+            |(media_id, position, duration)| {
+                reported_progress_task::<P>(media_id, position, duration, state)
+            },
+        )
+    };
 
     // A native-window close is a user exit, not EOF. In particular, do not
     // auto-advance an episode after mpv's top-level window is closed.
@@ -2558,7 +3083,7 @@ fn channel_snapshot_task<P: PlaybackUpdatePort + 'static>(
     {
         let ticket = ticket.clone();
         suspend_channel_control(state);
-        return P::channel_command(ChannelCommand::NeedsAttention {
+        return bound_channel_command_task::<P>(state, ChannelCommand::NeedsAttention {
             ticket,
             reason: "Playback changed to a backend that cannot confirm channel seeks. Playback is paused; retry, skip, or exit the channel.".into(),
         });
@@ -2597,7 +3122,10 @@ fn channel_snapshot_task<P: PlaybackUpdatePort + 'static>(
     };
     state.last_channel_observation =
         Some((snapshot.generation, observation.event_sequence));
-    P::channel_command(ChannelCommand::Observation(observation))
+    bound_channel_command_task::<P>(
+        state,
+        ChannelCommand::Observation(observation),
+    )
 }
 
 fn progress_checkpoint_task<P>(
@@ -2606,6 +3134,15 @@ fn progress_checkpoint_task<P>(
 where
     P: PlaybackUpdatePort + 'static,
 {
+    if matches!(
+        state.identified_playback,
+        Some(IdentifiedPlaybackBinding::Ordinary(_))
+    ) {
+        return ordinary_current_task::<P>(
+            state,
+            OrdinaryViewingTerminal::Heartbeat,
+        );
+    }
     if matches!(state.playback_context, PlaybackContext::Channel(_)) {
         let snapshot = state.video_opt.as_ref().map(|v| v.snapshot().clone());
         return snapshot.map_or_else(Task::none, |snapshot| {
@@ -2618,7 +3155,7 @@ where
     }
     let progress = current_playback_progress(state);
     state.current_media_id.map_or_else(Task::none, |media_id| {
-        Task::done(P::send_progress_update(media_id, progress.0, progress.1))
+        reported_progress_task::<P>(media_id, progress.0, progress.1, state)
     })
 }
 
@@ -2856,6 +3393,9 @@ mod tests {
         Home,
         Play(MediaID, PlaybackStartMode),
         Channel(ChannelCommand),
+        Personal(PersonalChannelCommand),
+        Ordinary(OrdinaryViewingObservationRequest),
+        Recovery(crate::channel_mode::OrdinaryViewingBinding),
     }
 
     static RECORDS: Mutex<Vec<RecordedMessage>> = Mutex::new(Vec::new());
@@ -2874,6 +3414,30 @@ mod tests {
             Task::done(message)
         }
 
+        fn supports_identified_playback() -> bool {
+            true
+        }
+        fn personal_channel_command(
+            command: PersonalChannelCommand,
+        ) -> Task<Self::AppMessage> {
+            let message = RecordedMessage::Personal(command);
+            RECORDS.lock().unwrap().push(message.clone());
+            Task::done(message)
+        }
+        fn ordinary_viewing_observation(
+            request: OrdinaryViewingObservationRequest,
+        ) -> Task<Self::AppMessage> {
+            let message = RecordedMessage::Ordinary(request);
+            RECORDS.lock().unwrap().push(message.clone());
+            Task::done(message)
+        }
+        fn ordinary_viewing_recovery(
+            binding: crate::channel_mode::OrdinaryViewingBinding,
+        ) -> Task<Self::AppMessage> {
+            let message = RecordedMessage::Recovery(binding);
+            RECORDS.lock().unwrap().push(message.clone());
+            Task::done(message)
+        }
         fn playback_message(message: PlayerMessage) -> Self::AppMessage {
             let message = RecordedMessage::Playback(format!("{message:?}"));
             RECORDS.lock().unwrap().push(message.clone());
@@ -3710,7 +4274,7 @@ mod tests {
     fn native_window_close_persists_progress_and_does_not_advance_episode() {
         let _serial = RECORDING_TEST.lock().unwrap();
         let media_id = MediaID::Episode(EpisodeID::new());
-        let state = PlayerDomainState {
+        let mut state = PlayerDomainState {
             current_media_id: Some(media_id),
             ..PlayerDomainState::default()
         };
@@ -3731,7 +4295,7 @@ mod tests {
             snapshot.end_reason = Some(reason);
 
             drop(finish_terminated_playback::<RecordingPort>(
-                &state, &snapshot,
+                &mut state, &snapshot,
             ));
             let records = std::mem::take(&mut *RECORDS.lock().unwrap());
 
@@ -4689,5 +5253,653 @@ mod tests {
         assert!(
             matches!(&records[0], RecordedMessage::Channel(ChannelCommand::Observation(observed)) if observed.ticket == ticket && observed.kind == ChannelObservationKind::Eof && observed.position_ms == 300_000)
         );
+    }
+    fn m1_snapshot(position: u64, duration: Option<u64>) -> PlaybackSnapshot {
+        use crate::contract::{
+            EventSequence, PlaybackEvent, PlaybackEventEnvelope, reduce_event,
+        };
+        let mut snapshot = PlaybackSnapshot::new(
+            crate::contract::SessionGeneration::new(7),
+            PlaybackTarget::MPV_NATIVE_WINDOW,
+            crate::contract::PlaybackCapabilities {
+                seek: true,
+                correlated_seek: true,
+                ..Default::default()
+            },
+        );
+        let generation = snapshot.generation;
+        for (sequence, event) in [
+            (1, PlaybackEvent::StateChanged(PlaybackState::Playing)),
+            (
+                2,
+                PlaybackEvent::DurationChanged(
+                    duration.map(Duration::from_millis),
+                ),
+            ),
+            (
+                3,
+                PlaybackEvent::PositionChanged(Duration::from_millis(position)),
+            ),
+        ] {
+            reduce_event(
+                &mut snapshot,
+                PlaybackEventEnvelope {
+                    generation,
+                    sequence: EventSequence::new(sequence),
+                    event,
+                },
+            );
+        }
+        snapshot
+    }
+
+    fn m1_ordinary_state(snapshot: PlaybackSnapshot) -> PlayerDomainState {
+        use ferrex_core::api::types::channels::{
+            CanonicalMediaKey, CanonicalProvider, ChannelProgressPolicy,
+        };
+        let binding = crate::channel_mode::OrdinaryViewingBinding {
+            version: 1,
+            viewing_id: uuid::Uuid::new_v4(),
+            media_id: MediaID::Movie(MovieID::new_uuid()),
+            canonical_media_key: CanonicalMediaKey::Movie {
+                provider: CanonicalProvider::Tmdb,
+                movie_id: 550,
+            },
+            device_id: uuid::Uuid::new_v4(),
+            delivery_id: uuid::Uuid::new_v4(),
+            server_generation: 11,
+            revision: 4,
+            progress_policy: ChannelProgressPolicy::Ordinary,
+        };
+        let mut state = PlayerDomainState {
+            current_media_id: Some(binding.media_id),
+            playback_generation: snapshot.generation,
+            external_mpv_snapshot: Some(snapshot),
+            identified_playback: Some(IdentifiedPlaybackBinding::Ordinary(
+                binding.clone(),
+            )),
+            ..Default::default()
+        };
+        state.ordinary_observations.insert(
+            binding.delivery_id,
+            OrdinaryObservationQueue::new(binding),
+        );
+        state
+    }
+
+    fn m1_personal_state(snapshot: PlaybackSnapshot) -> PlayerDomainState {
+        use ferrex_core::api::types::channels::{
+            CanonicalMediaKey, CanonicalProvider, ChannelPlaybackTicket,
+            ChannelProgressPolicy, ChannelViewingBinding,
+        };
+        let ticket = crate::channel_mode::PersonalChannelPlaybackTicket {
+            ticket: ChannelPlaybackTicket {
+                directive_id: uuid::Uuid::new_v4(),
+                channel_id: uuid::Uuid::new_v4(),
+                session_id: uuid::Uuid::new_v4(),
+                occurrence_id: uuid::Uuid::new_v4(),
+                server_generation: 3,
+                lease_epoch: None,
+                media_id: MediaID::Movie(MovieID::new_uuid()),
+                resume_position_ms: 0,
+            },
+            viewing_binding: ChannelViewingBinding {
+                version: 1,
+                turn_id: uuid::Uuid::new_v4(),
+                source_id: uuid::Uuid::new_v4(),
+                viewing_id: uuid::Uuid::new_v4(),
+                canonical_media_key: CanonicalMediaKey::Movie {
+                    provider: CanonicalProvider::Tmdb,
+                    movie_id: 550,
+                },
+                progress_policy: ChannelProgressPolicy::Independent,
+                cursor_id: Some(uuid::Uuid::new_v4()),
+                cursor_cycle: Some(0),
+            },
+        };
+        PlayerDomainState {
+            current_media_id: Some(ticket.ticket.media_id),
+            playback_generation: snapshot.generation,
+            playback_context: PlaybackContext::Channel(
+                ticket.ticket.clone().into(),
+            ),
+            identified_playback: Some(
+                IdentifiedPlaybackBinding::PersonalChannel(ticket),
+            ),
+            external_mpv_snapshot: Some(snapshot),
+            ..Default::default()
+        }
+    }
+
+    fn m1_receipt(
+        request: &OrdinaryViewingObservationRequest,
+        closed: bool,
+    ) -> crate::channel_mode::OrdinaryViewingReceipt {
+        crate::channel_mode::OrdinaryViewingReceipt {
+            command_id: request.command_id,
+            viewing_id: request.binding.viewing_id,
+            accepted_event_sequence: request.event_sequence,
+            viewing_revision: request.expected_viewing_revision + 1,
+            ordinary_watch_revision: 8,
+            global_watch_revision: 9,
+            completion_applied: true,
+            playback_closed: closed,
+        }
+    }
+
+    #[test]
+    fn identified_uncertainty_cannot_downgrade_to_unkeyed_playback() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        for mut state in [
+            m1_ordinary_state(m1_snapshot(42_000, Some(100_000))),
+            m1_personal_state(m1_snapshot(42_000, Some(100_000))),
+        ] {
+            let mut ui = TestUi::default();
+            record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::ProgressHeartbeat,
+            );
+            state.ordinary_recovery_pending = matches!(
+                state.identified_playback,
+                Some(IdentifiedPlaybackBinding::Ordinary(_))
+            );
+            state.channel_suspended = true;
+            let binding = state.identified_playback.clone();
+            let media_id = state.current_media_id;
+            let attempt = state.playback_attempt;
+            let pending = state
+                .ordinary_observations
+                .values()
+                .find_map(|q| q.pending().cloned());
+            let requested_id = MediaID::Movie(MovieID::new_uuid());
+            let media = ferrex_core::player_prelude::MediaFile {
+                id: uuid::Uuid::new_v4(),
+                media_id: requested_id,
+                path: "fixture.mkv".into(),
+                filename: "fixture.mkv".into(),
+                size: 1,
+                discovered_at: Default::default(),
+                created_at: Default::default(),
+                media_file_metadata: None,
+                library_id: ferrex_core::player_prelude::LibraryId(
+                    uuid::Uuid::new_v4(),
+                ),
+            };
+            let records = record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::PlayMediaWithId(media, requested_id),
+            );
+            assert!(records.is_empty());
+            assert!(ui.error.is_some());
+            assert_eq!(state.identified_playback, binding);
+            assert_eq!(state.current_media_id, media_id);
+            assert_eq!(state.playback_attempt, attempt);
+            assert!(state.pending_source_attempt.is_none());
+            assert_eq!(
+                state
+                    .ordinary_observations
+                    .values()
+                    .find_map(|q| q.pending().cloned()),
+                pending
+            );
+        }
+    }
+
+    #[test]
+    fn acknowledged_identified_starts_preserve_policy_and_legacy_start_remains_valid()
+     {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        for policy in 0..3 {
+            let mut state = if policy == 0 {
+                PlayerDomainState::default()
+            } else if policy == 1 {
+                m1_ordinary_state(m1_snapshot(42_000, Some(100_000)))
+            } else {
+                m1_personal_state(m1_snapshot(42_000, Some(100_000)))
+            };
+            let next = if policy == 2 {
+                m1_personal_state(m1_snapshot(0, Some(100_000)))
+                    .identified_playback
+            } else if policy == 1 {
+                m1_ordinary_state(m1_snapshot(0, Some(100_000)))
+                    .identified_playback
+            } else {
+                None
+            };
+            let requested_id = match &next {
+                Some(IdentifiedPlaybackBinding::Ordinary(binding)) => {
+                    binding.media_id
+                }
+                Some(IdentifiedPlaybackBinding::PersonalChannel(ticket)) => {
+                    ticket.ticket.media_id
+                }
+                None => MediaID::Movie(MovieID::new_uuid()),
+            };
+            let media = ferrex_core::player_prelude::MediaFile {
+                id: uuid::Uuid::new_v4(),
+                media_id: requested_id,
+                path: "fixture.mkv".into(),
+                filename: "fixture.mkv".into(),
+                size: 1,
+                discovered_at: Default::default(),
+                created_at: Default::default(),
+                media_file_metadata: None,
+                library_id: ferrex_core::player_prelude::LibraryId(
+                    uuid::Uuid::new_v4(),
+                ),
+            };
+            let message = match next.clone() {
+                Some(IdentifiedPlaybackBinding::Ordinary(binding)) => {
+                    PlayerMessage::PlayIdentifiedOrdinary { binding, media }
+                }
+                Some(IdentifiedPlaybackBinding::PersonalChannel(ticket)) => {
+                    PlayerMessage::PlayPersonalChannelDirective {
+                        ticket,
+                        media,
+                    }
+                }
+                None => PlayerMessage::PlayMediaWithId(media, requested_id),
+            };
+            let mut ui = TestUi::default();
+            let records = record_update(&mut state, &mut ui, message);
+            assert!(ui.error.is_none());
+            assert_eq!(state.identified_playback, next);
+            assert_eq!(state.current_media_id, Some(requested_id));
+            assert_eq!(
+                state.pending_source_attempt,
+                Some(state.playback_attempt)
+            );
+            assert!(state.is_resolving_stream_url);
+            assert!(
+                !records
+                    .iter()
+                    .any(|r| matches!(r, RecordedMessage::Progress(..)))
+            );
+            if policy == 1 {
+                assert!(records.iter().any(|r| matches!(r, RecordedMessage::Ordinary(request) if request.terminal == OrdinaryViewingTerminal::Stop && request.position_ms == 42_000)));
+            }
+        }
+    }
+
+    #[test]
+    fn m1_personal_threshold_skip_is_one_noncompleting_command() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut state = m1_personal_state(m1_snapshot(95_000, Some(100_000)));
+        let mut ui = TestUi::default();
+        let records = record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::ProgressHeartbeat,
+        );
+        assert!(
+            matches!(records.as_slice(), [RecordedMessage::Personal(PersonalChannelCommand::Checkpoint { observation })] if observation.position_ms == 95_000)
+        );
+        let before = state.identified_playback.clone();
+        let records =
+            record_update(&mut state, &mut ui, PlayerMessage::NextEpisode);
+        assert!(
+            matches!(records.as_slice(), [RecordedMessage::Personal(PersonalChannelCommand::SkipTurn { observation: Some(observation), .. })] if observation.position_ms == 95_000)
+        );
+        assert_eq!(state.identified_playback, before);
+        assert!(state.channel_suspended);
+        assert!(
+            record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::ProgressHeartbeat
+            )
+            .is_empty()
+        );
+    }
+
+    #[test]
+    fn m1_personal_eof_advances_once_and_retry_keeps_viewing() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut state = m1_personal_state(m1_snapshot(95_000, None));
+        let before = state.identified_playback.clone();
+        let mut ui = TestUi::default();
+        let snapshot = state.external_mpv_snapshot.as_mut().unwrap();
+        snapshot.state = PlaybackState::Ended;
+        snapshot.end_reason = Some(EndReason::Eof);
+        snapshot.last_sequence = Some(crate::contract::EventSequence::new(4));
+        let terminal = snapshot.clone();
+        drop(handle_synchronized_terminal::<RecordingPort>(
+            &mut state, &mut ui, &terminal,
+        ));
+        let event = PlayerMessage::PlaybackEnded {
+            attempt: state.playback_attempt,
+            generation: state.playback_generation,
+            sequence: 4,
+        };
+        let records = record_update(&mut state, &mut ui, event.clone());
+        assert!(
+            matches!(records.as_slice(), [RecordedMessage::Personal(PersonalChannelCommand::CompleteItem { observation, .. })] if observation.duration_ms.is_none())
+        );
+        assert!(record_update(&mut state, &mut ui, event).is_empty());
+        let records = record_update(&mut state, &mut ui, PlayerMessage::Reload);
+        assert!(matches!(
+            records.as_slice(),
+            [RecordedMessage::Personal(
+                PersonalChannelCommand::RetryCurrent { .. }
+            )]
+        ));
+        assert_eq!(state.identified_playback, before);
+    }
+
+    #[test]
+    fn m1_ordinary_zero_unknown_duration_is_captured_and_survives_reset_retry()
+    {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut state = m1_ordinary_state(m1_snapshot(0, None));
+        state.last_valid_position = 999.0;
+        let mut ui = TestUi::default();
+        let records = record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::ProgressHeartbeat,
+        );
+        let [RecordedMessage::Ordinary(request)] = records.as_slice() else {
+            panic!("typed actual observation required: {records:?}");
+        };
+        let request = request.clone();
+        assert_eq!(request.position_ms, 0);
+        assert_eq!(request.duration_ms, None);
+        let records =
+            record_update(&mut state, &mut ui, PlayerMessage::ResetAfterStop);
+        assert!(
+            !records
+                .iter()
+                .any(|r| matches!(r, RecordedMessage::Progress(..)))
+        );
+        let records = record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::RetryOrdinaryViewingObservation {
+                delivery_id: request.binding.delivery_id,
+            },
+        );
+        assert_eq!(records, vec![RecordedMessage::Ordinary(request.clone())]);
+        let mut receipt = m1_receipt(&request, false);
+        receipt.command_id = uuid::Uuid::new_v4();
+        assert!(
+            record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::OrdinaryViewingAcknowledged {
+                    request: request.clone(),
+                    receipt
+                }
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            state.ordinary_observations[&request.binding.delivery_id].pending(),
+            Some(&request)
+        );
+    }
+
+    #[test]
+    fn m1_ordinary_heartbeat_then_eof_serializes_revisions_without_recount_identity()
+     {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut state = m1_ordinary_state(m1_snapshot(95_000, Some(100_000)));
+        let mut ui = TestUi::default();
+        let records = record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::ProgressHeartbeat,
+        );
+        let [RecordedMessage::Ordinary(first)] = records.as_slice() else {
+            panic!("missing heartbeat");
+        };
+        let first = first.clone();
+        let snapshot = state.external_mpv_snapshot.as_mut().unwrap();
+        snapshot.state = PlaybackState::Ended;
+        snapshot.end_reason = Some(EndReason::Eof);
+        snapshot.last_sequence = Some(crate::contract::EventSequence::new(4));
+        let snapshot = snapshot.clone();
+        drop(ordinary_snapshot_task::<RecordingPort>(
+            &mut state,
+            &snapshot,
+            OrdinaryViewingTerminal::Eof,
+        ));
+        state.reset();
+        let records = record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::OrdinaryViewingAcknowledged {
+                request: first.clone(),
+                receipt: m1_receipt(&first, false),
+            },
+        );
+        let [RecordedMessage::Ordinary(eof)] = records.as_slice() else {
+            panic!("EOF must follow receipt: {records:?}");
+        };
+        assert_eq!(eof.terminal, OrdinaryViewingTerminal::Eof);
+        assert_eq!(eof.binding.viewing_id, first.binding.viewing_id);
+        assert_eq!(
+            eof.expected_viewing_revision,
+            first.expected_viewing_revision + 1
+        );
+        assert_ne!(eof.command_id, first.command_id);
+        assert_eq!(eof.binding.revision, eof.expected_viewing_revision);
+        assert!(
+            record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::OrdinaryViewingAcknowledged {
+                    request: first.clone(),
+                    receipt: m1_receipt(&first, false)
+                }
+            )
+            .is_empty()
+        );
+        assert_eq!(
+            state.ordinary_observations[&first.binding.delivery_id].pending(),
+            Some(eof)
+        );
+    }
+
+    #[test]
+    fn m1_ordinary_seek_requires_new_actual_correlated_position_and_generation()
+    {
+        use crate::contract::{
+            EventSequence, PlaybackEvent, PlaybackEventEnvelope, reduce_event,
+        };
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut state = m1_ordinary_state(m1_snapshot(10_000, Some(100_000)));
+        state.channel_seek_after = Some(EventSequence::new(3));
+        let mut snapshot = state.external_mpv_snapshot.clone().unwrap();
+        RECORDS.lock().unwrap().clear();
+        drop(ordinary_snapshot_task::<RecordingPort>(
+            &mut state,
+            &snapshot,
+            OrdinaryViewingTerminal::Heartbeat,
+        ));
+        assert!(RECORDS.lock().unwrap().is_empty());
+        let generation = snapshot.generation;
+        reduce_event(
+            &mut snapshot,
+            PlaybackEventEnvelope {
+                generation,
+                sequence: EventSequence::new(4),
+                event: PlaybackEvent::SeekCompleted {
+                    position: Duration::from_secs(96),
+                },
+            },
+        );
+        drop(ordinary_snapshot_task::<RecordingPort>(
+            &mut state,
+            &snapshot,
+            OrdinaryViewingTerminal::Heartbeat,
+        ));
+        assert!(
+            matches!(RECORDS.lock().unwrap().as_slice(), [RecordedMessage::Ordinary(request)] if request.position_ms == 96_000 && request.event_sequence == 4)
+        );
+        RECORDS.lock().unwrap().clear();
+        snapshot.generation = crate::contract::SessionGeneration::new(6);
+        drop(ordinary_snapshot_task::<RecordingPort>(
+            &mut state,
+            &snapshot,
+            OrdinaryViewingTerminal::Heartbeat,
+        ));
+        assert!(RECORDS.lock().unwrap().is_empty());
+    }
+    #[test]
+    fn m1_stop_reuses_confirmed_sample_without_minting_sequence() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut state = m1_ordinary_state(m1_snapshot(96_000, Some(100_000)));
+        let mut ui = TestUi::default();
+        let records = record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::ProgressHeartbeat,
+        );
+        let [RecordedMessage::Ordinary(heartbeat)] = records.as_slice() else {
+            panic!("missing heartbeat");
+        };
+        let heartbeat = heartbeat.clone();
+        // No subsequent PositionChanged event: Stop must retain the real sequence.
+        let records = record_update(&mut state, &mut ui, PlayerMessage::Stop);
+        assert!(!records.iter().any(|r| matches!(
+            r,
+            RecordedMessage::Ordinary(_) | RecordedMessage::Progress(..)
+        )));
+        assert!(state.playback_snapshot().is_none());
+        let records = record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::OrdinaryViewingAcknowledged {
+                request: heartbeat.clone(),
+                receipt: m1_receipt(&heartbeat, false),
+            },
+        );
+        let [RecordedMessage::Ordinary(stop)] = records.as_slice() else {
+            panic!("Stop must follow heartbeat receipt: {records:?}");
+        };
+        let stop = stop.clone();
+        assert_eq!(stop.terminal, OrdinaryViewingTerminal::Stop);
+        assert_eq!(stop.event_sequence, heartbeat.event_sequence);
+        assert_eq!(
+            stop.local_engine_generation,
+            heartbeat.local_engine_generation
+        );
+        assert_eq!(stop.position_ms, 96_000);
+        assert_ne!(stop.command_id, heartbeat.command_id);
+        assert_eq!(stop.binding.viewing_id, heartbeat.binding.viewing_id);
+        let mut receipt = m1_receipt(&stop, true);
+        receipt.completion_applied = false;
+        record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::OrdinaryViewingAcknowledged {
+                request: stop.clone(),
+                receipt,
+            },
+        );
+        assert!(
+            !state
+                .ordinary_observations
+                .contains_key(&stop.binding.delivery_id)
+        );
+    }
+    #[test]
+    fn m1_loading_resume_position_cannot_be_reported_as_confirmed_progress() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut snapshot = m1_snapshot(96_000, Some(100_000));
+        snapshot.state = PlaybackState::Loading;
+        let mut state = m1_ordinary_state(snapshot);
+        let mut ui = TestUi::default();
+        assert!(
+            record_update(
+                &mut state,
+                &mut ui,
+                PlayerMessage::ProgressHeartbeat
+            )
+            .is_empty()
+        );
+    }
+    #[test]
+    fn m1_stop_during_unconfirmed_seek_uses_last_actual_sample() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut state = m1_ordinary_state(m1_snapshot(10_000, Some(100_000)));
+        let mut ui = TestUi::default();
+        let records = record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::ProgressHeartbeat,
+        );
+        let [RecordedMessage::Ordinary(first)] = records.as_slice() else {
+            panic!("missing actual sample");
+        };
+        let first = first.clone();
+        state.channel_seek_after = Some(crate::contract::EventSequence::new(3));
+        state.last_valid_position = 96.0;
+        let snapshot = state.external_mpv_snapshot.as_mut().unwrap();
+        snapshot.state = PlaybackState::Seeking;
+        snapshot.position = Duration::from_secs(96);
+        snapshot.last_position_sequence =
+            Some(crate::contract::EventSequence::new(4));
+        snapshot.last_sequence = snapshot.last_position_sequence;
+        record_update(&mut state, &mut ui, PlayerMessage::Stop);
+        let records = record_update(
+            &mut state,
+            &mut ui,
+            PlayerMessage::OrdinaryViewingAcknowledged {
+                request: first.clone(),
+                receipt: m1_receipt(&first, false),
+            },
+        );
+        let [RecordedMessage::Ordinary(stop)] = records.as_slice() else {
+            panic!("missing confirmed closure: {records:?}");
+        };
+        assert_eq!(stop.terminal, OrdinaryViewingTerminal::Stop);
+        assert_eq!(stop.position_ms, 10_000);
+        assert_eq!(stop.event_sequence, first.event_sequence);
+    }
+    #[test]
+    fn m1_ordinary_reload_requires_new_ack_without_minting_a_viewing() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut state = m1_ordinary_state(m1_snapshot(10_000, Some(100_000)));
+        let before = state.identified_playback.clone();
+        let generation = state.playback_generation;
+        let mut ui = TestUi::default();
+        let records = record_update(&mut state, &mut ui, PlayerMessage::Reload);
+        assert!(
+            matches!(records.as_slice(), [RecordedMessage::Ordinary(_), RecordedMessage::Recovery(binding)] if before == Some(IdentifiedPlaybackBinding::Ordinary(binding.clone())))
+        );
+        assert_eq!(state.identified_playback, before);
+        assert_eq!(state.playback_generation, generation);
+        assert!(state.playback_snapshot().is_none());
+        assert!(state.ordinary_recovery_pending);
+        assert!(
+            record_update(&mut state, &mut ui, PlayerMessage::Reload)
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn m1_ordinary_runtime_fallback_awaits_fresh_server_delivery() {
+        let _serial = RECORDING_TEST.lock().unwrap();
+        let mut snapshot = m1_snapshot(10_000, Some(100_000));
+        snapshot.state = PlaybackState::Failed;
+        let mut state = m1_ordinary_state(snapshot.clone());
+        let before = state.identified_playback.clone();
+        let mut ui = TestUi::default();
+        RECORDS.lock().unwrap().clear();
+        drop(handle_synchronized_terminal::<RecordingPort>(
+            &mut state, &mut ui, &snapshot,
+        ));
+        assert!(
+            matches!(RECORDS.lock().unwrap().as_slice(), [RecordedMessage::Recovery(binding)] if before == Some(IdentifiedPlaybackBinding::Ordinary(binding.clone())))
+        );
+        assert_eq!(
+            state.backend_request,
+            mpv_runtime_failure_fallback_request()
+        );
+        assert!(state.playback_snapshot().is_none());
+        assert!(state.ordinary_recovery_pending);
     }
 }

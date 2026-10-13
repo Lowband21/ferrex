@@ -175,6 +175,8 @@ fn result(
         query_plan: Some(plan),
     };
     DiscoveryOperation {
+        plan_edit: None,
+        progress: None,
         request_id: request.request_id,
         authority: binding.authority.clone(),
         proposal_revision: Some("loopback-proposal-revision".into()),
@@ -228,6 +230,7 @@ async fn admitted_native_discover_then_continue_cross_authenticated_http_with_ex
     snapshot.account_id = user.id;
     let binding = Binding::from_snapshot(url.clone(), &snapshot);
     let caps = DiscoveryPipelineCapabilities {
+        plan_edit_v1: false,
         version: 3,
         enabled: true,
         profiles: vec![DiscoveryPipelineProfile::Luna],

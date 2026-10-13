@@ -73,6 +73,12 @@ mod luna_only;
 #[path = "semantic_discovery/required_pipeline.rs"]
 mod required_pipeline;
 
+#[path = "semantic_discovery/plan_edit.rs"]
+mod plan_edit;
+
+#[path = "semantic_discovery/runtime_progress.rs"]
+mod runtime_progress;
+
 #[derive(Clone)]
 enum Step {
     Plan,

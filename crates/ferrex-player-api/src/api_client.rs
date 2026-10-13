@@ -276,6 +276,187 @@ impl ApiClient {
         Ok(())
     }
 
+    /// Personal commands retain their prepared identity across explicit retries;
+    /// the transport must never replay them internally, including protocol retries.
+    pub(crate) fn capture_personal_lineage(
+        &self,
+    ) -> std::result::Result<NativeLineage, crate::history::HistoryError> {
+        let generation = self.session_generation.load(Ordering::SeqCst);
+        let client = Client::builder()
+            .timeout(Duration::from_secs(30))
+            .redirect(reqwest::redirect::Policy::none())
+            .retry(reqwest::retry::never())
+            .danger_accept_invalid_certs(cfg!(debug_assertions))
+            .build()
+            .map_err(|_| {
+                crate::history::HistoryError::local(crate::history::HistoryFailure::Unavailable)
+            })?;
+        Ok(NativeLineage {
+            generation,
+            owner: self.session_generation.clone(),
+            client,
+        })
+    }
+
+    /// Captured personal transport. No redirect, token-refresh replay or
+    /// mutation retry; callers retain the exact prepared command themselves.
+    pub(crate) async fn personal_request<T: DeserializeOwned>(
+        &self,
+        lineage: &NativeLineage,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&[u8]>,
+        mutation: bool,
+    ) -> crate::channels::PersonalResult<T> {
+        self.personal_request_bounded(lineage, method, path, query, body, mutation, 1024 * 1024)
+            .await
+    }
+
+    pub(crate) async fn personal_request_bounded<T: DeserializeOwned>(
+        &self,
+        lineage: &NativeLineage,
+        method: reqwest::Method,
+        path: &str,
+        query: &[(&str, String)],
+        body: Option<&[u8]>,
+        mutation: bool,
+        response_limit: usize,
+    ) -> crate::channels::PersonalResult<T> {
+        use crate::channels::{PersonalChannelCode, PersonalChannelError, PersonalDelivery};
+        let after_dispatch = if mutation {
+            PersonalDelivery::Uncertain
+        } else {
+            PersonalDelivery::ReadOnly
+        };
+        let failure = |code, delivery, status| PersonalChannelError {
+            code,
+            delivery,
+            status,
+        };
+        let current = || {
+            self.check_native_lineage(lineage, crate::history::Delivery::NotDispatched)
+                .is_ok()
+        };
+        let store = self.token_store.read().await;
+        if !current() {
+            return Err(failure(
+                PersonalChannelCode::Authentication,
+                PersonalDelivery::NotDispatched,
+                None,
+            ));
+        }
+        let token = store.as_ref().ok_or_else(|| {
+            failure(
+                PersonalChannelCode::Authentication,
+                PersonalDelivery::NotDispatched,
+                None,
+            )
+        })?;
+        let mut builder = lineage
+            .client
+            .request(method, self.build_url(path))
+            .query(query)
+            .bearer_auth(&token.access_token);
+        if let Some(bytes) = body {
+            if bytes.len() > 1024 * 1024 {
+                return Err(PersonalChannelError::protocol(
+                    PersonalDelivery::NotDispatched,
+                ));
+            }
+            builder = builder
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(bytes.to_vec());
+        }
+        let request = builder
+            .build()
+            .map_err(|_| PersonalChannelError::protocol(PersonalDelivery::NotDispatched))?;
+        let send = lineage.client.execute(request);
+        drop(store);
+        let mut response = send
+            .await
+            .map_err(|_| failure(PersonalChannelCode::Transport, after_dispatch, None))?;
+        if !current() {
+            return Err(failure(
+                PersonalChannelCode::Authentication,
+                after_dispatch,
+                None,
+            ));
+        }
+        let status = response.status();
+        let limit = if status.is_success() {
+            response_limit.min(32 * 1024 * 1024)
+        } else {
+            8192
+        };
+        let mut bytes = Vec::new();
+        while let Some(chunk) = response.chunk().await.map_err(|_| {
+            failure(
+                PersonalChannelCode::Transport,
+                after_dispatch,
+                Some(status.as_u16()),
+            )
+        })? {
+            if bytes.len().saturating_add(chunk.len()) > limit {
+                return Err(PersonalChannelError::protocol(after_dispatch));
+            }
+            bytes.extend_from_slice(&chunk);
+        }
+        if !current() {
+            return Err(failure(
+                PersonalChannelCode::Authentication,
+                after_dispatch,
+                Some(status.as_u16()),
+            ));
+        }
+        if !status.is_success() {
+            let payload: serde_json::Value =
+                serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null);
+            if let Some(code) = payload
+                .get("error")
+                .and_then(|error| error.get("code"))
+                .and_then(serde_json::Value::as_str)
+            {
+                // The reviewed runtime envelope explicitly states delivery.
+                // Require its matching status as well; legacy codes and human
+                // wording alone still cannot establish a no-commit result.
+                let rejected = status.is_client_error()
+                    && payload
+                        .pointer("/error/status")
+                        .and_then(serde_json::Value::as_u64)
+                        == Some(u64::from(status.as_u16()))
+                    && payload
+                        .pointer("/error/delivery")
+                        .and_then(serde_json::Value::as_str)
+                        == Some("rejected");
+                return Err(PersonalChannelError::from_server_code(
+                    code,
+                    status.as_u16(),
+                    mutation,
+                    rejected,
+                ));
+            }
+            let code = match status.as_u16() {
+                401 => PersonalChannelCode::Authentication,
+                403 => PersonalChannelCode::AccessDenied,
+                _ => PersonalChannelCode::Protocol,
+            };
+            return Err(failure(code, after_dispatch, Some(status.as_u16())));
+        }
+        let envelope: ApiResponse<T> = serde_json::from_slice(&bytes)
+            .map_err(|_| PersonalChannelError::protocol(after_dispatch))?;
+        let result = decode_api_response(envelope)
+            .map_err(|_| PersonalChannelError::protocol(after_dispatch))?;
+        if !current() {
+            return Err(failure(
+                PersonalChannelCode::Authentication,
+                after_dispatch,
+                Some(status.as_u16()),
+            ));
+        }
+        Ok(result)
+    }
+
     /// Isolated no-redirect JSON transport; unrelated endpoint semantics stay intact.
     pub(crate) async fn native_request<T: DeserializeOwned>(
         &self,
@@ -2285,5 +2466,130 @@ mod tests {
         )
         .expect("deserialize shelf request");
         assert_eq!(decoded, shelf);
+    }
+    #[tokio::test]
+    async fn personal_transport_old_capture_cannot_dispatch_as_a_new_login() {
+        use crate::channels::{PersonalChannelCode, PersonalDelivery};
+        let client = ApiClient::new("http://127.0.0.1:1".into());
+        client.set_token(Some(fake_token("first"))).await;
+        let lineage = client.capture_personal_lineage().unwrap();
+        client.set_token(Some(fake_token("replacement"))).await;
+        let error = client
+            .personal_request::<String>(
+                &lineage,
+                reqwest::Method::POST,
+                "/api/v1/watch/commands",
+                &[],
+                Some(br#"{"command_id":"immutable"}"#),
+                true,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, PersonalChannelCode::Authentication);
+        assert_eq!(error.delivery, PersonalDelivery::NotDispatched);
+    }
+
+    #[tokio::test]
+    async fn personal_transport_preserves_codes_without_guessing_rejection_or_retrying()
+     {
+        use crate::channels::{PersonalChannelCode, PersonalDelivery};
+        let (url, server) = fake_server(3, |request| {
+            assert!(request.contains("Bearer captured"));
+            assert!(request.contains(
+                r#"{"command_id":"unchanged","expected_revision":7}"#
+            ));
+            if request.starts_with("POST /api/v1/rejected") {
+                (
+                    "409 Conflict",
+                    "application/json",
+                    r#"{"error":{"code":"channel_preview_stale","status":409,"delivery":"rejected"}}"#,
+                )
+            } else if request.starts_with("POST /api/v1/structured") {
+                (
+                    "409 Conflict",
+                    "application/json",
+                    r#"{"error":{"code":"channel_preview_stale","message":"changed"}}"#,
+                )
+            } else {
+                (
+                    "409 Conflict",
+                    "application/json",
+                    r#"{"error":{"message":"channel_preview_stale"}}"#,
+                )
+            }
+        });
+        let client = ApiClient::new(url);
+        client.set_token(Some(fake_token("captured"))).await;
+        let lineage = client.capture_personal_lineage().unwrap();
+        let body = br#"{"command_id":"unchanged","expected_revision":7}"#;
+        let structured = client
+            .personal_request::<String>(
+                &lineage,
+                reqwest::Method::POST,
+                "/api/v1/structured",
+                &[],
+                Some(body),
+                true,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(structured.code, PersonalChannelCode::PreviewStale);
+        assert_eq!(structured.delivery, PersonalDelivery::Uncertain);
+        let rejected = client.personal_request::<String>(
+            &lineage, reqwest::Method::POST, "/api/v1/rejected", &[], Some(body), true,
+        ).await.unwrap_err();
+        assert_eq!(rejected.code, PersonalChannelCode::PreviewStale);
+        assert_eq!(rejected.delivery, PersonalDelivery::Rejected);
+        let text_only = client
+            .personal_request::<String>(
+                &lineage,
+                reqwest::Method::POST,
+                "/api/v1/text-only",
+                &[],
+                Some(body),
+                true,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(text_only.code, PersonalChannelCode::Protocol);
+        assert_eq!(text_only.delivery, PersonalDelivery::Uncertain);
+        server.join().unwrap();
+    }
+
+    #[tokio::test]
+    async fn personal_transport_unauthorized_does_not_refresh_and_replay_a_command()
+     {
+        use crate::channels::{PersonalChannelCode, PersonalDelivery};
+        let (url, server) = fake_server(1, |_| {
+            (
+                "401 Unauthorized",
+                "application/json",
+                r#"{"error":{"message":"expired"}}"#,
+            )
+        });
+        let client = ApiClient::new(url);
+        client.set_token(Some(fake_token("captured"))).await;
+        let rotations = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = rotations.clone();
+        client.initialize_refresh_callback(move |_| {
+            count.fetch_add(1, Ordering::SeqCst);
+            async { Ok(fake_token("replacement")) }
+        });
+        let lineage = client.capture_personal_lineage().unwrap();
+        let error = client
+            .personal_request::<String>(
+                &lineage,
+                reqwest::Method::POST,
+                "/api/v1/watch/commands",
+                &[],
+                Some(b"{}"),
+                true,
+            )
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, PersonalChannelCode::Authentication);
+        assert_eq!(error.delivery, PersonalDelivery::Uncertain);
+        assert_eq!(rotations.load(Ordering::SeqCst), 0);
+        server.join().unwrap();
     }
 }

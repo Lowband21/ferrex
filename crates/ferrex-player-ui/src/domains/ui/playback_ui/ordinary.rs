@@ -1,0 +1,857 @@
+//! Root transport for identified ordinary viewings. Decoder samples and their
+//! immutable requests remain owned by playback; this adapter owns HTTP and
+//! admission of a newly acknowledged delivery.
+use crate::{
+    common::messages::{
+        ContentTaskAuthority, DomainMessage, DomainUpdateResult,
+    },
+    domains::{player::messages::PlayerMessage, ui::channels},
+    state::State,
+};
+use ferrex_core::{domain::watch::*, player_prelude::MediaFile};
+use ferrex_player_api::channels::{
+    PersonalChannelApi, PersonalChannelCode, PersonalChannelError,
+    PersonalDelivery, PersonalResult, PreparedPersonal,
+};
+use ferrex_player_playback::{
+    channel_mode::IdentifiedPlaybackBinding, contract::BackendRequest,
+};
+use iced::Task;
+use std::collections::{HashMap, HashSet};
+use uuid::Uuid;
+pub mod legacy;
+
+#[derive(Debug, Clone)]
+pub struct Start {
+    pub media: MediaFile,
+    pub attempt: u64,
+    pub external: bool,
+    pub replay: bool,
+    pub position: Option<f32>,
+    pub duration: f64,
+    pub backend: BackendRequest,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Legacy(legacy::Message),
+    Start(Start),
+    Observe(OrdinaryViewingObservationRequest),
+    Observed(Uuid, PersonalResult<OrdinaryViewingReceipt>),
+    Recover(OrdinaryViewingBinding),
+    Ready(Uuid, PersonalResult<Option<Uuid>>),
+    Began(Uuid, PersonalResult<OrdinaryViewingBinding>),
+    Watch(
+        Uuid,
+        Result<ferrex_core::player_prelude::UserWatchState, ()>,
+    ),
+    Retry,
+}
+
+#[derive(Debug, Clone)]
+struct Scope {
+    content: ContentTaskAuthority,
+    auth: usize,
+}
+impl Scope {
+    fn capture(state: &State) -> Option<Self> {
+        let content = ContentTaskAuthority::capture(state)?;
+        (state.domains.auth.state.is_authenticated && content.is_current(state))
+            .then(|| Self {
+                content,
+                auth: std::sync::Arc::as_ptr(
+                    &state.domains.auth.state.auth_service,
+                ) as *const () as usize,
+            })
+    }
+    fn is_current(&self, state: &State) -> bool {
+        state.domains.auth.state.is_authenticated
+            && self.content.is_current(state)
+            && self.auth
+                == std::sync::Arc::as_ptr(
+                    &state.domains.auth.state.auth_service,
+                ) as *const () as usize
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Fence {
+    scope: Scope,
+    attempt: u64,
+    focus: u64,
+}
+impl Fence {
+    fn capture(state: &State) -> Option<Self> {
+        Some(Self {
+            scope: Scope::capture(state)?,
+            attempt: state.domains.player.state.playback_attempt,
+            focus: state.focus.input_generation(),
+        })
+    }
+    fn is_current(&self, state: &State) -> bool {
+        self.scope.is_current(state)
+            && self.attempt == state.domains.player.state.playback_attempt
+            && self.focus == state.focus.input_generation()
+    }
+}
+
+#[derive(Debug, Clone)]
+struct Begin {
+    request: BeginOrdinaryViewingRequest,
+    start: Start,
+    fence: Fence,
+    api: PersonalChannelApi,
+    device: Option<Uuid>,
+    prepared: Option<PreparedPersonal<OrdinaryViewingBinding>>,
+    sending: bool,
+    deliver: bool,
+    previous: Option<OrdinaryViewingBinding>,
+}
+#[derive(Debug, Clone)]
+struct Write {
+    request: OrdinaryViewingObservationRequest,
+    prepared: PreparedPersonal<OrdinaryViewingReceipt>,
+    api: PersonalChannelApi,
+    sending: bool,
+}
+#[derive(Debug, Clone)]
+enum Deferred {
+    Personal {
+        authority: channels::authoring::personal::model::Authority,
+        id: Uuid,
+        intent: channels::authoring::personal::PlaybackIntent,
+    },
+    Finite(ferrex_core::api::types::channels::ChannelCommand),
+}
+#[derive(Debug, Default)]
+pub(crate) struct Controller {
+    scope: Option<Scope>,
+    api: Option<PersonalChannelApi>,
+    begin: Option<Begin>,
+    writes: HashMap<Uuid, Write>,
+    deferred: Option<(Fence, Deferred)>,
+    watch_read: Option<(Uuid, u64)>,
+    watch_revision: u64,
+    identified_media: HashSet<ferrex_model::MediaID>,
+    legacy: legacy::Registry,
+    pub error: Option<PersonalChannelError>,
+}
+impl Controller {
+    pub fn retry_available(&self) -> bool {
+        self.error.is_some()
+            && (self.begin.is_some() || !self.writes.is_empty())
+    }
+}
+fn message(value: Message) -> DomainMessage {
+    DomainMessage::Ui(super::PlaybackMessage::Ordinary(value).into())
+}
+fn invalid(delivery: PersonalDelivery) -> PersonalChannelError {
+    PersonalChannelError::protocol(delivery)
+}
+fn result(task: Task<DomainMessage>) -> DomainUpdateResult {
+    DomainUpdateResult::task(task)
+}
+fn failed(
+    state: &mut State,
+    error: PersonalChannelError,
+) -> Task<DomainMessage> {
+    state.ordinary_playback.error = Some(error);
+    Task::none()
+}
+fn active(state: &State) -> bool {
+    matches!(
+        state.domains.player.state.identified_playback,
+        Some(IdentifiedPlaybackBinding::Ordinary(_))
+    )
+}
+fn pending_samples(state: &State) -> bool {
+    state
+        .domains
+        .player
+        .state
+        .ordinary_observations
+        .values()
+        .any(|queue| queue.pending().is_some())
+}
+fn update_player(
+    state: &mut State,
+    value: PlayerMessage,
+) -> Task<DomainMessage> {
+    let update = crate::domains::player::update::update_player(state, value);
+    let mut tasks = vec![update.task];
+    for event in update.events {
+        tasks.push(crate::common::messages::cross_domain::handle_event(
+            state, event,
+        ));
+    }
+    Task::batch(tasks)
+}
+
+/// Pending requests have an account/content scope, independent of the channel
+/// delivery epoch. A mode switch must not discard an outgoing ordinary sample.
+pub(crate) fn synchronize(state: &mut State) -> Task<DomainMessage> {
+    if state
+        .ordinary_playback
+        .scope
+        .as_ref()
+        .is_some_and(|scope| !scope.is_current(state))
+    {
+        state.ordinary_playback = Controller::default();
+        if active(state) {
+            ferrex_player_playback::video::close_video(
+                &mut state.domains.player.state,
+            );
+            state.domains.player.state.reset();
+        }
+        state.domains.player.state.ordinary_observations.clear();
+        state
+            .domains
+            .player
+            .state
+            .accepted_ordinary_deliveries
+            .clear();
+        return Task::none();
+    }
+    // Discover queued outgoing samples even when their original task was
+    // cancelled by scene navigation. Failed writes are retried only explicitly.
+    let samples: Vec<_> = state
+        .domains
+        .player
+        .state
+        .ordinary_observations
+        .values()
+        .filter_map(|queue| queue.pending().cloned())
+        .collect();
+    let mut tasks = Vec::new();
+    for request in samples {
+        if !state
+            .ordinary_playback
+            .writes
+            .contains_key(&request.binding.delivery_id)
+        {
+            tasks.push(observe(state, request));
+        }
+    }
+    tasks.push(drain(state));
+    Task::batch(tasks)
+}
+
+fn capture_api(state: &mut State) -> PersonalResult<PersonalChannelApi> {
+    if let Some(api) = &state.ordinary_playback.api {
+        api.check_current()?;
+        return Ok(api.clone());
+    }
+    let scope = Scope::capture(state)
+        .ok_or_else(|| invalid(PersonalDelivery::NotDispatched))?;
+    let api = state.api_service.personal_channel_api()?;
+    state.ordinary_playback.scope = Some(scope);
+    state.ordinary_playback.api = Some(api.clone());
+    Ok(api)
+}
+
+fn legacy_start(state: &mut State, start: Start) -> Task<DomainMessage> {
+    state.domains.player.state.backend_request = start.backend;
+    state.domains.player.state.last_valid_position =
+        start.position.unwrap_or(0.0) as f64;
+    state.domains.player.state.last_valid_duration = start.duration;
+    state.domains.media.state.pending_resume_position = start.position;
+    state.domains.player.state.pending_resume_position = start.position;
+    let media_id = start.media.media_id;
+    update_player(
+        state,
+        if start.external {
+            PlayerMessage::ContinueMediaExternallyIfCurrent {
+                media: start.media,
+                media_id,
+                attempt: start.attempt,
+            }
+        } else {
+            PlayerMessage::ContinueMediaIfCurrent {
+                media: start.media,
+                media_id,
+                attempt: start.attempt,
+            }
+        },
+    )
+}
+fn start(
+    state: &mut State,
+    mut start: Start,
+    recovery: Option<Uuid>,
+) -> Task<DomainMessage> {
+    if !state.is_authenticated
+        || start.attempt != state.domains.player.state.playback_attempt
+    {
+        return Task::none();
+    }
+    if state.ordinary_playback.begin.is_some()
+        || state.ordinary_playback.deferred.is_some()
+    {
+        return failed(state, invalid(PersonalDelivery::NotDispatched));
+    }
+    let mut tasks = Vec::new();
+    if recovery.is_none() && active(state) {
+        // Capture the real final engine sample synchronously before replacement.
+        tasks.push(update_player(state, PlayerMessage::ResetAfterStop));
+        start.attempt = state.domains.player.state.playback_attempt;
+    }
+    let Some(fence) = Fence::capture(state) else {
+        return Task::batch(tasks);
+    };
+    let api = match capture_api(state) {
+        Ok(api) => api,
+        Err(error)
+            if recovery.is_none()
+                && error.code == PersonalChannelCode::Unsupported
+                && !pending_samples(state) =>
+        {
+            tasks.push(legacy_start(state, start));
+            return Task::batch(tasks);
+        }
+        Err(error) => {
+            tasks.push(failed(state, error));
+            return Task::batch(tasks);
+        }
+    };
+    let previous = if recovery.is_some() {
+        match &state.domains.player.state.identified_playback {
+            Some(IdentifiedPlaybackBinding::Ordinary(binding)) => {
+                Some(binding.clone())
+            }
+            _ => {
+                return failed(state, invalid(PersonalDelivery::NotDispatched));
+            }
+        }
+    } else {
+        None
+    };
+    state.ordinary_playback.begin = Some(Begin {
+        request: BeginOrdinaryViewingRequest {
+            intent: if start.replay {
+                OrdinaryViewingStartIntent::ReplayFromBeginning
+            } else {
+                OrdinaryViewingStartIntent::Resume
+            },
+            command_id: Uuid::new_v4(),
+            media_id: start.media.media_id,
+            resume_viewing_id: recovery,
+        },
+        start,
+        fence,
+        api,
+        device: None,
+        prepared: None,
+        sending: false,
+        deliver: true,
+        previous,
+    });
+    tasks.push(drain(state));
+    Task::batch(tasks)
+}
+
+fn known_legacy_account(error: &PersonalChannelError) -> bool {
+    error.delivery == PersonalDelivery::ReadOnly
+        && (error.code == PersonalChannelCode::Unsupported
+            || matches!(&error.code, PersonalChannelCode::OtherServer(code)
+                if code == "watch_state_initialization_required"))
+}
+fn drain(state: &mut State) -> Task<DomainMessage> {
+    if pending_samples(state) || !state.ordinary_playback.writes.is_empty() {
+        return Task::none();
+    }
+    if state.ordinary_playback.begin.is_none() {
+        let Some((fence, next)) = state.ordinary_playback.deferred.take()
+        else {
+            return Task::none();
+        };
+        if !fence.is_current(state) {
+            return Task::none();
+        }
+        return match next {
+            Deferred::Personal {
+                authority,
+                id,
+                intent,
+            } => channels::personal_playback::control(
+                state, authority, id, intent,
+            ),
+            Deferred::Finite(command) => Task::done(DomainMessage::Ui(
+                channels::ChannelsMessage::Command(command).into(),
+            )),
+        };
+    }
+    let begin = state.ordinary_playback.begin.as_mut().unwrap();
+    if begin.sending || state.ordinary_playback.error.is_some() {
+        return Task::none();
+    }
+    let id = begin.request.command_id;
+    let api = begin.api.clone();
+    begin.sending = true;
+    if let Some(prepared) = begin.prepared.clone() {
+        return Task::perform(
+            async move { api.execute(&prepared).await },
+            move |value| message(Message::Began(id, value)),
+        );
+    }
+    let media_id = begin.request.media_id;
+    let external = begin.start.external || state.interface_mode.is_tenfoot();
+    let recovery = begin.request.resume_viewing_id.is_some();
+    let auth = state.domains.auth.state.auth_service.clone();
+    Task::perform(
+        async move {
+            // Both implementation support and this account's ready global-watch
+            // projection are required. Capability alone never enables fresh writes.
+            if external && !recovery {
+                return Ok(None);
+            }
+            let capabilities = match api.capabilities().await {
+                Err(error)
+                    if !recovery
+                        && (known_legacy_account(&error)
+                            || error.delivery
+                                == PersonalDelivery::ReadOnly
+                                && matches!(error.status, Some(404 | 501))) =>
+                {
+                    return Ok(None);
+                }
+                value => value?,
+            };
+            if capabilities
+                .personal_channels
+                .is_none_or(|c| !c.identified_ordinary_viewings
+                    || c.version != ferrex_core::api::types::channels::PERSONAL_CHANNELS_VERSION)
+            {
+                return if recovery {
+                    Err(PersonalChannelError::unsupported())
+                } else {
+                    Ok(None)
+                };
+            }
+            let global = match api.global_watch(vec![media_id]).await {
+                Err(error) if !recovery && known_legacy_account(&error) => {
+                    return Ok(None);
+                }
+                value => value?,
+            };
+            if global.version != GLOBAL_WATCH_VERSION
+                || global.items.len() != 1
+                || global.items[0].media_id != media_id
+                || !global.items[0].canonical_media_key.is_valid()
+            {
+                return Err(invalid(PersonalDelivery::ReadOnly));
+            }
+            let device = auth
+                .current_device_id()
+                .await
+                .map_err(|_| invalid(PersonalDelivery::ReadOnly))?;
+            api.check_current()?;
+            if device.is_nil() {
+                return Err(invalid(PersonalDelivery::ReadOnly));
+            }
+            Ok(Some(device))
+        },
+        move |value| message(Message::Ready(id, value)),
+    )
+}
+
+fn observe(
+    state: &mut State,
+    request: OrdinaryViewingObservationRequest,
+) -> Task<DomainMessage> {
+    if state
+        .domains
+        .player
+        .state
+        .ordinary_observations
+        .get(&request.binding.delivery_id)
+        .and_then(|queue| queue.pending())
+        != Some(&request)
+    {
+        return Task::none();
+    }
+    let delivery = request.binding.delivery_id;
+    if state.ordinary_playback.writes.contains_key(&delivery) {
+        return Task::none();
+    }
+    if state.ordinary_playback.writes.values().any(|write| {
+        write.request.binding.viewing_id == request.binding.viewing_id
+    }) {
+        return Task::none();
+    }
+    let api = match capture_api(state) {
+        Ok(api) => api,
+        Err(error) => return failed(state, error),
+    };
+    let prepared = match api.prepare_ordinary_observation(&request) {
+        Ok(value) => value,
+        Err(error) => return failed(state, error),
+    };
+    state.ordinary_playback.writes.insert(
+        delivery,
+        Write {
+            request,
+            prepared,
+            api,
+            sending: false,
+        },
+    );
+    submit_sample(state, delivery)
+}
+fn submit_sample(state: &mut State, delivery: Uuid) -> Task<DomainMessage> {
+    let Some(write) = state.ordinary_playback.writes.get_mut(&delivery) else {
+        return Task::none();
+    };
+    if write.sending {
+        return Task::none();
+    }
+    write.sending = true;
+    let api = write.api.clone();
+    let prepared = write.prepared.clone();
+    Task::perform(async move { api.execute(&prepared).await }, move |value| {
+        message(Message::Observed(delivery, value))
+    })
+}
+
+pub(crate) fn update(state: &mut State, value: Message) -> DomainUpdateResult {
+    let housekeeping = synchronize(state);
+    let task = match value {
+        Message::Legacy(value) => {
+            let mut update = legacy::update(state, value);
+            update.task = Task::batch([housekeeping, update.task]);
+            return update;
+        }
+        Message::Start(value) => start(state, value, None),
+        Message::Recover(binding) => {
+            if state.domains.player.state.identified_playback
+                != Some(IdentifiedPlaybackBinding::Ordinary(binding.clone()))
+            {
+                return result(housekeeping);
+            }
+            let Some(media) = state.domains.player.state.current_media.clone()
+            else {
+                return result(housekeeping);
+            };
+            let player = &state.domains.player.state;
+            let recovered = Start {
+                media,
+                attempt: player.playback_attempt,
+                external: false,
+                replay: false,
+                position: player
+                    .pending_resume_position
+                    .or(Some(player.last_valid_position as f32)),
+                duration: player.last_valid_duration,
+                backend: player.backend_request,
+            };
+            start(state, recovered, Some(binding.viewing_id))
+        }
+        Message::Ready(id, value) => {
+            if state
+                .ordinary_playback
+                .begin
+                .as_ref()
+                .is_none_or(|b| b.request.command_id != id)
+            {
+                return result(housekeeping);
+            }
+            let mut begin = state.ordinary_playback.begin.take().unwrap();
+            begin.sending = false;
+            if !begin.fence.is_current(state) || !begin.deliver {
+                return result(Task::batch([housekeeping, drain(state)]));
+            }
+            match value {
+                Ok(None) => legacy_start(state, begin.start),
+                Ok(Some(device)) => {
+                    begin.device = Some(device);
+                    match begin.api.prepare_ordinary_viewing(&begin.request) {
+                        Ok(prepared) => {
+                            begin.prepared = Some(prepared);
+                            state.ordinary_playback.begin = Some(begin);
+                            drain(state)
+                        }
+                        Err(error) => {
+                            state.ordinary_playback.begin = Some(begin);
+                            failed(state, error)
+                        }
+                    }
+                }
+                Err(error) => {
+                    state.ordinary_playback.begin = Some(begin);
+                    failed(state, error)
+                }
+            }
+        }
+        Message::Began(id, value) => {
+            if state
+                .ordinary_playback
+                .begin
+                .as_ref()
+                .is_none_or(|b| b.request.command_id != id)
+            {
+                return result(housekeeping);
+            }
+            let mut begin = state.ordinary_playback.begin.take().unwrap();
+            begin.sending = false;
+            match value {
+                Ok(binding) if valid_binding(&begin, &binding) => {
+                    state.ordinary_playback.error = None;
+                    retain_identified_item(state, binding.media_id);
+                    if begin.deliver && begin.fence.is_current(state) {
+                        let start = begin.start;
+                        state.domains.player.state.backend_request =
+                            start.backend;
+                        state.domains.player.state.last_valid_position =
+                            start.position.unwrap_or(0.0) as f64;
+                        state.domains.player.state.last_valid_duration =
+                            start.duration;
+                        state.domains.media.state.pending_resume_position =
+                            start.position;
+                        state.domains.player.state.pending_resume_position =
+                            start.position;
+                        update_player(
+                            state,
+                            PlayerMessage::PlayIdentifiedOrdinary {
+                                binding,
+                                media: start.media,
+                            },
+                        )
+                    } else {
+                        drain(state)
+                    }
+                }
+                value => {
+                    let error = value.err().unwrap_or_else(|| {
+                        invalid(PersonalDelivery::Uncertain)
+                    });
+                    state.ordinary_playback.begin = Some(begin);
+                    failed(state, error)
+                }
+            }
+        }
+        Message::Observed(delivery, value) => {
+            let Some(mut write) =
+                state.ordinary_playback.writes.remove(&delivery)
+            else {
+                return result(housekeeping);
+            };
+            write.sending = false;
+            let accepted = value.as_ref().ok().is_some_and(|receipt| {
+                state
+                    .domains
+                    .player
+                    .state
+                    .ordinary_observations
+                    .get(&delivery)
+                    .cloned()
+                    .is_some_and(|mut queue| {
+                        queue.acknowledge(&write.request, receipt)
+                    })
+            });
+            if accepted {
+                if state.ordinary_playback.writes.values().all(|w| w.sending) {
+                    state.ordinary_playback.error = None;
+                }
+                let receipt = value.unwrap();
+                state.ordinary_playback.watch_revision = state
+                    .ordinary_playback
+                    .watch_revision
+                    .max(receipt.ordinary_watch_revision);
+                let task = update_player(
+                    state,
+                    PlayerMessage::OrdinaryViewingAcknowledged {
+                        request: write.request,
+                        receipt,
+                    },
+                );
+                // Refresh projections without treating global facts as ordinary
+                // resume data. The existing media loader fetches its own state.
+                crate::domains::ui::library_ui::all_libraries::invalidate(
+                    state,
+                );
+                let refresh = channels::personal_root::invalidate(state);
+                let watch = refresh_watch(state);
+                Task::batch([task, refresh, watch, drain(state)])
+            } else {
+                let error = value
+                    .err()
+                    .unwrap_or_else(|| invalid(PersonalDelivery::Uncertain));
+                state.ordinary_playback.writes.insert(delivery, write);
+                failed(state, error)
+            }
+        }
+        Message::Retry => {
+            state.ordinary_playback.error = None;
+            let deliveries: Vec<_> =
+                state.ordinary_playback.writes.keys().copied().collect();
+            let mut tasks: Vec<_> = deliveries
+                .into_iter()
+                .map(|id| submit_sample(state, id))
+                .collect();
+            tasks.push(drain(state));
+            Task::batch(tasks)
+        }
+        Message::Watch(id, value) => {
+            let Some((expected, revision)) = state.ordinary_playback.watch_read
+            else {
+                return result(housekeeping);
+            };
+            if expected != id {
+                return result(housekeeping);
+            }
+            state.ordinary_playback.watch_read = None;
+            if let Ok(watch) = value {
+                state.domains.media.state.user_watch_state = Some(watch);
+                crate::domains::ui::library_ui::all_libraries::invalidate(
+                    state,
+                );
+            }
+            if revision < state.ordinary_playback.watch_revision {
+                refresh_watch(state)
+            } else {
+                Task::none()
+            }
+        }
+    };
+    result(Task::batch([housekeeping, task]))
+}
+fn refresh_watch(state: &mut State) -> Task<DomainMessage> {
+    if state.ordinary_playback.watch_read.is_some() {
+        return Task::none();
+    }
+    let Some(lineage) = state.ordinary_playback.api.clone() else {
+        return Task::none();
+    };
+    let api = state.api_service.clone();
+    let id = Uuid::new_v4();
+    state.ordinary_playback.watch_read =
+        Some((id, state.ordinary_playback.watch_revision));
+    Task::perform(
+        async move {
+            lineage.check_current().map_err(|_| ())?;
+            let watch = api.get_watch_state().await.map_err(|_| ())?;
+            lineage.check_current().map_err(|_| ())?;
+            Ok(watch)
+        },
+        move |watch| message(Message::Watch(id, watch)),
+    )
+}
+pub(crate) fn refresh_projection(state: &mut State) -> Task<DomainMessage> {
+    if capture_api(state).is_err() {
+        return Task::none();
+    }
+    // A later manual receipt invalidates any older ordinary readback.
+    state.ordinary_playback.watch_read = None;
+    refresh_watch(state)
+}
+fn valid_binding(begin: &Begin, binding: &OrdinaryViewingBinding) -> bool {
+    binding.version == 1
+        && binding.media_id == begin.request.media_id
+        && binding.canonical_media_key.is_valid()
+        && Some(binding.device_id) == begin.device
+        && !binding.viewing_id.is_nil()
+        && !binding.delivery_id.is_nil()
+        && binding.server_generation > 0
+        && binding.revision > 0
+        && binding.progress_policy == ChannelProgressPolicy::Ordinary
+        && begin
+            .request
+            .resume_viewing_id
+            .is_none_or(|id| id == binding.viewing_id)
+        && begin.previous.as_ref().is_none_or(|old| {
+            binding.delivery_id != old.delivery_id
+                && binding.server_generation > old.server_generation
+                && binding.revision > old.revision
+                && binding.canonical_media_key == old.canonical_media_key
+        })
+}
+
+fn stage(state: &mut State, next: Deferred) -> Option<Task<DomainMessage>> {
+    if !active(state)
+        && !pending_samples(state)
+        && state.ordinary_playback.begin.is_none()
+    {
+        return None;
+    }
+    if state.ordinary_playback.deferred.is_some() {
+        return Some(Task::none());
+    }
+    let mut tasks = Vec::new();
+    if active(state) {
+        tasks.push(update_player(state, PlayerMessage::ResetAfterStop));
+    }
+    if state
+        .ordinary_playback
+        .begin
+        .as_ref()
+        .is_some_and(|b| b.prepared.is_none())
+    {
+        // Only observational readiness work exists; no Begin mutation was
+        // prepared or dispatched. Its delayed callback cannot start playback.
+        state.ordinary_playback.begin = None;
+        state.ordinary_playback.error = None;
+    } else if let Some(begin) = &mut state.ordinary_playback.begin {
+        begin.deliver = false;
+    }
+    let fence = Fence::capture(state)?;
+    state.ordinary_playback.deferred = Some((fence, next));
+    tasks.push(drain(state));
+    Some(Task::batch(tasks))
+}
+pub(crate) fn before_personal(
+    state: &mut State,
+    authority: channels::authoring::personal::model::Authority,
+    id: Uuid,
+    intent: channels::authoring::personal::PlaybackIntent,
+) -> Option<Task<DomainMessage>> {
+    stage(
+        state,
+        Deferred::Personal {
+            authority,
+            id,
+            intent,
+        },
+    )
+}
+pub(crate) fn before_finite(
+    state: &mut State,
+    command: ferrex_core::api::types::channels::ChannelCommand,
+) -> Option<Task<DomainMessage>> {
+    stage(state, Deferred::Finite(command))
+}
+
+/// Compatibility progress messages have no attempt or viewing identity. Once
+/// an identified delivery owns an item, a queued unkeyed write cannot be
+/// admitted as evidence for it. Account replacement clears this set.
+pub(crate) fn refuses_unkeyed_progress(
+    state: &State,
+    media: ferrex_model::MediaID,
+) -> bool {
+    state.ordinary_playback.identified_media.contains(&media)
+        || [
+            &state.domains.player.state.identified_playback,
+            &state.domains.player.state.pending_identified_playback,
+        ]
+        .into_iter()
+        .flatten()
+        .any(|binding| match binding {
+            IdentifiedPlaybackBinding::Ordinary(binding) => {
+                binding.media_id == media
+            }
+            IdentifiedPlaybackBinding::PersonalChannel(ticket) => {
+                ticket.ticket.media_id == media
+            }
+        })
+}
+pub(crate) fn retain_identified_item(
+    state: &mut State,
+    media: ferrex_model::MediaID,
+) {
+    if state.ordinary_playback.scope.is_none() {
+        state.ordinary_playback.scope = Scope::capture(state);
+    }
+    state.ordinary_playback.identified_media.insert(media);
+    state.ordinary_playback.legacy.revoke(media);
+}
+
+#[cfg(test)]
+mod tests;

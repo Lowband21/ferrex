@@ -36,6 +36,7 @@ mod eligibility;
 pub mod pipeline;
 pub mod planning;
 mod retrieval;
+mod runtime_progress;
 mod selection;
 mod target_binding;
 use crate::application::discovery_constraints::norm;
@@ -53,6 +54,7 @@ pub struct PreparedDiscoveryRun {
     provider_timeout: Duration,
     eligibility: Option<DiscoveryEligibility>,
     refinement: Option<DiscoveryRefinementContext>,
+    plan_edit: Option<DiscoveryPlanEditAccepted>,
     comparison: Option<DiscoveryComparisonContext>,
     model_dispatches: dispatch::ModelDispatchBudget,
     usage_known: std::sync::atomic::AtomicBool,
@@ -60,12 +62,22 @@ pub struct PreparedDiscoveryRun {
     content_access: Arc<dyn ContentAccessRepository>,
     tmdb: Option<Arc<TmdbApiProvider>>,
     token: CancellationToken,
+    progress: runtime_progress::DiscoveryProgressRecorder,
 }
 pub(super) fn initialize_diagnostics() {
     diagnostics::initialize();
 }
 
 impl PreparedDiscoveryRun {
+    fn reviewed_parent_id(&self) -> Option<Uuid> {
+        self.refinement
+            .as_ref()
+            .map(|c| c.request.base_proposal_id)
+            .or_else(|| {
+                self.plan_edit.as_ref().map(|c| c.preview.base_proposal_id)
+            })
+    }
+
     /// Called only by authenticated HTTP start/refine after preparing a new run.
     /// Capture admission never changes execution authorization or accounting.
     pub fn admit_diagnostics(&mut self, wire_request: &impl serde::Serialize) {
@@ -161,6 +173,35 @@ fn bounded(text: &str, bytes: usize) -> String {
     }
     text[..end].to_owned()
 }
+enum DiscoveryPreparationError {
+    Ordinary(MediaError),
+    PlanEdit(DiscoveryPlanEditError),
+}
+impl From<MediaError> for DiscoveryPreparationError {
+    fn from(error: MediaError) -> Self {
+        Self::Ordinary(error)
+    }
+}
+impl DiscoveryPreparationError {
+    fn into_media(self) -> MediaError {
+        match self {
+            Self::Ordinary(e) => e,
+            Self::PlanEdit(e) => MediaError::Conflict(e.message),
+        }
+    }
+    fn into_plan_edit(self) -> DiscoveryPlanEditError {
+        match self {
+            Self::PlanEdit(e) => e,
+            Self::Ordinary(e) => {
+                crate::application::discovery_plan_edit::media_error(
+                    e,
+                    DiscoveryPlanEditErrorCode::PreviewChanged,
+                )
+            }
+        }
+    }
+}
+
 impl IntelligenceRunManager {
     pub async fn prepare_discovery(
         &self,
@@ -217,6 +258,66 @@ impl IntelligenceRunManager {
         refinement: Option<DiscoveryRefinementContext>,
         comparison: Option<DiscoveryComparisonContext>,
     ) -> Result<PreparedDiscoveryRun> {
+        Box::pin(self.prepare_discovery_operation_inner(
+            corpus,
+            request,
+            repository,
+            content_access,
+            tmdb,
+            background,
+            refinement,
+            comparison,
+            None,
+        ))
+        .await
+        .map_err(DiscoveryPreparationError::into_media)
+    }
+
+    /// Explicit accepted-plan start. The caller performs original-command recovery first.
+    pub async fn prepare_discovery_plan_edit(
+        &self,
+        corpus: AuthorizedCorpus,
+        accepted: DiscoveryPlanEditAccepted,
+        repository: Arc<SemanticDiscoveryRepository>,
+        content_access: Arc<dyn ContentAccessRepository>,
+        tmdb: Option<Arc<TmdbApiProvider>>,
+    ) -> crate::application::discovery_plan_edit::PlanEditResult<
+        PreparedDiscoveryRun,
+    > {
+        self.ensure_enabled().map_err(|_| {
+            DiscoveryPlanEditError::new(
+                DiscoveryPlanEditErrorCode::PlanEditUnavailable,
+            )
+        })?;
+        let request = accepted.effective_request()?;
+        Box::pin(self.prepare_discovery_operation_inner(
+            corpus,
+            request,
+            repository,
+            content_access,
+            tmdb,
+            false,
+            None,
+            None,
+            Some(accepted),
+        ))
+        .await
+        .map_err(DiscoveryPreparationError::into_plan_edit)
+    }
+
+    async fn prepare_discovery_operation_inner(
+        &self,
+        corpus: AuthorizedCorpus,
+        request: DiscoveryRequest,
+        repository: Arc<SemanticDiscoveryRepository>,
+        content_access: Arc<dyn ContentAccessRepository>,
+        tmdb: Option<Arc<TmdbApiProvider>>,
+        background: bool,
+        refinement: Option<DiscoveryRefinementContext>,
+        comparison: Option<DiscoveryComparisonContext>,
+        plan_edit: Option<DiscoveryPlanEditAccepted>,
+    ) -> std::result::Result<PreparedDiscoveryRun, DiscoveryPreparationError>
+    {
         self.ensure_enabled()?;
         if let Some(context) = &comparison {
             let profile = match context.request.profile {
@@ -230,10 +331,12 @@ impl IntelligenceRunManager {
             if profile.is_none_or(|profile| profile.model != context.model)
                 || background
                 || refinement.is_some()
+                || plan_edit.is_some()
             {
                 return Err(invalid(
                     "Comparison requires its explicitly configured profile",
-                ));
+                )
+                .into());
             }
         } else if !(self.config.default_model.as_deref()
             == Some(NEMOTRON_MODEL)
@@ -243,7 +346,7 @@ impl IntelligenceRunManager {
         {
             return Err(invalid(
                 "Semantic discovery requires an explicitly configured supported OpenRouter model",
-            ));
+            ).into());
         }
         validate_discovery_request(&request)?;
         let luna_comparison = comparison.as_ref().is_some_and(|context| {
@@ -252,7 +355,7 @@ impl IntelligenceRunManager {
         if background {
             return Err(invalid(
                 "Discovery refresh needs its own enabled collection budget policy",
-            ));
+            ).into());
         }
         // Ordinary discovery has one reviewed path. Only an explicitly selected
         // frozen Local comparison uses the separate completion provider.
@@ -272,7 +375,7 @@ impl IntelligenceRunManager {
         {
             return Err(invalid(
                 "Only the Luna discovery profile is enabled; start a new Luna discovery",
-            ));
+            ).into());
         }
         let eligibility = comparison
             .as_ref()
@@ -283,8 +386,27 @@ impl IntelligenceRunManager {
             Some(corpus.account_id())
         };
         self.reserve_active_slot(slot)?;
-        let phases = if comparison.is_some() {
+        let phases = if plan_edit.is_some() {
+            vec![
+                "validate_exact_plan",
+                "retrieve",
+                "enrich",
+                "select",
+                "validate",
+            ]
+        } else if comparison.is_some() {
             vec!["compare", "validate"]
+        } else if refinement
+            .as_ref()
+            .is_some_and(|c| c.request.continue_evaluation)
+        {
+            vec![
+                "reuse_saved_plan",
+                "retrieve",
+                "enrich",
+                "select",
+                "validate",
+            ]
         } else {
             vec!["interpret", "retrieve", "enrich", "select", "validate"]
         };
@@ -325,22 +447,36 @@ impl IntelligenceRunManager {
             Ok(id) => id,
             Err(error) => {
                 self.release_active_slot(slot);
-                return Err(error);
+                return Err(error.into());
             }
         };
         let proposal_id = Uuid::now_v7();
-        if let Err(error) = repository
-            .reserve_operation(
-                proposal_id,
-                run_id,
-                &corpus,
-                &request,
-                background,
-                refinement.as_ref(),
-                comparison.as_ref(),
-            )
-            .await
-        {
+        let reservation = if let Some(accepted) = &plan_edit {
+            repository
+                .reserve_plan_edit_operation(
+                    proposal_id,
+                    run_id,
+                    &corpus,
+                    &request,
+                    accepted,
+                )
+                .await
+                .map_err(DiscoveryPreparationError::PlanEdit)
+        } else {
+            repository
+                .reserve_operation(
+                    proposal_id,
+                    run_id,
+                    &corpus,
+                    &request,
+                    background,
+                    refinement.as_ref(),
+                    comparison.as_ref(),
+                )
+                .await
+                .map_err(DiscoveryPreparationError::Ordinary)
+        };
+        if let Err(error) = reservation {
             self.release_active_slot(slot);
             self.store
                 .update_run(
@@ -355,7 +491,33 @@ impl IntelligenceRunManager {
                     },
                 )
                 .await?;
-            return Err(error);
+            return Err(error.into());
+        }
+        let execution = if plan_edit.is_some() {
+            DiscoveryProgressExecution::ExactPlan
+        } else if comparison.is_some() {
+            DiscoveryProgressExecution::Comparison
+        } else if refinement
+            .as_ref()
+            .is_some_and(|c| c.request.continue_evaluation)
+        {
+            DiscoveryProgressExecution::Continued
+        } else {
+            DiscoveryProgressExecution::Planned
+        };
+        let progress = runtime_progress::DiscoveryProgressRecorder::new(
+            request.request_id,
+            run_id,
+            execution,
+        );
+        if let Err(error) = progress.queued(self).await {
+            let failure = terminal_failure(&error);
+            let persisted = repository
+                .finish_with_failure(proposal_id, None, Some(&failure), false)
+                .await;
+            self.release_active_slot(slot);
+            persisted?;
+            return Err(error.into());
         }
         let token = CancellationToken::new();
         self.register_active(run_id, slot, token.clone());
@@ -370,6 +532,7 @@ impl IntelligenceRunManager {
             provider_timeout: self.config.model_timeout,
             eligibility,
             refinement,
+            plan_edit,
             model_dispatches: dispatch::ModelDispatchBudget::new(
                 comparison.is_some(),
             ),
@@ -379,6 +542,7 @@ impl IntelligenceRunManager {
             content_access,
             tmdb,
             token,
+            progress,
         })
     }
     /// Release a prepared run which will never be executed (for example when
@@ -401,9 +565,26 @@ impl IntelligenceRunManager {
         run.diagnostics
             .finish("abandoned", || json!({"failure":abandoned}));
         self.unregister_active(run.run_id);
-        persisted.map(|_| ())
+        if persisted? {
+            let progress = run
+                .progress
+                .terminal(DiscoveryProgressState::Cancelled)
+                .await?;
+            self.append_event(run.run_id, IntelligenceRunEventKind::Cancelled, Some(ApiRunStatus::Cancelled), None, None, None,
+                json!({"proposal_id":run.proposal_id,"discovery_progress_v1":progress}), None).await?;
+        }
+        Ok(())
     }
     pub async fn execute_discovery(
+        &self,
+        run: PreparedDiscoveryRun,
+    ) -> Result<DiscoveryProposal> {
+        // Keep the public future small for callers that perform several
+        // Discovery operations on a normal Tokio/task or test-thread stack.
+        Box::pin(self.execute_discovery_inner(run)).await
+    }
+
+    async fn execute_discovery_inner(
         &self,
         run: PreparedDiscoveryRun,
     ) -> Result<DiscoveryProposal> {
@@ -429,6 +610,22 @@ impl IntelligenceRunManager {
             "proposal":result.as_ref().ok().map(|p| json!({"id":p.id,"choices":p.choices,"coverage":p.coverage,"evaluation":p.evaluation}))
         }));
         let error = failure.as_ref().map(ToString::to_string);
+        if result.is_ok() {
+            // Publication is real work after selection. Progress persistence
+            // here cannot discard an already computed successful proposal.
+            if run
+                .progress
+                .begin(
+                    self,
+                    DiscoveryProgressStage::Picks,
+                    DiscoveryProgressActivity::Publishing,
+                )
+                .await
+                .is_err()
+            {
+                tracing::warn!(run_id = %run.run_id, "Discovery publication progress unavailable");
+            }
+        }
         let persisted = run
             .repository
             .finish_with_failure(
@@ -459,6 +656,16 @@ impl IntelligenceRunManager {
                 "Discovery attempt already reached a terminal state".into(),
             ));
         }
+        let progress = run
+            .progress
+            .terminal(if result.is_ok() {
+                DiscoveryProgressState::Finished
+            } else if run.token.is_cancelled() {
+                DiscoveryProgressState::Cancelled
+            } else {
+                DiscoveryProgressState::Failed
+            })
+            .await?;
         let event = self
             .append_event(
                 run.run_id,
@@ -483,7 +690,7 @@ impl IntelligenceRunManager {
                         .clone()
                         .unwrap_or_else(|| "Discovery completed".into()),
                 ),
-                json!({"proposal_id":run.proposal_id,"failure":failure}),
+                json!({"proposal_id":run.proposal_id,"failure":failure,"discovery_progress_v1":progress}),
                 None,
             )
             .await;
@@ -609,6 +816,10 @@ impl IntelligenceRunManager {
         run.repository
             .start_provider_request(run.proposal_id)
             .await?;
+        let provider_activity = run
+            .progress
+            .provider(self, DiscoveryProgressStage::Picks, None)
+            .await?;
         let response = tokio::select! {_=run.token.cancelled()=>return Err(MediaError::Cancelled("Discovery cancelled".into())),result=time::timeout(remaining,async {
             let options = IntelligenceProviderRequestOptions{timeout:Some(remaining),max_retries:Some(0),cancellation_token:Some(run.token.clone())};
             if run.comparison.as_ref().is_some_and(|context| context.request.profile == DiscoveryComparisonProfile::Luna) {
@@ -617,6 +828,17 @@ impl IntelligenceRunManager {
                 self.provider.complete_chat(request,options).await.map(|response|(response,Value::Null))
             }
         })=>result};
+        run.progress
+            .provider_finished(
+                self,
+                provider_activity,
+                if matches!(&response, Ok(Ok(_))) {
+                    DiscoveryProgressOutcome::Finished
+                } else {
+                    DiscoveryProgressOutcome::Failed
+                },
+            )
+            .await;
         let response =
             response.map_err(|_| invalid("Discovery provider timed out"))?;
         let (response, receipt) = match response {
@@ -712,6 +934,14 @@ impl IntelligenceRunManager {
             Some(
                 if run.comparison.is_some() {
                     "Comparing the reviewed evidence"
+                } else if run.plan_edit.is_some() {
+                    "Evaluating the accepted discovery plan"
+                } else if run
+                    .refinement
+                    .as_ref()
+                    .is_some_and(|c| c.request.continue_evaluation)
+                {
+                    "Continuing the saved discovery evaluation"
                 } else {
                     "Planning the reviewed discovery"
                 }
@@ -721,8 +951,21 @@ impl IntelligenceRunManager {
             None,
         )
         .await?;
+        run.progress.started(self).await?;
         if let Some(context) = &run.comparison {
-            return self.compare_packet(run, deadline, context).await;
+            let activity = run
+                .progress
+                .begin(
+                    self,
+                    DiscoveryProgressStage::Picks,
+                    DiscoveryProgressActivity::Comparing,
+                )
+                .await?;
+            let result = self.compare_packet(run, deadline, context).await;
+            run.progress
+                .end(self, activity, runtime_progress::outcome(&result))
+                .await?;
+            return result;
         }
         self.discover_pipeline(run, deadline).await
     }

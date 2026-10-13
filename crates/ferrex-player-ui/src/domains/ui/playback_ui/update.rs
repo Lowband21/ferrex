@@ -149,6 +149,9 @@ pub fn update_playback_ui(
     state: &mut State,
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
+    if let PlaybackMessage::Ordinary(message) = message {
+        return super::ordinary::update(state, message);
+    }
     if let PlaybackMessage::PlayMediaWithIdAt(_, position) = &message
         && (!position.is_finite() || *position < 0.0)
     {
@@ -181,7 +184,7 @@ pub fn update_playback_ui(
             state,
             PlaybackMessage::PlayMediaWithId(*media_id),
         );
-        return fence_prepared_start(state, result, *attempt, false);
+        return fence_prepared_start(state, result, *attempt, false, false);
     }
     let external =
         matches!(&message, PlaybackMessage::PlayMediaWithIdExternally(_))
@@ -199,6 +202,18 @@ pub fn update_playback_ui(
             | PlaybackMessage::PlayMediaWithIdExternally(_)
             | PlaybackMessage::PlaySeriesNextEpisode(_)
     );
+    if ordinary
+        && super::super::channels::playback_bridge::personal::retained_ticket(
+            state,
+        )
+        .is_some()
+    {
+        return DomainUpdateResult::task(
+            super::super::channels::personal_playback::start_ordinary(
+                state, message,
+            ),
+        );
+    }
     let reconcile = if ordinary {
         super::super::channels::ordinary_transition::begin(state)
     } else {
@@ -234,10 +249,12 @@ pub fn update_playback_ui(
             return DomainUpdateResult::task(Task::none());
         }
     }
+    let replay =
+        matches!(message, PlaybackMessage::PlayMediaWithIdFromStart(_));
     let attempt = state.domains.player.state.playback_attempt;
     let mut result = update_playback_ui_inner(state, message);
     if ordinary {
-        result = fence_prepared_start(state, result, attempt, external);
+        result = fence_prepared_start(state, result, attempt, external, replay);
     }
     result.task = Task::batch([result.task, reconcile]);
     result
@@ -250,32 +267,53 @@ fn fence_prepared_start(
     mut result: DomainUpdateResult,
     attempt: u64,
     external: bool,
+    replay: bool,
 ) -> DomainUpdateResult {
+    let watch = state.domains.media.state.user_watch_state.clone();
     let mut tasks = vec![result.task];
     for event in std::mem::take(&mut result.events) {
         tasks.push(crate::common::messages::cross_domain::handle_event(
             state, event,
         ));
     }
+    let position = state.domains.media.state.pending_resume_position;
+    let duration = state.domains.player.state.last_valid_duration;
+    let backend = state.domains.player.state.backend_request;
     result.task = Task::batch(tasks).map(move |message| {
         use crate::domains::player::messages::PlayerMessage;
         match message {
             DomainMessage::Player(PlayerMessage::PlayMediaWithId(
                 media,
                 media_id,
-            )) => DomainMessage::Player(if external {
-                PlayerMessage::ContinueMediaExternallyIfCurrent {
-                    media,
-                    media_id,
-                    attempt,
-                }
-            } else {
-                PlayerMessage::ContinueMediaIfCurrent {
-                    media,
-                    media_id,
-                    attempt,
-                }
-            }),
+            )) => {
+                let saved = watch.as_ref().and_then(|watch| {
+                    watch.get_by_media_id(media_id.as_uuid())
+                });
+                let position = if replay {
+                    Some(0.0)
+                } else {
+                    position.or_else(|| {
+                        saved
+                            .as_ref()
+                            .filter(|item| item.position > 0.0)
+                            .map(|item| item.position)
+                    })
+                };
+                DomainMessage::Ui(
+                    PlaybackMessage::Ordinary(super::ordinary::Message::Start(
+                        super::ordinary::Start {
+                            media,
+                            attempt,
+                            external,
+                            replay,
+                            position,
+                            duration,
+                            backend,
+                        },
+                    ))
+                    .into(),
+                )
+            }
             DomainMessage::Ui(UiMessage::Shell(
                 UiShellMessage::OpenPlayerOverlay,
             )) => DomainMessage::Ui(
@@ -292,6 +330,9 @@ fn update_playback_ui_inner(
     message: PlaybackMessage,
 ) -> DomainUpdateResult {
     match message {
+        PlaybackMessage::Ordinary(_) => {
+            unreachable!("handled at the root transport adapter")
+        }
         PlaybackMessage::PreparedOverlay { attempt } => {
             if !state.is_authenticated
                 || attempt != state.domains.player.state.playback_attempt
@@ -351,7 +392,7 @@ fn update_playback_ui_inner(
                 || (!cfg!(feature = "mpv")
                     && mode == PlaybackStartMode::MpvNativeWindow);
             let result = update_playback_ui_inner(state, next);
-            fence_prepared_start(state, result, attempt, external)
+            fence_prepared_start(state, result, attempt, external, false)
         }
         PlaybackMessage::NavigateAfterPlayback { attempt, home } => {
             if state.domains.player.state.last_finished_attempt != Some(attempt)

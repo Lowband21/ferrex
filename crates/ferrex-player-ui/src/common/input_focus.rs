@@ -80,6 +80,10 @@ pub fn synchronize(state: &mut State) {
     use crate::domains::ui::types::ViewState;
     use ferrex_player_auth::types::AuthenticationFlow;
     let view = match &state.domains.ui.state.view {
+        ViewState::Channels if !state.interface_mode.is_tenfoot()
+            && !state.domains.ui.state.channels.personal_finite => {
+            format!("personal:{:?}", state.domains.ui.state.channels.personal.focus_scene())
+        }
         ViewState::Search(route) => format!("search:{:?}", route.session()),
         ViewState::MovieDetail { movie_id, .. } => {
             format!("movie:{movie_id:?}")

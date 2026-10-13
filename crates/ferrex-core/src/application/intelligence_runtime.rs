@@ -361,7 +361,7 @@ impl IntelligenceRunManager {
                 None,
                 None,
                 Some("stale run marked terminal".to_string()),
-                json!({"reason_hash": sha256_hex(reason.as_bytes())}),
+                json!({"reason_hash": sha256_hex(reason.as_bytes()), "interrupted": true}),
                 Some(error),
             )
             .await?;

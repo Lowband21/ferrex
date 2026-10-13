@@ -360,6 +360,7 @@ mod tests {
             effective_request_sha256: hash.clone(),
         };
         let caps = DiscoveryPipelineCapabilities {
+            plan_edit_v1: false,
             version: 2,
             enabled: true,
             profiles: vec![DiscoveryPipelineProfile::Luna],
