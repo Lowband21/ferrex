@@ -1,5 +1,6 @@
 //! Foundation queue and receipt projection above the retained playback bridge.
 use super::{authoring::personal, playback_bridge::personal as bridge, *};
+use crate::common::messages::CrossDomainEvent;
 use ferrex_player_api::channels::{
     PersonalChannelApi, PersonalChannelError, PersonalDelivery, PersonalResult,
 };
@@ -897,6 +898,10 @@ fn complete(
                 .is_some_and(|f| f.matches(state));
             let (applied, load_failure) =
                 ack.apply(state, &mode, session.as_ref());
+            let playback_exited = applied
+                .events
+                .iter()
+                .any(|event| matches!(event, CrossDomainEvent::PlaybackExited));
             let mut tasks = vec![projection, applied.task];
             for event in applied.events {
                 tasks.push(
@@ -928,6 +933,18 @@ fn complete(
                     .channels
                     .personal_playback
                     .continuation_fence = None;
+                if playback_exited
+                    && matches!(
+                        state.domains.ui.state.view,
+                        ViewState::Player
+                            | ViewState::LoadingVideo { .. }
+                            | ViewState::VideoError { .. }
+                    )
+                {
+                    tasks.push(super::super::playback_ui::origin::restore(
+                        state,
+                    ));
+                }
             }
             if continue_kind && mode.active_channel_id.is_none() {
                 let next = match state
@@ -966,3 +983,7 @@ fn complete(
         }
     }
 }
+
+#[cfg(test)]
+#[path = "personal_playback_return_tests.rs"]
+mod return_tests;
