@@ -43,6 +43,8 @@ async fn pending(case: Case) -> (State, bridge::Completion, Uuid) {
     state
         .windows
         .set(WindowKind::Main, iced::window::Id::unique());
+    // Channels entry binds the authority epoch before capturing an origin.
+    drop(super::super::personal_root::synchronize(&mut state));
     let channel = Uuid::new_v4();
     let ui = &mut state.domains.ui.state;
     ui.view = ViewState::Channels;
@@ -325,5 +327,204 @@ async fn accepted_personal_exit_restores_retained_origin_without_stealing_contin
             std::mem::discriminant(&before),
             "{case:?}"
         );
+    }
+}
+
+#[tokio::test]
+async fn one_back_drains_stale_checkpoint_context_and_keeps_original_exit() {
+    use crate::domains::player::{
+        messages::PlayerMessage, update::update_player,
+    };
+
+    for context_failed in [false, true] {
+        let (mut state, completion, channel) = pending(Case::Pause).await;
+        let ticket = bridge::retained_ticket(&state).unwrap().clone();
+        let mut terminal = completion.result.unwrap();
+        let mut playing = terminal.session.clone().unwrap();
+        playing.revision = 3;
+        playing.status = PersonalSessionStatus::Playing;
+        playing.ticket = Some(ticket.clone());
+        let mode = ChannelMode {
+            active_channel_id: Some(channel),
+            generation: 4,
+            revision: 3,
+            ..Default::default()
+        };
+        let context = Context {
+            mode: NegotiatedChannelModeResponse {
+                mode: mode.clone(),
+                sessions: vec![ChannelSessionDocument::Personal(playing)],
+            },
+            definition: PersonalChannelDefinitionV2 {
+                id: channel,
+                schema_version: 2,
+                revision: 1,
+                title: "Return fixture".into(),
+                archived: false,
+                source_order: SourceOrder::Ordered,
+                turn_length: TurnLength::OneItem,
+                sources: vec![],
+                follow_role: None,
+            },
+            device_id: Uuid::new_v4(),
+        };
+        let client = ApiClient::new("http://127.0.0.1:9".into());
+        client
+            .set_token(Some(AuthToken {
+                access_token: "fixture".into(),
+                refresh_token: "fixture".into(),
+                expires_in: 900,
+                session_id: None,
+                device_session_id: None,
+                user_id: None,
+                scope: Default::default(),
+            }))
+            .await;
+        state.domains.ui.state.channels.personal_runtime =
+            Some(personal::runtime::Runtime::new(
+                client.personal_channel_api().unwrap(),
+            ));
+        state.domains.ui.state.channels.personal_playback =
+            Controller::default();
+        state.domains.ui.state.channels.mode.mode = mode.clone();
+        state.domains.player.state.channel_suspended = false;
+        let observation = ferrex_player_playback::update::confirmed_personal_channel_observation(&state.domains.player.state).unwrap();
+        assert_eq!(observation.position_ms, 45_500);
+        let checkpoint_id = Uuid::new_v4();
+        let capture = bridge::Capture::engine(
+            &mut state,
+            checkpoint_id,
+            PersonalChannelCommand::Checkpoint { observation },
+        )
+        .unwrap();
+        let c = &mut state.domains.ui.state.channels.personal_playback;
+        c.mode = mode;
+        c.preparing = Some(Queued {
+            capture,
+            target: channel,
+            checkpoint: true,
+            ticket: Some(ticket.clone()),
+            intent: None,
+        });
+        c.sending = true;
+
+        // One production Back captures before suspension. Its real output goes
+        // through the root queue while the earlier checkpoint Context is in flight.
+        let back = update_player(&mut state, PlayerMessage::NavigateBack);
+        assert!(back.events.is_empty());
+        assert!(state.domains.player.state.channel_suspended);
+        let mut stream = iced_runtime::task::into_stream(back.task).unwrap();
+        let Some(iced_runtime::Action::Output(DomainMessage::Ui(
+            UiMessage::Channels(ChannelsMessage::PersonalPlayback(
+                Message::Engine(command),
+            )),
+        ))) = stream.next().await
+        else {
+            panic!("Back must produce the typed personal Exit");
+        };
+        assert!(
+            matches!(&command, PersonalChannelCommand::Exit { observation: Some(sample) } if sample.position_ms == 45_500)
+        );
+        assert!(stream.next().await.is_none());
+        drop(update(&mut state, Message::Engine(command)));
+        let c = &state.domains.ui.state.channels.personal_playback;
+        assert_eq!(
+            c.preparing.as_ref().unwrap().capture.command_id,
+            checkpoint_id
+        );
+        assert!(!c.preparing.as_ref().unwrap().capture.is_current(&state));
+        assert_eq!(c.queue.len(), 1);
+        let exit_id = c.queue.front().unwrap().capture.command_id;
+
+        // A late success AND a late failure must discard this stale checkpoint,
+        // admitting the already captured Exit without another click or new UUID.
+        let stale = if context_failed {
+            Err(invalid())
+        } else {
+            Ok(context.clone())
+        };
+        drop(update(&mut state, Message::Context(checkpoint_id, stale)));
+        let c = &state.domains.ui.state.channels.personal_playback;
+        assert!(c.queue.is_empty(), "stale Context must not strand Exit");
+        assert_eq!(c.preparing.as_ref().unwrap().capture.command_id, exit_id);
+        assert!(c.preparing.as_ref().unwrap().capture.is_current(&state));
+        assert!(
+            c.error.is_none(),
+            "obsolete checkpoint failure is not the current Exit failure"
+        );
+        assert!(state.domains.ui.state.playback_origin.is_some());
+
+        // No network task is polled: admission uses the existing Runtime and
+        // later engine state cannot replace the payload captured by that Back.
+        state
+            .domains
+            .player
+            .state
+            .external_mpv_snapshot
+            .as_mut()
+            .unwrap()
+            .position = Duration::from_secs(99);
+        drop(update(
+            &mut state,
+            Message::Context(exit_id, Ok(context.clone())),
+        ));
+        let channels = &state.domains.ui.state.channels;
+        assert_eq!(
+            channels
+                .personal_playback
+                .pending
+                .as_ref()
+                .unwrap()
+                .command_id(),
+            exit_id
+        );
+        let request = channels
+            .personal_runtime
+            .as_ref()
+            .unwrap()
+            .commands
+            .pending
+            .as_ref()
+            .unwrap();
+        assert_eq!(request.command_id, exit_id);
+        assert!(
+            matches!(&request.command, PersonalChannelCommand::Exit { observation: Some(sample) } if sample.position_ms == 45_500)
+        );
+        let original = request.clone();
+        let duplicate_context =
+            update(&mut state, Message::Context(checkpoint_id, Ok(context)));
+        assert_eq!(duplicate_context.units(), 0);
+        assert_eq!(
+            state
+                .domains
+                .ui
+                .state
+                .channels
+                .personal_runtime
+                .as_ref()
+                .unwrap()
+                .commands
+                .pending
+                .as_ref(),
+            Some(&original)
+        );
+
+        terminal.mode.active_channel_id = None;
+        terminal.mode.generation = 5;
+        terminal.receipt.command_id = exit_id;
+        drop(update(
+            &mut state,
+            Message::Completed(bridge::Completion {
+                command_id: exit_id,
+                result: Ok(terminal),
+            }),
+        ));
+        assert!(matches!(state.domains.ui.state.view, ViewState::Channels));
+        assert_eq!(
+            state.domains.ui.state.channels.personal.presentation.route,
+            personal::model::Route::Board(channel)
+        );
+        assert!(state.domains.ui.state.playback_origin.is_none());
+        assert!(state.domains.player.state.current_media_id.is_none());
     }
 }

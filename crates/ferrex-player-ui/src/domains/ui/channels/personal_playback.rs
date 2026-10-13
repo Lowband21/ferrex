@@ -592,6 +592,10 @@ pub(crate) fn update(
             }
             let queued = c.preparing.take().unwrap();
             c.sending = false;
+            if !current_capture {
+                let done = result(state, id, Err(invalid()));
+                return Task::batch([done, drain(state)]);
+            }
             let context = match context {
                 Ok(context) => context,
                 Err(error) => {
@@ -606,9 +610,6 @@ pub(crate) fn update(
                     return Task::batch([done, drain(state)]);
                 }
             };
-            if !current_capture {
-                return result(state, id, Err(invalid()));
-            }
             let finite_active = context.mode.mode.active_channel_id.is_some_and(|id| context.mode.sessions.iter().any(|s| matches!(s, ChannelSessionDocument::Finite(s) if s.channel_id == id)));
             if finite_active && queued.capture.is_user_intent() {
                 let Some(
