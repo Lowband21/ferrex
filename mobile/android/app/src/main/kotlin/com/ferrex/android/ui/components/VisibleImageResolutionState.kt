@@ -28,10 +28,11 @@ fun rememberVisibleImageResolutionState(
     scope: ServerCacheScope,
     imageRepository: ImageRepository?,
     visibleKeys: Collection<ImageRequestKey>,
+    maximumReadyEntries: Int = Int.MAX_VALUE,
 ): VisibleImageResolutionState {
     val controllerScope = rememberCoroutineScope()
-    val controller = remember(imageRepository) {
-        imageRepository?.let { ImageResolutionController(it, controllerScope) }
+    val controller = remember(imageRepository, maximumReadyEntries) {
+        imageRepository?.let { ImageResolutionController(it, controllerScope, maximumReadyEntries = maximumReadyEntries) }
     }
     val distinctKeys = visibleKeys.distinctBy { it.cacheKey }
 

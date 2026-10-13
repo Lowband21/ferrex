@@ -185,15 +185,24 @@ private fun AuthoredPhoneLeaves(scene: String, initialLayout: String, samples: L
                 val id = UUID.nameUUIDFromBytes("authored-series:$title".toByteArray()).toString()
                 LibraryMediaCard("series:$SERIES_LIBRARY:$id", title, "Series", "Authored Series", MediaRouteArgs(BrowseMediaType.Series, id, SERIES_LIBRARY, BrowseSourceSurface.LibraryGrid), null, null, null)
             } }
+            // Explicit authored order fixture only: this bypasses no production owner and proves no admission.
+            val query = LibraryBrowseQuery()
+            val server = UUID.nameUUIDFromBytes("authored-server".toByteArray()).toString()
+            val binding = LibraryIndexBinding(com.ferrex.android.navigation.RouteRestoreBinding(
+                com.ferrex.android.navigation.RouteRestoreIdentity(session.serverUrl, session.user.id, "authored-leaf", server),
+                session.sessionKey, "authored-no-authority", 1, setOf(movies.id)), 1, 1)
+            val capabilities = LibraryIndexCapabilities(1, true, true, listOf("title"), listOf("media_type"), 100000)
+            val fixture = ResolvedLibraryQueryIndex(binding, movies, query, capabilities,
+                LibraryIndexStamp(session.user.id, server, 1, 1, 1, 1), cards.map {
+                    LibraryCatalogEntry(com.ferrex.android.core.collections.CollectionMediaId("movie", it.route.mediaId), movies.id)
+                }, LibraryPartitionCount(cards.size, cards.size), 1)
+            val queryPresentation = com.ferrex.android.ui.library.PhoneBrowseQueryPresentation(
+                LibraryBrowseControlsState(library = movies, capabilities = capabilities, order = fixture), fixture) { onAction("sort/filter") }
             LibraryDestinationContent(contentPadding = PaddingValues(), connectionStatus = connection, selectedTab = HomeLibraryTab.Movies,
                 movieLibraries = emptyList(), seriesLibraries = emptyList(), movieLibraryInfos = listOf(movies), seriesLibraryInfos = listOf(series),
                 selectedMovieLibraryId = movies.id, selectedSeriesLibraryId = series.id, onSelectedMovieLibrary = { onAction("movie-library:$it") }, onSelectedSeriesLibrary = { onAction("series-library:$it") },
-                selectedMovieInfo = movies, selectedSeriesInfo = series, movieSort = MovieSortMode.TitleAsc, movieFilter = MovieFilterMode.All,
-                onMovieSort = { onAction("sort:${it.name}") }, onMovieFilter = { onAction("filter:${it.name}") }, movieIndexState = MovieIndexUiState.Unavailable("Authored local order; server sorting and filters are not applied."),
-                seriesSort = SeriesSortMode.TitleAsc, seriesFilter = SeriesFilterMode.All,
-                onSeriesSort = { onAction("series-sort:${it.name}") }, onSeriesFilter = { onAction("series-filter:${it.name}") },
-                seriesIndexState = SeriesIndexUiState.Unavailable("Authored local order; server controls are not applied."),
-                indexedMovieCards = IndexedMovieCards(cards, 0, 0), selectedSeriesCards = seriesCards, imageResolutions = resolutions, imageLoaderAvailable = true, imageLoader = imageLoader, scope = scope,
+                selectedMovieInfo = movies, selectedSeriesInfo = series,
+                indexedMovieCards = IndexedMovieCards(cards, 0, 0), selectedSeriesCards = seriesCards, browseQuery = queryPresentation, imageResolutions = resolutions, imageLoaderAvailable = true, imageLoader = imageLoader, scope = scope,
                 gridState = rememberLazyGridState(), freshness = freshness, selectedLibraryId = movies.id, onSelect = { onAction("details:${it.stableKey}") }, onSyncSelected = { onAction("sync") },
                 onClearSelected = { onAction("clear") }, onChangeServer = { onAction("change-server") }, onResetConnection = { onAction("reset") }, onOpenDiagnostics = { onAction("diagnostics") },
                 layout = layout, onLayout = { layout = it }, presentationFor = { presentation[it.stableKey] }, onPlay = { onAction("play:${it.stableKey}") })

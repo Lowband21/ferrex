@@ -55,8 +55,6 @@ import com.ferrex.android.core.browse.LibraryMediaCard
 import com.ferrex.android.core.browse.BrowseMediaPresentation
 import com.ferrex.android.core.browse.BrowseViewMode
 import com.ferrex.android.core.browse.LibraryRecoveryActionKeys
-import com.ferrex.android.core.browse.MovieFilterMode
-import com.ferrex.android.core.browse.MovieSortMode
 import com.ferrex.android.core.image.ImageRequestKey
 import com.ferrex.android.core.image.ImageResolution
 import com.ferrex.android.core.library.LibraryFreshness
@@ -91,11 +89,7 @@ internal fun TvLibraryGridScreen(
     onSelectedMovieLibrary: (String) -> Unit,
     onSelectedSeriesLibrary: (String) -> Unit,
     onSelectedTab: (HomeLibraryTab) -> Unit,
-    movieSort: MovieSortMode,
-    movieFilter: MovieFilterMode,
-    onMovieSort: (MovieSortMode) -> Unit,
-    onMovieFilter: (MovieFilterMode) -> Unit,
-    movieIndexState: MovieIndexUiState,
+    browseQuery: TvBrowseQueryPresentation,
     indexedMovieCards: IndexedMovieCards,
     selectedSeriesCards: List<LibraryMediaCard>,
     fullMovieCount: Int,
@@ -130,7 +124,7 @@ internal fun TvLibraryGridScreen(
     var openPanel by remember { mutableStateOf<TvGridControlPanel?>(null) }
     val toolbarEntry = remember { FocusRequester() }
     val cardEntry = remember { FocusRequester() }
-    BackHandler {
+    BackHandler(enabled = !browseQuery.open) {
         if (openPanel != null) {
             openPanel = null
         } else {
@@ -152,12 +146,21 @@ internal fun TvLibraryGridScreen(
         HomeLibraryTab.Series -> fullSeriesCount
     }
     val lastGridTarget = focusRestorer.restorationState.lastTarget(focusRestorer.screen)
-    val preferredSurface = TvGridFocusPolicy.preferredSurface(
+    val preferredSurface = if (browseQuery.restoreOpener && !browseQuery.open) TvGridFocusPolicy.SURFACE_TOP_CONTROLS else TvGridFocusPolicy.preferredSurface(
         lastTarget = lastGridTarget,
         hasCards = cards.isNotEmpty(),
-        openPanelSurface = openPanel?.surfaceKey,
+        openPanelSurface = if (browseQuery.open) TvGridFocusPolicy.SURFACE_MOVIE_CONTROLS_PANEL else openPanel?.surfaceKey,
     )
 
+    val focusAllowed = LocalTvFocusAllowed.current
+    LaunchedEffect(browseQuery.restoreOpener, browseQuery.open, focusRestorer, focusAllowed) {
+        if (browseQuery.restoreOpener && !browseQuery.open && focusAllowed) {
+            focusRestorer.cancelPendingFocusForNavigation()
+            focusRestorer.record(TvGridFocusPolicy.SURFACE_TOP_CONTROLS, "sort-filter")
+            androidx.compose.runtime.withFrameNanos { }
+            if (runCatching { toolbarEntry.requestFocus(); true }.getOrDefault(false)) browseQuery.onOpenerRestored()
+        }
+    }
     val sharedBackground = com.ferrex.android.core.appearance.LocalSelectedBackground.current
     TvFullScreenSurface(paintBackground = !sharedBackground,
         contentPadding = contentPadding, allowCompactFocusOverflow = sharedBackground) {
@@ -179,6 +182,7 @@ internal fun TvLibraryGridScreen(
         }
 
         Box(modifier = Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(focusRestorer)) {
+            CompositionLocalProvider(LocalTvFocusAllowed provides (LocalTvFocusAllowed.current && !browseQuery.open && openPanel == null)) {
             Column(
                 modifier = Modifier.fillMaxSize(),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
@@ -191,11 +195,13 @@ internal fun TvLibraryGridScreen(
                         cards = cards,
                         fullCachedCount = fullCachedCount,
                         libraryFreshness = libraryFreshness,
-                        movieSort = movieSort,
-                        movieFilter = movieFilter,
+                        browseQuery = browseQuery,
                         viewMode = viewMode,
                         onViewModeChanged = onViewModeChanged,
-                        onOpenPanel = { onNavigationInterrupted(); openPanel = it },
+                        onOpenPanel = {
+                            onNavigationInterrupted()
+                            if (it == TvGridControlPanel.MovieControls) browseQuery.onOpen() else openPanel = it
+                        },
                     ),
                     focusRestorer = focusRestorer,
                     surfaceKey = TvGridFocusPolicy.SURFACE_TOP_CONTROLS,
@@ -212,6 +218,7 @@ internal fun TvLibraryGridScreen(
                         focusRestorer = focusRestorer,
                         autoFocus = preferredSurface == TvGridFocusPolicy.SURFACE_EMPTY_ACTIONS,
                         retryAllLabel = retryAllLabel,
+                        query = browseQuery,
                         onSyncSelected = onSyncSelected,
                         onRetryAll = onRetryAll,
                         onClearSelected = onClearSelected,
@@ -247,6 +254,9 @@ internal fun TvLibraryGridScreen(
                 }
             }
 
+            }
+            if (browseQuery.open) TvBrowseQueryDialog(browseQuery.state, browseQuery.callbacks, focusRestorer,
+                browseQuery.sessionKey, autoFocus = true)
             openPanel?.let { panel ->
                 TvGridControlPanelOverlay(
                     panel = panel,
@@ -259,11 +269,7 @@ internal fun TvLibraryGridScreen(
                     fullCachedCount = fullCachedCount,
                     libraryFreshness = libraryFreshness,
                     retryAllLabel = retryAllLabel,
-                    movieSort = movieSort,
-                    movieFilter = movieFilter,
-                    movieIndexState = movieIndexState,
-                    invalidIndexCount = indexedMovieCards.invalidIndexCount,
-                    appendedMissingCount = indexedMovieCards.appendedMissingCount,
+                    browseQuery = browseQuery,
                     focusRestorer = focusRestorer,
                     autoFocus = preferredSurface == panel.surfaceKey,
                     onSelectedTab = { selectedTab ->
@@ -274,8 +280,6 @@ internal fun TvLibraryGridScreen(
                         onSelectedLibrary(libraryId)
                         openPanel = null
                     },
-                    onMovieSort = onMovieSort,
-                    onMovieFilter = onMovieFilter,
                     onSyncSelected = onSyncSelected,
                     onRetryAll = onRetryAll,
                     onClearSelected = onClearSelected,
@@ -297,8 +301,7 @@ private fun tvGridTopActions(
     cards: List<LibraryMediaCard>,
     fullCachedCount: Int,
     libraryFreshness: LibraryFreshness,
-    movieSort: MovieSortMode,
-    movieFilter: MovieFilterMode,
+    browseQuery: TvBrowseQueryPresentation,
     viewMode: BrowseViewMode,
     onViewModeChanged: (BrowseViewMode) -> Unit,
     onOpenPanel: (TvGridControlPanel) -> Unit,
@@ -334,7 +337,7 @@ private fun tvGridTopActions(
         selected = viewMode == BrowseViewMode.Posters,
         onSelect = { onViewModeChanged(BrowseViewMode.Posters) },
     ))
-    if (tab == HomeLibraryTab.Movies) {
+    run {
         add(
             TvButtonAction(
                 key = "sort-filter",
@@ -347,7 +350,8 @@ private fun tvGridTopActions(
     add(
         TvButtonAction(
             key = "status-more",
-            label = "Status · ${cards.size}/$fullCachedCount",
+            label = browseQuery.currentOrder?.let { "Status · ${it.counts.matched}/${it.counts.total}" }
+                ?: if (browseQuery.state.loading) "Status · Updating" else "Status · Unavailable",
             role = if (cards.isEmpty()) TvActionRole.Retry else TvActionRole.Cache,
             onSelect = { onOpenPanel(TvGridControlPanel.StatusMore) },
         ),
@@ -361,6 +365,7 @@ private fun TvGridEmptyState(
     focusRestorer: TvFocusRestorer,
     autoFocus: Boolean,
     retryAllLabel: String,
+    query: TvBrowseQueryPresentation,
     onSyncSelected: () -> Unit,
     onRetryAll: () -> Unit,
     onClearSelected: () -> Unit,
@@ -373,8 +378,14 @@ private fun TvGridEmptyState(
     val owner = remember(focusRestorer) { focusRestorer.currentFocusEntry }
     TvCompactActionPanel(
         modifier = modifier,
-        title = "No cached ${tab.label.lowercase()} for this library",
-        supportingText = "Retry cached payloads; recovery never requires clearing app data.",
+        title = when {
+            query.state.loading -> "Updating Browse…"
+            query.state.error != null -> "Browse unavailable"
+            query.currentOrder?.counts?.matched == 0 -> "No matching ${tab.label.lowercase()}"
+            else -> "Browse results not ready"
+        },
+        supportingText = query.state.error ?: if (query.currentOrder?.counts?.matched == 0)
+            "No titles match the applied query. Open Sort & filter to edit it." else "Retry the selected library or inspect its status.",
         actions = gridRecoveryActions(
             selectedId = selectedId,
             retryAllLabel = retryAllLabel,
@@ -406,17 +417,11 @@ private fun TvGridControlPanelOverlay(
     fullCachedCount: Int,
     libraryFreshness: LibraryFreshness,
     retryAllLabel: String,
-    movieSort: MovieSortMode,
-    movieFilter: MovieFilterMode,
-    movieIndexState: MovieIndexUiState,
-    invalidIndexCount: Int,
-    appendedMissingCount: Int,
+    browseQuery: TvBrowseQueryPresentation,
     focusRestorer: TvFocusRestorer,
     autoFocus: Boolean,
     onSelectedTab: (HomeLibraryTab) -> Unit,
     onSelectedLibrary: (String) -> Unit,
-    onMovieSort: (MovieSortMode) -> Unit,
-    onMovieFilter: (MovieFilterMode) -> Unit,
     onSyncSelected: () -> Unit,
     onRetryAll: () -> Unit,
     onClearSelected: () -> Unit,
@@ -456,21 +461,7 @@ private fun TvGridControlPanelOverlay(
                 )
             } + closeAction
         }
-        TvGridControlPanel.MovieControls -> {
-            title = "Sort and filter movies"
-            supportingText = movieControlsSupportingText(
-                movieIndexState = movieIndexState,
-                fullCachedCount = fullCachedCount,
-                invalidIndexCount = invalidIndexCount,
-                appendedMissingCount = appendedMissingCount,
-            )
-            actions = movieControlActions(
-                movieSort = movieSort,
-                movieFilter = movieFilter,
-                onMovieSort = onMovieSort,
-                onMovieFilter = onMovieFilter,
-            ) + closeAction
-        }
+        TvGridControlPanel.MovieControls -> return // Root-controlled TvBrowseQueryDialog is rendered separately.
         TvGridControlPanel.StatusMore -> {
             title = "Grid status and recovery"
             supportingText = gridStatusSupportingText(
@@ -479,9 +470,7 @@ private fun TvGridControlPanelOverlay(
                 visibleCount = cards.size,
                 fullCachedCount = fullCachedCount,
                 libraryFreshness = libraryFreshness,
-                movieIndexState = movieIndexState,
-                invalidIndexCount = invalidIndexCount,
-                appendedMissingCount = appendedMissingCount,
+                browseQuery = browseQuery,
             )
             actions = gridRecoveryActions(
                 selectedId = selectedId,
@@ -523,34 +512,6 @@ private fun TvGridControlPanelOverlay(
     }
 }
 
-private fun movieControlActions(
-    movieSort: MovieSortMode,
-    movieFilter: MovieFilterMode,
-    onMovieSort: (MovieSortMode) -> Unit,
-    onMovieFilter: (MovieFilterMode) -> Unit,
-): List<TvActionPanelAction> = buildList {
-    MovieSortMode.entries.forEach { mode ->
-        add(
-            TvActionPanelAction(
-                key = "sort-${mode.name.lowercase()}",
-                label = "Sort: ${mode.label}",
-                role = if (mode == movieSort) TvActionRole.Primary else TvActionRole.Cache,
-                onSelect = { onMovieSort(mode) },
-            ),
-        )
-    }
-    MovieFilterMode.entries.forEach { mode ->
-        add(
-            TvActionPanelAction(
-                key = "filter-${mode.name.lowercase()}",
-                label = "Filter: ${mode.label}",
-                role = if (mode == movieFilter) TvActionRole.Primary else TvActionRole.Cache,
-                onSelect = { onMovieFilter(mode) },
-            ),
-        )
-    }
-}
-
 private fun gridRecoveryActions(
     selectedId: String?,
     retryAllLabel: String,
@@ -589,51 +550,19 @@ private fun gridStatusSupportingText(
     visibleCount: Int,
     fullCachedCount: Int,
     libraryFreshness: LibraryFreshness,
-    movieIndexState: MovieIndexUiState,
-    invalidIndexCount: Int,
-    appendedMissingCount: Int,
+    browseQuery: TvBrowseQueryPresentation,
 ): String = buildList {
     val cacheStatus = LibraryBrowseModels.libraryStatusCopy(libraryFreshness)
-    add("${selectedLibrary?.name ?: "Selected ${tab.label.lowercase()} library"}: $visibleCount visible • $fullCachedCount cached • uncapped grid.")
+    add("${selectedLibrary?.name ?: "Selected ${tab.label.lowercase()} library"}: $visibleCount displayed • $fullCachedCount cached.")
+    val order = browseQuery.currentOrder
+    add(when {
+        browseQuery.state.loading -> "Updating the query; requested controls are not applied yet."
+        browseQuery.state.error != null -> browseQuery.state.error!!
+        order == null -> "Browse needs a current admitted library response."
+        else -> "${order.counts.matched} of ${order.counts.total} match the applied query. ${order.query.sort.tvLabel(order.library.kind)}, ${order.query.direction.name.lowercase()}."
+    })
     add("${cacheStatus.title}: ${cacheStatus.detail}")
-    if (tab == HomeLibraryTab.Movies) {
-        add(movieIndexStatusCopy(movieIndexState, fullCachedCount))
-        movieIndexReconciliationCopy(invalidIndexCount, appendedMissingCount)?.let(::add)
-    } else {
-        add(LibraryBrowseModels.unsupportedSeriesControlsCopy())
-    }
 }.joinToString(separator = "\n")
-
-private fun movieControlsSupportingText(
-    movieIndexState: MovieIndexUiState,
-    fullCachedCount: Int,
-    invalidIndexCount: Int,
-    appendedMissingCount: Int,
-): String = buildList {
-    add("Sort/filter use movie index endpoints; failures keep the full cached grid visible.")
-    add(movieIndexStatusCopy(movieIndexState, fullCachedCount))
-    movieIndexReconciliationCopy(invalidIndexCount, appendedMissingCount)?.let(::add)
-}.joinToString(separator = "\n")
-
-private fun movieIndexStatusCopy(movieIndexState: MovieIndexUiState, fullCachedCount: Int): String = when (movieIndexState) {
-    MovieIndexUiState.Idle -> "Movie index idle. Showing cached batch order; requested sorting and filters are not applied."
-    MovieIndexUiState.Loading -> "Loading movie sorting and filters; showing cached order until the requested controls apply…"
-    is MovieIndexUiState.Applied -> if (movieIndexState.filterMode == MovieFilterMode.All) {
-        "Server sorted ${movieIndexState.order.cards.size} movie(s) with ${movieIndexState.sortMode.label}."
-    } else {
-        "Server filter ${movieIndexState.filterMode.label} returned ${movieIndexState.order.cards.size} movie(s)."
-    }
-    is MovieIndexUiState.Error -> "Movie index request failed: ${movieIndexState.message}. Showing uncapped cached order; requested sorting and filters are not applied."
-    is MovieIndexUiState.Unsupported -> "Unsupported movie index request: ${movieIndexState.message}. Showing uncapped cached order; requested sorting and filters are not applied."
-    is MovieIndexUiState.Unavailable -> movieIndexState.message
-}
-
-private fun movieIndexReconciliationCopy(invalidIndexCount: Int, appendedMissingCount: Int): String? =
-    if (invalidIndexCount > 0 || appendedMissingCount > 0) {
-        "Index reconciliation: $invalidIndexCount invalid index value(s), $appendedMissingCount cached item(s) appended to avoid a silent cap."
-    } else {
-        null
-    }
 
 @Composable
 internal fun TvBrowseMediaGrid(

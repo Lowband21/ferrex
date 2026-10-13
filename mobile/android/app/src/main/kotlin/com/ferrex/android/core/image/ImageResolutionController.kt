@@ -88,7 +88,9 @@ class ImageResolutionController(
     private val coroutineScope: CoroutineScope,
     private val retryPolicy: ImageResolutionRetryPolicy = ImageResolutionRetryPolicy(),
     private val clockMillis: () -> Long = { System.currentTimeMillis() },
+    private val maximumReadyEntries: Int = Int.MAX_VALUE,
 ) {
+    init { require(maximumReadyEntries > 0) }
     private val _state = MutableStateFlow(ImageResolutionControllerState())
     val state: StateFlow<ImageResolutionControllerState> = _state.asStateFlow()
 
@@ -250,7 +252,13 @@ class ImageResolutionController(
     private fun rememberReady(scope: ServerCacheScope, result: Map<ImageRequestKey, ImageResolution>) {
         val readyByKey = readyCacheByScope.getOrPut(scope.directoryName) { linkedMapOf() }
         result.values.filterIsInstance<ImageResolution.Ready>().forEach { ready ->
+            readyByKey.remove(ready.key.cacheKey)
             readyByKey[ready.key.cacheKey] = ready
+        }
+        while (readyCacheByScope.values.sumOf { it.size.toLong() } > maximumReadyEntries) {
+            val oldest = readyCacheByScope.entries.firstOrNull { it.value.isNotEmpty() } ?: break
+            oldest.value.remove(oldest.value.keys.first())
+            if (oldest.value.isEmpty()) readyCacheByScope.remove(oldest.key)
         }
     }
 

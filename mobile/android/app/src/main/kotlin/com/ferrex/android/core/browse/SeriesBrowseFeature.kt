@@ -51,11 +51,15 @@ internal class SeriesBrowseFeature(transport: LibraryIndexTransport, resolver: C
 internal fun seriesEntryKey(entry: LibraryCatalogEntry) = "series:${entry.library_id}:${entry.media_id.id}"
 
 internal fun seriesIndexCards(order: ResolvedLibrarySeriesIndex, summaries: Map<CollectionMediaId, CollectionCardSummary>,
-    cached: CachedSeriesLibrary?, backdropSize: BackdropImageSize?): List<LibraryMediaCard> = order.items.map { entry ->
+    cached: CachedSeriesLibrary?, backdropSize: BackdropImageSize?): List<LibraryMediaCard> =
+    seriesIndexCards(order.library, order.items, summaries, cached, backdropSize)
+
+internal fun seriesIndexCards(library: LibraryInfo, items: List<LibraryCatalogEntry>, summaries: Map<CollectionMediaId, CollectionCardSummary>,
+    cached: CachedSeriesLibrary?, backdropSize: BackdropImageSize?): List<LibraryMediaCard> = items.map { entry ->
     val summary = summaries[entry.media_id]?.takeIf { it.library_id == entry.library_id }
-    summary?.card(backdropSize)?.copy(stableKey = seriesEntryKey(entry), libraryName = order.library.name)
+    summary?.card(backdropSize)?.copy(stableKey = seriesEntryKey(entry), libraryName = library.name)
         ?: cached?.takeIf { it.library.id == entry.library_id }?.accessor?.seriesById(entry.media_id.id)
-            ?.takeIf { it.libraryId.toUuidString() == entry.library_id }?.let { LibraryBrowseModels.seriesCard(order.library, it, backdropSize) }
-        ?: LibraryMediaCard(seriesEntryKey(entry), if (entry.media_id in summaries) "Series unavailable" else "Loading series…", "Series", order.library.name,
+            ?.takeIf { it.libraryId.toUuidString() == entry.library_id }?.let { LibraryBrowseModels.seriesCard(library, it, backdropSize) }
+        ?: LibraryMediaCard(seriesEntryKey(entry), if (entry.media_id in summaries) "Series unavailable" else "Loading series…", "Series", library.name,
             MediaRouteArgs(BrowseMediaType.Series, entry.media_id.id, entry.library_id, BrowseSourceSurface.LibraryGrid), null, null, null)
 }

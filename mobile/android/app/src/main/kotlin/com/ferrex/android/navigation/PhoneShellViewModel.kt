@@ -28,6 +28,7 @@ class PhoneShellViewModel internal constructor(
     private val authorities: StateFlow<ContentAccessState>,
     private val resolve: suspend (RouteRestoreBinding, PhoneShellRestoreEnvelope) -> PhoneShellRestoreEnvelope?,
     private val layoutPreferences: LayoutPreferenceRepository? = null,
+    searchRepository: com.ferrex.android.core.search.MediaSearchRepository? = null,
     private val now: () -> Long = System::currentTimeMillis,
 ) : ViewModel() {
     internal var state by mutableStateOf<PhoneShellRestoreEnvelope?>(null)
@@ -44,6 +45,11 @@ class PhoneShellViewModel internal constructor(
         private set
     internal var collectionsPending by mutableStateOf(false)
         private set
+    internal val retainedSearch = searchRepository?.let { repository ->
+        com.ferrex.android.core.search.PhoneSearchController(viewModelScope, repository) { captured ->
+            accepts(captured.route) && com.ferrex.android.core.contentaccess.ContentAccessAuthority.isCurrent(captured.scope)
+        }
+    }
 
     init {
         layoutPreferences?.let { repository -> viewModelScope.launch { repository.state.collect { layoutState = it } } }
@@ -72,6 +78,7 @@ class PhoneShellViewModel internal constructor(
         readJob?.cancel()
         if (!hasPendingRestore) pending = state ?: pending
         state = null
+        retainedSearch?.invalidate()
         binding = next
         resolving = false
         val authenticated = session as? SessionState.Authenticated
@@ -266,6 +273,7 @@ class PhoneShellViewModel internal constructor(
         revision++
         binding = null
         readJob?.cancel()
+        retainedSearch?.close()
         super.onCleared()
     }
 

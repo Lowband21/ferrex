@@ -25,6 +25,7 @@ import com.ferrex.android.ui.components.FerrexActionButton
 import com.ferrex.android.ui.components.FerrexActionRole
 import com.ferrex.android.ui.components.FerrexStatusTone
 import com.ferrex.android.ui.components.PhoneMediaColors
+import com.ferrex.android.ui.library.phoneLabel
 import com.ferrex.android.ui.qa.FerrexQaTags
 import com.ferrex.android.ui.theaterplate.FerrexStageDensityFamily
 import com.ferrex.android.ui.theaterplate.FerrexStageSurface
@@ -193,6 +194,31 @@ internal data class LibraryGridStatusSummary(
     val detail: String,
     val tone: FerrexStatusTone,
 )
+
+/** The bound phone path reports the admitted full query rather than legacy preset labels. */
+internal fun libraryQueryStatusSummary(selectedTab: HomeLibraryTab, libraryName: String?, freshness: LibraryFreshness,
+    query: com.ferrex.android.ui.library.PhoneBrowseQueryPresentation): LibraryGridStatusSummary {
+    val order = query.currentOrder
+    val cache = LibraryBrowseModels.libraryStatusCopy(freshness)
+    val detail = when {
+        query.state.loading -> "Updating the selected library query; requested controls are not applied yet."
+        query.state.error != null -> query.state.error!!
+        order == null -> "Browse results need a current library response. Retry the selected library."
+        else -> "${order.counts.matched} of ${order.counts.total} match the applied query. " +
+            "${order.query.sort.phoneLabel()}, ${order.query.direction.name.lowercase()}; ${query.activeFilterCount} filter groups."
+    }
+    return LibraryGridStatusSummary(
+        label = if (order == null) if (query.state.loading) "Updating" else "Unavailable" else "${selectedTab.label} ${order.counts.matched}/${order.counts.total}",
+        title = "${selectedTab.label} library status",
+        detail = "${libraryName ?: "No library selected"} • $detail Cached archive: ${cache.detail}",
+        tone = when {
+            query.state.error != null || cache.isRecoverableError -> FerrexStatusTone.Error
+            query.state.loading -> FerrexStatusTone.Retry
+            order == null || cache.isStale -> FerrexStatusTone.StaleOffline
+            else -> FerrexStatusTone.Secondary
+        },
+    )
+}
 
 internal fun libraryGridStatusSummary(
     selectedTab: HomeLibraryTab,

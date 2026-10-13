@@ -225,7 +225,10 @@ class TvCompactQaActivity : ComponentActivity() {
             val normalDensity=LocalDensity.current
             val density=if(large) Density(normalDensity.density,1.3f) else normalDensity
             CompositionLocalProvider(LocalDensity provides density) {
-                val browseQuery=remember { TvBrowseQuery("Movies","preview-library","TitleAsc","All") }
+                var qaSelection by remember { mutableStateOf(LibraryBrowseSelection()) }
+                var qaEditorVisit by remember { mutableStateOf<String?>(null) }
+                var qaRestoreOpener by remember { mutableStateOf(false) }
+                val browseQuery=TvBrowseQuery("Movies","preview-library",qaSelection.applied.identityKey,"query-v1")
                 val browseLayouts=remember {
                     TvBrowseLayoutRetention().also { retained ->
                         if(scene=="browse" && restoreIndex>=0) retained.layout(browseQuery,initialBrowseMode,authoredBrowseIndex).focus.record(
@@ -362,13 +365,45 @@ class TvCompactQaActivity : ComponentActivity() {
                             false
                         }) {
                     TvNavigationShell(if(scene=="browse") "browse" else "collections",if(scene=="browse") "Authored cinema preview" else "Strange company",
-                        enabled=true,modalVisible=false,connectionLabel="Authored fixture",headerFocus=headerEntry,
+                        enabled=true,modalVisible=qaEditorVisit!=null,connectionLabel="Authored fixture",headerFocus=headerEntry,
                         onDestination={ action="Authored navigation $it" },onDiagnostics={ action="Authored diagnostics" }) { rootPadding ->
                     Box(Modifier.fillMaxSize().onFocusChanged { bodyHasFocus=it.hasFocus }.focusGroup()) {
                     if(scene=="browse") {
                         val library=LibraryInfo("preview-library","Authored cinema preview",LibraryKind.Movies)
+                        // Authored presentation only: no transport, authoritative query admission or playback is simulated.
+                        val fixtureBinding = LibraryIndexBinding(com.ferrex.android.navigation.RouteRestoreBinding(
+                            com.ferrex.android.navigation.RouteRestoreIdentity(scope.canonicalServerUrl, "authored-preview", "authored-preview", "authored-server"),
+                            "authored-session", "authored-no-authority", 1, setOf(library.id)), 1, 1)
+                        val fixtureCapabilities = LibraryIndexCapabilities(1, true, true, BrowseSortField.entries.map { it.wire }, BrowseFilterField.entries.map { it.capability }, 100000)
+                        val fixture = ResolvedLibraryQueryIndex(fixtureBinding, library, qaSelection.applied, fixtureCapabilities,
+                            LibraryIndexStamp("authored-preview", "authored-server", 1, 1, 1, 1), shownBrowseCards.map {
+                                LibraryCatalogEntry(CollectionMediaId("movie", it.route.mediaId), library.id)
+                            }, LibraryPartitionCount(shownBrowseCards.size, shownBrowseCards.size), 1)
+                        val parsed = qaSelection.inputs?.parse(qaSelection.draft)
+                        val fixtureState = LibraryBrowseControlsState(library, qaSelection, fixtureCapabilities,
+                            draftError = parsed?.errors?.values?.firstOrNull(), inputErrors = parsed?.errors.orEmpty(), order = fixture)
+                        fun closeQueryFixture() { qaEditorVisit = null; qaRestoreOpener = true }
+                        val fixtureCallbacks = LibraryBrowseControlsCallbacks(
+                            onDraftChange = { value ->
+                                val inputs = qaSelection.inputs?.mergeTypedChanges(qaSelection.draft, value)
+                                qaSelection = qaSelection.copy(draft = inputs?.parse(value)?.query ?: value, inputs = inputs)
+                            },
+                            onInput = { intent ->
+                                val old = qaSelection.inputs ?: LibraryBrowseDraftInputs.from(qaSelection.draft)
+                                val inputs = when (intent) {
+                                    is BrowseDraftInputIntent.Text -> old.edit(intent.field, intent.value)
+                                    is BrowseDraftInputIntent.Watch -> old.copy(watch = intent.choice)
+                                }
+                                qaSelection = qaSelection.copy(draft = inputs.parse(qaSelection.draft).query ?: qaSelection.draft, inputs = inputs)
+                            },
+                            onApply = { if (fixtureState.canApply) { qaSelection = qaSelection.copy(applied = qaSelection.draft); action = "Authored Apply callback; no server query"; closeQueryFixture() } },
+                            onCancel = { qaSelection = LibraryBrowseSelection(qaSelection.applied, qaSelection.applied); action = "Authored Cancel callback"; closeQueryFixture() },
+                            onClearFilters = { qaSelection = qaSelection.copy(draft = qaSelection.draft.copy(genres = emptyList(), yearRange = null, ratingRange = null, resolutionRange = null, watchStatus = null, search = null), inputs = null) },
+                        )
+                        val queryPresentation = TvBrowseQueryPresentation(fixtureState, fixture, qaEditorVisit != null, qaEditorVisit.orEmpty(), fixtureCallbacks,
+                            onOpen = { qaEditorVisit = UUID.randomUUID().toString() }, restoreOpener = qaRestoreOpener, onOpenerRestored = { qaRestoreOpener = false })
                         TvLibraryGridScreen(HomeLibraryTab.Movies,library,null,listOf(library),emptyList(),library.id,null,setOf(library.id),emptySet(),
-                            {},{},{},MovieSortMode.TitleAsc,MovieFilterMode.All,{},{},MovieIndexUiState.Idle,IndexedMovieCards(shownBrowseCards,0,0),emptyList(),
+                            {},{},{},queryPresentation,IndexedMovieCards(shownBrowseCards,0,0),emptyList(),
                             shownBrowseCards.size,0,LibraryFreshness.Empty,"Retry",resolutions,loader,scope,focus,grid,
                             onSelect={card->action="Details ${card.route.mediaId}";detail=members[cards.indexOfFirst { it.stableKey==card.stableKey }]},
                             viewMode=browseMode,onViewModeChanged={browseLayouts.select(browseQuery,browseMode,it,authoredBrowseIndex)},

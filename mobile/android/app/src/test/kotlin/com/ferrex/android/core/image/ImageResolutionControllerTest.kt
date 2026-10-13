@@ -10,6 +10,7 @@ import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.util.UUID
@@ -159,6 +160,21 @@ class ImageResolutionControllerTest {
         assertFalse(immediate.resolutions.containsKey(first))
         assertEquals("retained-token", (immediate.resolutions[retained] as ImageResolution.Ready).token)
         assertNull(immediate.resolutions[added])
+        controller.close()
+    }
+
+    @Test fun boundedReadyRetentionEvictsOldEntriesWithoutDiscardingTheCurrentWindow() = runTest {
+        val resolver = FakeImageResolver()
+        val keys = (20..22).map { key(it, BrowseImageCategory.Poster) }
+        val controller = ImageResolutionController(resolver, backgroundScope, maximumReadyEntries = 2)
+        keys.forEach { key ->
+            resolver.resolveResults += mapOf(key to ready(key, key.iid))
+            controller.setVisibleImages(scope, listOf(key)); runCurrent()
+        }
+        controller.setVisibleImages(scope, listOf(keys.first()))
+        assertNull(controller.state.value.resolutions[keys.first()])
+        controller.setVisibleImages(scope, listOf(keys.last()))
+        assertNotNull(controller.state.value.resolutions[keys.last()])
         controller.close()
     }
 

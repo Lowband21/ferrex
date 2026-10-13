@@ -77,6 +77,114 @@ class LibraryBrowseQueryTest {
         controls.close()
     }
 
+    @Test fun presentationPreparationMustSucceedAndStayCurrentBeforeApplyAcknowledgement() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.capability = LibraryIndexResult.Success(capabilities())
+        var reject = true
+        val release = CompletableDeferred<Unit>()
+        val controls = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler)),
+            prepare = { order ->
+                if (order.query.ratingRange == null) LibraryIndexResult.Success(Unit)
+                else if (reject) LibraryIndexResult.Failure("Cached identities are incomplete")
+                else { release.await(); LibraryIndexResult.Success(Unit) }
+            })
+        controls.bind(binding, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies)); controls.refreshApplied()
+        controls.editDraft(LibraryBrowseQuery(ratingRange = ScalarRange(70, 100))); controls.apply()
+        assertEquals(LibraryBrowseQuery(), controls.state.value.applied); assertNull(controls.state.value.order)
+        assertEquals("Cached identities are incomplete", controls.state.value.error)
+        reject = false
+        val pending = async { controls.apply() }; runCurrent()
+        assertTrue(controls.state.value.loading); assertEquals(LibraryBrowseQuery(), controls.state.value.applied)
+        controls.refreshApplied(); val latest = controls.state.value.order!!
+        release.complete(Unit); pending.await()
+        assertEquals(LibraryBrowseQuery(), controls.state.value.applied)
+        assertEquals(latest, controls.state.value.order); assertTrue(controls.admitted(latest))
+        controls.close()
+    }
+
+    @Test fun rawIncompleteInputsStayVisibleBlockApplyAndSurviveOtherControlsAndRebind() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.capability = LibraryIndexResult.Success(capabilities())
+        var retained = LibraryBrowseSelection()
+        fun owner() = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler))) { _, _, value -> retained = value }
+        var controls = owner()
+        val library = LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies)
+        controls.bind(binding, library); controls.refreshApplied()
+        controls.editInput(BrowseInputField.YearMin, "2000")
+        assertEquals("2000", controls.state.value.inputs.yearMin)
+        assertTrue(BrowseInputField.YearMax in controls.state.value.inputErrors)
+        assertNull(controls.state.value.draft.yearRange)
+        controls.editDraft(controls.state.value.draft.copy(sort = BrowseSortField.FileSize, direction = BrowseSortDirection.Descending))
+        controls.toggleGenre(BrowseGenre.Drama)
+        controls.apply(); assertEquals(1, transport.requests.size); assertFalse(controls.state.value.canApply)
+        controls.close(); controls = owner(); controls.bind(binding, library, retained)
+        assertEquals("2000", controls.state.value.inputs.yearMin); assertNotNull(controls.state.value.draftError)
+        controls.editInput(BrowseInputField.YearMax, "2020"); controls.selectWatch(BrowseWatchChoice.RecentlyWatched)
+        assertEquals("", controls.state.value.inputs.recentDays); assertTrue(BrowseInputField.RecentDays in controls.state.value.inputErrors)
+        controls.editInput(BrowseInputField.RecentDays, "14")
+        controls.editInput(BrowseInputField.RatingMin, "7."); controls.editInput(BrowseInputField.RatingMax, "8.5")
+        assertEquals("7.", controls.state.value.inputs.ratingMin); assertNull(controls.state.value.draft.ratingRange)
+        controls.apply(); assertEquals(1, transport.requests.size)
+        controls.editInput(BrowseInputField.RatingMin, "7.0")
+        controls.editInput(BrowseInputField.Search, "é".repeat(257))
+        assertTrue(BrowseInputField.Search in controls.state.value.inputErrors)
+        controls.editInput(BrowseInputField.Search, " moon ")
+        assertNull(controls.state.value.draftError); assertEquals(" moon ", controls.state.value.inputs.search)
+        transport.read = { _, _ -> LibraryIndexResult.Failure("test stops after submission") }
+        controls.apply()
+        val request = transport.requests.last().filters
+        assertEquals(ScalarRange(2000, 2020), request.year_range); assertEquals(ScalarRange(70, 85), request.rating_range)
+        assertEquals(BrowseWatchStatus.RecentlyWatched(14), request.watch_status); assertEquals("moon", request.search)
+        assertEquals(listOf("drama"), request.genres); assertEquals("file_size", request.sort); assertEquals("descending", request.order)
+        for (text in listOf("1.", "1.25", "NaN", "1e1", "10.1", "-1", "99999999999999999999")) {
+            val parsed = LibraryBrowseDraftInputs(ratingMin = text, ratingMax = "10.0").parse(LibraryBrowseQuery())
+            assertNull(parsed.query); assertTrue(BrowseInputField.RatingMin in parsed.errors)
+        }
+        controls.clearFilters(); assertEquals(BrowseSortField.FileSize, controls.state.value.draft.sort)
+        assertEquals(LibraryBrowseDraftInputs(), controls.state.value.inputs); assertNull(controls.state.value.draftError)
+        controls.close()
+    }
+
+    @Test fun laterInvalidTextSurvivesAnApplyAcknowledgementAndCancelRestoresAppliedInputs() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.capability = LibraryIndexResult.Success(capabilities())
+        val controls = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler)))
+        controls.bind(binding, LibraryInfo(INDEX039_LIBRARY, "Movies", LibraryKind.Movies)); controls.refreshApplied()
+        controls.editDraft(LibraryBrowseQuery(ratingRange = ScalarRange(70, 100)))
+        val release = CompletableDeferred<Unit>()
+        transport.read = { b, request -> release.await(); LibraryIndexResult.Success(indexResponse(b, request)) }
+        val pending = async { controls.apply() }; runCurrent()
+        controls.editInput(BrowseInputField.YearMin, "2x"); release.complete(Unit); pending.await()
+        assertEquals(ScalarRange(70, 100), controls.state.value.applied.ratingRange)
+        assertEquals("2x", controls.state.value.inputs.yearMin); assertTrue(controls.state.value.draftDiffers)
+        assertFalse(controls.state.value.canApply); assertTrue(controls.admitted(controls.state.value.order!!))
+        controls.cancelDraft()
+        assertEquals("", controls.state.value.inputs.yearMin); assertEquals("7.0", controls.state.value.inputs.ratingMin)
+        assertNull(controls.state.value.draftError); assertFalse(controls.state.value.draftDiffers)
+        assertEquals(2, transport.requests.size)
+        controls.close()
+    }
+
+    @Test fun seriesGenreIntentsUseSeriesNamesAndPreserveIncompleteInputs() = runTest {
+        val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
+        transport.capability = LibraryIndexResult.Success(capabilities())
+        val controls = LibraryBrowseControls(transport, LibraryIndexController(transport, StandardTestDispatcher(testScheduler)))
+        controls.bind(binding, LibraryInfo(INDEX039_LIBRARY, "Series", LibraryKind.Series))
+        assertFalse(controls.toggleGenre(BrowseGenre.ScienceFiction)); assertFalse(controls.toggleGenre(BrowseGenre.Action))
+        controls.editInput(BrowseInputField.ResolutionMin, "1080")
+        assertTrue(controls.toggleGenre(BrowseGenre.SciFiFantasy)); assertTrue(controls.toggleGenre(BrowseGenre.ActionAdventure))
+        assertEquals(listOf("action & adventure", "sci-fi & fantasy"), controls.state.value.draft.genres)
+        assertTrue(BrowseInputField.ResolutionMax in controls.state.value.inputErrors)
+        controls.apply(); assertTrue(transport.requests.isEmpty())
+        controls.editInput(BrowseInputField.ResolutionMax, "2160")
+        transport.read = { _, _ -> LibraryIndexResult.Failure("test stops after submission") }
+        controls.apply()
+        assertEquals("series", transport.requests.single().filters.media_type)
+        assertEquals(listOf("action & adventure", "sci-fi & fantasy"), transport.requests.single().filters.genres)
+        assertEquals(ScalarRange(1080, 2160), transport.requests.single().filters.resolution_range)
+        controls.close()
+    }
+
     @Test fun invalidDraftBlocksApplyUntilCorrectedOrCancelled() = runTest {
         val binding = indexBinding(); val transport = FakeScopedIndexTransport(binding)
         transport.capability = LibraryIndexResult.Success(capabilities())

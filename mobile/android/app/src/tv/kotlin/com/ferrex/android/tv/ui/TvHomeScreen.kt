@@ -128,7 +128,8 @@ internal fun TvHomeScreen(
     onCollectionNavigationObserved: (String) -> Unit = {},
 ) {
     key(state.serverUrl, state.user.id, state.sessionKey) {
-    val scope = remember(state.serverUrl, state.user.id) { ServerCacheScope.from(state.serverUrl, state.user.id) }
+    val indexAuthority by com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.collectAsState()
+    val scope = remember(state.serverUrl, state.user.id, indexAuthority.epoch, indexAuthority.snapshot?.cacheKey) { ServerCacheScope.from(state.serverUrl, state.user.id) }
     val emptyRepositoryState = remember { mutableStateOf<LibraryRepositoryState?>(null) }
     val repositoryState by libraryRepository?.state?.collectAsState() ?: emptyRepositoryState
     val browseBackdropSize = BackdropImageSize.forWidth(maxOf(200f, (LocalConfiguration.current.screenWidthDp - 96) / 3f) * LocalDensity.current.density)
@@ -149,7 +150,8 @@ internal fun TvHomeScreen(
     var collectionActionError by remember { mutableStateOf<String?>(null) }
     var collectionActionRetry by remember { mutableStateOf<(() -> Unit)?>(null) }
     var hydratedDetail by remember { mutableStateOf<DetailLoadResult?>(null) }
-    val modalVisible = collectionState.chooser != null || collectionState.visibleOperation != null || collectionActionId != null
+    var browseEditorVisit by remember { mutableStateOf<TvBrowseEditorVisit?>(null) }
+    var browseRestoreOpener by remember { mutableStateOf(false) }
     val headerFocus = remember { FocusRequester() }
     val emptyLayoutState = remember { mutableStateOf(com.ferrex.android.core.browse.LayoutPreferenceState()) }
     val layoutPreferenceState by layoutPreferences?.state?.collectAsState() ?: emptyLayoutState
@@ -186,18 +188,9 @@ internal fun TvHomeScreen(
     var selectedTab by rememberSaveable { mutableStateOf(HomeLibraryTab.Movies) }
     var selectedMovieLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
     var selectedSeriesLibraryId by rememberSaveable { mutableStateOf<String?>(null) }
-    var movieSort by rememberSaveable { mutableStateOf(MovieSortMode.TitleAsc) }
-    var movieFilter by rememberSaveable { mutableStateOf(MovieFilterMode.All) }
-    var pendingMovieIndexState by remember { mutableStateOf<MovieIndexUiState>(MovieIndexUiState.Idle) }
-    val indexAuthority by com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.collectAsState()
     val indexBinding = com.ferrex.android.core.browse.LibraryIndexBinding.current(state, indexAuthority)
     val indexCacheCurrent = indexBinding?.matchesCache(repositoryState?.scope) == true
-    val indexController = remember(libraryIndexTransport, state.sessionKey) {
-        libraryIndexTransport?.let { com.ferrex.android.core.browse.LibraryIndexController(it) }
-    }
-    androidx.compose.runtime.DisposableEffect(indexController) {
-        onDispose { indexController?.close() }
-    }
+    var browseSelections by rememberSaveable(routePersistenceScope, indexAuthority.epoch) { mutableStateOf(hashMapOf<String, String>()) }
     val activePlaybackContract = playbackSession?.activeRoute
     val playbackLaunchId = playbackSession?.launchId
     var playbackNotice by remember { mutableStateOf<String?>(null) }
@@ -244,56 +237,49 @@ internal fun TvHomeScreen(
     val selectedMovieFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedMovieInfo?.id }?.freshness ?: LibraryFreshness.Empty
     val selectedSeriesFreshness = repositoryState?.takeIf { it.selectedLibraryId == selectedSeriesInfo?.id }?.freshness ?: LibraryFreshness.Empty
 
-    LaunchedEffect(libraryRepository, scope.directoryName, childScreen, selectedSeriesInfo?.id) {
-        if ((childScreen as? TvHomeChild.Grid)?.tab == HomeLibraryTab.Series) {
-            selectedSeriesInfo?.let { library ->
-                libraryRepository?.syncSeriesLibrary(scope, library, repositoryState?.libraries.orEmpty())
-            }
+    val browseTab = when (val screen = childScreen) {
+        is TvHomeChild.Grid -> screen.tab
+        is TvHomeChild.Detail -> (screen.returnTo as? TvReturnTarget.Grid)?.tab ?: selectedTab
+        else -> selectedTab
+    }
+    val activeBrowseLibrary = if (browseTab == HomeLibraryTab.Movies) selectedMovieInfo else selectedSeriesInfo
+    val browseVisible = childScreen is TvHomeChild.Grid && activePlaybackContract == null && collectionState.inspection == null
+    LaunchedEffect(libraryRepository, scope.directoryName, browseVisible, browseTab, activeBrowseLibrary?.id) {
+        if (browseVisible && browseTab == HomeLibraryTab.Movies) activeBrowseLibrary?.let { library ->
+            libraryRepository?.syncMovieLibrary(scope, library, repositoryState?.libraries.orEmpty())
         }
     }
-
-    LaunchedEffect(selectedTab, selectedMovieLibrary, movieSort, movieFilter, indexController, indexBinding, indexCacheCurrent, state.connectionHealth, browseBackdropSize) {
-        indexController?.invalidate()
-        if (selectedTab != HomeLibraryTab.Movies || selectedMovieLibrary == null) {
-            pendingMovieIndexState = MovieIndexUiState.Idle
-            return@LaunchedEffect
-        }
-        if (state.connectionHealth != AuthConnectionHealth.Online || indexBinding == null || !indexCacheCurrent) {
-            pendingMovieIndexState = MovieIndexUiState.Unavailable("Movie sorting and filters are pending a current connection and grant; showing cached order without applying the requested controls.")
-            return@LaunchedEffect
-        }
-        if (indexController == null) {
-            pendingMovieIndexState = MovieIndexUiState.Unsupported("Movie sorting and filters are unavailable in this build")
-            return@LaunchedEffect
-        }
-        pendingMovieIndexState = MovieIndexUiState.Loading
-        val result = indexController.load(indexBinding, selectedMovieLibrary, movieSort, movieFilter, browseBackdropSize)
-        if (result != null) pendingMovieIndexState = when (result) {
-            is LibraryIndexResult.Success -> MovieIndexUiState.Applied(result.value)
-            is LibraryIndexResult.Unsupported -> MovieIndexUiState.Unsupported(result.message)
-            is LibraryIndexResult.Failure -> MovieIndexUiState.Error(result.message)
-            is LibraryIndexResult.Preparing -> MovieIndexUiState.Unavailable("Ferrex is preparing titles; requested sorting and filters are pending. Retry the selected library when preparation finishes. Showing cached order.")
-            is LibraryIndexResult.Incomplete -> MovieIndexUiState.Unavailable("Cached titles are incomplete: ${result.resolved} of ${result.matched} matches resolved, ${result.missing} missing. Requested sorting and filters are not applied. Retry the selected library to sync its cache. Showing cached order.")
+    val retainedBrowse = remember(browseSelections, activeBrowseLibrary?.id) {
+        browseSelections[activeBrowseLibrary?.id]?.let { encoded -> runCatching {
+            kotlinx.serialization.json.Json.decodeFromString(com.ferrex.android.core.browse.LibraryBrowseSelection.serializer(), encoded).canonical()
+        }.getOrNull() } ?: com.ferrex.android.core.browse.LibraryBrowseSelection()
+    }
+    val queryOwner = com.ferrex.android.ui.home.rememberPhoneBrowseQuery(libraryIndexTransport, collectionOccurrenceResolver,
+        indexBinding, activeBrowseLibrary, retainedBrowse, selectedMovieLibrary, selectedSeriesLibrary, repositoryState?.scope,
+        browseBackdropSize, state.connectionHealth == AuthConnectionHealth.Online, browseVisible) { captured, library, selection ->
+        if (captured == indexBinding && libraryIndexTransport?.isCurrent(captured) == true) {
+            val retained = LinkedHashMap(browseSelections)
+            retained.remove(library.id)
+            retained[library.id] = kotlinx.serialization.json.Json.encodeToString(com.ferrex.android.core.browse.LibraryBrowseSelection.serializer(), selection.canonical())
+            while (retained.size > 16) retained.remove(retained.keys.first())
+            browseSelections = HashMap(retained)
         }
     }
-    val movieIndexState = pendingMovieIndexState.let { value ->
-        if (value is MovieIndexUiState.Applied && (state.connectionHealth != AuthConnectionHealth.Online || !indexCacheCurrent || value.order.binding != indexBinding ||
-            value.order.library.accessor !== selectedMovieLibrary?.accessor || value.order.library.library.id != selectedMovieLibrary?.library?.id ||
-            value.sortMode != movieSort || value.filterMode != movieFilter || indexController?.admitted(value.order) != true))
-            MovieIndexUiState.Unavailable("Movie sorting and filters are pending a current library response; showing cached order.")
-        else value
+    fun browseViewCurrent() = indexBinding != null && libraryIndexTransport?.isCurrent(indexBinding) == true &&
+        (childScreen as? TvHomeChild.Grid)?.tab == browseTab && playbackSession?.activeRoute == null &&
+        activeBrowseLibrary?.id == (if (browseTab == HomeLibraryTab.Movies) selectedMovieLibraryId else selectedSeriesLibraryId) &&
+        activeBrowseLibrary?.id?.let { queryOwner.controls?.isBound(indexBinding, it) } == true
+    LaunchedEffect(indexBinding, browseTab, activeBrowseLibrary?.id, browseVisible) {
+        val visit = browseEditorVisit
+        if (visit != null && (!browseVisible || visit.binding != indexBinding || visit.tab != browseTab || visit.libraryId != activeBrowseLibrary?.id)) {
+            browseEditorVisit = null
+            browseRestoreOpener = false
+        }
     }
-
-    val selectedMovieCards = remember(selectedMovieLibrary, browseBackdropSize) {
-        selectedMovieLibrary?.let { LibraryBrowseModels.movieGridCards(it, browseBackdropSize) }.orEmpty()
-    }
-    val indexedMovieCards = remember(selectedMovieCards, movieIndexState) {
-        val cards = (movieIndexState as? MovieIndexUiState.Applied)?.order?.cards ?: selectedMovieCards
-        com.ferrex.android.core.browse.IndexedMovieCards(cards, invalidIndexCount = 0, appendedMissingCount = 0)
-    }
-    val selectedSeriesCards = remember(selectedSeriesLibrary, browseBackdropSize) {
-        selectedSeriesLibrary?.let { LibraryBrowseModels.seriesGridCards(it, browseBackdropSize) }.orEmpty()
-    }
+    val modalVisible = collectionState.chooser != null || collectionState.visibleOperation != null || collectionActionId != null || browseEditorVisit != null
+    val indexedMovieCards = com.ferrex.android.core.browse.IndexedMovieCards(
+        if (browseTab == HomeLibraryTab.Movies) queryOwner.cards else emptyList(), invalidIndexCount = 0, appendedMissingCount = 0)
+    val selectedSeriesCards = if (browseTab == HomeLibraryTab.Series) queryOwner.cards else emptyList()
     val cachedBrowse = remember(repositoryState, browseBackdropSize) { CachedBrowseProjection(repositoryState, browseBackdropSize) }
     val inspection = collectionState.inspection
     val collectionVisit = inspection?.let { "inspection:${it.navigationId}" }
@@ -359,17 +345,13 @@ internal fun TvHomeScreen(
     val collectionCards = remember(cachedBrowse, collectionDemandIndex, collectionVisibleKeys, childScreen) {
         if (childScreen == TvHomeChild.Collections) collectionDemandIndex.window(collectionVisibleKeys).mapNotNull(cachedBrowse::cardForMember) else emptyList()
     }
-    val browseTab = (childScreen as? TvHomeChild.Grid)?.tab ?: selectedTab
     val allGridCards = when (browseTab) {
         HomeLibraryTab.Movies -> indexedMovieCards.cards
         HomeLibraryTab.Series -> selectedSeriesCards
     }
-    val appliedMovieOrder = movieIndexState as? MovieIndexUiState.Applied
     val browseBinding = indexBinding?.route
-    val browseQuery = TvBrowseQuery(browseTab.name,
-        if (browseTab == HomeLibraryTab.Movies) selectedMovieInfo?.id else selectedSeriesInfo?.id,
-        if (browseTab == HomeLibraryTab.Movies) appliedMovieOrder?.sortMode?.name ?: "Cached" else "Cached",
-        if (browseTab == HomeLibraryTab.Movies) appliedMovieOrder?.filterMode?.name ?: "All" else "All")
+    val appliedBrowseQuery = queryOwner.state.applied
+    val browseQuery = TvBrowseQuery(browseTab.name, activeBrowseLibrary?.id, appliedBrowseQuery.identityKey, "query-v1")
     val browseLayouts = remember(browseBinding) { TvBrowseLayoutRetention() }
     val browsePreference = layoutPreferenceState.takeIf { layoutBinding != null && layoutBinding == browseBinding }
     val browseFallback = BrowseViewMode.valueOf(browsePreference?.choices?.mode(LayoutView.Browse)?.name ?: "Posters")
@@ -379,6 +361,9 @@ internal fun TvHomeScreen(
     val libraryGridState = browseLayout.grid
     val gridFocusRestorer = browseLayout.focus
     val libraryGridVisibleKeys by remember(libraryGridState) { derivedStateOf { libraryGridState.layoutInfo.visibleItemsInfo.map { it.key.toString() } } }
+    LaunchedEffect(queryOwner.admittedOrder, libraryGridVisibleKeys, browseVisible) {
+        if (browseVisible) queryOwner.loadVisible(libraryGridVisibleKeys.map { it.removePrefix("${TvGridFocusPolicy.SURFACE_CARDS}:") }.map { it.removeSuffix(":play") })
+    }
     var browsePlayRequest by remember(browseBinding) { mutableStateOf<String?>(null) }
     fun currentBrowseBinding() = com.ferrex.android.navigation.RouteRestoreBinding.current(
         state, com.ferrex.android.core.contentaccess.ContentAccessAuthority.state.value, System.currentTimeMillis())
@@ -397,6 +382,47 @@ internal fun TvHomeScreen(
     val latestBrowseCards by rememberUpdatedState(allGridCards)
     val latestBrowseBinding by rememberUpdatedState(browseBinding)
     val latestBrowseOnline by rememberUpdatedState(detailConnectionUi.networkActionsEnabled)
+    val renderedBrowseVisit = browseEditorVisit
+    fun currentBrowseVisit(): Boolean {
+        val collections = collectionSaveController?.state?.value
+        return renderedBrowseVisit != null && browseEditorVisit == renderedBrowseVisit && browseViewCurrent() &&
+            collections?.chooser == null && collections?.visibleOperation == null && collectionActionId == null
+    }
+    fun closeBrowseEditor() {
+        if (!currentBrowseVisit()) return
+        browseRestoreOpener = true
+        browseEditorVisit = null
+    }
+    val browseCallbacks = com.ferrex.android.core.browse.LibraryBrowseControlsCallbacks(
+        onDraftChange = { value -> if (currentBrowseVisit() && queryOwner.controls?.state?.value?.draft == queryOwner.state.draft) queryOwner.controls?.editDraft(value) },
+        onInput = { if (currentBrowseVisit()) queryOwner.controls?.editInput(it) },
+        onClearFilters = { if (currentBrowseVisit()) queryOwner.controls?.clearFilters() },
+        onApply = {
+            if (currentBrowseVisit() && queryOwner.state.canApply) coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                val controls = queryOwner.controls ?: return@launch
+                if (!controls.state.value.canApply) return@launch
+                val requested = controls.state.value.selection
+                controls.apply()
+                val accepted = controls.state.value
+                if (currentBrowseVisit() && accepted.order?.let { controls.admitted(it) && it.query == requested.draft } == true &&
+                    !accepted.draftDiffers && accepted.selection.inputs == requested.inputs) closeBrowseEditor()
+            }
+        },
+        onCancel = {
+            if (currentBrowseVisit()) coroutineScope.launch(start = kotlinx.coroutines.CoroutineStart.UNDISPATCHED) {
+                queryOwner.controls?.cancelDraft()
+                closeBrowseEditor()
+            } else if (browseEditorVisit == renderedBrowseVisit) browseEditorVisit = null
+        },
+    )
+    val browsePresentation = TvBrowseQueryPresentation(queryOwner.state, queryOwner.admittedOrder,
+        renderedBrowseVisit != null, renderedBrowseVisit?.key.orEmpty(), browseCallbacks, onOpen = {
+            if (browseVisible && activeBrowseLibrary != null && !modalVisible) {
+                browsePlayRequest = null
+                browseRestoreOpener = false
+                browseEditorVisit = TvBrowseEditorVisit(java.util.UUID.randomUUID().toString(), indexBinding, activeBrowseLibrary.id, browseTab)
+            }
+        }, restoreOpener = browseRestoreOpener, onOpenerRestored = { if (browseEditorVisit == null && browseViewCurrent()) browseRestoreOpener = false })
     val imageLoader = rememberScopedImageLoader(imagePipeline, scope)
 
     val detailScreen = childScreen as? TvHomeChild.Detail
@@ -657,7 +683,40 @@ internal fun TvHomeScreen(
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<MediaRouteArgs, com.ferrex.android.core.detail.DetailPageAction?>?) = size > 128
         }
     }
+    fun browseCardCurrent(card: LibraryMediaCard): Boolean {
+        val order = queryOwner.controls?.state?.value?.order ?: return false
+        return browseViewCurrent() && browseEditorVisit == null && queryOwner.controls.admitted(order) && order.items.any {
+            it.media_id.id == card.route.mediaId && it.media_id.kind == card.route.mediaType.routeValue && it.library_id == card.route.libraryId
+        }
+    }
+    fun openBrowseDetail(card: LibraryMediaCard, tab: HomeLibraryTab) {
+        if (!browseCardCurrent(card)) return
+        if (tab == HomeLibraryTab.Movies) openDetail(card.route, TvReturnTarget.Grid(tab))
+        else {
+            val authority = CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) ?: return
+            val order = queryOwner.controls?.state?.value?.order ?: return
+            val request = java.util.UUID.randomUUID().toString()
+            collectionActionId = request; collectionActionBusy = true; collectionActionError = null
+            collectionActionRetry = { openBrowseDetail(card, tab) }
+            coroutineScope.launch {
+                val cached = libraryRepository?.state?.value?.takeIf { order.binding.matchesCache(it.scope) }?.let { DetailCache.resolve(it, card.route) }
+                val result = if (cached != null && cached !is DetailLoadResult.Missing) com.ferrex.android.core.api.ApiResult.Success(cached)
+                    else collectionOccurrenceResolver?.resolve(authority, CollectionMediaId("series", card.route.mediaId))
+                if (collectionActionId != request || !browseCardCurrent(card) || queryOwner.controls?.state?.value?.order !== order ||
+                    CollectionAuthority.fromVerifiedSession(state.serverUrl, state.user.id, state.sessionKey) != authority) {
+                    if (collectionActionId == request) { collectionActionId = null; collectionActionBusy = false }
+                    return@launch
+                }
+                if (result is com.ferrex.android.core.api.ApiResult.Success && result.data !is DetailLoadResult.Missing) {
+                    hydratedDetail = result.data
+                    collectionActionId = null; collectionActionBusy = false; collectionActionRetry = null
+                    openDetail(result.data.route, TvReturnTarget.Grid(tab))
+                } else { collectionActionBusy = false; collectionActionError = "Couldn't load series. Check the connection and Retry." }
+            }
+        }
+    }
     fun browsePlayAction(card: LibraryMediaCard): com.ferrex.android.core.detail.DetailPageAction? {
+        if (!browseCardCurrent(card)) return null
         if (watchRepository == null || !indexCacheCurrent || !detailConnectionUi.networkActionsEnabled || browseBinding == null || currentBrowseBinding() != browseBinding) return null
         if (browsePlayActions.containsKey(card.route)) return browsePlayActions[card.route]
         val detail = DetailCache.resolve(repositoryState, card.route)
@@ -693,7 +752,7 @@ internal fun TvHomeScreen(
                 cards.any { it === card } && collections?.chooser == null && collections?.visibleOperation == null &&
                 collectionActionId == null && playbackSession?.activeRoute == null && latestBrowseOnline
         }
-        if (mode != BrowseViewMode.Wide || !stillCurrent() || browsePlayAction(card) == null) return
+        if (!browseCardCurrent(card) || mode != BrowseViewMode.Wide || !stillCurrent() || browsePlayAction(card) == null) return
         val request = java.util.UUID.randomUUID().toString()
         browsePlayRequest = request
         coroutineScope.launch {
@@ -785,7 +844,7 @@ internal fun TvHomeScreen(
     val focus = when(childScreen) { is TvHomeChild.Detail -> currentDetailFocus; TvHomeChild.Collections -> currentCollectionFocus; is TvHomeChild.Grid -> gridFocusRestorer; TvHomeChild.Search -> searchFocusRestorer; TvHomeChild.Account -> null; null -> homeFocusRestorer }
     val target = focus?.state?.lastTarget(focus.screen)
     val navigation = listOf(when(val c=childScreen) { is TvHomeChild.Detail -> "detail:${c.route.mediaType.routeValue}:${c.route.mediaId}"; is TvHomeChild.Grid -> "grid:${c.tab.name}"; TvHomeChild.Collections -> if(inspection!=null) "gallery:${inspection.collectionId}" else "collections"; TvHomeChild.Search -> "search"; TvHomeChild.Account -> "account"; null -> "home" },
-        target?.surface.orEmpty(),target?.item.orEmpty(),"${libraryGridState.firstVisibleItemIndex},${libraryGridState.firstVisibleItemScrollOffset}","${currentCollectionGrid.firstVisibleItemIndex},${currentCollectionGrid.firstVisibleItemScrollOffset}","${currentDetailScroll?.value ?: 0}",movieSort.name,movieFilter.name,if (modalVisible) modalFocus else "").joinToString("|")
+        target?.surface.orEmpty(),target?.item.orEmpty(),"${libraryGridState.firstVisibleItemIndex},${libraryGridState.firstVisibleItemScrollOffset}","${currentCollectionGrid.firstVisibleItemIndex},${currentCollectionGrid.firstVisibleItemScrollOffset}","${currentDetailScroll?.value ?: 0}",appliedBrowseQuery.identityKey,"query-v1",if (modalVisible) modalFocus else "").joinToString("|")
     SideEffect { onCollectionNavigationObserved(navigation) }
     SelectedBackgroundHost(enabled = childScreen == null || childScreen is TvHomeChild.Grid || childScreen == TvHomeChild.Collections) {
     Box(Modifier.fillMaxSize().cancelTvFocusEntryOnNavigation(focus)) {
@@ -840,11 +899,7 @@ internal fun TvHomeScreen(
                 selectedTab = it
                 childScreen = TvHomeChild.Grid(it)
             },
-            movieSort = movieSort,
-            movieFilter = movieFilter,
-            onMovieSort = { browsePlayRequest = null; movieSort = it },
-            onMovieFilter = { browsePlayRequest = null; movieFilter = it },
-            movieIndexState = movieIndexState,
+            browseQuery = browsePresentation,
             indexedMovieCards = indexedMovieCards,
             selectedSeriesCards = selectedSeriesCards,
             fullMovieCount = selectedMovieLibrary?.accessor?.movieCount ?: 0,
@@ -854,7 +909,7 @@ internal fun TvHomeScreen(
             scope = scope,
             focusRestorer = gridFocusRestorer,
             gridState = libraryGridState,
-            onSelect = { openDetail(it.route, TvReturnTarget.Grid(screen.tab)) },
+            onSelect = { card -> if (browseCardCurrent(card)) openBrowseDetail(card, screen.tab) },
             viewMode = browseMode, onViewModeChanged = ::changeBrowseLayout,
             onNavigationInterrupted = { browsePlayRequest = null },
             presentation = cachedBrowse::presentation,
@@ -865,7 +920,10 @@ internal fun TvHomeScreen(
                 HomeLibraryTab.Series -> selectedSeriesFreshness
             },
             retryAllLabel = LibraryBrowseModels.retryAllTargetPlan(screen.tab, repositoryState?.libraries.orEmpty()).label,
-            onSyncSelected = { syncSelectedLibrary(screen.tab) },
+            onSyncSelected = {
+                if (screen.tab == HomeLibraryTab.Movies) syncSelectedLibrary(screen.tab)
+                else coroutineScope.launch { if (browseViewCurrent()) queryOwner.controls?.refreshApplied() }
+            },
             onRetryAll = { retryAllLibrariesForTab(screen.tab) },
             onClearSelected = {
                 val libraryId = when (screen.tab) {

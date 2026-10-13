@@ -20,10 +20,11 @@ fun rememberMediaArtImageState(
     scope: ServerCacheScope,
     imageLoader: ImageLoader?,
     enabled: Boolean = true,
+    reflectionEnabled: Boolean = false,
 ): MediaArtImageState {
     val authority by ContentAccessAuthority.state.collectAsState()
     val jobs = rememberCoroutineScope()
-    val owner = remember(scope, imageLoader, enabled, authority.epoch) { MediaArtImageState(scope, imageLoader, enabled, jobs) }
+    val owner = remember(scope, imageLoader, enabled, reflectionEnabled, authority.epoch) { MediaArtImageState(scope, imageLoader, enabled, jobs, reflectionEnabled) }
     DisposableEffect(owner) { onDispose { owner.close() } }
     LaunchedEffect(owner, authority) {
         val grant = ContentAccessAuthority.snapshot(scope)

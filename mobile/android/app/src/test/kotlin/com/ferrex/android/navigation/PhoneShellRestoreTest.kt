@@ -75,7 +75,8 @@ class PhoneShellRestoreTest {
         fun routes() = PhoneRouteState({ owner.state!! }, owner::change, androidx.compose.runtime.mutableStateOf(null),
             detailAction = owner::selectDetail, libraryAction = owner::selectLibrary)
         val first = LibraryBrowseSelection(LibraryBrowseQuery(BrowseSortField.FileSize, BrowseSortDirection.Descending),
-            LibraryBrowseQuery(genres = listOf("Drama"), watchStatus = BrowseWatchStatus.RecentlyWatched(14)))
+            LibraryBrowseQuery(genres = listOf("Drama"), watchStatus = BrowseWatchStatus.RecentlyWatched(14)),
+            LibraryBrowseDraftInputs(yearMin = "2000", ratingMin = "7."))
         assertTrue(routes().retainMovieBrowse("library", first))
         val key = concreteBrowseViewportKey(HomeLibraryTab.Movies, "library", BrowseViewMode.Posters, first.applied)
         val anchor = PhoneViewport(key, "movie:retained", 27, 19); owner.recordViewport(anchor)
@@ -89,6 +90,8 @@ class PhoneShellRestoreTest {
         val encoded = saved.get<String>(PhoneShellRestoreEnvelope.KEY)!!; owners.clear()
         owner = owner(SavedStateHandle(mapOf(PhoneShellRestoreEnvelope.KEY to encoded))); runCurrent()
         assertEquals(first.canonical(), routes().movieBrowse); assertEquals(series, routes().seriesBrowse)
+        assertEquals("7.", routes().movieBrowse.inputs!!.ratingMin)
+        assertEquals("2000", routes().movieBrowse.inputs!!.yearMin)
         assertEquals(anchor, owner.viewport(key))
         assertNotEquals(key, concreteBrowseViewportKey(HomeLibraryTab.Movies, "library", BrowseViewMode.Posters, first.draft))
         routes().selectMovieLibrary("other"); assertEquals(other, routes().movieBrowse)

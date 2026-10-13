@@ -73,8 +73,9 @@ internal object BrowseWatchStatusSerializer : KSerializer<BrowseWatchStatus> {
 }
 
 @Serializable
-internal data class LibraryBrowseSelection(val applied: LibraryBrowseQuery = LibraryBrowseQuery(), val draft: LibraryBrowseQuery = applied) {
-    fun canonical() = LibraryBrowseSelection(applied.canonical(), draft.canonical())
+internal data class LibraryBrowseSelection(val applied: LibraryBrowseQuery = LibraryBrowseQuery(), val draft: LibraryBrowseQuery = applied,
+    val inputs: LibraryBrowseDraftInputs? = null) {
+    fun canonical() = LibraryBrowseSelection(applied.canonical(), draft.canonical(), inputs?.validateStored())
 }
 
 private fun BrowseWatchStatus.wireValue(): JsonElement = when (this) {

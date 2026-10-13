@@ -148,6 +148,17 @@ internal fun resolveLibraryMovieOrder(
     items: List<LibraryCatalogEntry>, binding: LibraryIndexBinding, library: CachedMovieLibrary,
     sort: MovieSortMode, filter: MovieFilterMode, stamp: LibraryIndexStamp, backdropSize: BackdropImageSize?,
 ): LibraryIndexResult<ResolvedLibraryMovieOrder> {
+    return when (val resolved = resolveLibraryMovieCards(items, library, backdropSize)) {
+        is LibraryIndexResult.Success -> LibraryIndexResult.Success(ResolvedLibraryMovieOrder(binding, library, sort, filter, stamp, resolved.value))
+        is LibraryIndexResult.Failure -> resolved
+        is LibraryIndexResult.Unsupported -> resolved
+        is LibraryIndexResult.Preparing -> resolved
+        is LibraryIndexResult.Incomplete -> resolved
+    }
+}
+
+internal fun resolveLibraryMovieCards(items: List<LibraryCatalogEntry>, library: CachedMovieLibrary,
+    backdropSize: BackdropImageSize?): LibraryIndexResult<List<LibraryMediaCard>> {
     if (library.accessor.distinctMovieIdentityCount != library.accessor.movieCount) return LibraryIndexResult.Failure("Cached movie identities are ambiguous")
     val cards = ArrayList<LibraryMediaCard>(items.size)
     var missing = 0
@@ -159,5 +170,5 @@ internal fun resolveLibraryMovieOrder(
         }
     }
     if (missing != 0) return LibraryIndexResult.Incomplete(items.size, cards.size, missing)
-    return LibraryIndexResult.Success(ResolvedLibraryMovieOrder(binding, library, sort, filter, stamp, cards))
+    return LibraryIndexResult.Success(cards)
 }

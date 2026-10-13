@@ -33,6 +33,14 @@ internal class PosterSeedMemoryCache(
     val open = mutableOpen.asStateFlow()
     val counters = PosterSeedCounters()
     private val worker = PosterSeedWorker(CoroutineScope(SupervisorJob() + Dispatchers.Default), counters)
+    private val reflected = DerivedArtCache(CoroutineScope(SupervisorJob() + Dispatchers.Default)) { read, current ->
+        ReflectedArtReducer.prepare(read, current)?.let { prepared ->
+            if (!current()) null else {
+                val bitmap = Bitmap.createBitmap(prepared.pixels, prepared.width, prepared.height, Bitmap.Config.ARGB_8888)
+                DerivedArtwork(PreparedReflectedArt(bitmap, prepared.seed), bitmap.allocationByteCount)
+            }
+        }
+    }
 
     override fun set(key: MemoryCache.Key, value: MemoryCache.Value) = synchronized(lifetimeLock) {
         if (open.value) delegate[key] = value.copy(extras = posterSeedEntryExtras(value.extras, value.bitmap.generationId))
@@ -44,6 +52,7 @@ internal class PosterSeedMemoryCache(
             delegate.clear()
         }
         worker.close()
+        reflected.close()
     }
 
     fun permit(requestScope: ServerCacheScope): PosterSeedPermit =
@@ -79,6 +88,8 @@ internal class PosterSeedMemoryCache(
     }
 
     fun submit(memo: PosterSeedMemo, source: PosterSeedSource) = worker.submit(memo, source)
+    fun reflectedEntry(memo: PosterSeedMemo) = reflected.entry(memo)
+    fun submitReflected(entry: DerivedArtEntry<PreparedReflectedArt>, source: PosterSeedSource) = reflected.submit(entry, source)
 
     fun eventListener(): EventListener = object : EventListener {
         override fun onStart(request: ImageRequest) { counters.request() }
@@ -88,6 +99,8 @@ internal class PosterSeedMemoryCache(
         override fun onError(request: ImageRequest, result: ErrorResult) { counters.error() }
     }
 }
+
+internal data class PreparedReflectedArt(val bitmap: Bitmap, val seed: PosterSeed)
 
 private class AndroidPosterSeedRead(private val original: Bitmap) : PosterSeedRead {
     private val generation = original.generationId

@@ -31,6 +31,7 @@ class MediaArtImageState internal constructor(
     private val imageLoader: ImageLoader?,
     private val enabled: Boolean,
     private val coroutineScope: CoroutineScope,
+    private val reflectionEnabled: Boolean = false,
 ) {
     private var observed by mutableStateOf(MediaArtImageSnapshot())
     private var closed = false
@@ -40,6 +41,15 @@ class MediaArtImageState internal constructor(
     private var permit: PosterSeedPermit? = null
     private var observer: Job? = null
     private var source: PosterSeedSource? = null
+    private var reflectedEntry: DerivedArtEntry<PreparedReflectedArt>? = null
+    private var reflected by mutableStateOf<PreparedReflectedArt?>(null)
+    private var activeBinding: MediaArtImageBinding? = null
+
+    /** Expected parent binding is checked before the foreground child can rebind this owner. */
+    internal fun reflectedFor(expected: MediaArtImageBinding): PreparedReflectedArt? = reflected.takeIf {
+        !closed && activeBinding?.identity == expected.identity && permit?.current() == true && source?.valid() == true &&
+            ContentAccessAuthority.isCurrent(scope) && (reflectedEntry?.state?.value as? DerivedArtValue.Ready)?.artwork?.value === it
+    }
 
     val snapshot: MediaArtImageSnapshot
         get() = if (closed || !ContentAccessAuthority.isCurrent(scope) ||
@@ -51,6 +61,7 @@ class MediaArtImageState internal constructor(
         if (closed || loader !== imageLoader) return
         if (display.begin(binding.identity, token)) {
             detach()
+            activeBinding = binding
             requestId = requestIds.incrementAndGet()
             observed = MediaArtImageSnapshot(binding.requestKey, binding.manifest, sourceUrl = binding.url)
         } else observed = observed.copy(requestKey = binding.requestKey, manifest = binding.manifest, sourceUrl = binding.url)
@@ -69,7 +80,8 @@ class MediaArtImageState internal constructor(
             else -> MediaArtDecodeStatus.Loading
         }
         observed = observed.copy(decodeStatus = status)
-        if (status != MediaArtDecodeStatus.Decoded || !enabled || binding.category != BrowseImageCategory.Poster) {
+        val needsReflection = reflectionEnabled && binding.category in setOf(BrowseImageCategory.Poster, BrowseImageCategory.Episode)
+        if (status != MediaArtDecodeStatus.Decoded || (!needsReflection && (!enabled || binding.category != BrowseImageCategory.Poster))) {
             detach(); observed = observed.copy(posterSeed = null, seedStatus = PosterSeedStatus.NotRequested, seedReason = null); return
         }
         if (!ContentAccessAuthority.isCurrent(scope)) { invalidateAuthority(); return }
@@ -85,6 +97,31 @@ class MediaArtImageState internal constructor(
         val activePermit = cache.permit(scope)
         val activeRequest = requestId
         memo = activeMemo; permit = activePermit; source = hit.second
+        if (needsReflection) {
+            val entry = cache.reflectedEntry(activeMemo)
+            if (entry == null) { detach(); return }
+            reflectedEntry = entry
+            entry.attach(activePermit)
+            observer = coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
+                combine(entry.state, cache.open) { value, open -> value to open }.collect { (value, open) ->
+                    if (closed || requestId != activeRequest || reflectedEntry !== entry) return@collect
+                    if (!open || !activePermit.current() || !hit.second.valid()) {
+                        reflected = null
+                        observed = observed.copy(posterSeed = null, seedStatus = PosterSeedStatus.NotRequested, seedReason = "scope-or-loader-invalidated")
+                    } else {
+                        reflected = (value as? DerivedArtValue.Ready)?.artwork?.value
+                        observed = observed.copy(posterSeed = reflected?.seed, seedStatus = when (value) {
+                            is DerivedArtValue.Ready -> PosterSeedStatus.Ready
+                            is DerivedArtValue.Pending -> PosterSeedStatus.Pending
+                            is DerivedArtValue.NoResult -> PosterSeedStatus.NoResult
+                            DerivedArtValue.Idle -> PosterSeedStatus.NotRequested
+                        }, seedReason = (value as? DerivedArtValue.NoResult)?.reason)
+                    }
+                }
+            }
+            cache.submitReflected(entry, hit.second)
+            return
+        }
         activeMemo.attach(activePermit)
         observer = coroutineScope.launch(start = CoroutineStart.UNDISPATCHED) {
             combine(activeMemo.state, cache.open) { value, open -> value to open }.collect { (value, open) ->
@@ -109,6 +146,7 @@ class MediaArtImageState internal constructor(
         if (display.end(token)) {
             detach(); requestId = requestIds.incrementAndGet()
             observed = MediaArtImageSnapshot()
+            activeBinding = null
         }
     }
 
@@ -121,6 +159,8 @@ class MediaArtImageState internal constructor(
     internal fun close() { closed = true; invalidateAuthority() }
     private fun detach() {
         observer?.cancel(); observer = null
+        permit?.let { reflectedEntry?.release(it) }
+        reflectedEntry = null; reflected = null
         permit?.let { memo?.release(it) }
         permit = null; memo = null; source = null
     }
