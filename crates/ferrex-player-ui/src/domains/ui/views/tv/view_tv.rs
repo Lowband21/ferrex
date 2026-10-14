@@ -3,6 +3,7 @@ use crate::{
         media::selectors,
         ui::{
             background_ui::BackgroundMessage,
+            channels::{ChannelsMessage, authoring::personal},
             collection_save::CollectionSaveMessage,
             messages::UiMessage,
             playback_ui::PlaybackMessage,
@@ -36,6 +37,7 @@ use ferrex_model::{
     EpisodeID, EpisodeReference, MediaID, SeasonID, SeasonReference, SeriesID,
 };
 use iced::Element;
+use lucide_icons::Icon;
 use rkyv::option::ArchivedOption;
 use uuid::Uuid;
 
@@ -190,6 +192,10 @@ pub fn view_series_detail(
     ));
     model.metadata = metadata;
     model.actions = series_actions(series_id, next_episode.as_ref());
+    model.actions.push(series_follow_action(
+        &state.domains.ui.state.channels.personal,
+        series_id,
+    ));
     model.action_context = next_episode
         .as_ref()
         .map(|target| episode_action_context(target, &model.actions, true));
@@ -870,6 +876,75 @@ fn series_actions(
     actions
 }
 
+/// Standard Detail uses its existing secondary icon buttons. The both-mode
+/// owner binds context; this leaf only projects the one canonical reducer.
+fn series_follow_action(
+    state: &personal::PersonalState,
+    series: SeriesID,
+) -> DetailAction {
+    use personal::{Message, model::WritePhase};
+    let action = |label, message| {
+        DetailAction::secondary(
+            "series-follow",
+            label,
+            ChannelsMessage::Personal(message).into(),
+        )
+        .with_icon(Icon::Plus)
+    };
+    if state
+        .follow_context
+        .as_ref()
+        .map(|context| context.series_id)
+        != Some(series)
+    {
+        return DetailAction::disabled("series-follow", "Checking Follow…")
+            .with_icon(Icon::Plus);
+    }
+    if let Some(attempt) = state.pending_follow(series) {
+        return if attempt.phase == WritePhase::Pending {
+            DetailAction::disabled("series-follow", "Following…")
+                .with_icon(Icon::Plus)
+        } else {
+            action("Retry Follow", Message::RetryWrite(attempt.command_id))
+                .with_icon(Icon::RotateCcw)
+                .with_subtitle("Follow isn’t confirmed")
+        };
+    }
+    if let Some(error) = &state.following.error {
+        return action("Check Follow status", Message::RefreshFollowing)
+            .with_icon(Icon::RefreshCw)
+            .with_subtitle(error.clone());
+    }
+    if !state.capability_checked
+        || (!state.following.loaded && state.following.get(series).is_none())
+    {
+        return DetailAction::disabled("series-follow", "Checking Follow…")
+            .with_icon(Icon::Plus);
+    }
+    if !state.limits.as_ref().is_some_and(|limits| limits.follow) {
+        return DetailAction::disabled("series-follow", "Follow unavailable")
+            .with_icon(Icon::Plus)
+            .with_subtitle("Not available on this server");
+    }
+    if state.following.get(series).is_some() {
+        return action(
+            "Following · Open channel",
+            Message::OpenFollowing(series),
+        )
+        .with_icon(Icon::Check);
+    }
+    let mut follow = action("Follow", Message::Follow(series));
+    if let Some(error) = state.writes.values().find_map(|attempt| {
+        (attempt.phase == WritePhase::Rejected
+            && state.follow_attempt_matches(attempt, series))
+        .then_some(attempt.failure.as_ref())
+        .flatten()
+    }) {
+        follow = follow.with_subtitle(error.to_string());
+    }
+    follow
+}
+
 fn season_actions(
     season_id: SeasonID,
     next_episode: Option<&EpisodePlaybackTarget>,
@@ -1088,6 +1163,138 @@ mod tests {
     use crate::domains::ui::views::virtual_carousel::{
         CarouselConfig, CarouselRegistry,
     };
+
+    #[test]
+    fn standard_detail_follow_routes_original_series_and_uncertain_retry() {
+        use ferrex_player_api::channels::{
+            PersonalChannelError, PersonalDelivery,
+        };
+        use personal::{
+            Effect, Message, WritePayload, WriteResponse, model::*,
+        };
+        let series = SeriesID(Uuid::new_v4());
+        let authority = Authority {
+            epoch: Uuid::new_v4(),
+            account_id: Uuid::new_v4(),
+            server: "http://fixture.invalid".into(),
+            api_identity: 1,
+        };
+        let mut state = personal::PersonalState::default();
+        state.authority = Some(authority.clone());
+        state.scene = Uuid::new_v4();
+        state.capability_checked = true;
+        state.follow_context = Some(FollowContext {
+            series_id: series,
+            canonical_series_key: None,
+        });
+        state.limits = Some(Limits {
+            max_sources: 50,
+            max_turn_items: 50,
+            max_forecast_items: 50,
+            processing: vec![Processing::AfterEpisode],
+            source_orders: vec![SourceOrder::ShuffledRounds],
+            turn_kinds: vec![TurnKind::OneItem],
+            caught_up: vec![CaughtUp::Wait],
+            refresh_seconds: 30,
+            manual_watch: false,
+            undo: false,
+            follow: true,
+        });
+        assert!(state.following.replace(vec![]));
+        let extract = |action: DetailAction| match action.on_press {
+            Some(UiMessage::Channels(ChannelsMessage::Personal(message))) => {
+                message
+            }
+            _ => panic!("typed standard Detail caller"),
+        };
+        let follow = extract(series_follow_action(&state, series));
+        let effects = personal::update(&mut state, follow);
+        let [Effect::Write { command_id, .. }] = effects.as_slice() else {
+            panic!("one canonical Follow write");
+        };
+        let command = *command_id;
+        assert!(matches!(state.writes[&command].payload,
+            WritePayload::Follow { series_id, expected_channel_revision: None } if series_id == series));
+        assert!(series_follow_action(&state, series).on_press.is_none());
+        personal::update(
+            &mut state,
+            Message::WriteCompleted {
+                authority: authority.clone(),
+                command_id: command,
+                result: Err(PersonalChannelError::protocol(
+                    PersonalDelivery::Uncertain,
+                )),
+            },
+        );
+        let retry = extract(series_follow_action(&state, series));
+        assert!(matches!(retry, Message::RetryWrite(id) if id == command));
+        let effects = personal::update(&mut state, retry);
+        assert!(
+            matches!(effects.as_slice(), [Effect::Write { command_id, .. }] if *command_id == command)
+        );
+        assert!(matches!(state.writes[&command].payload,
+            WritePayload::Follow { series_id, .. } if series_id == series));
+        let channel = Uuid::new_v4();
+        let canonical_series_key = ferrex_model::channels::CanonicalSeriesKey {
+            provider: ferrex_model::channels::CanonicalProvider::Tmdb,
+            series_id: 42,
+        };
+        let source = Uuid::new_v4();
+        let read = personal::update(
+            &mut state,
+            Message::WriteCompleted {
+                authority,
+                command_id: command,
+                result: Ok(WriteResponse::Followed {
+                    series_id: series,
+                    canonical_series_key,
+                    channel_id: channel,
+                    source_id: source,
+                    definition_revision: 1,
+                }),
+            },
+        );
+        // A receipt must not manufacture current membership after removal. Wait
+        // for the canonical read required by this existing reducer before Open.
+        assert!(series_follow_action(&state, series).on_press.is_none());
+        let key = read
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::Read { key, .. }
+                    if key.target == ReadTarget::Following =>
+                {
+                    Some(key.clone())
+                }
+                _ => None,
+            })
+            .expect("factual membership read");
+        let limits = state.limits.clone();
+        personal::update(
+            &mut state,
+            Message::ReadCompleted {
+                key,
+                result: Ok(personal::ReadResponse::Following {
+                    limits,
+                    members: vec![FollowMembership {
+                        canonical_series_key,
+                        channel_id: channel,
+                        source_id: source,
+                    }],
+                }),
+            },
+        );
+        let open = extract(series_follow_action(&state, series));
+        assert!(matches!(personal::update(&mut state, open).as_slice(),
+            [Effect::OpenPersonal(id)] if *id == channel));
+        // An unrelated Series cannot render the earlier context's active control.
+        assert!(
+            series_follow_action(&state, SeriesID(Uuid::new_v4()))
+                .on_press
+                .is_none()
+        );
+        state.follow_context = None;
+        assert!(series_follow_action(&state, series).on_press.is_none());
+    }
 
     #[test]
     fn season_title_names_specials_without_numeric_prefix() {
