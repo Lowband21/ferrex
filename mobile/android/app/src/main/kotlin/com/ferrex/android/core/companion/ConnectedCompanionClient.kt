@@ -355,7 +355,165 @@ class ConnectedCompanionClient(
             receipt.expected == delivery.receipt.expected && receipt.action == delivery.receipt.action &&
             receipt.observedWitnessPresent()
 
-    /** Declaration-only EOF capture in the existing journal. No boundary route is guessed or called. */
+    private fun boundaryAllowed() = capabilities?.let { it.commandLifecycle && it.queue && ContextKind.Ordinary in it.contexts &&
+        setOf(ActionKind.PlaySelected, ActionKind.QueueMove, ActionKind.QueueRemove).all { action -> action in it.actions } } == true
+    private fun ownBoundary(receiver: ReceiverKey): Boolean = authority.serverAuthSessionId != null &&
+        authority.controllerClientDeviceId != null && receiver.deviceSessionId == authority.controllerDeviceSessionId &&
+        runCatching { WireUuid(receiver.deviceSessionId); WireUuid(receiver.incarnation) }.isSuccess
+    private fun currentBoundary(original: RecoveredCompanionBoundary): Boolean = binding.current() &&
+        original.authority.recoveryScope == authority.recoveryScope && original.originalAuthSessionId.value == authority.serverAuthSessionId &&
+        original.originalClientDeviceId.value == authority.controllerClientDeviceId && ownBoundary(original.receiver)
+
+    /** Actual receiver's queue, never a selected phone-control grant or a sibling receiver. */
+    suspend fun ownQueue(receiver: ReceiverKey): CompanionHttpResult<QueueSnapshot> {
+        if (!ownBoundary(receiver)) return failure(CompanionHttpFailure.MissingIdentity, CompanionDelivery.ReadOnly)
+        return get("$CONNECTED/receivers/${receiver.incarnation}/queue") { q ->
+            q.version == 1 && q.revision >= 0 && q.entries.size <= 64 && q.entries.map { it.entryId }.distinct().size == q.entries.size &&
+                q.unavailableEntryIds.distinct().size == q.unavailableEntryIds.size && q.unavailableEntryIds.all { id -> q.entries.any { it.entryId == id } } &&
+                q.entries.all { it.target is StartTarget.OrdinaryMedia && it.target.mediaId.playable }
+        }
+    }
+    /** Live once-capture with actual closure. Legacy/cold records remain facts-only. */
+    suspend fun prepareQueueBoundary(receiver: ReceiverKey, original: SubmitQueueBoundary): CompanionHttpResult<PreparedQueueBoundary> = withContext(io) {
+        if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        if (!ownBoundary(receiver)) return@withContext failure(CompanionHttpFailure.MissingIdentity, CompanionDelivery.NotDispatched)
+        if (!original.validForDispatch() || original.expected.fence.incarnation.value != receiver.incarnation)
+            return@withContext failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        try {
+            val body = connectedJson.encodeToString(original); require(body.toByteArray().size <= 65_536)
+            journal.prepareBoundary(authority, receiver, original, body)
+            if (!binding.current()) failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+            else CompanionHttpResult.Success(PreparedQueueBoundary.captured(authority, receiver, original, body))
+        } catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.NotDispatched) }
+    }
+    /** One first original POST only. Replay/facts cannot delegate the normal SDK or allocate/load. */
+    suspend fun submitQueueBoundary(prepared: PreparedQueueBoundary): CompanionHttpResult<QueueBoundaryDecisionResult> {
+        if (!binding.current() || prepared.authority != authority || !ownBoundary(prepared.receiver))
+            return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        if (!boundaryAllowed()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        if (!prepared.consumed.compareAndSet(false, true)) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
+        try {
+            withContext(io) { journal.boundaryTransition(authority, prepared.original.operationId, CompanionJournalPhase.DispatchIntent) }
+            val result = post<QueueBoundaryReply>("$CONNECTED/receivers/${prepared.receiver.incarnation}/queue/eof", prepared.body) { reply ->
+                runCatching {
+                    reply.factualReceipt().validateFor(prepared.original)
+                    when (reply) {
+                        is QueueBoundaryReply.AdvanceNormally -> require(reply.receipt.choice == QueueBoundaryChoice.AdvanceNormally &&
+                            reply.receipt.state == QueueBoundaryState.NormalAdvanceSelected && !reply.receipt.eofAccepted && reply.receipt.executionId == null && reply.receipt.observed == null)
+                        is QueueBoundaryReply.AwaitRuntime -> require(reply.receipt.choice != QueueBoundaryChoice.AdvanceNormally &&
+                            reply.receipt.state == QueueBoundaryState.Selected && reply.receipt.eofAccepted && reply.receipt.executionId == null && reply.receipt.observed == null)
+                        is QueueBoundaryReply.Facts -> Unit
+                        is QueueBoundaryReply.Prepare -> error("Load permit requires the captured empty runtime preparation")
+                    }
+                }.isSuccess
+            }
+            val reply = (result as? CompanionHttpResult.Success)?.value
+            val admitted = withContext(io) { journal.boundaryTransition(authority, prepared.original.operationId, CompanionJournalPhase.Uncertain, reply?.factualReceipt()) }
+            if (result is CompanionHttpResult.Failure) return result
+            if (!binding.current()) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.Uncertain)
+            val receipt = requireNotNull(admitted)
+            if (reply?.factualReceipt() != receipt) return CompanionHttpResult.Success(QueueBoundaryDecisionResult.Facts(receipt))
+            return CompanionHttpResult.Success(when (reply) {
+                is QueueBoundaryReply.AdvanceNormally -> QueueBoundaryDecisionResult.AdvanceNormally(receipt,
+                    FreshQueueBoundaryDecision.captured(authority, prepared.receiver, prepared.original, prepared.body, receipt, QueueBoundaryDecisionPurpose.NormalOwner, binding::current))
+                is QueueBoundaryReply.AwaitRuntime -> QueueBoundaryDecisionResult.AwaitRuntime(receipt,
+                    FreshQueueBoundaryDecision.captured(authority, prepared.receiver, prepared.original, prepared.body, receipt, QueueBoundaryDecisionPurpose.AllocateRuntime, binding::current))
+                else -> QueueBoundaryDecisionResult.Facts(receipt)
+            })
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable + io) { runCatching { journal.boundaryTransition(authority, prepared.original.operationId, CompanionJournalPhase.Uncertain) } }
+            throw cancelled
+        } catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.Uncertain) }
+    }
+    /** Actual allocation + once-captured bytes from Runtime. A factual EOF acknowledgement is insufficient. */
+    suspend fun prepareQueueBoundaryRuntime(decision: FreshQueueBoundaryDecision, capturedBody: String): CompanionHttpResult<QueueBoundaryPreparationResult> {
+        if (!binding.current() || decision.authority != authority || !decision.current() || !ownBoundary(decision.receiver))
+            return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        if (!boundaryAllowed()) return failure(CompanionHttpFailure.Unavailable, CompanionDelivery.NotDispatched)
+        val packet = runCatching { connectedJson.decodeFromString<PrepareQueueBoundary>(capturedBody) }.getOrNull()
+        if (packet == null || capturedBody.toByteArray().size > 65_536 || !packet.validFor(decision.original))
+            return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        if (!decision.claimPreparation()) return failure(CompanionHttpFailure.AlreadyConsumed, CompanionDelivery.NotDispatched)
+        try {
+            withContext(io) { journal.prepareBoundaryRuntime(authority, decision.original.operationId, capturedBody, packet) }
+            val result = post<QueueBoundaryReply>("$CONNECTED/queue-boundaries/${decision.original.operationId.value}/prepare", capturedBody) { reply ->
+                runCatching {
+                    reply.validateFor(decision.original)
+                    when (reply) {
+                        is QueueBoundaryReply.Prepare -> {
+                            require(reply.receipt.state == QueueBoundaryState.LoadAuthorized && reply.receipt.eofAccepted && reply.receipt.observed == null &&
+                                reply.permit.expected == packet.runtime.expected() && Instant.parse(reply.permit.expiresAt) <= Instant.parse(decision.original.expiresAt))
+                            val context = reply.permit.prepared.boundaryContext()
+                            require(context.contextKind() in packet.runtime.capabilities.contexts)
+                            when (val choice = reply.receipt.choice) {
+                                is QueueBoundaryChoice.StartEntry -> require((reply.permit.prepared as? PreparedPlayback.Ordinary)?.validFor(choice.entry.target as StartTarget.OrdinaryMedia, authority.controllerClientDeviceId) == true)
+                                is QueueBoundaryChoice.ResumeContinuation -> require(context.contextKind() == choice.context)
+                                QueueBoundaryChoice.AdvanceNormally -> error("Normal delegation cannot become a queued load")
+                            }
+                        }
+                        is QueueBoundaryReply.Facts -> Unit
+                        else -> error("Only first Prepare or Facts is a preparation response")
+                    }
+                }.isSuccess
+            }
+            val reply = (result as? CompanionHttpResult.Success)?.value
+            val receipt = withContext(io) { journal.boundaryTransition(authority, decision.original.operationId, CompanionJournalPhase.Uncertain, reply?.factualReceipt()) }
+            if (result is CompanionHttpResult.Failure) return result
+            if (!binding.current()) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.Uncertain)
+            val admitted = requireNotNull(receipt)
+            return CompanionHttpResult.Success(if (reply is QueueBoundaryReply.Prepare && admitted == reply.receipt)
+                QueueBoundaryPreparationResult.Prepared(admitted, FreshQueueBoundaryAuthorization.captured(authority, decision.receiver, decision.original,
+                    decision.originalJson, capturedBody, reply.permit, connectedJson.encodeToString(reply.permit), admitted, binding::current))
+            else QueueBoundaryPreparationResult.Facts(admitted))
+        } catch (cancelled: CancellationException) {
+            withContext(NonCancellable + io) { runCatching { journal.boundaryTransition(authority, decision.original.operationId, CompanionJournalPhase.Uncertain) } }
+            throw cancelled
+        } catch (_: CompanionJournalConflict) { return failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.Uncertain) }
+        catch (_: Exception) { return failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.Uncertain) }
+    }
+    /** GET strips authority by construction. It returns/persists only the original source receipt. */
+    suspend fun queueBoundaryFacts(original: RecoveredCompanionBoundary): CompanionHttpResult<QueueBoundaryReceipt> {
+        if (!currentBoundary(original)) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+        val result = get<QueueBoundaryReceipt>("$CONNECTED/queue-boundaries/${original.operationId.value}") { runCatching { it.validateFor(original.original) }.isSuccess }
+        if (result is CompanionHttpResult.Failure) return result
+        return try {
+            val admitted = withContext(io) { journal.boundaryTransition(authority, original.operationId, CompanionJournalPhase.Uncertain, (result as CompanionHttpResult.Success).value) }
+            if (!currentBoundary(original)) failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.ReadOnly)
+            else CompanionHttpResult.Success(requireNotNull(admitted))
+        } catch (_: CompanionJournalConflict) { failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.ReadOnly) }
+        catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.ReadOnly) }
+    }
+    /** Runtime's persisted actual Started packet, unchanged. No requested resume value becomes observation. */
+    suspend fun observeQueueBoundary(original: RecoveredCompanionBoundary, permit: QueueBoundaryPermit, capturedBody: String): CompanionHttpResult<QueueBoundaryReceipt> {
+        if (!currentBoundary(original)) return failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
+        val packet = runCatching { connectedJson.decodeFromString<ObservedCommand>(capturedBody) }.getOrNull()
+        val preparedRuntime = original.preparation?.runtime
+        val context = permit.prepared.boundaryContext()
+        val valid = runCatching {
+            require(packet != null && capturedBody.toByteArray().size <= 65_536 && preparedRuntime != null && permit.expected == preparedRuntime.expected() &&
+                permit.operationId == original.operationId && packet.executionId == permit.executionId)
+            packet.snapshot.validate(); context.validate()
+            val started = packet.effect as? ObservedEffect.Started ?: error("Actual Started required")
+            require(packet.snapshot.fence == permit.expected.fence && packet.snapshot.sequence > permit.expected.snapshotSequence &&
+                packet.snapshot.context == context && started.context == context && started.firstPosition == packet.snapshot.position &&
+                packet.snapshot.state in setOf(RuntimeState.Playing, RuntimeState.Paused))
+            if (context !is PlaybackContext.Ordinary) require(packet.progress == null)
+        }.isSuccess
+        if (!valid || packet == null) return failure(CompanionHttpFailure.InvalidRequest, CompanionDelivery.NotDispatched)
+        val result = post<QueueBoundaryReceipt>("$CONNECTED/queue-boundaries/${original.operationId.value}/observed", capturedBody) {
+            runCatching { it.validateFor(original.original) }.isSuccess && it.state == QueueBoundaryState.Started && it.eofAccepted &&
+                it.executionId == permit.executionId && it.observed == packet.effect
+        }
+        if (result is CompanionHttpResult.Failure) return result
+        return try {
+            val admitted = withContext(io) { journal.boundaryTransition(authority, original.operationId, CompanionJournalPhase.Uncertain, (result as CompanionHttpResult.Success).value) }
+            if (!currentBoundary(original)) failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.Uncertain)
+            else CompanionHttpResult.Success(requireNotNull(admitted))
+        } catch (_: CompanionJournalConflict) { failure(CompanionHttpFailure.InvalidResponse, CompanionDelivery.Uncertain) }
+        catch (_: Exception) { failure(CompanionHttpFailure.JournalUnavailable, CompanionDelivery.Uncertain) }
+    }
+
+    /** Factual local capture retained for legacy declaration-only records; it creates no POST token. */
     suspend fun captureQueueBoundary(receiver: ReceiverKey, original: SubmitQueueBoundary): CompanionHttpResult<RecoveredCompanionBoundary> = withContext(io) {
         if (!binding.current()) return@withContext failure(CompanionHttpFailure.BindingChanged, CompanionDelivery.NotDispatched)
         if (authority.serverAuthSessionId == null || authority.controllerDeviceSessionId == null || authority.controllerClientDeviceId == null)
