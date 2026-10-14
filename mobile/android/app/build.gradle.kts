@@ -122,6 +122,7 @@ dependencies {
     implementation(libs.kotlinx.serialization.json)
     implementation(libs.okhttp)
     implementation(libs.media3.exoplayer)
+    implementation(project(":decoder-ffmpeg"))
     implementation("androidx.media3:media3-session:1.5.1")
     implementation(libs.media3.datasource.okhttp)
     implementation(libs.media3.ui)

@@ -1,0 +1,11 @@
+Ferrex Android audio fallback
+
+AndroidX Media3 FFmpeg audio decoder, upstream tag 1.5.1
+Copyright The Android Open Source Project; Apache License 2.0.
+https://github.com/androidx/media/tree/1.5.1/libraries/decoder_ffmpeg
+
+FFmpeg 6.1.6, LGPL version 2.1 or later (no GPL/nonfree components enabled).
+Source: https://ffmpeg.org/releases/ffmpeg-6.1.6.tar.xz
+SHA256: d4fcb164028dd3beee5d92c0ac72e46aac6973c75ea12dc14de07bf8f407370a
+Build/relink recipe and JNI source with the TrueHD reset lifetime fix are included under
+mobile/android/decoder-ffmpeg; native-config.json records exact decoders/toolchain.

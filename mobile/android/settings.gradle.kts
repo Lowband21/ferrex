@@ -23,3 +23,4 @@ dependencyResolutionManagement {
 
 rootProject.name = "FerrexAndroid"
 include(":app")
+include(":decoder-ffmpeg")

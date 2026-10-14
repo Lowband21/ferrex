@@ -93,6 +93,19 @@ class Media3PlaybackDiagnostics : AnalyticsListener {
         )
     }
 
+    override fun onAudioDecoderInitialized(
+        eventTime: AnalyticsListener.EventTime,
+        decoderName: String,
+        initializedTimestampMs: Long,
+        initializationDurationMs: Long,
+    ) {
+        PlaybackDiagnosticLog.info(MEDIA3_PLAYBACK_TAG, "Audio decoder=${PlaybackDiagnosticLog.redact(decoderName)} initMs=$initializationDurationMs")
+    }
+
+    override fun onAudioSinkError(eventTime: AnalyticsListener.EventTime, audioSinkError: Exception) {
+        PlaybackDiagnosticLog.error(MEDIA3_PLAYBACK_TAG, "Audio output error", audioSinkError)
+    }
+
     override fun onPlayerError(eventTime: AnalyticsListener.EventTime, error: PlaybackException) {
         PlaybackDiagnosticLog.error(
             MEDIA3_PLAYBACK_TAG,

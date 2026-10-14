@@ -1,0 +1,69 @@
+@file:androidx.annotation.OptIn(androidx.media3.common.util.UnstableApi::class)
+
+package com.ferrex.android.core.playback
+
+import android.content.Context
+import android.os.Handler
+import androidx.media3.common.C
+import androidx.media3.common.Format
+import androidx.media3.decoder.ffmpeg.FfmpegAudioRenderer
+import androidx.media3.decoder.ffmpeg.FfmpegLibrary
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.Renderer
+import androidx.media3.exoplayer.RendererCapabilities
+import androidx.media3.exoplayer.audio.AudioRendererEventListener
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.mediacodec.MediaCodecSelector
+
+/** Platform-first audio with an audio-only software fallback; video uses the standard renderer. */
+internal class FerrexAudioRenderersFactory(context: Context) : DefaultRenderersFactory(context) {
+    @Volatile private var softwareMime: String? = null
+
+    init {
+        // Explicitly add only the audio extension. No experimental FFmpeg video renderer.
+        setExtensionRendererMode(EXTENSION_RENDERER_MODE_OFF)
+        check(FfmpegLibrary.isAvailable()) { "The packaged FFmpeg audio decoder could not be loaded" }
+        PlaybackDiagnosticLog.info("Media3Playback", "FFmpeg audio decoder available: ${FfmpegLibrary.getVersion()}")
+    }
+
+    /** Called only by the current player's bounded, owner-authorized audio recovery. */
+    fun preferSoftware(mime: String) { softwareMime = mime }
+
+    /** A genuinely new prepared item starts with the platform decoder again. */
+    fun resetForMediaItem() { softwareMime = null }
+
+    override fun buildAudioRenderers(
+        context: Context,
+        extensionRendererMode: Int,
+        mediaCodecSelector: MediaCodecSelector,
+        enableDecoderFallback: Boolean,
+        audioSink: AudioSink,
+        eventHandler: Handler,
+        eventListener: AudioRendererEventListener,
+        out: ArrayList<Renderer>,
+    ) {
+        val first = out.size
+        super.buildAudioRenderers(
+            context, EXTENSION_RENDERER_MODE_OFF, mediaCodecSelector, enableDecoderFallback,
+            audioSink, eventHandler, eventListener, out,
+        )
+        for (index in first until out.size) {
+            val platform = out[index]
+            // A device can claim support and then fail. On the one authorized
+            // retry, remapping the same item must actually select FFmpeg, even
+            // if the platform advertises encoded passthrough for that MIME.
+            val capabilities = object : RendererCapabilities by platform.capabilities {
+                override fun supportsFormat(format: Format): Int =
+                    if (format.sampleMimeType == softwareMime) RendererCapabilities.create(C.FORMAT_UNSUPPORTED_TYPE)
+                    else platform.capabilities.supportsFormat(format)
+            }
+            out[index] = object : Renderer by platform {
+                override fun getCapabilities(): RendererCapabilities = capabilities
+            }
+        }
+        // PCM goes through Media3's existing AudioTrack sink and Android's
+        // route mixer. Preserve all channels, including dialogue in the centre;
+        // do not truncate 5.1 to its first two channels or force TVs to stereo.
+        out += FfmpegAudioRenderer(eventHandler, eventListener, audioSink)
+    }
+}
