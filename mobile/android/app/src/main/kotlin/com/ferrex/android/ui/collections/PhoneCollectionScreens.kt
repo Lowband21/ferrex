@@ -105,6 +105,7 @@ fun PhoneCollectionsScreen(
     imageScope: ServerCacheScope? = null,
     metadataLoading: Boolean = false,
     metadataError: String? = null,
+    contextContent: (@Composable () -> Unit)? = null,
 ) {
     val inspection = state.inspection
     val members = inspection?.snapshot?.members.orEmpty()
@@ -131,6 +132,7 @@ fun PhoneCollectionsScreen(
             }
             HorizontalDivider(color = PhoneMediaColors.Line)
         }
+        contextContent?.invoke()
         LazyVerticalGrid(
             columns = GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f),
             contentPadding = PaddingValues(bottom = 24.dp),

@@ -1,0 +1,194 @@
+package com.ferrex.android.ui.collections
+
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.selected
+import androidx.compose.foundation.lazy.grid.*
+import androidx.compose.material3.*
+import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.unit.dp
+import coil.ImageLoader
+import com.ferrex.android.core.auth.AuthenticatedConnectionUi
+import com.ferrex.android.core.browse.*
+import com.ferrex.android.core.collections.*
+import com.ferrex.android.core.image.*
+import com.ferrex.android.core.library.*
+import com.ferrex.android.core.mediaart.*
+import com.ferrex.android.ui.components.*
+import com.ferrex.android.ui.home.*
+import com.ferrex.android.ui.library.PhoneBrowseQueryPresentation
+
+/** Inline collection context in the reused Library; it owns no request or operation state. */
+@Composable
+internal fun PhoneCollectionLibraryContext(feature: PhoneCollectionLibraryBinding) {
+    val state = feature.authoring
+    Column(Modifier.fillMaxWidth().padding(vertical = 4.dp).testTag("phone-collection-context")) {
+        when {
+            state.busy && state.definition == null -> LinearProgressIndicator(Modifier.fillMaxWidth())
+            state.pending != null -> {
+                Text(if (state.busy) "Saving…" else "Save result unknown", style = MaterialTheme.typography.bodyMedium)
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(enabled = !state.busy, onClick = feature.onCheckSavedResult) { Text("Check saved result") }
+                    if (state.capabilities?.terminal_operation_resolution_v1 == true)
+                        TextButton(enabled = !state.busy, onClick = feature.onResolvePending) { Text("Resolve saved result") }
+                }
+            }
+            state.draftNeedsReload -> {
+                Text("Collection changed; reload and review", style = MaterialTheme.typography.bodyMedium)
+                TextButton(enabled = !state.busy, onClick = feature.onReload) { Text("Reload") }
+            }
+            state.storageBlocked -> Text(state.message ?: "Save unavailable; recovery storage needs inspection", color = MaterialTheme.colorScheme.error)
+            feature.membersEditing -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                TextButton(enabled = !state.busy, onClick = feature.onCancelMembers) { Text("Cancel") }
+                Spacer(Modifier.weight(1f))
+                TextButton(enabled = feature.canSaveMembers, onClick = feature.onSaveMembers,
+                    modifier = Modifier.heightIn(min = 48.dp).testTag("phone-collection-save-members")) { Text(if (state.busy) "Saving…" else "Save changes") }
+            }
+            feature.view != null -> Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(if (feature.queryChanged) "Unsaved changes" else "Saved view", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                if (feature.queryChanged || feature.savingQuery)
+                    TextButton(enabled = feature.canSaveQuery, onClick = feature.onSaveQuery,
+                        modifier = Modifier.heightIn(min = 48.dp).testTag("phone-collection-save-query")) { Text(if (feature.savingQuery) "Saving…" else "Save changes") }
+            }
+            feature.canEditMembers -> Row(Modifier.fillMaxWidth()) {
+                Text("Saved members", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                TextButton(onClick = feature.onEditMembers, modifier = Modifier.heightIn(min = 48.dp)) { Text("Edit members") }
+            }
+        }
+        feature.querySaveMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        feature.projectionMessage?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+        if (!state.storageBlocked) state.message?.let { Text(it, style = MaterialTheme.typography.bodySmall) }
+    }
+}
+
+/** Same actual Library leaf, scoped to the saved definition; no standalone builder or second preview. */
+@Composable
+internal fun PhoneCollectionQueryLibrary(
+    feature: PhoneCollectionLibraryBinding,
+    contentPadding: PaddingValues,
+    connectionStatus: AuthenticatedConnectionUi,
+    movieLibraries: List<CachedMovieLibrary>,
+    seriesLibraries: List<CachedSeriesLibrary>,
+    imageResolutions: Map<ImageRequestKey, ImageResolution>,
+    imageLoader: ImageLoader?,
+    scope: ServerCacheScope,
+    gridState: LazyGridState,
+    freshness: LibraryFreshness,
+    layout: CollectionViewMode,
+    onLayout: (CollectionViewMode) -> Unit,
+    presentationFor: (LibraryMediaCard) -> BrowseMediaPresentation?,
+    onDetails: (LibraryMediaCard) -> Unit,
+    onPlay: (LibraryMediaCard) -> Unit,
+    onRefresh: () -> Unit,
+    onClearSelected: () -> Unit,
+    onChangeServer: () -> Unit,
+    onResetConnection: () -> Unit,
+    onOpenDiagnostics: () -> Unit,
+) {
+    val library = feature.library
+    val movies = library?.kind != LibraryKind.Series
+    LibraryDestinationContent(contentPadding, connectionStatus,
+        if (movies) HomeLibraryTab.Movies else HomeLibraryTab.Series,
+        movieLibraries, seriesLibraries, listOfNotNull(library.takeIf { movies }), listOfNotNull(library.takeIf { !movies }),
+        library?.id.takeIf { movies }, library?.id.takeIf { !movies }, {}, {},
+        library.takeIf { movies }, library.takeIf { !movies },
+        IndexedMovieCards(if (movies) feature.query.cards else emptyList(), 0, 0),
+        if (movies) emptyList() else feature.query.cards,
+        PhoneBrowseQueryPresentation(feature.query.state, feature.query.admittedOrder, feature.onOpenEditor),
+        imageResolutions, imageLoader != null, imageLoader, scope, gridState, freshness, library?.id,
+        onDetails, onRefresh, onClearSelected, onChangeServer, onResetConnection, onOpenDiagnostics,
+        layout = PhoneLibraryViewMode.valueOf(layout.name), onLayout = { onLayout(CollectionViewMode.valueOf(it.name)) },
+        presentationFor = presentationFor, onPlay = onPlay,
+        seriesMetadataLoading = feature.query.summaries.loading, seriesMetadataError = feature.query.summaries.error,
+        contextContent = { PhoneCollectionLibraryContext(feature) })
+}
+
+/** Deliberate manual/live edits keep every opaque occurrence and the complete original order. */
+@Composable
+internal fun PhoneCollectionMemberEditLibrary(
+    feature: PhoneCollectionLibraryBinding,
+    controller: CollectionAuthoringController,
+    gridState: LazyGridState,
+    layout: CollectionViewMode,
+    onLayout: (CollectionViewMode) -> Unit,
+    cardFor: (CollectionEditableItem) -> LibraryMediaCard?,
+    presentationFor: (LibraryMediaCard) -> BrowseMediaPresentation?,
+    onDetails: (CollectionEditableItem) -> Unit,
+    onPlay: (CollectionEditableItem) -> Unit,
+    canActivate: (CollectionEditableItem) -> Boolean,
+    actionsCurrent: () -> Boolean,
+    imageResolutions: Map<ImageRequestKey, ImageResolution>,
+    imageLoader: ImageLoader?,
+    scope: ServerCacheScope,
+    modifier: Modifier = Modifier,
+) {
+    val draft = feature.authoring.draft as? CollectionAuthoringDraft.Members ?: return
+    val plan = draft.plan
+    val original = plan.snapshot.items.associateBy { it.item_key }
+    var selectedKey by rememberSaveable(plan.snapshot.state.collection_id, plan.snapshot.state.definition_revision, feature.authoring.generation) { mutableStateOf(plan.orderKeys.firstOrNull()) }
+    val selected = selectedKey?.takeIf { it in plan.orderKeys } ?: plan.orderKeys.firstOrNull()
+    val columns = if (layout == CollectionViewMode.Wide) 1 else if (LocalDensity.current.fontScale >= 1.3f) 2 else 3
+    Column(modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Row(Modifier.fillMaxWidth().heightIn(min = 48.dp)) {
+            CollectionViewMode.entries.forEach { mode -> PhoneViewSwitch(mode.name, mode == layout) { onLayout(mode) } }
+            Spacer(Modifier.weight(1f))
+            Text("Saved order", style = MaterialTheme.typography.bodySmall)
+        }
+        HorizontalDivider(color = PhoneMediaColors.Line)
+        PhoneCollectionLibraryContext(feature)
+        if (selected != null) {
+            Column(Modifier.fillMaxWidth().background(Color(0xFF193339)).padding(horizontal = 8.dp)) {
+                val selectedItem = original[selected]
+                Text(if (selectedItem?.availability == "restricted") "Unavailable title" else selectedItem?.title ?: "Selected title",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.padding(top = 4.dp))
+                Row(Modifier.fillMaxWidth()) {
+                    val enabled = actionsCurrent() && feature.authoring.pending == null && !feature.authoring.busy && !feature.authoring.draftNeedsReload
+                    TextButton(enabled = enabled && plan.orderKeys.firstOrNull() != selected, onClick = { if (actionsCurrent()) controller.move(draft.id, selected, -1) }) { Text("Earlier") }
+                    TextButton(enabled = enabled && plan.orderKeys.lastOrNull() != selected, onClick = { if (actionsCurrent()) controller.move(draft.id, selected, 1) }) { Text("Later") }
+                    TextButton(enabled = enabled, onClick = { if (actionsCurrent()) controller.remove(draft.id, selected) }) { Text("Remove") }
+                }
+            }
+        }
+        LazyVerticalGrid(GridCells.Fixed(columns), state = gridState, modifier = Modifier.weight(1f),
+            contentPadding = PaddingValues(bottom = 24.dp), horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            items(plan.orderKeys, key = { it }) { key ->
+                val item = original[key] ?: plan.additions.firstOrNull { it.clientKey == key }?.let {
+                    CollectionEditableItem(key, plan.orderKeys.indexOf(key), it.mediaId, null, "available")
+                } ?: return@items
+                val available = item.availability == "available" && item.media_id != null
+                val activatable = available && canActivate(item)
+                val card = if (available) cardFor(item) else null
+                val title = if (item.availability == "restricted") "Unavailable title" else item.title ?: card?.title ?: "Unavailable title"
+                val poster = MediaArtObject.forCategory(BrowseImageCategory.Poster,
+                    request = card?.imageKey?.let { MediaArtRequest(it, card.publicFallbackPath) }, fallbackLabel = "No poster",
+                    targetIdentity = MediaArtTargetIdentity("collection-edit:${plan.snapshot.state.collection_id}", key, title))
+                Column {
+                    if (layout == CollectionViewMode.Wide) {
+                        FerrexMobileWideMediaCard(title, card?.let(presentationFor), card?.subtitle, poster,
+                            MediaArtObject.forCategory(BrowseImageCategory.Backdrop, request = card?.backdropKey?.let { MediaArtRequest(it, card.backdropFallbackPath) }, fallbackLabel = "No backdrop"),
+                            card?.imageKey?.let(imageResolutions::get), card?.backdropKey?.let(imageResolutions::get), imageLoader, scope.canonicalServerUrl,
+                            onDetails = if (activatable) ({ if (actionsCurrent()) onDetails(item) }) else null,
+                            onPlay = if (activatable) ({ if (actionsCurrent()) onPlay(item) }) else null,
+                            availability = if (!available) item.availability else if (!activatable) "Details not loaded" else null, modifier = Modifier.clickable(enabled = actionsCurrent(), role = Role.Button, onClickLabel = "Select title for editing") { selectedKey = key }.semantics { this.selected = key == selected },
+                            testTag = "collection-edit-$key", imageScope = scope,
+                            backdropKnown = card != null && available)
+                    } else {
+                        FerrexMobileMediaCard(title, card?.subtitle, item.availability.takeUnless { available }, poster,
+                            card?.imageKey?.let(imageResolutions::get), imageLoader, scope.canonicalServerUrl, layout = MobileMediaCardLayout.Grid,
+                            state = MobileMediaCardState(), onClick = { if (actionsCurrent()) selectedKey = key },
+                            modifier = Modifier.semantics { this.selected = key == selected },
+                            testTag = "collection-edit-$key")
+                    }
+                }
+            }
+        }
+    }
+}

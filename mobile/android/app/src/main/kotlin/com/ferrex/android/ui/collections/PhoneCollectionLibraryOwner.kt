@@ -1,0 +1,166 @@
+package com.ferrex.android.ui.collections
+
+import androidx.compose.runtime.*
+import com.ferrex.android.core.browse.*
+import com.ferrex.android.core.collections.*
+import com.ferrex.android.core.image.BackdropImageSize
+import com.ferrex.android.core.library.*
+import com.ferrex.android.ui.home.PhoneBrowseQueryBinding
+import com.ferrex.android.ui.home.rememberPhoneBrowseQuery
+import kotlinx.coroutines.CoroutineStart
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.util.UUID
+
+/** Composed once in the admitted root, including while Details/Play hides the Library leaf. */
+internal class PhoneCollectionLibraryBinding(
+    val authoring: CollectionAuthoringState,
+    val view: CollectionLibraryView?,
+    val projectionMessage: String?,
+    val library: LibraryInfo?,
+    val query: PhoneBrowseQueryBinding,
+    val editorOpen: Boolean,
+    val editorCallbacks: LibraryBrowseControlsCallbacks,
+    val onOpenEditor: () -> Unit,
+    val queryChanged: Boolean,
+    val querySaveMessage: String?,
+    val canSaveQuery: Boolean,
+    val savingQuery: Boolean,
+    val onSaveQuery: () -> Unit,
+    val membersEditing: Boolean,
+    val canEditMembers: Boolean,
+    val canSaveMembers: Boolean,
+    val onEditMembers: () -> Unit,
+    val onCancelMembers: () -> Unit,
+    val onSaveMembers: () -> Unit,
+    val onReload: () -> Unit,
+    val onCheckSavedResult: () -> Unit,
+    val onResolvePending: () -> Unit,
+)
+
+@Composable
+internal fun rememberPhoneCollectionLibrary(
+    controller: CollectionAuthoringController?,
+    binding: CollectionAuthoringBinding?,
+    collectionId: String?,
+    transport: LibraryIndexTransport?,
+    resolver: CollectionOccurrenceResolver?,
+    libraries: List<LibraryInfo>,
+    movieLibraries: List<CachedMovieLibrary>,
+    seriesLibraries: List<CachedSeriesLibrary>,
+    cacheScope: ServerCacheScope?,
+    backdropSize: BackdropImageSize?,
+    online: Boolean,
+    visible: Boolean,
+    viewCurrent: () -> Boolean,
+    onConfirmed: (String) -> Unit,
+    allowMemberEditing: Boolean = false,
+): PhoneCollectionLibraryBinding {
+    val empty = remember { mutableStateOf(CollectionAuthoringState()) }
+    val observed by controller?.state?.collectAsState() ?: empty
+    val state = observed.takeIf { it.binding == binding } ?: CollectionAuthoringState()
+    val definition = state.definition?.takeIf { it.collection_id == collectionId }
+    val projection = remember(definition, binding) {
+        if (definition == null || binding == null) null else definition.libraryView(binding)
+    }
+    val view = (projection as? CollectionLibraryProjection.Supported)?.view
+    val library = libraries.firstOrNull { it.id == view?.libraryId &&
+        (it.kind == LibraryKind.Movies && view.mediaType == BrowseMediaType.Movie ||
+            it.kind == LibraryKind.Series && view.mediaType == BrowseMediaType.Series) }
+    val liveCurrent by rememberUpdatedState(viewCurrent)
+    val liveConfirmed by rememberUpdatedState(onConfirmed)
+    val scope = rememberCoroutineScope()
+    var saving by remember(binding, collectionId) { mutableStateOf(false) }
+    var editorVisit by remember(binding, collectionId) { mutableStateOf<String?>(null) }
+    var membersEditing by remember(binding, collectionId, definition?.definition_revision) { mutableStateOf(false) }
+    val receipt = state.lastReceipt?.takeIf { it.collection_id == collectionId }
+    // GET only. Wait for the existing actor instead of losing a changed inspection while it is busy.
+    LaunchedEffect(controller, binding, collectionId, receipt?.operation_id) {
+        if (controller == null || binding == null || collectionId == null) return@LaunchedEffect
+        controller.state.first { !it.busy || it.binding != binding }
+        if (controller.state.value.binding != binding) return@LaunchedEffect
+        controller.open(collectionId)?.join()
+        if (receipt != null && controller.state.value.binding == binding) liveConfirmed(collectionId)
+    }
+    val query = key(binding, view?.viewportKey, view?.definitionRevision) {
+        var selection by remember { mutableStateOf(view?.query?.let { LibraryBrowseSelection(applied = it, draft = it) }
+            ?: LibraryBrowseSelection()) }
+        rememberPhoneBrowseQuery(transport, resolver, binding?.index.takeIf { view != null }, library, selection,
+            movieLibraries.firstOrNull { it.library.id == library?.id }, seriesLibraries.firstOrNull { it.library.id == library?.id },
+            cacheScope, backdropSize, online, visible && view != null) { captured, info, next ->
+            if (captured == binding?.index && info.id == view?.libraryId) selection = next
+        }
+    }
+    val renderedVisit = editorVisit
+    fun authorityCurrent() = binding != null && controller?.state?.value?.binding == binding &&
+        transport?.isCurrent(binding.index) == true
+    fun editableCurrent() = authorityCurrent() && liveCurrent() && !saving &&
+        controller?.state?.value?.let { !it.busy && !it.storageBlocked && it.pending == null && !it.draftNeedsReload && it.definition == definition } == true
+    fun queryCurrent() = editableCurrent() && library != null && query.controls?.isBound(binding!!.index, library.id) == true
+    fun editorCurrent() = editorVisit != null && editorVisit == renderedVisit && queryCurrent()
+    fun cancelEditor() {
+        if (editorVisit != renderedVisit) return
+        if (queryCurrent()) scope.launch(start = CoroutineStart.UNDISPATCHED) { query.controls?.cancelDraft() }
+        editorVisit = null
+    }
+    val callbacks = LibraryBrowseControlsCallbacks(
+        onDraftChange = { next -> if (editorCurrent() && query.controls?.state?.value?.draft == query.state.draft) query.controls?.editDraft(next) },
+        onInput = { input -> if (editorCurrent()) query.controls?.editInput(input) },
+        onApply = {
+            if (editorCurrent() && query.state.canApply) scope.launch(start = CoroutineStart.UNDISPATCHED) {
+                val controls = query.controls ?: return@launch
+                val requested = controls.state.value.selection
+                if (!controls.state.value.canApply) return@launch
+                controls.apply()
+                val accepted = controls.state.value
+                if (editorCurrent() && accepted.order?.let { controls.admitted(it) && it.query == requested.draft } == true &&
+                    !accepted.draftDiffers && accepted.selection.inputs == requested.inputs) editorVisit = null
+            }
+        }, onCancel = ::cancelEditor,
+        onClearFilters = { if (editorCurrent()) query.controls?.clearFilters() },
+    )
+    val order = query.admittedOrder
+    val queryChanged = view != null && order != null && order.query != view.query
+    val querySaveMessage = when {
+        queryChanged && collectionTitleError(view!!.title) != null -> collectionTitleError(view.title)
+        queryChanged && state.capabilities?.supports(order!!.query, view!!.mediaType) != true -> "This server cannot save these Library controls"
+        else -> null
+    }
+    val canSaveQuery = queryChanged && definition != null && querySaveMessage == null &&
+        !query.state.draftDiffers && editorVisit == null && editableCurrent() && query.controls?.admitted(order) == true
+    val memberDraft = (state.draft as? CollectionAuthoringDraft.Members)?.takeIf { it.plan.snapshot.state == definition }
+    val memberDirty = memberDraft?.plan?.let { it.title != it.snapshot.state.title || it.removedKeys.isNotEmpty() ||
+        it.additions.isNotEmpty() || it.orderKeys != it.snapshot.items.map { item -> item.item_key } } == true
+    return PhoneCollectionLibraryBinding(state, view,
+        (projection as? CollectionLibraryProjection.Unavailable)?.message?.takeIf { memberDraft == null }, library, query,
+        editorVisit != null, callbacks,
+        { if (queryCurrent()) editorVisit = UUID.randomUUID().toString() }, queryChanged, querySaveMessage, canSaveQuery, saving,
+        onSaveQuery = {
+            if (canSaveQuery && queryCurrent() && controller != null && binding != null &&
+                query.controls?.state?.value?.let { it.order === order && !it.draftDiffers && it.applied == order.query } == true) {
+                val captured = runCatching { CollectionBrowseCapture(binding, order) }.getOrNull()
+                if (captured != null) {
+                    saving = true
+                    scope.launch {
+                        try {
+                            controller.beginBrowse(captured, view.title, definition)?.join()
+                            val live = controller.state.value
+                            val draft = live.draft as? CollectionAuthoringDraft.Browse
+                            // A changed route/order/definition cannot turn an earlier preview into a write.
+                            if (authorityCurrent() && liveCurrent() && query.controls?.admitted(order) == true &&
+                                query.controls.state.value.let { it.order === order && !it.draftDiffers && it.applied == order.query } && live.definition == definition && draft?.capture == captured &&
+                                draft.base == definition && !live.busy && live.pending == null && !live.draftNeedsReload)
+                                controller.save(draft.id)?.join()
+                        } finally { saving = false }
+                    }
+                }
+            }
+        }, allowMemberEditing && membersEditing && memberDraft != null, allowMemberEditing && memberDraft != null && editableCurrent(), memberDirty && state.canSave && editableCurrent(),
+        { if (allowMemberEditing && memberDraft != null && editableCurrent()) membersEditing = true },
+        { if (memberDraft != null && editableCurrent()) { membersEditing = false; controller?.open(memberDraft.plan.snapshot.state.collection_id) } },
+        { if (membersEditing && memberDirty && editableCurrent() && memberDraft != null) controller?.save(memberDraft.id) },
+        { if (authorityCurrent() && collectionId != null && !state.busy) controller?.open(collectionId) },
+        { if (authorityCurrent() && !state.busy) controller?.checkPending() },
+        { if (authorityCurrent() && !state.busy && state.capabilities?.terminal_operation_resolution_v1 == true) controller?.resolvePending() },
+    )
+}

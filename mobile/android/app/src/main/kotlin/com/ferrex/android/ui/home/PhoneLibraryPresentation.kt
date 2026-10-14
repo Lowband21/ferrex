@@ -116,6 +116,7 @@ internal fun LibraryDestinationContent(
     onRepairSeriesCache: (() -> Unit)? = null,
     seriesMetadataLoading: Boolean = false,
     seriesMetadataError: String? = null,
+    contextContent: (@Composable () -> Unit)? = null,
 ) {
     var showStatus by remember { mutableStateOf(false) }
     var showRecovery by remember { mutableStateOf(false) }
@@ -135,6 +136,7 @@ internal fun LibraryDestinationContent(
             PhoneToolbarAction("Library recovery", "⋯", FerrexQaTags.Phone.LibraryRecovery) { showRecovery = true }
         }
         androidx.compose.material3.HorizontalDivider(color = PhoneMediaColors.Line)
+        contextContent?.invoke()
         if (selectedTab == HomeLibraryTab.Series && (seriesMetadataLoading || seriesMetadataError != null)) {
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text(seriesMetadataError ?: "Loading series artwork and summaries…", style = MaterialTheme.typography.bodySmall,
