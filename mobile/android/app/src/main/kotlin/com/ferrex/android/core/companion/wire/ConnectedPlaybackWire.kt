@@ -59,20 +59,20 @@ object MediaIdSerializer : KSerializer<MediaId> {
 @Serializable data class ChannelPlaybackTicket(
     @SerialName("directive_id") val directiveId: WireUuid, @SerialName("channel_id") val channelId: WireUuid,
     @SerialName("session_id") val sessionId: WireUuid, @SerialName("occurrence_id") val occurrenceId: WireUuid,
-    @SerialName("server_generation") val serverGeneration: Long, @SerialName("lease_epoch") val leaseEpoch: Long?,
+    @SerialName("server_generation") val serverGeneration: Long, @SerialName("lease_epoch") val leaseEpoch: Long? = null,
     @SerialName("media_id") val mediaId: MediaId, @SerialName("resume_position_ms") val resumePositionMs: Long,
 )
 @Serializable data class ChannelViewingBinding(
     val version: Int, @SerialName("turn_id") val turnId: WireUuid, @SerialName("source_id") val sourceId: WireUuid,
     @SerialName("viewing_id") val viewingId: WireUuid, @SerialName("canonical_media_key") val canonicalMediaKey: CanonicalMediaKey,
-    @SerialName("progress_policy") val progressPolicy: ProgressPolicy, @SerialName("cursor_id") val cursorId: WireUuid?,
-    @SerialName("cursor_cycle") val cursorCycle: Long?,
+    @SerialName("progress_policy") val progressPolicy: ProgressPolicy, @SerialName("cursor_id") val cursorId: WireUuid? = null,
+    @SerialName("cursor_cycle") val cursorCycle: Long? = null,
 )
 /** Rust serde(flatten): ticket fields stay at this object's top level; viewing_binding is required. */
 @Serializable data class PersonalChannelPlaybackTicket(
     @SerialName("directive_id") val directiveId: WireUuid, @SerialName("channel_id") val channelId: WireUuid,
     @SerialName("session_id") val sessionId: WireUuid, @SerialName("occurrence_id") val occurrenceId: WireUuid,
-    @SerialName("server_generation") val serverGeneration: Long, @SerialName("lease_epoch") val leaseEpoch: Long?,
+    @SerialName("server_generation") val serverGeneration: Long, @SerialName("lease_epoch") val leaseEpoch: Long? = null,
     @SerialName("media_id") val mediaId: MediaId, @SerialName("resume_position_ms") val resumePositionMs: Long,
     @SerialName("viewing_binding") val viewingBinding: ChannelViewingBinding,
 ) {
