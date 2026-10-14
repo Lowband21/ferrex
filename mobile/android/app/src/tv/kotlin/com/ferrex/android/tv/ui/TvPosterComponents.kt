@@ -73,6 +73,7 @@ internal fun TvPosterRow(
     autoFocus: Boolean,
     onSelect: (TvPosterEntry) -> Unit,
     wide: Boolean = false,
+    listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     if (entries.isEmpty()) return
     val railItems = remember(surfaceKey, entries) {
@@ -89,11 +90,11 @@ internal fun TvPosterRow(
         focusRestorer.restoreItem(surfaceKey, keys, fallback)
     }
     val focusAllowed = LocalTvFocusAllowed.current
-    LaunchedEffect(focusAllowed, autoFocus, restoredKey, keys) {
-        if (focusAllowed && autoFocus && restoredKey != null) {
-            runCatching { requesters[restoredKey]?.requestFocus() }
-        }
-    }
+    val renderKeysByLazyKey = remember(railItems) { railItems.associate { it.identity.focusKey to it.identity.renderKey } }
+    RestoreTvHomeRailFocus(listState, keys, restoredKey, focusAllowed && autoFocus,
+        visibleKeys = { listState.layoutInfo.visibleItemsInfo.mapNotNull { renderKeysByLazyKey[it.key] } },
+        reveal = { listState.scrollToItem(it) },
+        request = { key -> requesters[key]?.let { requester -> runCatching { requester.requestFocus(); true }.getOrDefault(false) } ?: false })
     Column(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(FerrexDesignTokens.Space.Sm),
@@ -105,7 +106,8 @@ internal fun TvPosterRow(
         BoxWithConstraints(Modifier.fillMaxWidth()) {
         val posterWidth = (maxWidth - TvCompactGeometry.gridGap * 9 - TvCompactGeometry.focusGutter * 2) / 10
         LazyRow(
-            horizontalArrangement = Arrangement.spacedBy(if (wide) 16.dp else TvCompactGeometry.gridGap),
+            state = listState,
+            horizontalArrangement = Arrangement.spacedBy(TvCompactGeometry.gridGap),
             contentPadding = PaddingValues(TvCompactGeometry.focusGutter + TvCompactGeometry.focusViewportInset),
             modifier = Modifier
                 .fillMaxWidth()
@@ -125,7 +127,7 @@ internal fun TvPosterRow(
                     semanticLabel = railItem.identity.semanticLabel(entry.title),
                     onFocused = { focusRestorer.record(surfaceKey, itemKey) },
                     onSelect = { onSelect(entry) },
-                    modifier = Modifier.width(if (wide) TvCompactGeometry.continueWidth else posterWidth),
+                    modifier = Modifier.width(if (wide) (maxWidth - TvCompactGeometry.gridGap * 4 - TvCompactGeometry.focusGutter * 2) / 5 else posterWidth),
                     density = if (wide) TvPosterCardDensity.Continue else TvPosterCardDensity.Standard,
                     testTag = FerrexQaTags.Tv.poster(surfaceKey, itemKey),
                 )
@@ -244,34 +246,7 @@ private fun ContinueTvPosterCardContent(
     imageLoader: ImageLoader?,
     scope: ServerCacheScope,
 ) {
-    Column(Modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Box(Modifier.fillMaxWidth().height(TvCompactGeometry.wideBackdropHeight)) {
-            TvBackdrop(entry.backdropKey, entry.title, entry.backdropFallbackPath, imageResolutions, imageLoader, scope,
-                Modifier.fillMaxSize())
-            entry.progressFraction?.takeIf { it.isFinite() && it in 0f..1f }?.let { progress ->
-                Canvas(Modifier.fillMaxWidth().height(2.dp).align(Alignment.BottomCenter)) {
-                    drawRect(ModernBrowseTheme.DetailsAction)
-                    drawRect(ModernBrowseTheme.Teal, size = size.copy(width = size.width * progress))
-                }
-            }
-        }
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            TvCompactText(entry.title, TvCompactTextRole.ContinueTitle, Modifier.weight(1f), maxLines = 2)
-            if (entry.playbackLabel != null) {
-                Spacer(Modifier.width(6.dp))
-                Canvas(Modifier.width(12.dp).height(12.dp)) {
-                    drawPath(Path().apply {
-                        moveTo(size.width * .25f, size.height * .1f)
-                        lineTo(size.width * .85f, size.height * .5f)
-                        lineTo(size.width * .25f, size.height * .9f)
-                        close()
-                    }, ModernBrowseTheme.Text)
-                }
-            }
-        }
-        TvCompactText(entry.playbackLabel ?: listOfNotNull(entry.subtitle.takeIf { it.isNotBlank() }, entry.tertiary).joinToString(" · "),
-            TvCompactTextRole.Body, maxLines = 2)
-    }
+    TvResumeWideContent(entry, imageResolutions, imageLoader, scope)
 }
 
 @Composable

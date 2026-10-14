@@ -584,7 +584,7 @@ internal fun TvBrowseMediaGrid(
     onMoveUp: (() -> Boolean)? = null,
 ) {
     val wide = viewMode == BrowseViewMode.Wide
-    val columns = if (wide) TvCompactGeometry.inspectionColumns else TvCompactGeometry.posterColumns
+    val columns = if (wide) 5 else TvCompactGeometry.posterColumns
     val index = remember(cards) { TvBrowseGridIndex(cards) }
     val remembered = focusRestorer.restorationState.rememberedTarget(focusRestorer.screen, TvGridFocusPolicy.SURFACE_CARDS)?.item
     val restoredKey = index.focusTarget(remembered, viewMode) { onPlay != null && playable(it) }

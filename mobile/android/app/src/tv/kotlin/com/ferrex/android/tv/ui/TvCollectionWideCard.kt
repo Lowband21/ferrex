@@ -25,6 +25,7 @@ import com.ferrex.android.core.library.ServerCacheScope
 import com.ferrex.android.tv.ui.foundation.TvActionRole
 
 /** Approved 044 Wide card; immutable server/cache content and explicit existing actions only. */
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun TvCollectionWideCard(
     card: TvPosterEntry,
@@ -52,14 +53,7 @@ internal fun TvCollectionWideCard(
         shape = RoundedCornerShape(4.dp),
         border = BorderStroke(1.dp, if (hasFocus) Color(0xFF85C6C8) else Color(0xFF293C44)),
     ) {
-        Column {
-            TvBackdrop(card.backdropKey, card.title, card.backdropFallbackPath, images, imageLoader, scope,
-                Modifier.fillMaxWidth().height(TvCompactGeometry.wideBackdropHeight),
-                placeholderLabel = if(card.artworkNotLoaded) "Artwork not loaded" else "No backdrop", shape = RectangleShape)
-            Box {
-                TvBackdrop(card.backdropKey, card.title, card.backdropFallbackPath, images, imageLoader, scope,
-                    Modifier.matchParentSize(), reflection = true, shape = RectangleShape)
-                Box(Modifier.matchParentSize().background(Color(0xFF0A1117).copy(alpha = 0.72f)))
+        TvWideMaterial(card, images, imageLoader, scope) {
                 Column(Modifier.padding(horizontal = 10.dp).padding(bottom = 6.dp)) {
                     Row(Modifier.heightIn(min = 64.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                         Box(Modifier.width(44.dp).offset(y = (-16).dp)) {
@@ -70,12 +64,13 @@ internal fun TvCollectionWideCard(
                         Column(Modifier.weight(1f).padding(top = 9.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
                             TvCompactText(card.title, TvCompactTextRole.WideTitle, maxLines = 2)
                             TvCompactText(card.subtitle, TvCompactTextRole.Metadata, maxLines = 2)
-                            if (!presentation?.genres.isNullOrEmpty()) TvCompactText(presentation!!.genres.joinToString(" · "), TvCompactTextRole.Metadata, maxLines = 2)
+                            if (!presentation?.genres.isNullOrEmpty()) TvCompactText(presentation!!.genres.joinToString(" · "), TvCompactTextRole.Metadata, maxLines = 1)
                         }
                     }
-                    TvCompactText(presentation?.synopsis?.takeIf { it.isNotBlank() } ?: if(presentation==null) "Synopsis not loaded" else "Synopsis unavailable",
-                        modifier = Modifier.padding(top = 8.dp, bottom = 4.dp).heightIn(min = 32.dp), maxLines = 3)
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    presentation?.synopsis?.takeIf { it.isNotBlank() }?.let {
+                        TvCompactText(it, modifier = Modifier.padding(top = 8.dp, bottom = 4.dp), maxLines = 2)
+                    }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         TvCompactButton(playLabel, onClick = { onPlay?.invoke() }, enabled = onPlay != null,
                             role = TvActionRole.Primary, focusRequester = playRequester,
                             contentDescription = "$playLabel $semanticTitle", testTag = playTag, onFocused = onPlayFocused,
@@ -99,7 +94,6 @@ internal fun TvCollectionWideCard(
                         }
                     }
                 }
-            }
         }
     }
 }

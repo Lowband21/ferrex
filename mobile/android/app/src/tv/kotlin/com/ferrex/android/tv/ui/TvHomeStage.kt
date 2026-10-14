@@ -108,187 +108,33 @@ internal fun TvHomeContent(
     onOpenDiagnostics: () -> Unit,
     contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
     homeActions: HomePresentationActions? = null,
+    scrollState: androidx.compose.foundation.ScrollState = rememberScrollState(),
+    railStates: MutableMap<String, androidx.compose.foundation.lazy.LazyListState> = rememberTvHomeRailStates(scope),
+    onFocusHeader: (() -> Boolean)? = null,
 ) {
     val renderedHome = homeFeature ?: previewHomeRows(continueState, shelves)
-    val continueEntries = renderedHome.rows.firstOrNull { it.kind == HomeRowKind.ContinueWatching }?.items.orEmpty().map { it.toHomePosterEntry() }
-    val cachedIds = when (selectedTab) {
-        HomeLibraryTab.Movies -> movieLibraries.map { it.library.id }.toSet()
-        HomeLibraryTab.Series -> seriesLibraries.map { it.library.id }.toSet()
+    val last = focusRestorer.state.lastTarget(focusRestorer.screen)?.surface
+    val statusVisible = renderedHome.status != HomeStatus.Ready || renderedHome.rows.isEmpty()
+    val preferred = tvHomePreferredSurface(renderedHome, last, connectionStatus.visible, homeActions?.onOpenRow != null)
+    val focusAllowed = com.ferrex.android.tv.ui.foundation.LocalTvFocusAllowed.current
+    androidx.compose.runtime.LaunchedEffect(preferred, focusAllowed) {
+        if (focusAllowed && preferred == null) onFocusHeader?.invoke()
     }
-    val selectedLibraryId = when (selectedTab) {
-        HomeLibraryTab.Movies -> selectedMovieInfo?.id
-        HomeLibraryTab.Series -> selectedSeriesInfo?.id
-    }
-    val libraryActionKeys = buildList {
-        if (movieLibraryInfos.isNotEmpty() || movieLibraries.isNotEmpty()) add("browse-movies")
-        if (seriesLibraryInfos.isNotEmpty() || seriesLibraries.isNotEmpty()) add("browse-series")
-        if (selectedLibraryId != null) add("sync-selected")
-    }
-    val recoveryActionKeys = buildList {
-        add("retry-cache-sync")
-        if (selectedLibraryId != null) add("clear-selected-cache")
-        add("clear-all-cache")
-        add("change-server")
-        add("reset-connection")
-    }
-    val homeActionKeys = buildList {
-        if (searchAvailable) add(TvHomeFocusPolicy.ITEM_SEARCH)
-        if (connectionStatus.visible) add("retry-connection")
-        if (onOpenCollections != null) add("collections")
-        add(TvHomeFocusPolicy.ITEM_DIAGNOSTICS)
-    }
-    val initialTarget = TvHomeFocusPolicy.initialHomeTarget(
-        continueWatchingKeys = continueEntries.map { it.stableKey },
-        searchAvailable = searchAvailable,
-        libraryActionKeys = libraryActionKeys,
-        recoveryActionKeys = recoveryActionKeys,
-        homeActionKeys = homeActionKeys,
-    )
-    val availableSurfaces = buildSet {
-        if (renderedHome.status != HomeStatus.Ready || renderedHome.rows.isEmpty()) add("home-service-status")
-        if (continueEntries.isNotEmpty()) add(TvHomeFocusPolicy.SURFACE_CONTINUE_WATCHING)
-        if (homeActionKeys.isNotEmpty()) add(TvHomeFocusPolicy.SURFACE_HOME_ACTIONS)
-        if (movieLibraryInfos.isNotEmpty() || seriesLibraryInfos.isNotEmpty()) add("library-tabs")
-        if (selectedTab == HomeLibraryTab.Movies && (movieLibraryInfos.isNotEmpty() || movieLibraries.isNotEmpty())) add("library-chooser")
-        if (selectedTab == HomeLibraryTab.Series && (seriesLibraryInfos.isNotEmpty() || seriesLibraries.isNotEmpty())) add("library-chooser")
-        if (libraryActionKeys.isNotEmpty()) add(TvHomeFocusPolicy.SURFACE_LIBRARY_ACTIONS)
-        renderedHome.rows.forEach {
-            if (it.items.isNotEmpty()) add(it.surfaceKey)
-            if (it.kind != HomeRowKind.ContinueWatching &&
-                it.destination is HomeRowDestination.Collection && homeActions?.onOpenRow != null) {
-                add(homeRowHeaderSurface(it.surfaceKey))
-            }
-        }
-        add(TvHomeFocusPolicy.SURFACE_RECOVERY_ACTIONS)
-    }
-    val lastHomeTarget = focusRestorer.state.lastTarget(TvHomeFocusPolicy.SCREEN_HOME)
-    val preferredSurface = lastHomeTarget?.surface?.takeIf { it in availableSurfaces } ?: initialTarget.surface
-    val stageContext = remember {
-        TheaterPlateSourceContext.missingBackdrop(viewport = tvHomeTheaterPlateViewport)
-    }
-    val backdropCandidates = remember(renderedHome) {
-        HomeBackdropModels.candidatesFromCards(renderedHome.cards)
-    }
-    val backdropStageState = remember(backdropCandidates, imageResolutions, connectionStatus.visible, repositoryState?.freshness?.label, renderedHome.status) {
-        HomeBackdropModels.resolveStage(
-            candidates = backdropCandidates,
-            resolutions = imageResolutions,
-            forceStaleOffline = connectionStatus.visible ||
-                repositoryState?.freshness is LibraryFreshness.StaleOffline,
-        )
-    }
-    val resolvedBackdropState = rememberTheaterPlateResolvedBackdropState(
-        scope = scope,
-        stageState = backdropStageState,
-        imageLoader = imageLoader,
-        fallbackContext = stageContext,
-    )
-    val stageAdaptation = backdropStageState.toTheaterPlateBackdropAdaptation(
-        imageLoaderAvailable = imageLoader != null,
-    )
-
-    TheaterPlateStage(
-        paintBackground = !com.ferrex.android.core.appearance.LocalSelectedBackground.current,
-        modifier = Modifier.testTag(FerrexQaTags.Tv.Home),
-        analysis = resolvedBackdropState.analysis,
-        adaptation = stageAdaptation,
-        density = FerrexStageDensityFamily.TenFoot,
-        contentDescription = "Ferrex Android TV Theater Plate home stage",
-        contentMaxWidth = FerrexDesignTokens.Tv.HomeMaxWidth,
-        contentPadding = contentPadding,
-        backdrop = if (resolvedBackdropState.canRenderBackdrop) {
-            { TheaterPlateResolvedBackdrop(resolvedBackdropState) }
-        } else {
-            null
-        },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .tvCompactFocusViewport()
-                .verticalScroll(rememberScrollState())
-                .padding(TvCompactGeometry.focusViewportInset),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.Top),
-        ) {
-            TvHomeAccountLine(
-                userCopy = "Signed in as ${state.user.displayName ?: state.user.username}",
-                serverCopy = "Server: ${state.serverUrl}",
-                connectionCopy = if (connectionStatus.visible) connectionStatus.title else "Online",
-            )
-            if (connectionStatus.visible) {
-                TvHomeStatusSlab(
-                    title = "Connection recovery",
-                    body = connectionStatus.message,
-                    tone = FerrexStageSurfaceTone.Warning,
-                    tagKey = "home-connection-status",
-                )
-            }
-            if (state.requiresPinSetup) {
-                TvHomeStatusSlab(
-                    title = "PIN setup required",
-                    body = "PIN setup is required by this server before PIN sign-in can be used. Use password sign-in or configure PIN support on the server.",
-                    tone = FerrexStageSurfaceTone.Warning,
-                    tagKey = "home-pin-required",
-                )
-            }
-            playbackNotice?.let {
-                TvHomeStatusSlab(
-                    title = "Playback notice",
-                    body = it,
-                    tone = FerrexStageSurfaceTone.Primary,
-                    tagKey = "home-playback-notice",
-                )
-            }
-            TvButtonRow(
-                title = "Home actions",
-                actions = buildList {
-                    if (searchAvailable) {
-                        add(
-                            TvButtonAction(
-                                key = TvHomeFocusPolicy.ITEM_SEARCH,
-                                label = "Search cached media",
-                                role = TvActionRole.Primary,
-                                onSelect = onOpenSearch,
-                            ),
-                        )
-                    }
-                    onOpenCollections?.let { add(TvButtonAction("collections", "Collections", TvActionRole.Primary, onSelect = it)) }
-                    if (connectionStatus.visible) {
-                        add(
-                            TvButtonAction(
-                                key = "retry-connection",
-                                label = connectionStatus.retryLabel,
-                                role = TvActionRole.Retry,
-                                enabled = connectionStatus.retryEnabled,
-                                onSelect = onRetryConnection,
-                            ),
-                        )
-                    }
-                    add(
-                        TvButtonAction(
-                            key = TvHomeFocusPolicy.ITEM_DIAGNOSTICS,
-                            label = "Settings & Diagnostics",
-                            role = TvActionRole.SettingsExit,
-                            onSelect = onOpenDiagnostics,
-                        ),
-                    )
-                },
-                focusRestorer = focusRestorer,
-                surfaceKey = TvHomeFocusPolicy.SURFACE_HOME_ACTIONS,
-                autoFocus = preferredSurface == TvHomeFocusPolicy.SURFACE_HOME_ACTIONS,
-                compact = true,
-            )
-            if (renderedHome.status != HomeStatus.Ready || renderedHome.rows.isEmpty()) {
-                TvCompactActionPanel(
-                    title = renderedHome.title,
-                    supportingText = renderedHome.message,
-                    actions = listOf(TvActionPanelAction("retry-home", "Retry Home", TvActionRole.Retry, onSelect = onRetryContinueWatching)),
-                    focusRestorer = focusRestorer, surfaceKey = "home-service-status",
-                    autoFocus = preferredSurface == "home-service-status",
-                )
-            }
+    val sharedBackground = com.ferrex.android.core.appearance.LocalSelectedBackground.current
+    com.ferrex.android.ui.theme.ModernBrowseTypography {
+    TvFullScreenSurface(paintBackground = !sharedBackground, contentPadding = contentPadding,
+        allowCompactFocusOverflow = sharedBackground) {
+        Column(Modifier.fillMaxSize().tvCompactFocusViewport().verticalScroll(scrollState)
+            .padding(TvCompactGeometry.focusViewportInset), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (connectionStatus.visible) TvCompactActionPanel(title = connectionStatus.title, supportingText = connectionStatus.message,
+                actions = listOf(TvActionPanelAction("retry-connection", connectionStatus.retryLabel, TvActionRole.Retry,
+                    enabled = connectionStatus.retryEnabled, onSelect = onRetryConnection)), focusRestorer = focusRestorer,
+                surfaceKey = "home-connection", autoFocus = preferred == "home-connection")
+            if (state.requiresPinSetup) TvCompactText("PIN setup required", TvCompactTextRole.Section)
+            playbackNotice?.let { TvCompactText(it) }
+            if (statusVisible) TvCompactActionPanel(title = renderedHome.title, supportingText = renderedHome.message,
+                actions = listOf(TvActionPanelAction("retry-home", "Retry", TvActionRole.Retry, onSelect = onRetryContinueWatching)),
+                focusRestorer = focusRestorer, surfaceKey = "home-service-status", autoFocus = preferred == "home-service-status")
             renderedHome.rows.forEach { row -> key(row.key) {
                 val onDetails: (TvPosterEntry) -> Unit = { entry ->
                     when {
@@ -299,55 +145,22 @@ internal fun TvHomeContent(
                 }
                 if (row.kind == HomeRowKind.ContinueWatching) {
                     val entries = row.items.map { it.toHomePosterEntry(it.homePlaybackLabel(homeActions)) }
-                    ContinueWatchingSection(row.continueState, entries, imageResolutions,
-                        imageLoader, scope, focusRestorer, preferredSurface == row.surfaceKey, onRetryContinueWatching,
-                        { entry ->
-                            if (entry.playbackLabel != null) homeActions?.onPlay?.invoke(row.key, entry.stableKey)
-                            else onDetails(entry)
-                        })
+                    ContinueWatchingSection(row.continueState, entries, imageResolutions, imageLoader, scope,
+                        focusRestorer, preferred == row.surfaceKey, onRetryContinueWatching, { entry ->
+                            if (entry.playbackLabel != null) homeActions?.onPlay?.invoke(row.key, entry.stableKey) else onDetails(entry)
+                        }, listState = railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() })
                 } else {
+                    // Only the actual collection destination can expose See all; no fixture route is promoted.
                     TvShelfSection(row, imageResolutions, imageLoader, scope, focusRestorer,
-                        preferredSurface == row.surfaceKey, onDetails,
+                        preferred == row.surfaceKey, onDetails,
                         onSeeAll = homeActions?.onOpenRow?.takeIf { row.destination is HomeRowDestination.Collection }
                             ?.let { openRow -> { openRow(row.key) } },
-                        headerAutoFocus = preferredSurface == homeRowHeaderSurface(row.surfaceKey))
+                        headerAutoFocus = preferred == homeRowHeaderSurface(row.surfaceKey),
+                        listState = railStates.getOrPut(row.key) { androidx.compose.foundation.lazy.LazyListState() })
                 }
             } }
-            TvLibraryEntrySection(
-                selectedTab = selectedTab,
-                onSelectedTab = onSelectedTab,
-                movieLibraryInfos = movieLibraryInfos.ifEmpty { movieLibraries.map { it.library } },
-                seriesLibraryInfos = seriesLibraryInfos.ifEmpty { seriesLibraries.map { it.library } },
-                selectedMovieLibraryId = selectedMovieLibraryId,
-                selectedSeriesLibraryId = selectedSeriesLibraryId,
-                cachedIds = cachedIds,
-                selectedMovieInfo = selectedMovieInfo,
-                selectedSeriesInfo = selectedSeriesInfo,
-                movieCount = movieLibraries.firstOrNull { it.library.id == selectedMovieLibraryId }?.accessor?.movieCount,
-                seriesCount = seriesLibraries.firstOrNull { it.library.id == selectedSeriesLibraryId }?.accessor?.seriesReferenceCount,
-                onSelectedMovieLibrary = onSelectedMovieLibrary,
-                onSelectedSeriesLibrary = onSelectedSeriesLibrary,
-                focusRestorer = focusRestorer,
-                chooserAutoFocus = preferredSurface == "library-chooser",
-                tabAutoFocus = preferredSurface == "library-tabs",
-                actionsAutoFocus = preferredSurface == TvHomeFocusPolicy.SURFACE_LIBRARY_ACTIONS,
-                onOpenGrid = onOpenGrid,
-                onSyncSelected = onSyncSelected,
-            )
-            TvLibraryRecoveryPanel(
-                freshness = repositoryState?.freshness ?: LibraryFreshness.Empty,
-                selectedLibraryId = selectedLibraryId,
-                focusRestorer = focusRestorer,
-                autoFocus = preferredSurface == TvHomeFocusPolicy.SURFACE_RECOVERY_ACTIONS,
-                onRetry = onRetryLibraries,
-                onClearSelected = onClearSelected,
-                onClearAll = onClearAll,
-                onSignOut = onSignOut,
-                onChangeServer = onChangeServer,
-                onResetConnection = onResetConnection,
-                onOpenDiagnostics = onOpenDiagnostics,
-            )
         }
+    }
     }
 }
 
@@ -407,6 +220,7 @@ internal fun ContinueWatchingSection(
     autoFocus: Boolean,
     onRetry: () -> Unit,
     onSelect: (TvPosterEntry) -> Unit,
+    listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     TvSectionHeader("Continue Watching")
     when (val status = continueState.status) {
@@ -455,6 +269,7 @@ internal fun ContinueWatchingSection(
             autoFocus = autoFocus,
             onSelect = onSelect,
             wide = true,
+            listState = listState,
         )
     }
     Spacer(Modifier.height(12.dp))
@@ -471,6 +286,7 @@ internal fun TvShelfSection(
     onSelect: (TvPosterEntry) -> Unit,
     onSeeAll: (() -> Unit)? = null,
     headerAutoFocus: Boolean = false,
+    listState: androidx.compose.foundation.lazy.LazyListState = androidx.compose.foundation.lazy.rememberLazyListState(),
 ) {
     val entries = remember(shelf.items) { shelf.items.map { it.toHomePosterEntry() } }
     TvHomeRowHeader(shelf.title, onSeeAll, focusRestorer, shelf.surfaceKey, headerAutoFocus)
@@ -489,6 +305,7 @@ internal fun TvShelfSection(
         surfaceKey = shelfSurfaceKey(shelf),
         autoFocus = autoFocus,
         onSelect = onSelect,
+        listState = listState,
     )
     Spacer(Modifier.height(12.dp))
 }

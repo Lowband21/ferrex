@@ -1,0 +1,202 @@
+package com.ferrex.android.tv.ui.search
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.TextStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import com.ferrex.android.core.search.*
+import com.ferrex.android.core.tvfocus.TvSearchFocusPolicy
+import com.ferrex.android.tv.ui.*
+import com.ferrex.android.tv.ui.foundation.*
+import com.ferrex.android.ui.components.*
+import com.ferrex.android.ui.theme.ModernBrowseTypography
+import com.ferrex.android.ui.theme.ModernBrowseTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
+
+/** Approved003 controlled adaptation. No request, controller, decoder, mutation or root registration. */
+@Composable
+internal fun TvSearchPanel(
+    presentation: TvSearchPresentation,
+    focus: TvFocusRestorer,
+    onBack: () -> Unit,
+    onDiagnostics: () -> Unit,
+    contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
+    showHeader: Boolean = true,
+) {
+    BackHandler(onBack = onBack)
+    val p = presentation
+    val input = remember { FocusRequester() }
+    val allowed = LocalTvFocusAllowed.current
+    val liveAllowed by rememberUpdatedState(allowed)
+    val preferred = focus.state.lastTarget(focus.screen)?.surface ?: TvSearchFocusPolicy.SURFACE_FIELD
+    val liveVisible by rememberUpdatedState(p.actions.visibleRows)
+    LaunchedEffect(p.list, p.identity, p.generation) {
+        snapshotFlow { p.list.layoutInfo.visibleItemsInfo.map { it.key.toString() } }
+            .distinctUntilChanged().collect { liveVisible(it) }
+    }
+    val emptyResults = p.uiState is TvSearchUiState.Loaded && p.uiState.outcome is MediaSearchOutcome.Results &&
+        p.rows.isEmpty() && !p.appending
+    LaunchedEffect(preferred, allowed, emptyResults) {
+        if (allowed && p.enabled && (preferred == TvSearchFocusPolicy.SURFACE_FIELD ||
+                (emptyResults && TvSearchFocusPolicy.shouldAutoFocusRecovery(preferred)))) {
+            runCatching { input.requestFocus() }
+        }
+    }
+    ModernBrowseTypography {
+    MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(background = ModernBrowseTheme.Canvas)) {
+    TvFullScreenSurface(contentPadding = contentPadding) {
+        Column(Modifier.fillMaxSize(), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            if (showHeader) TvCompactText("Search", TvCompactTextRole.Heading)
+            OutlinedTextField(p.query, p.actions.queryChanged,
+                Modifier.fillMaxWidth().heightIn(min = 36.dp).focusRequester(input)
+                    .onFocusChanged { if (it.isFocused) focus.record(TvSearchFocusPolicy.SURFACE_FIELD, TvSearchFocusPolicy.ITEM_QUERY) },
+                enabled = p.enabled, singleLine = true, label = { Text("Search") },
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = ModernBrowseTheme.Teal,
+                    unfocusedBorderColor = ModernBrowseTheme.Muted.copy(alpha = .4f), cursorColor = ModernBrowseTheme.Teal),
+                textStyle = TextStyle(fontSize = 14.sp), keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { p.actions.submit() }))
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                p.typedTab?.let { tab ->
+                    TvButtonRow(actions = PhoneSearchResultTab.entries.map { value ->
+                        TvButtonAction("tab:${value.name}", value.label, TvActionRole.Cache, selected = value == tab,
+                            enabled = p.enabled) { p.actions.selectTab(value) }
+                    }, modifier = Modifier.weight(1f), focusRestorer = focus, surfaceKey = "search-tabs",
+                        autoFocus = preferred == "search-tabs", compact = true)
+                } ?: Spacer(Modifier.weight(1f))
+                TvButtonRow(actions = listOf(
+                    TvButtonAction("clear", "Clear", TvActionRole.Cache, enabled = p.enabled && p.query.isNotEmpty()) {
+                        p.actions.clear()
+                        if (liveAllowed) {
+                            focus.record(TvSearchFocusPolicy.SURFACE_FIELD, TvSearchFocusPolicy.ITEM_QUERY)
+                            runCatching { input.requestFocus() }
+                        }
+                    },
+                    TvButtonAction("discover", if (p.discoveryRunning) "Cancel Discover" else "Discover", TvActionRole.Retry,
+                        enabled = p.canDiscover, onSelect = p.actions.discoverOrCancel),
+                ), modifier = Modifier.width(if (p.discoveryRunning) 216.dp else 188.dp),
+                    focusRestorer = focus, surfaceKey = TvSearchFocusPolicy.SURFACE_ACTIONS,
+                    autoFocus = preferred == TvSearchFocusPolicy.SURFACE_ACTIONS, compact = true)
+            }
+            when (val state = p.uiState) {
+                TvSearchUiState.Idle -> TvCompactText("Enter a title to search")
+                TvSearchUiState.KeepTyping -> TvCompactText("Enter at least two characters")
+                TvSearchUiState.Unavailable -> TvCompactText("Search unavailable")
+                is TvSearchUiState.Loading -> TvCompactText("Searching…")
+                is TvSearchUiState.Loaded -> if (state.outcome is MediaSearchOutcome.Results) {
+                    p.appendError?.let { TvCompactText(it) }
+                    if (p.appending) TvCompactText("Loading more…")
+                    ResultRows(p, focus, preferred, onDiagnostics, Modifier.weight(1f))
+                } else {
+                    TvSearchOutcome(state.outcome, p.imageLoader, p.scope, p.rows,
+                        emptyMap(), p.actions.open, p.actions.submit, p.actions.rerunDiscovery,
+                        p.actions.loadMore, focus, preferred, p.list, onDiagnostics, Modifier.weight(1f))
+                }
+            }
+        }
+    }
+    }
+    }
+}
+
+@Composable
+private fun ResultRows(p: TvSearchPresentation, focus: TvFocusRestorer, preferred: String,
+    onDiagnostics: () -> Unit, modifier: Modifier) {
+    val keys = p.rows.map(p.rowKey)
+    val allowed = LocalTvFocusAllowed.current
+    val recoveryTarget = p.rows.firstOrNull { row ->
+        val missKey = when (row) {
+            is SearchResultRow.CacheMiss -> row.searchStableKey()
+            is SearchResultRow.Resolved -> TvSearchFocusPolicy.cacheMissRowKey(row.sourceId.type.routeSegment, row.sourceId.id)
+        }
+        preferred == TvSearchFocusPolicy.cacheMissSurface(missKey)
+    }?.let(p.rowKey)
+    val target = recoveryTarget ?: keys.firstOrNull()?.let { focus.restoreItem(TvSearchFocusPolicy.SURFACE_RESULTS, keys, it) }
+    val returningToRows = TvSearchFocusPolicy.shouldAutoFocusRecovery(preferred)
+    LaunchedEffect(p.list, p.identity, p.generation, keys, target, preferred, allowed) {
+        if (allowed && returningToRows && target != null) {
+            // Wait for this admitted row set's layout, not a stale retained layout from another tab.
+            val visible = snapshotFlow { p.list.layoutInfo.visibleItemsInfo.map { it.key.toString() } }
+                .first { current -> current.any { it in keys } }
+            // Preserve the exact retained offset when the caller row remains visible.
+            if (target !in visible) keys.indexOf(target).takeIf { it >= 0 }?.let { p.list.scrollToItem(it) }
+        }
+    }
+    // Lazy composition owns requesters only for currently composed rows.
+    LazyColumn(modifier.tvCompactFocusViewport(), state = p.list,
+        contentPadding = PaddingValues(TvCompactGeometry.focusViewportInset),
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (p.rows.isEmpty() && !p.appending) item(key = "search:no-typed-results") {
+            TvCompactText(when (p.typedTab) {
+                PhoneSearchResultTab.Movies -> "No movie matches in these results"
+                PhoneSearchResultTab.Series -> "No series matches in these results"
+                null -> "No matches in these results"
+            })
+        }
+        items(p.rows, key = p.rowKey) { row ->
+            val key = p.rowKey(row)
+            when (row) {
+                is SearchResultRow.CacheMiss -> TvSearchCacheMissRow(row, focus,
+                    preferred == TvSearchFocusPolicy.cacheMissSurface(row.searchStableKey()) ||
+                        (returningToRows && target == key), p.actions.submit, onDiagnostics)
+                is SearchResultRow.Resolved -> {
+                    val requester = remember(key) { FocusRequester() }
+                    LaunchedEffect(target, preferred, allowed) {
+                        if (allowed && returningToRows && target == key) runCatching { requester.requestFocus() }
+                    }
+                    TvFocusableSurface({ p.actions.openRow?.invoke(row) ?: p.actions.open(row.target) }, "Details for ${row.title}",
+                        Modifier.fillMaxWidth().testTag("tv-controlled-search:$key"), focusRequester = requester,
+                        onFocused = { focus.record(TvSearchFocusPolicy.SURFACE_RESULTS, key) }, compact = true,
+                        contentPadding = PaddingValues(0.dp)) {
+                        val art = p.artwork
+                        val source = p.materialRow(row)
+                        val prepared = if (art != null && source != null) rememberPhoneSearchRowArtwork(art, source) else null
+                        val content: @Composable BoxScope.() -> Unit = {
+                            Row(Modifier.fillMaxWidth().padding(10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                val episode = row.target.mediaType == SearchMediaType.Episode
+                                Box(Modifier.width(if (episode) 88.dp else 44.dp).height(66.dp), contentAlignment = Alignment.Center) {
+                                    if (episode && row.imageKey == null) TvCompactText("No still", TvCompactTextRole.Metadata)
+                                    else if (prepared != null) PhoneSearchResultArtwork(prepared, row.title,
+                                        Modifier.fillMaxWidth().aspectRatio(if (episode) 16f / 9f else 2f / 3f))
+                                    else SearchResultImage(row, row.imageKey?.let(p.resolutionFor), p.imageLoader, p.scope)
+                                }
+                                Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    TvCompactText(row.title, TvCompactTextRole.Section, maxLines = 2)
+                                    TvCompactText(row.subtitle.substringBefore(" • Library ").substringBefore(" • Opens series detail"), TvCompactTextRole.Metadata, maxLines = 2)
+                                    if (source?.interpretation != null) TvCompactText(source.interpretation, maxLines = 2)
+                                }
+                                TvCompactText("Details", TvCompactTextRole.Control)
+                            }
+                        }
+                        if (prepared != null) PhoneSearchResultMaterial(prepared, Modifier.fillMaxWidth(), content)
+                        else Box(Modifier.fillMaxWidth(), content = content)
+                    }
+                }
+            }
+        }
+        if (p.canLoadMore && (p.uiState as? TvSearchUiState.Loaded)?.outcome is MediaSearchOutcome.Results) {
+            val cursor = ((p.uiState as TvSearchUiState.Loaded).outcome as MediaSearchOutcome.Results).nextCursor
+            cursor?.let { item(key = "search:load-more") {
+                TvButtonRow(listOf(TvButtonAction("load-more", "Load more", TvActionRole.Retry, onSelect = { p.actions.loadMore(it) })),
+                    focusRestorer = focus, surfaceKey = "search-load-more", autoFocus = false, compact = true)
+            } }
+        }
+    }
+}

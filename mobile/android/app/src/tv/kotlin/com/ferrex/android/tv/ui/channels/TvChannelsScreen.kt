@@ -1,0 +1,234 @@
+package com.ferrex.android.tv.ui.channels
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.runtime.*
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import coil.ImageLoader
+import kotlinx.coroutines.launch
+import com.ferrex.android.core.channels.*
+import com.ferrex.android.core.image.*
+import com.ferrex.android.core.library.ServerCacheScope
+import com.ferrex.android.tv.ui.*
+import com.ferrex.android.tv.ui.foundation.*
+import com.ferrex.android.ui.theme.ModernBrowseTypography
+import com.ferrex.android.ui.theme.ModernBrowseTheme
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.sp
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
+
+/** Approved003 finite/personal TV viewing over the single retained shared feature. */
+@Composable
+internal fun TvChannelsScreen(
+    presentation: TvChannelPresentation,
+    focus: TvFocusRestorer,
+    images: Map<ImageRequestKey, ImageResolution>,
+    imageLoader: ImageLoader?,
+    scope: ServerCacheScope,
+    onBack: () -> Unit,
+    contentPadding: PaddingValues = TvCompactGeometry.contentPadding,
+    showHeader: Boolean = true,
+    directoryList: LazyListState = rememberLazyListState(),
+    forecastList: LazyListState = rememberLazyListState(),
+    directoryAutoFocus: Boolean = false,
+    currentScroll: androidx.compose.foundation.ScrollState = rememberScrollState(),
+) {
+    BackHandler(onBack = onBack)
+    val p = presentation
+    ModernBrowseTypography {
+    MaterialTheme(colorScheme = MaterialTheme.colorScheme.copy(background = ModernBrowseTheme.Canvas)) {
+    TvFullScreenSurface(contentPadding = contentPadding) {
+        Column(Modifier.fillMaxSize().padding(top = 20.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            if (showHeader) TvCompactText(p.board?.board?.title ?: "Channels", TvCompactTextRole.Heading)
+            p.state.failure?.let { TvCompactText(it.displayMessage) }
+            if (!p.state.recoveryRestored && p.state.binding != null) TvCompactText("Loading channel recovery…")
+            if (p.state.pending != null) TvCompactText(if (p.state.sending) "Updating channel…" else "Action needs recovery")
+            if (p.state.failure != null || p.state.pending != null || !p.state.recoveryRestored || p.board == null)
+            TvButtonRow((listOf(
+                TvButtonAction("back", "Back", TvActionRole.Back, onSelect = onBack),
+            ) + if (p.state.failure != null || (p.board == null && p.state.status == ChannelFeatureStatus.Ready)) listOf(
+                TvButtonAction("reload", "Reload", TvActionRole.Retry, enabled = p.state.binding != null) { p.actions.reload() },
+            ) else emptyList()) + if (p.state.pending?.mutation?.canRetryIdentically == true) listOf(
+                TvButtonAction("retry-original", "Retry original action", TvActionRole.Retry) { p.actions.retryPending() },
+            ) else emptyList(), focusRestorer = focus, surfaceKey = "channel-recovery",
+                autoFocus = (p.board == null && p.state.scene.surface != ChannelSurface.Directory) ||
+                    (!p.playBound && focus.state.lastTarget(focus.screen)?.surface == "channel-playback"), compact = true)
+            when (val board = p.board) {
+                is ChannelBoardReadModel.Finite -> ChannelBoard(board.board, p, focus, images, imageLoader, scope,
+                    currentLabel = "Current item", futureLabel = "Up next", nextLabel = "Next item", forecastList, currentScroll,
+                    modifier = Modifier.weight(1f))
+                is ChannelBoardReadModel.Personal -> ChannelBoard(board.board, p, focus, images, imageLoader, scope,
+                    currentLabel = "Current turn", futureLabel = "Later turns", nextLabel = "Next turn", forecastList, currentScroll,
+                    modifier = Modifier.weight(1f))
+                null -> when (p.state.scene.surface) {
+                    ChannelSurface.Directory -> Directory(p, focus, directoryList, directoryAutoFocus, Modifier.weight(1f))
+                    ChannelSurface.TurnBoard -> TvCompactText(if (p.state.status == ChannelFeatureStatus.Loading) "Loading channel…" else "Channel unavailable")
+                    ChannelSurface.Authoring -> TvCompactText("Channel editing unavailable on TV")
+                }
+            }
+        }
+    }
+    }
+    }
+}
+
+@Composable
+private fun Directory(p: TvChannelPresentation, focus: TvFocusRestorer, list: LazyListState, autoFocus: Boolean, modifier: Modifier) {
+    if (p.state.status == ChannelFeatureStatus.Loading) TvCompactText("Loading channels…")
+    if (p.model.directory?.items.orEmpty().isEmpty() && p.state.status == ChannelFeatureStatus.Ready) TvCompactText("No channels")
+    val keys = p.model.directory?.items.orEmpty().map { it.id }
+    val target = keys.firstOrNull()?.let { focus.restoreItem("channel-directory", keys, it) }
+    val allowed = LocalTvFocusAllowed.current
+    val lastSurface = focus.state.lastTarget(focus.screen)?.surface
+    LazyColumn(modifier.tvCompactFocusViewport(), state = list, contentPadding = PaddingValues(TvCompactGeometry.focusViewportInset),
+        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        items(p.model.directory?.items.orEmpty(), key = { it.id }) { definition ->
+            val requester = remember(definition.id) { FocusRequester() }
+            LaunchedEffect(allowed, autoFocus, target) {
+                if (allowed && autoFocus && target == definition.id && lastSurface in setOf(null, "channel-directory")) {
+                    runCatching { requester.requestFocus() }
+                }
+            }
+            TvCompactButton(definition.title, { p.actions.open(definition.id) }, Modifier.fillMaxWidth(),
+                focusRequester = requester,
+                contentDescription = "${definition.title}, ${if (definition.kind == ChannelProgramKind.Finite) "finite" else "personal"} channel",
+                onFocused = { focus.record("channel-directory", definition.id) },
+                testTag = "tv-channel:${definition.id}") {
+                TvCompactText(definition.title, TvCompactTextRole.Control, modifier = Modifier.weight(1f), maxLines = 1)
+                TvCompactText(if (definition.kind == ChannelProgramKind.Finite) "Finite" else "Personal", TvCompactTextRole.Metadata)
+            }
+        }
+    }
+}
+
+@Composable
+private fun ChannelBoard(board: ChannelBoardPresentation, p: TvChannelPresentation, focus: TvFocusRestorer,
+    images: Map<ImageRequestKey, ImageResolution>, imageLoader: ImageLoader?, scope: ServerCacheScope,
+    currentLabel: String, futureLabel: String, nextLabel: String, forecastList: LazyListState, currentScroll: androidx.compose.foundation.ScrollState, modifier: Modifier) {
+    val preferred = focus.state.lastTarget(focus.screen)?.surface
+    val scrollScope = rememberCoroutineScope()
+    val previousEnabled by remember(forecastList) { derivedStateOf { forecastList.canScrollBackward } }
+    val laterEnabled by remember(forecastList) { derivedStateOf { forecastList.canScrollForward } }
+    Row(modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+        Column(Modifier.weight(1.15f).verticalScroll(currentScroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            TvCompactText(currentLabel, TvCompactTextRole.Section)
+            val current = board.current?.items.orEmpty()
+            current.firstOrNull()?.let { item ->
+                val imageKey = item.posterId?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }
+                val art = rememberTvArtworkMaterial(imageKey, imageKey?.let(images::get), scope, imageLoader)
+                TvArtworkReadingPlane(art, Modifier.fillMaxWidth().heightIn(min = 284.dp)) {
+                    Row(Modifier.fillMaxWidth().padding(16.dp), horizontalArrangement = Arrangement.spacedBy(20.dp)) {
+                        TvArtworkForeground(art, item.title, Modifier.width(122.dp).aspectRatio(2f / 3f))
+                        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                            Identity(item, primary = true)
+                            TvCompactText(if (item.progressPolicy == ProgressPolicy.Independent) "Independent progress" else "Normal progress", TvCompactTextRole.Metadata)
+                            item.durationMs?.takeIf { it > 0 }?.let {
+                                TvCompactText("${((it - item.positionMs).coerceAtLeast(0) / 60_000)} min left", TvCompactTextRole.Metadata)
+                            }
+                            Spacer(Modifier.height(12.dp))
+                            PlaybackActions(p, focus, nextLabel, preferred)
+                            if (p.detailsBound) DetailsAction(item, p, focus)
+                        }
+                    }
+                }
+            } ?: Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                TvCompactText("No current item")
+                PlaybackActions(p, focus, nextLabel, preferred)
+            }
+            current.drop(1).forEach { item ->
+                TvCompactText("Then, in this turn", TvCompactTextRole.Metadata)
+                MediaRow(item, images, imageLoader, scope)
+                if (p.detailsBound) DetailsAction(item, p, focus)
+            }
+        }
+        Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            TvCompactText(futureLabel, TvCompactTextRole.Section)
+            p.state.forecastFailure?.let { TvCompactText(it.displayMessage) }
+            val stale = board.forecastStale && p.board is ChannelBoardReadModel.Personal
+            if (stale) TvCompactText("Later turns may have changed")
+            val forecastActions = buildList {
+                if (p.board is ChannelBoardReadModel.Personal && (stale || p.state.forecastFailure != null))
+                    add(TvButtonAction("refresh", "Refresh", TvActionRole.Retry) { p.actions.refreshForecast() })
+                if (previousEnabled || laterEnabled) {
+                    add(TvButtonAction("earlier", "Earlier", TvActionRole.Cache, enabled = previousEnabled) {
+                        scrollScope.launch { forecastList.animateScrollToItem((forecastList.firstVisibleItemIndex - 1).coerceAtLeast(0)) }
+                    })
+                    add(TvButtonAction("later", "Later", TvActionRole.Cache, enabled = laterEnabled) {
+                        scrollScope.launch { forecastList.animateScrollToItem((forecastList.firstVisibleItemIndex + 1).coerceAtMost((forecastList.layoutInfo.totalItemsCount - 1).coerceAtLeast(0))) }
+                    })
+                }
+            }
+            TvButtonRow(forecastActions, focusRestorer = focus, surfaceKey = "channel-forecast",
+                autoFocus = preferred == "channel-forecast", compact = true)
+            LazyColumn(Modifier.weight(1f), state = forecastList, verticalArrangement = Arrangement.spacedBy(14.dp)) {
+                items(board.future, key = { it.key }) { turn ->
+                    // Forecast has no click, play, selection mutation or watch effect.
+                    turn.items.forEach { MediaRow(it, images, imageLoader, scope) }
+                }
+                if (board.hasMore) item(key = "channel:more-forecast") { TvCompactText("More turns available") }
+                items(board.notices) { notice -> TvCompactText(notice.message) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PlaybackActions(p: TvChannelPresentation, focus: TvFocusRestorer, nextLabel: String, preferred: String?) {
+    TvButtonRow(listOf(
+        TvButtonAction("play", when (p.board?.localPlay?.action) {
+            ChannelLocalPlayAction.Start -> "Play"
+            ChannelLocalPlayAction.Resume -> "Resume"
+            ChannelLocalPlayAction.Switch -> "Switch here"
+            ChannelLocalPlayAction.RetryCurrent, ChannelLocalPlayAction.RetryRefusedLaunch -> "Retry"
+            null -> "Play"
+        }, TvActionRole.Primary, enabled = p.playBound) { p.actions.play() },
+        TvButtonAction("next-turn", nextLabel, TvActionRole.Primary, enabled = p.nextTurnBound) { p.actions.nextTurn() },
+    ), focusRestorer = focus, surfaceKey = "channel-playback",
+        autoFocus = preferred == null || preferred == "channel-playback", compact = true)
+}
+
+@Composable
+private fun MediaRow(item: ChannelItemPresentation, images: Map<ImageRequestKey, ImageResolution>,
+    loader: ImageLoader?, scope: ServerCacheScope) {
+    val imageKey = item.posterId?.let { ImageRequestKey(it, BrowseImageCategory.Poster) }
+    val art = rememberTvArtworkMaterial(imageKey, imageKey?.let(images::get), scope, loader)
+    TvArtworkReadingPlane(art, Modifier.fillMaxWidth().heightIn(min = 136.dp)) {
+        Row(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.spacedBy(22.dp), verticalAlignment = Alignment.CenterVertically) {
+            TvArtworkForeground(art, item.title, Modifier.width(72.dp).aspectRatio(2f / 3f))
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(6.dp)) { Identity(item, false) }
+        }
+    }
+}
+
+@Composable
+private fun Identity(item: ChannelItemPresentation, primary: Boolean) {
+    item.seriesTitle?.let { TvCompactText(it, TvCompactTextRole.Metadata, maxLines = 2) }
+    item.episodeLabel?.let { TvCompactText(it, TvCompactTextRole.Metadata) }
+    Text(item.title, style = MaterialTheme.typography.titleMedium.copy(fontSize = if (primary) 24.sp else 16.sp,
+        lineHeight = if (primary) 28.sp else 22.sp, fontWeight = FontWeight.SemiBold),
+        color = ModernBrowseTheme.Text, maxLines = 3, overflow = TextOverflow.Ellipsis)
+}
+
+@Composable
+private fun DetailsAction(item: ChannelItemPresentation, p: TvChannelPresentation, focus: TvFocusRestorer) {
+    val requester = remember(item.key) { FocusRequester() }
+    val allowed = LocalTvFocusAllowed.current
+    val target = focus.state.lastTarget(focus.screen)
+    LaunchedEffect(allowed, target, item.key) {
+        if (allowed && target?.surface == "channel-current" && target.item == item.key) runCatching { requester.requestFocus() }
+    }
+    TvCompactButton("Details", { p.actions.details(item.key) }, focusRequester = requester,
+        contentDescription = "Details for ${item.title}", onFocused = { focus.record("channel-current", item.key) })
+}
