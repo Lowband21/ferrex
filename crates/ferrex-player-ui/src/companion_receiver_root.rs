@@ -36,9 +36,28 @@ pub(crate) fn update(
     else {
         return Task::none();
     };
-    receiver
+    let task = receiver
         .update(message, &mut state.domains.player.state, context)
-        .map(DomainMessage::CompanionReceiver)
+        .map(DomainMessage::CompanionReceiver);
+    // Consume the same coordinator's original Started acknowledgement once,
+    // synchronously after its update. No deferred relookup, Begin or new load.
+    let started = receiver.take_started_ordinary();
+    if let Some(started) = started {
+        if crate::domains::ui::playback_ui::ordinary::accept_connected_start(
+            state, started,
+        ) {
+            crate::domains::ui::playback_ui::origin::capture(state);
+            ferrex_player_playback::update::PlaybackUiShell::set_player_view(
+                &mut state.domains.ui.state,
+            );
+        } else {
+            // The native effect already happened. Preserve original player and
+            // reporter facts; never close, replay or describe it as not started.
+            state.domains.ui.state.error_message =
+                Some("Playback started. Watch record unavailable.".into());
+        }
+    }
+    task
 }
 pub(crate) fn local_intent(state: &mut State) {
     if let Some(receiver) = state.domains.ui.state.companion_receiver.as_mut() {

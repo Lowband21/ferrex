@@ -889,11 +889,12 @@ pub(crate) fn connected_inputs(
     if !scope.is_current(state)
         || player.pending_identified_playback.is_some()
         || player.channel_suspended
-        || current.revision < issued.revision
     {
         return (None, None);
     }
     let mut identity = current.clone();
+    // The reporter's row revision can start below the immutable issuance
+    // revision. Compare their full identity without ordering those counters.
     identity.revision = issued.revision;
     if identity != *issued {
         return (None, None);
@@ -907,8 +908,7 @@ pub(crate) fn connected_inputs(
             let request = &write.request;
             let mut request_identity = request.binding.clone();
             request_identity.revision = issued.revision;
-            (request.binding.revision >= issued.revision
-                && request_identity == *issued
+            (request_identity == *issued
                 && request.terminal == OrdinaryViewingTerminal::Heartbeat
                 && request.local_engine_generation == sample.generation.get()
                 && sample
@@ -924,4 +924,52 @@ pub(crate) fn connected_inputs(
         }),
         progress,
     )
+}
+
+/// Adopt only the receiver's once-consumed correlated Started acknowledgement.
+/// Playback has installed its one reporter using the actual initial row revision.
+/// This adapter retains issuance identity and its existing scoped API; no Begin.
+pub(crate) fn accept_connected_start(
+    state: &mut State,
+    start: crate::domains::companion_receiver::runtime::StartedOrdinary,
+) -> bool {
+    let Some(IdentifiedPlaybackBinding::Ordinary(current)) =
+        state.domains.player.state.identified_playback.as_ref()
+    else {
+        return false;
+    };
+    if current != &start.binding
+        || state.domains.player.state.current_media_id
+            != Some(start.binding.media_id)
+        || state
+            .domains
+            .player
+            .state
+            .pending_identified_playback
+            .is_some()
+        || state
+            .domains
+            .player
+            .state
+            .ordinary_observations
+            .get(&start.binding.delivery_id)
+            .is_none_or(|queue| {
+                queue.binding().revision != start.initial_viewing_revision
+            })
+        || state.ordinary_playback.begin.is_some()
+        || state.ordinary_playback.deferred.is_some()
+        || state
+            .ordinary_playback
+            .scope
+            .as_ref()
+            .is_some_and(|scope| !scope.is_current(state))
+    {
+        return false;
+    }
+    if capture_api(state).is_err() {
+        return false;
+    }
+    retain_identified_item(state, start.binding.media_id);
+    state.ordinary_playback.connected_issued = Some(start.binding);
+    true
 }
