@@ -43,6 +43,10 @@ pub(super) fn routes() -> Router<AppState> {
             get(command_receipt),
         )
         .route(
+            "/api/v1/companion/connected/commands/{id}/recovery",
+            get(recover_command),
+        )
+        .route(
             "/api/v1/companion/connected/receivers/{incarnation}/commands",
             get(command_events),
         )
@@ -104,6 +108,23 @@ impl IntoResponse for Error {
     }
 }
 type Result<T> = std::result::Result<Json<ApiResponse<T>>, Error>;
+async fn recover_command(
+    State(s): State<AppState>,
+    Extension(u): Extension<User>,
+    Extension(c): Extension<ValidatedAuthSessionContext>,
+    Extension(corpus): Extension<
+        ferrex_core::domain::content_access::AuthorizedCorpus,
+    >,
+    Path(id): Path<Uuid>,
+    Query(request): Query<RecoverCommand>,
+) -> Result<RetiredCommandFacts> {
+    response(
+        repo(&s)
+            .recover_connected_command(actor(u, c), &corpus, id, request)
+            .await,
+        false,
+    )
+}
 fn response<T: serde::Serialize>(
     result: std::result::Result<T, CompanionError>,
     mutation: bool,

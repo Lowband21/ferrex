@@ -348,21 +348,27 @@ pub struct ConnectedGrant {
 pub enum PreparedPlayback {
     Ordinary {
         binding: OrdinaryViewingBinding,
+        initial_viewing_revision: u64,
         resume_position_ms: u64,
     },
     FiniteChannel {
         mode_revision: u64,
         session_revision: u64,
         ticket: ChannelPlaybackTicket,
+        initial_viewing_revision: u64,
         resume_position_ms: u64,
     },
     PersonalChannel {
         mode_revision: u64,
         session_revision: u64,
         ticket: PersonalChannelPlaybackTicket,
+        initial_viewing_revision: u64,
         resume_position_ms: u64,
     },
 }
+
+mod recovery;
+pub use recovery::*;
 /// Link the exact normal reporter request, preserving generation, terminal intent
 /// and the ordinary watch-row revision separately from its binding delivery fence.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

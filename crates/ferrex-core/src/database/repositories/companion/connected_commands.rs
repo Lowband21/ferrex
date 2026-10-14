@@ -382,6 +382,18 @@ impl PostgresCompanionRepository {
         let receiver =
             Self::receiver(&mut tx, actor.owner_id, grant.target_incarnation)
                 .await?;
+        // Immutable acceptance-time identities, captured before mode/watch locks.
+        let controller_identity =
+            Self::authority(&mut tx, actor.owner_id, actor.auth_session_id)
+                .await?;
+        let receiver_identity =
+            Self::authority(&mut tx, actor.owner_id, receiver.auth_session_id)
+                .await?;
+        if receiver_identity.device != receiver.device_session_id
+            || receiver_identity.client != receiver.client_device_id
+        {
+            return Err(CompanionError::NotFound);
+        }
         let snapshot = Self::snapshot_on(
             &mut tx,
             actor.owner_id,
@@ -425,9 +437,10 @@ impl PostgresCompanionRepository {
         .map_err(admission)?;
         let payload = serde_json::to_value(&request)?;
         let digest = hex::encode(Sha256::digest(serde_json::to_vec(&payload)?));
-        sqlx::query("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11)")
+        sqlx::query("INSERT INTO companion_connected_operations(owner_id,id,controller_session_id,receiver_session_id,incarnation,grant_id,request,digest,document,execution,expires_at,retained_until,endpoint_identity_version,origin_server_id,controller_device_session_id,controller_client_device_id,receiver_device_session_id,receiver_client_device_id) VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9,'pending',$10,$11,1,$12,$13,$14,$15,$16)")
             .bind(actor.owner_id).bind(request.operation_id).bind(actor.auth_session_id).bind(receiver.auth_session_id).bind(receiver.incarnation).bind(grant.grant_id)
-            .bind(payload).bind(&digest).bind(serde_json::to_value(&operation)?).bind(request.expires_at).bind(now+Duration::days(RETENTION_DAYS)).execute(&mut *tx).await?;
+            .bind(payload).bind(&digest).bind(serde_json::to_value(&operation)?).bind(request.expires_at).bind(now+Duration::days(RETENTION_DAYS))
+            .bind(corpus.server_id()).bind(controller_identity.device).bind(controller_identity.client).bind(receiver_identity.device).bind(receiver_identity.client).execute(&mut *tx).await?;
         let stored = StoredCommand {
             controller: actor.auth_session_id,
             receiver: receiver.auth_session_id,
@@ -775,3 +788,6 @@ impl PostgresCompanionRepository {
         Ok(())
     }
 }
+
+#[path = "connected_recovery.rs"]
+mod recovery;
