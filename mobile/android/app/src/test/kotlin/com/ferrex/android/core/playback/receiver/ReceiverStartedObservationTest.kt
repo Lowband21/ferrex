@@ -44,7 +44,8 @@ class ReceiverStartedObservationTest {
             val executor = ReceiverNativeExecutor(scope, store, native, backgroundScope, { true }, { 100 })
             assertTrue(executor.initialize())
             val result = executor.enqueueFreshAuthorization(scope, executor.authorizationSnapshot(scope)!!,
-                connectedJson.encodeToString(permit), connectedJson.encodeToString(authorization), 1000)
+                connectedJson.encodeToString(permit), connectedJson.encodeToString(authorization), 1000,
+                baseline.expected().copy(fence = baseline.fence.copy(localGeneration = 1), snapshotSequence = 6))
             runCurrent()
             val completed = runCatching { result.await() }
             assertEquals(!rotatedAgain, completed.isSuccess)

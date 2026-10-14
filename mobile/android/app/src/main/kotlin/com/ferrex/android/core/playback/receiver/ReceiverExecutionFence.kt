@@ -42,6 +42,8 @@ internal data class ReceiverAuthorizedPermit(
     val authorizationJson: String,
     val expiresAtMonotonicMillis: Long,
     val localMutationSequence: Long = 0,
+    val originalExpected: ExpectedPlayback? = null,
+    val authorizationKind: ReceiverAuthorizationKind = ReceiverAuthorizationKind.Standard,
 )
 internal data class ReceiverAuthorizationSnapshot(val snapshot: ReceiverSnapshot, val localMutationSequence: Long)
 

@@ -14,6 +14,7 @@ import kotlinx.coroutines.*
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.*
 import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.*
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
@@ -71,7 +72,8 @@ class ReceiverBusyReplacementBindingTest {
         val natives = mutableListOf<NativeFixture>()
         val changes = MutableStateFlow(0)
         val host = PlaybackSessionHost({ error("No legacy authority") }, changes,
-            { NativeFixture().also(natives::add) }, ownerScope = backgroundScope)
+            // A real Started may be Paused. Keep target paused so virtual-time periodic Heartbeats are outside this bounded check.
+            { NativeFixture().also { it.wantsPlay = natives.isEmpty(); natives += it } }, ownerScope = backgroundScope)
         val projections = mutableListOf<ReceiverNativeSnapshotOwner>()
         try {
             val endpoint = rxEndpoint()
@@ -121,13 +123,15 @@ class ReceiverBusyReplacementBindingTest {
             val original = supervisor.currentExecutor()!!
             val captured = original.authorizationSnapshot(scopes.single())!!
             val sourceTask = original.enqueueFreshAuthorization(scopes.single(), captured, connectedJson.encodeToString(sourcePermit),
-                connectedJson.encodeToString(AuthorizeCommand("digest", captured.snapshot)), 1000)
+                connectedJson.encodeToString(AuthorizeCommand("digest", captured.snapshot)), 1000, baseline.expected())
             runCurrent()
             val sourceRecord = withContext(Dispatchers.Default) { withTimeout(5000) { sourceTask.await() } }!!
             assertEquals(ReceiverExecutionStage.Unknown, sourceRecord.stage)
             assertNull(sourceRecord.observedPacketJson)
             predecessor = connectedJson.decodeFromString<ReceiverOrdinarySourceClosure>(sourceRecord.sourceClosureJson!!)
             assertEquals(48000L, predecessor!!.stopped.positionMs)
+            assertNotEquals(predecessor!!.stopped.localEngineGeneration, predecessor!!.source_snapshot.fence.localGeneration)
+            assertNotEquals(predecessor!!.stopped.eventSequence, predecessor!!.source_snapshot.position!!.eventSequence)
             assertFalse(natives.single().wantsPlay)
             assertEquals(0, observations)
             val closing = backgroundScope.async { supervisor.closeOrdinarySource(sourcePermit.executionId) }; runCurrent()
@@ -156,11 +160,30 @@ class ReceiverBusyReplacementBindingTest {
             val targetPermit = ExecutionPermit(rxId(42), sourcePermit.operationId, "2026-10-14T12:00:15Z", allocated.expected(), action, prepared)
             val successor = supervisor.currentExecutor()!!
             val targetCapture = successor.authorizationSnapshot(scopes.last())!!
-            val loaded = successor.enqueueFreshAuthorization(scopes.last(), targetCapture, connectedJson.encodeToString(targetPermit),
-                connectedJson.encodeToString(AuthorizeCommand("digest", targetCapture.snapshot)), 1000)
+            val requestId = receiverUuidV7()
+            val body = connectedJson.encodeToString(AuthorizeOrdinaryReplacement(1, requestId,
+                java.time.Instant.ofEpochMilli(java.util.UUID.fromString(requestId.value).mostSignificantBits ushr 16).toString(),
+                sourcePermit.executionId, predecessor!!.source_snapshot,
+                RetiredExecutorQuiescence(closed.witnessId, closed.executorInstanceId, closed.dispatchBarrier, closed.drainedThrough),
+                buildJsonObject { put("kind", "ordinary"); put("request", connectedJson.encodeToJsonElement(predecessor!!.stopped)) }, targetCapture.snapshot))
+            assertNotNull(successor.captureOrdinaryReplacementAuthorization(closed, sourcePermit.executionId, targetCapture, body))
+            val beforeNative = executionStore.read(scopes.last())
+            assertEquals(0L, beforeNative.lastDispatchSequence)
+            assertNull(beforeNative.executorInstanceId)
+            assertEquals(body, beforeNative.replacementRequests.single().body)
+            assertNull(successor.enqueueFreshAuthorization(scopes.last(), targetCapture, connectedJson.encodeToString(targetPermit),
+                connectedJson.encodeToString(AuthorizeCommand("digest", targetCapture.snapshot)), 1000, baseline.expected()).await())
+            assertNull(successor.enqueueFreshReplacementAuthorization(scopes.last(), targetCapture, connectedJson.encodeToString(targetPermit),
+                body, 1000, allocated.expected()).await())
+            assertEquals(0, natives.last().loads)
+            val loaded = successor.enqueueFreshReplacementAuthorization(scopes.last(), targetCapture, connectedJson.encodeToString(targetPermit),
+                body, 1000, baseline.expected())
             runCurrent()
             val targetRecord = withContext(Dispatchers.Default) { withTimeout(5000) { loaded.await() } }!!
             assertEquals(ReceiverExecutionStage.Observed, targetRecord.stage)
+            assertEquals(body, targetRecord.authorizationJson)
+            assertEquals(ReceiverAuthorizationKind.OrdinaryReplacement, targetRecord.authorizationKind)
+            assertEquals(baseline.expected(), targetRecord.originalExpected)
             assertEquals(1, begins); assertEquals(0, observations)
             assertEquals(1, natives.last().loads)
             assertEquals(allocated.fence.localGeneration, host.nativeGeneration)
@@ -168,8 +191,9 @@ class ReceiverBusyReplacementBindingTest {
             val packet = connectedJson.decodeFromString<ReceiverObservedPacket>(targetRecord.observedPacketJson!!)
             assertEquals(48000L, (packet.effect as ObservedEffect.Started).firstPosition!!.positionMs)
             val receipt = CommandReceipt(1, sourcePermit.operationId, 3, "2026-10-14T12:00:00Z", "2026-10-14T12:00:30Z",
-                targetPermit.expected, action, Execution.Observed, targetPermit.executionId, packet.effect, null)
+                baseline.expected(), action, Execution.Observed, targetPermit.executionId, packet.effect, null)
             assertFalse(targetPort.confirmStarted(sourceRecord, receipt))
+            assertFalse(targetPort.confirmStarted(targetRecord, receipt.copy(expected = targetPermit.expected)))
             assertTrue(targetPort.confirmStarted(targetRecord, receipt))
             assertEquals(packet.snapshot.context, targetPort.publicationSnapshot()!!.context)
             assertEquals(sourceRecord, executionStore.read(closed.scope).records.single())

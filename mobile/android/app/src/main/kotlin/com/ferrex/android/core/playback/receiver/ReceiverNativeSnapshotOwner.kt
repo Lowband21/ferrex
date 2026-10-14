@@ -89,7 +89,7 @@ internal class ReceiverNativeSnapshotOwner(
     fun confirmStarted(packet: ReceiverObservedPacket, receipt: CommandReceipt): Boolean {
         if (closed || pendingStartedFence != packet.snapshot.fence || host.nativeGeneration != packet.snapshot.fence.localGeneration ||
             host.localMutationSequence != localMutationSequence || receipt.execution != Execution.Observed ||
-            receipt.executionId != packet.execution_id || receipt.observed != packet.effect || receipt.expected.fence != packet.snapshot.fence) return false
+            receipt.executionId != packet.execution_id || receipt.observed != packet.effect) return false
         pendingStartedFence = null
         allocationWithheld = false
         last = packet.snapshot

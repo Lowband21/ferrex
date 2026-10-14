@@ -1,8 +1,6 @@
 package com.ferrex.android.core.playback.receiver
 
-import com.ferrex.android.core.companion.wire.ExecutionPermit
-import com.ferrex.android.core.companion.wire.WireUuid
-import com.ferrex.android.core.companion.wire.connectedJson
+import com.ferrex.android.core.companion.wire.*
 import kotlinx.serialization.Serializable
 import java.security.MessageDigest
 
@@ -28,6 +26,8 @@ internal data class ReceiverExecutionScope(val endpoint: ReceiverEndpointIdentit
 
 @Serializable
 internal enum class ReceiverExecutionStage { Authorized, DispatchIntent, Observed, Unknown, RetiredBeforeDispatch, SettledFacts }
+@Serializable
+internal enum class ReceiverAuthorizationKind { Standard, OrdinaryReplacement }
 
 /** The exact authorization bytes/digest are retained; this record can never become a replay permit. */
 @Serializable
@@ -44,17 +44,34 @@ internal data class ReceiverExecutionRecord(
     val stage: ReceiverExecutionStage,
     val observedPacketJson: String? = null,
     val sourceClosureJson: String? = null,
+    /** Original delivered receipt identity; allocated permit authority is independently immutable. */
+    val originalExpected: ExpectedPlayback? = null,
+    val authorizationKind: ReceiverAuthorizationKind = ReceiverAuthorizationKind.Standard,
 ) {
+    fun authorizationBaseline(): ReceiverSnapshot = when (authorizationKind) {
+        ReceiverAuthorizationKind.Standard -> connectedJson.decodeFromString<AuthorizeCommand>(authorizationJson).also {
+            require(it.payloadDigest == payloadDigest)
+        }.snapshot
+        ReceiverAuthorizationKind.OrdinaryReplacement -> connectedJson.decodeFromString<AuthorizeOrdinaryReplacement>(authorizationJson).runtime
+    }
     fun validate() {
         require(executorEpoch > 0 && dispatchSequence > 0 && payloadDigest.isNotBlank() && payloadDigest.length <= 256)
         require(permitJson.toByteArray(Charsets.UTF_8).size in 1..131072)
         val permit = connectedJson.decodeFromString<ExecutionPermit>(permitJson)
         require(permit.executionId == executionId && permit.operationId == operationId && permit.expected.fence.incarnation == scope.incarnation && permit.expected.fence.controlEpoch == scope.controlEpoch)
         permit.expected.fence.validate(); permit.expected.context?.validate()
-        val authorization = connectedJson.decodeFromString<com.ferrex.android.core.companion.wire.AuthorizeCommand>(authorizationJson)
-        authorization.snapshot.validate()
-        require(authorization.payloadDigest == payloadDigest && authorization.snapshot.fence == permit.expected.fence &&
-            authorization.snapshot.context == permit.expected.context && authorization.snapshot.sequence >= permit.expected.snapshotSequence)
+        val baseline = authorizationBaseline()
+        baseline.validate()
+        require(baseline.fence == permit.expected.fence && baseline.context == permit.expected.context && baseline.sequence >= permit.expected.snapshotSequence)
+        originalExpected?.let { original ->
+            original.fence.validate(); original.context?.validate()
+            require(original.snapshotSequence > 0 && original.snapshotSequence <= permit.expected.snapshotSequence &&
+                original.fence.incarnation == permit.expected.fence.incarnation && original.fence.controlEpoch == permit.expected.fence.controlEpoch)
+            if (permit.prepared is PreparedPlayback.Ordinary) require(original.fence.localGeneration < permit.expected.fence.localGeneration &&
+                (original.context == null || original.context is PlaybackContext.Ordinary))
+            else require(original.fence == permit.expected.fence && original.context == permit.expected.context)
+        }
+        require(authorizationKind != ReceiverAuthorizationKind.OrdinaryReplacement || permit.prepared is PreparedPlayback.Ordinary)
         require(observedPacketJson == null || observedPacketJson.toByteArray(Charsets.UTF_8).size <= 131072)
         require(stage != ReceiverExecutionStage.Observed || observedPacketJson != null)
         require(sourceClosureJson == null || sourceClosureJson.toByteArray().size <= 131072)
@@ -71,18 +88,27 @@ internal data class ReceiverJournalSnapshot(
     val executorInstanceId: WireUuid? = null,
     val lastDispatchSequence: Long = 0,
     val records: List<ReceiverExecutionRecord>,
+    /** Captured HTTP phase bodies occupy this same file; they allocate no native dispatch counter. */
+    val replacementRequests: List<ReceiverReplacementAuthorizationRequest> = emptyList(),
 ) {
     fun validate() {
         require(version == 1 && sequence >= 0 && lastDispatchSequence >= 0 && records.size <= 256)
         require((executorInstanceId == null) == (lastDispatchSequence == 0L))
         require(records.map { it.executionId }.distinct().size == records.size && records.map { it.operationId }.distinct().size == records.size)
         records.forEach { require(it.scope == scope && it.executorInstanceId == executorInstanceId && it.dispatchSequence <= lastDispatchSequence); it.validate() }
+        require(replacementRequests.size <= 256 && replacementRequests.map { it.operationId }.distinct().size == replacementRequests.size)
+        replacementRequests.forEach { require(it.scope == scope); it.validate() }
+        records.filter { it.authorizationKind == ReceiverAuthorizationKind.OrdinaryReplacement }.forEach { record ->
+            val request = replacementRequests.single { it.operationId == record.operationId }
+            require(request.body == record.authorizationJson && request.payloadDigest == record.payloadDigest && request.originalExpected == record.originalExpected)
+        }
     }
 }
 internal data class ReceiverJournalSeal(val snapshot: ReceiverJournalSnapshot, val sha256: String)
 internal interface ReceiverExecutionStore {
     suspend fun read(scope: ReceiverExecutionScope): ReceiverJournalSnapshot
     suspend fun write(record: ReceiverExecutionRecord): ReceiverJournalSeal
+    suspend fun captureReplacement(request: ReceiverReplacementAuthorizationRequest): ReceiverJournalSeal = error("Replacement capture is not supported by this store")
     /** Read/force final inventory after all old executor actors have drained. */
     suspend fun seal(scope: ReceiverExecutionScope): ReceiverJournalSeal
 }

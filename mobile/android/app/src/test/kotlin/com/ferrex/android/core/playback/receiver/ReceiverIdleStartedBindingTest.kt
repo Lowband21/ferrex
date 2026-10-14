@@ -99,7 +99,7 @@ class ReceiverIdleStartedBindingTest {
             assertTrue(executor.initialize())
             val captured = executor.authorizationSnapshot(scope)!!
             val result = executor.enqueueFreshAuthorization(scope, captured, connectedJson.encodeToString(permit),
-                connectedJson.encodeToString(AuthorizeCommand("digest", captured.snapshot)), 1000)
+                connectedJson.encodeToString(AuthorizeCommand("digest", captured.snapshot)), 1000, pending.expected)
             runCurrent()
             val record = withTimeout(5000) { result.await() }!!
             assertEquals(ReceiverExecutionStage.Observed, record.stage)
@@ -109,7 +109,7 @@ class ReceiverIdleStartedBindingTest {
             val packet = connectedJson.decodeFromString<ReceiverObservedPacket>(record.observedPacketJson!!)
             assertEquals(48000L, (packet.effect as ObservedEffect.Started).firstPosition!!.positionMs)
             val receipt = pending.copy(sequence = 2, execution = Execution.Observed, executionId = permit.executionId,
-                expected = permit.expected, observed = packet.effect)
+                observed = packet.effect)
             assertTrue(port.confirmStarted(record, receipt))
             assertEquals(packet.snapshot.context, port.snapshot()!!.context)
             executor.fence(); executor.drain()

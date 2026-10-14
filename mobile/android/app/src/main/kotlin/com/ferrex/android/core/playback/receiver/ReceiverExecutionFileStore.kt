@@ -16,7 +16,8 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
 /** Inject private app no-backup storage. Multiple old/new endpoint instances share the root lock. */
-internal class ReceiverExecutionFileStore(private val directory: () -> Path, private val io: CoroutineDispatcher = Dispatchers.IO) : ReceiverExecutionStore {
+internal class ReceiverExecutionFileStore(private val directory: () -> Path, private val io: CoroutineDispatcher = Dispatchers.IO,
+    private val forceDirectory: (Path) -> Unit = { path -> FileChannel.open(path, StandardOpenOption.READ).use { it.force(true) } }) : ReceiverExecutionStore {
     private fun root(): Path = directory().toAbsolutePath().normalize()
     private fun path(root: Path, scope: ReceiverExecutionScope) = root.resolve(receiverSha256(connectedJson.encodeToString(scope).toByteArray()) + ".json")
     private fun readAt(root: Path, scope: ReceiverExecutionScope): Pair<ReceiverJournalSnapshot, ByteArray>? {
@@ -43,23 +44,48 @@ internal class ReceiverExecutionFileStore(private val directory: () -> Path, pri
                 require(record.dispatchSequence == old.lastDispatchSequence + 1) { "Dispatch admission counter is not consecutive" }
             }
             val merged = mergeReceiverRecord(existing, record)
-            if (existing == merged) return@withLock ReceiverJournalSeal(old, receiverSha256(readAt(root, record.scope)!!.second))
+            if (existing == merged) {
+                forceAt(root, record.scope)
+                return@withLock ReceiverJournalSeal(old, receiverSha256(readAt(root, record.scope)!!.second))
+            }
             require(old.sequence < Long.MAX_VALUE)
             val snapshot = old.copy(sequence = old.sequence + 1, executorInstanceId = record.executorInstanceId,
                 lastDispatchSequence = maxOf(old.lastDispatchSequence, record.dispatchSequence), records = old.records.filterNot { it.executionId == record.executionId } + merged)
-            snapshot.validate()
-            val bytes = connectedJson.encodeToString(snapshot).toByteArray(); require(bytes.size <= MAX_BYTES)
-            Files.createDirectories(root)
-            val temp = Files.createTempFile(root, ".receiver-execution-", ".tmp")
-            try {
-                FileChannel.open(temp, StandardOpenOption.WRITE).use { file ->
-                    val buffer = ByteBuffer.wrap(bytes); while (buffer.hasRemaining()) file.write(buffer); file.force(true)
-                }
-                Files.move(temp, path(root, record.scope), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
-                FileChannel.open(root, StandardOpenOption.READ).use { it.force(true) }
-            } finally { Files.deleteIfExists(temp) }
-            ReceiverJournalSeal(snapshot, receiverSha256(bytes))
+            writeAt(root, snapshot)
         }
+    }
+    override suspend fun captureReplacement(request: ReceiverReplacementAuthorizationRequest): ReceiverJournalSeal = withContext(io) {
+        val root = root()
+        locks.computeIfAbsent(root) { Mutex() }.withLock {
+            request.validate()
+            val old = readAt(root, request.scope)?.first ?: ReceiverJournalSnapshot(scope = request.scope, sequence = 0, records = emptyList())
+            val existing = old.replacementRequests.find { it.operationId == request.operationId }
+            if (existing != null) {
+                require(existing == request) { "Original coupled authorization changed" }
+                forceAt(root, request.scope)
+                return@withLock ReceiverJournalSeal(old, receiverSha256(readAt(root, request.scope)!!.second))
+            }
+            require(old.sequence < Long.MAX_VALUE && old.records.none { it.operationId == request.operationId })
+            writeAt(root, old.copy(sequence = old.sequence + 1, replacementRequests = old.replacementRequests + request))
+        }
+    }
+    private fun writeAt(root: Path, snapshot: ReceiverJournalSnapshot): ReceiverJournalSeal {
+        snapshot.validate()
+        val bytes = connectedJson.encodeToString(snapshot).toByteArray(); require(bytes.size <= MAX_BYTES)
+        Files.createDirectories(root)
+        val temp = Files.createTempFile(root, ".receiver-execution-", ".tmp")
+        try {
+            FileChannel.open(temp, StandardOpenOption.WRITE).use { file ->
+                val buffer = ByteBuffer.wrap(bytes); while (buffer.hasRemaining()) file.write(buffer); file.force(true)
+            }
+            Files.move(temp, path(root, snapshot.scope), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+            forceDirectory(root)
+        } finally { Files.deleteIfExists(temp) }
+        return ReceiverJournalSeal(snapshot, receiverSha256(bytes))
+    }
+    private fun forceAt(root: Path, scope: ReceiverExecutionScope) {
+        FileChannel.open(path(root, scope), StandardOpenOption.READ).use { it.force(true) }
+        forceDirectory(root)
     }
     override suspend fun seal(scope: ReceiverExecutionScope): ReceiverJournalSeal = withContext(io) {
         val root = root()
@@ -69,8 +95,7 @@ internal class ReceiverExecutionFileStore(private val directory: () -> Path, pri
                 val empty = ReceiverJournalSnapshot(scope = scope, sequence = 0, records = emptyList())
                 ReceiverJournalSeal(empty, receiverSha256(connectedJson.encodeToString(empty).toByteArray()))
             } else {
-                FileChannel.open(path(root, scope), StandardOpenOption.READ).use { it.force(true) }
-                FileChannel.open(root, StandardOpenOption.READ).use { it.force(true) }
+                forceAt(root, scope)
                 ReceiverJournalSeal(existing.first, receiverSha256(existing.second))
             }
         }

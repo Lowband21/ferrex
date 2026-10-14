@@ -148,7 +148,7 @@ internal class Media3ReceiverNativePort(
         val permit = connectedJson.decodeFromString<ExecutionPermit>(record.permitJson)
         val packet = connectedJson.decodeFromString<ReceiverObservedPacket>(record.observedPacketJson)
         if (receipt.operationId != record.operationId || receipt.executionId != record.executionId ||
-            receipt.expected != permit.expected || receipt.action != permit.action || packet.execution_id != record.executionId ||
+            record.originalExpected == null || receipt.expected != record.originalExpected || receipt.action != permit.action || packet.execution_id != record.executionId ||
             packet.effect !is ObservedEffect.Started) return false
         return snapshots.confirmStarted(packet, receipt)
     }

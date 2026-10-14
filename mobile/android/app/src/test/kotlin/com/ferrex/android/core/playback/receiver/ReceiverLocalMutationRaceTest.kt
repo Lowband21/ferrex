@@ -35,7 +35,7 @@ class ReceiverLocalMutationRaceTest {
         localMutation++ // Explicit human action happened while the exact-session authorize POST was in flight.
         assertEquals(4L, native.snapshot().fence.controlEpoch) // No fabricated server epoch change.
         assertNull(executor.enqueueFreshAuthorization(rxScope(), captured, connectedJson.encodeToString(permit),
-            connectedJson.encodeToString(authorization), 1000).await())
+            connectedJson.encodeToString(authorization), 1000, captured.snapshot.expected()).await())
         assertEquals(0, dispatches)
         assertEquals(0, writes)
     }
