@@ -11,6 +11,43 @@ internal val channelJson = Json { classDiscriminator = "kind"; ignoreUnknownKeys
 internal val channelRequestJson = Json { classDiscriminator = "kind"; encodeDefaults = true; explicitNulls = false }
 internal fun channelUuid(value: String) { require(UUID.fromString(value).toString() == value && value != "00000000-0000-0000-0000-000000000000") }
 
+internal const val CHANNEL_HOME_SUMMARIES_MAX = 20
+@Serializable internal enum class ChannelPresetV1 { @SerialName("following") Following, @SerialName("favorite_reruns") FavoriteReruns }
+@Serializable internal data class ChannelPresetSourceDefaultsV1(val progress_policy: ProgressPolicy, val independent_start: IndependentStart? = null,
+    val caught_up: CaughtUp, val collection_processing: CollectionProcessing)
+@Serializable internal data class ChannelPresetDescriptorV1(val preset: ChannelPresetV1, val source_order: SourceOrder,
+    val turn_length: TurnLength, val source_defaults: ChannelPresetSourceDefaultsV1)
+/** Descriptors are facts only; reading them never creates/enrolls a preset. */
+@Serializable internal data class StandardDesktopChannelsCapabilityV1(val version: Int, val presets: List<ChannelPresetDescriptorV1>,
+    val home_summaries_version: Int? = null, val independent_selection_version: Int? = null, val recent_activity_version: Int? = null)
+@Serializable internal data class HomeChannelSummariesRequestV1(val version: Int = 1, val channel_ids: List<String>)
+@Serializable internal enum class HomeChannelKindV1 { @SerialName("finite") Finite, @SerialName("personal") Personal }
+@Serializable internal sealed class HomeChannelServerStateV1 {
+    @Serializable @SerialName("finite") data class Finite(val value: FiniteSessionStatus) : HomeChannelServerStateV1()
+    @Serializable @SerialName("personal") data class Personal(val value: PersonalSessionStatus) : HomeChannelServerStateV1()
+}
+internal object HomeChannelServerStateSerializer : JsonTransformingSerializer<HomeChannelServerStateV1>(HomeChannelServerStateV1.serializer()) {
+    override fun transformDeserialize(element: JsonElement): JsonElement {
+        val node = element.jsonObject; require(node.size == 1)
+        val (kind, value) = node.entries.single(); require(kind in setOf("finite", "personal"))
+        return buildJsonObject { put("kind", kind); put("value", value) }
+    }
+    override fun transformSerialize(element: JsonElement): JsonElement = element.jsonObject.let { node ->
+        buildJsonObject { put(node.getValue("kind").jsonPrimitive.content, node.getValue("value")) }
+    }
+}
+@Serializable internal data class ChannelSummaryItemV1(val media_id: CollectionMediaId, val canonical_media_key: CanonicalMediaKey? = null,
+    val title: String, val occurrence_id: String? = null, val turn_id: String? = null, val source_id: String? = null)
+/** No ticket, viewing binding, Prepared, permit, position or native-playing claim. */
+@Serializable internal data class HomeChannelSummaryV1(val channel_id: String, val kind: HomeChannelKindV1, val title: String,
+    val definition_revision: Long, val session_id: String, val session_revision: Long,
+    @Serializable(with = HomeChannelServerStateSerializer::class) val server_state: HomeChannelServerStateV1,
+    val follow_role: String? = null, val source_count: Int, val future_empty: Boolean,
+    val current: ChannelSummaryItemV1? = null, val next_preview: ChannelSummaryItemV1? = null,
+    val preview_revision: String? = null, val preview_stale: Boolean)
+@Serializable internal data class HomeChannelSummariesV1(val version: Int, val mode: ChannelMode, val cards: List<HomeChannelSummaryV1>,
+    val unavailable_channel_ids: List<String>)
+
 @Serializable internal data class ChannelCapabilities(
     val schema_version: Int, val max_entries: Int, val clock_policy: String,
     val repeat: List<String>, val proposal_authoring: Boolean,

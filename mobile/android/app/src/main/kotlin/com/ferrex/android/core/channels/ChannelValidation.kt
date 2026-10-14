@@ -3,6 +3,33 @@ package com.ferrex.android.core.channels
 import kotlinx.serialization.decodeFromString
 import kotlinx.serialization.json.*
 
+internal fun validHomeSummaryRequest(request: HomeChannelSummariesRequestV1): Boolean = runCatching {
+    require(request.version == 1 && request.channel_ids.size <= CHANNEL_HOME_SUMMARIES_MAX && request.channel_ids.distinct().size == request.channel_ids.size)
+    request.channel_ids.forEach(::channelUuid)
+}.isSuccess
+internal fun validHomeSummaries(request: HomeChannelSummariesRequestV1, response: HomeChannelSummariesV1): Boolean = runCatching {
+    require(validHomeSummaryRequest(request) && response.version == 1 && validMode(response.mode))
+    val ids = response.cards.map { it.channel_id } + response.unavailable_channel_ids
+    require(ids.size == request.channel_ids.size && ids.distinct().size == ids.size && ids.toSet() == request.channel_ids.toSet())
+    fun item(value: ChannelSummaryItemV1) {
+        channelUuid(value.media_id.id); require(value.media_id.kind in setOf("movie", "episode") && value.title.isNotBlank())
+        listOfNotNull(value.occurrence_id, value.turn_id, value.source_id).forEach(::channelUuid)
+        value.canonical_media_key?.let { key -> key.validate(); require((key is CanonicalMediaKey.Movie) == (value.media_id.kind == "movie")) }
+    }
+    response.cards.forEach { card ->
+        channelUuid(card.channel_id); channelUuid(card.session_id)
+        require(card.title.isNotBlank() && card.definition_revision > 0 && card.session_revision >= 0 && card.source_count in 0..50)
+        require((card.kind == HomeChannelKindV1.Finite) == (card.server_state is HomeChannelServerStateV1.Finite))
+        require(card.follow_role == null || card.follow_role == "normal_personal")
+        if (card.kind == HomeChannelKindV1.Finite) require(card.follow_role == null && card.source_count == 1 && !card.future_empty)
+        else require(card.future_empty == (card.source_count == 0))
+        card.current?.let(::item); card.next_preview?.let(::item)
+        if (card.preview_stale && card.next_preview != null) require(card.next_preview.occurrence_id != null &&
+            (card.kind == HomeChannelKindV1.Finite || (card.next_preview.turn_id != null &&
+                (card.current?.turn_id == null || card.current.turn_id == card.next_preview.turn_id))))
+    }
+}.isSuccess
+
 internal fun validSourceAdmission(record: ChannelPendingRecord): Boolean = runCatching {
     val source = record.source ?: return true
     channelUuid(source.operationId); record.mutation.validate(record.scope.device)

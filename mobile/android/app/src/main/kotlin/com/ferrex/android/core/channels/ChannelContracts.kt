@@ -45,6 +45,10 @@ internal sealed interface ChannelMutationValue {
 }
 internal interface ChannelTransport {
     suspend fun capabilities(binding: ChannelBinding): ChannelResult<ChannelCapabilities>
+    suspend fun standardDesktopCapabilities(binding: ChannelBinding): ChannelResult<StandardDesktopChannelsCapabilityV1?> =
+        ChannelResult.Success(null)
+    suspend fun homeSummaries(binding: ChannelBinding, request: HomeChannelSummariesRequestV1,
+        negotiation: ChannelNegotiation): ChannelResult<HomeChannelSummariesV1?> = ChannelResult.Success(null)
     suspend fun list(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<List<ChannelDocument>>
     suspend fun definition(binding: ChannelBinding, channelId: String, negotiation: ChannelNegotiation): ChannelResult<ChannelDocument>
     suspend fun mode(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<ChannelModeResponse>

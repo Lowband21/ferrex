@@ -33,8 +33,51 @@ internal fun channelCapabilities(personal: Boolean = true) = ChannelCapabilities
         listOf(ProgressPolicy.Ordinary, ProgressPolicy.Independent), listOf(IndependentStart.FromOrdinary, IndependentStart.Beginning), listOf(CaughtUp.Wait),
         max_sources = 50, max_turn_items = 1, max_forecast_items = 50) else null)
 internal inline fun <reified T> channelResponse(value: T) = MockResponse().setBody("""{"status":"success","data":${channelJson.encodeToString(value)}}""")
+internal fun homeSummaryFixture(ids: List<String> = listOf(CH_CHANNEL, CH_SOURCE)) = HomeChannelSummariesV1(1,
+    ChannelMode(80, CH_CHANNEL, CH_DEVICE, 90), listOf(HomeChannelSummaryV1(CH_CHANNEL, HomeChannelKindV1.Personal, "Weeknight mix", 2, CH_SESSION, 75,
+        HomeChannelServerStateV1.Personal(PersonalSessionStatus.Playing), source_count = 0, future_empty = true,
+        current = ChannelSummaryItemV1(CollectionMediaId("episode", CH_MEDIA), CanonicalMediaKey.Episode("tmdb", 999, 2, 8), "Leap to Faith", CH_OCCURRENCE, CH_TURN, CH_SOURCE),
+        preview_stale = true)).filter { it.channel_id in ids }, ids.filter { it != CH_CHANNEL })
 
 class ChannelTransportTest {
+    @Test fun homeReadsUseExactVersionedWireAndRefuseInvalidOrExecutableSummaryData() = runBlocking {
+        val server = MockWebServer(); server.start()
+        try {
+            val binding = channelBinding(server.url("/ferrex/").toString()); val transport = OkHttpChannelTransport({ ChannelCredentials("current") { true } })
+            server.enqueue(MockResponse().setBody("""{"status":"success","data":{"version":1,"presets":[{"preset":"future_kind","unsupported":{"x":1}}],"home_summaries_version":1,"independent_selection_version":null,"recent_activity_version":null}}"""))
+            server.enqueue(channelResponse(homeSummaryFixture()))
+            val descriptors = transport.standardDesktopCapabilities(binding) as ChannelResult.Success
+            assertEquals(1, descriptors.value!!.home_summaries_version); assertTrue(descriptors.value.presets.isEmpty())
+            val request = HomeChannelSummariesRequestV1(channel_ids = listOf(CH_CHANNEL, CH_SOURCE))
+            val response = (transport.homeSummaries(binding, request, ChannelNegotiation(true, true)) as ChannelResult.Success).value!!
+            assertEquals(HomeChannelServerStateV1.Personal(PersonalSessionStatus.Playing), response.cards.single().server_state)
+            assertEquals(listOf(CH_SOURCE), response.unavailable_channel_ids); assertTrue(response.cards.single().future_empty); assertNotNull(response.cards.single().current)
+            assertEquals("/ferrex/api/v1/channels/standard-desktop/capabilities?version=1", server.takeRequest().path)
+            val post = server.takeRequest(); assertEquals("POST", post.method); assertEquals("Bearer current", post.getHeader("Authorization"))
+            assertEquals("/ferrex/api/v1/channels/home-summaries?personal_channels_version=1&collection_source_version=1", post.path)
+            assertEquals(channelRequestJson.encodeToString(request), post.body.readUtf8())
+            assertTrue(transport.homeSummaries(binding, request.copy(channel_ids = listOf(CH_CHANNEL, CH_CHANNEL)), ChannelNegotiation(true, true)) is ChannelResult.Failure)
+            assertTrue(transport.homeSummaries(binding, request.copy(channel_ids = List(21) { CH_CHANNEL }), ChannelNegotiation(true, true)) is ChannelResult.Failure)
+            assertTrue(transport.homeSummaries(binding, request, ChannelNegotiation(true, false)) is ChannelResult.Failure); assertEquals(2, server.requestCount)
+            val injected = channelJson.parseToJsonElement(channelJson.encodeToString(homeSummaryFixture())).jsonObject.let { JsonObject(it + ("ticket" to channelJson.encodeToJsonElement(personalTicket()))) }
+            server.enqueue(MockResponse().setBody("""{"status":"success","data":$injected}"""))
+            val malformed = transport.homeSummaries(binding, request, ChannelNegotiation(true, true)) as ChannelResult.Failure
+            assertEquals(ChannelDelivery.ReadOnly, malformed.error.delivery); assertNull(malformed.error.operationId)
+            server.takeRequest()
+            server.enqueue(MockResponse().setBody("""{"status":"success","data":{"version":2,"mode":"future-shape"}}"""))
+            assertNull((transport.homeSummaries(binding, request, ChannelNegotiation(true, true)) as ChannelResult.Success).value); server.takeRequest()
+            server.enqueue(MockResponse().setResponseCode(404).setBody("""{"error":{"code":"not_found"}}"""))
+            assertNull((transport.standardDesktopCapabilities(binding) as ChannelResult.Success).value); server.takeRequest()
+            val missingId = homeSummaryFixture().copy(unavailable_channel_ids = emptyList())
+            assertFalse(validHomeSummaries(request, missingId))
+            val staleForecast = homeSummaryFixture().let { it.copy(cards = it.cards.map { card -> card.copy(next_preview = card.current!!.copy(occurrence_id = null, turn_id = null)) }) }
+            assertFalse(validHomeSummaries(request, staleForecast))
+            val finiteWire = channelJson.encodeToString(homeSummaryFixture().cards.single().copy(kind = HomeChannelKindV1.Finite,
+                server_state = HomeChannelServerStateV1.Finite(FiniteSessionStatus.Exhausted), source_count = 1, future_empty = false))
+            assertTrue(finiteWire.contains("\"server_state\":{\"finite\":\"exhausted\"}"))
+            assertEquals(5, server.requestCount)
+        } finally { server.shutdown() }
+    }
     @Test fun followAndFollowingUseQualifiedOriginalWireWithoutACommandEchoOrImplicitRetry() = runBlocking {
         val server = MockWebServer(); server.start()
         try {

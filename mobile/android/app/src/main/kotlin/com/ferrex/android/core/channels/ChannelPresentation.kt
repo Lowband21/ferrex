@@ -1,5 +1,26 @@
 package com.ferrex.android.core.channels
 
+internal fun channelHomePresentation(state: ChannelHomeReadState, resolver: ChannelMediaIdentityResolver): ChannelHomePresentation {
+    val key = state.key
+    fun item(value: ChannelSummaryItemV1): ChannelHomeItemPresentation {
+        val episode = value.canonical_media_key as? CanonicalMediaKey.Episode
+        val identity = key?.let { resolver.resolve(it.binding, value.media_id, episode?.let { e -> CanonicalSeriesKey(e.provider, e.series_id) }) }
+        val season = episode?.season_number ?: identity?.seasonNumber
+        val number = episode?.episode_number ?: identity?.episodeNumber
+        return ChannelHomeItemPresentation(value.media_id, value.title, identity?.seriesTitle,
+            if (season != null && number != null) "S${season.toString().padStart(2, '0')} E${number.toString().padStart(2, '0')}" else null,
+            identity?.posterId, value.occurrence_id, value.turn_id, value.source_id)
+    }
+    val byId = state.summaries?.cards.orEmpty().associateBy { it.channel_id }
+    val cards = key?.channelIds.orEmpty().mapNotNull(byId::get).map { card ->
+        ChannelHomeCardPresentation(card.channel_id, card.kind, card.title, card.definition_revision, card.session_id, card.session_revision,
+            card.server_state, card.follow_role, card.source_count, card.future_empty, card.current?.let(::item), card.next_preview?.let(::item),
+            card.preview_revision, card.preview_stale)
+    }
+    return ChannelHomePresentation(key, state.loading, state.supported, state.summaries != null && !state.fresh, cards,
+        state.summaries?.unavailable_channel_ids.orEmpty(), state.summaries?.mode, state.failure)
+}
+
 /** Pure projection shared by phone/TV; list positions never become playable identities. */
 internal fun ChannelFeatureState.board(resolver: ChannelMediaIdentityResolver): ChannelBoardPresentation? {
     val binding = binding ?: return null; val document = selected ?: return null

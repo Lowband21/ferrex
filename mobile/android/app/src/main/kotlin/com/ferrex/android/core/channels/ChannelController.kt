@@ -34,6 +34,15 @@ internal class ChannelController(
     private var followingJob: Job? = null
     private var followingFlight: ChannelFollowingReadKey? = null
     private var followingDirty = false
+    private val mutableHome = MutableStateFlow(ChannelHomeReadState())
+    val homeChanges: Flow<Unit> = mutableHome.map { Unit }
+    private var homeSerial = 0L
+    private var homeJob: Job? = null
+    private var homeFlight: ChannelHomeReadKey? = null
+    private var homeDirty = false
+    private var homeVisible = false
+    private var standardKnown = false
+    private var standardCapability: StandardDesktopChannelsCapabilityV1? = null
     private var pollJob: Job? = null
     private var mutationJob: Job? = null
     private var pendingOrigin: Submission? = null
@@ -219,6 +228,81 @@ internal class ChannelController(
     fun admittedState(): ChannelFeatureState = synchronized(lock) {
         mutableState.value.takeIf { it.binding?.let(::current) == true } ?: ChannelFeatureState()
     }
+    fun admittedHomeSummaries(): ChannelHomeReadState = synchronized(lock) {
+        mutableHome.value.takeIf { it.key?.binding?.let(::current) == true } ?: ChannelHomeReadState()
+    }
+    /** Explicit Home IDs from its existing owner. These reads never select/create/start a channel. */
+    fun loadHomeSummaries(binding: ChannelBinding, channelIds: List<String>, refresh: Boolean = false): Boolean = synchronized(lock) {
+        val request = HomeChannelSummariesRequestV1(channel_ids = channelIds.toList())
+        if (!current(binding) || !validHomeSummaryRequest(request)) return false
+        val old = mutableHome.value
+        val same = old.key?.binding == binding && old.key.channelIds == request.channel_ids
+        if (same && homeVisible && homeFlight == old.key) {
+            if (refresh) { homeDirty = true; mutableHome.value = old.copy(fresh = false) }
+            return true
+        }
+        if (same && homeVisible && old.fresh && !refresh) return true
+        homeJob?.cancel(); homeVisible = true; homeDirty = false; homeSerial = Math.addExact(homeSerial, 1)
+        val first = ChannelHomeReadKey(binding, homeSerial, request.channel_ids)
+        homeFlight = first
+        mutableHome.value = ChannelHomeReadState(first, loading = true, summaries = old.summaries.takeIf { same })
+        homeJob = scope.launch {
+            var key = first; var refreshDescriptor = refresh
+            while (true) {
+                val primary = state.first { it.binding != binding || it.capabilities != null ||
+                    (it.status == ChannelFeatureStatus.Failed && it.failure?.delivery == ChannelDelivery.ReadOnly) }.capabilities
+                if (!synchronized(lock) { matchesHome(key) }) return@launch
+                val result: ChannelResult<HomeChannelSummariesV1?> = if (primary?.personalSupported != true || !primary.collectionSupported) ChannelResult.Success(null)
+                else try {
+                    val cached = synchronized(lock) { if (standardKnown && !refreshDescriptor) true to standardCapability else false to null }
+                    val descriptorResult = if (cached.first) ChannelResult.Success(cached.second) else transport.standardDesktopCapabilities(binding)
+                    when (descriptorResult) {
+                        is ChannelResult.Failure -> descriptorResult
+                        is ChannelResult.Success -> {
+                            synchronized(lock) {
+                                if (!matchesHome(key)) return@launch
+                                standardKnown = true; standardCapability = descriptorResult.value
+                            }
+                            if (descriptorResult.value?.version != 1 || descriptorResult.value.home_summaries_version != 1) ChannelResult.Success(null)
+                            else transport.homeSummaries(binding, request, primary.negotiation())
+                        }
+                    }
+                } catch (cancelled: CancellationException) { throw cancelled }
+                catch (_: Exception) { ChannelResult.Failure(ChannelFailure("channel_home_read_unavailable", null, ChannelDelivery.ReadOnly)) }
+                val next = synchronized(lock) {
+                    if (!matchesHome(key)) return@launch
+                    if (homeDirty) {
+                        homeDirty = false; homeSerial = Math.addExact(homeSerial, 1)
+                        ChannelHomeReadKey(binding, homeSerial, request.channel_ids).also {
+                            homeFlight = it; mutableHome.value = mutableHome.value.copy(key = it, fresh = false, loading = true, failure = null)
+                        }
+                    } else {
+                        homeFlight = null
+                        val oldState = mutableHome.value
+                        mutableHome.value = when (result) {
+                            is ChannelResult.Success -> when {
+                                result.value == null -> ChannelHomeReadState(key, supported = false, fresh = true)
+                                validHomeSummaries(request, result.value) -> ChannelHomeReadState(key, supported = true, fresh = true, summaries = result.value)
+                                else -> oldState.copy(loading = false, fresh = false, failure = ChannelFailure("channel_home_response_invalid", null, ChannelDelivery.ReadOnly))
+                            }
+                            is ChannelResult.Failure -> oldState.copy(loading = false, fresh = false, failure = result.error,
+                                summaries = oldState.summaries.takeUnless { result.error.httpStatus in setOf(401, 403) })
+                        }
+                        mutableHome.value.failure?.let { authFailure(binding, it) }
+                        null
+                    }
+                } ?: return@launch
+                key = next; refreshDescriptor = false
+            }
+        }
+        true
+    }
+    private fun matchesHome(key: ChannelHomeReadKey) = homeVisible && current(key.binding) && mutableHome.value.key == key && homeFlight == key
+    fun hideHomeSummaries(expected: ChannelHomeReadKey): Boolean = synchronized(lock) {
+        if (!current(expected.binding) || mutableHome.value.key != expected) return false
+        homeVisible = false; homeJob?.cancel(); homeFlight = null; homeDirty = false
+        mutableHome.value = mutableHome.value.copy(loading = false, fresh = false); true
+    }
     fun admittedFollowing(): ChannelFollowingReadState = synchronized(lock) {
         mutableFollowing.value.takeIf { it.key?.binding?.let(::current) == true } ?: ChannelFollowingReadState()
     }
@@ -389,6 +473,8 @@ internal class ChannelController(
         val admitted = next?.takeIf { runCatching { it.validate(); authorityCurrent(it) }.getOrDefault(false) }
         if (admitted == mutableState.value.binding) return@synchronized
         readJob?.cancel(); pollJob?.cancel(); followingJob?.cancel(); followingFlight = null; followingDirty = false
+        homeJob?.cancel(); homeFlight = null; homeDirty = false; homeVisible = false
+        mutableHome.value = ChannelHomeReadState(); standardKnown = false; standardCapability = null
         mutableFollowing.value = ChannelFollowingReadState(); sceneSerial++; readSerial++
         retainedMode = null; retainedSessions.clear(); delivered.clear(); pendingOrigin = null; liveSource = null
         val key = admitted?.let(ChannelJournalScope::from)

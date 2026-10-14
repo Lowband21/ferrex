@@ -22,6 +22,29 @@ internal class OkHttpChannelTransport(
     private val client = OkHttpClient.Builder().authenticator(Authenticator.NONE).proxyAuthenticator(Authenticator.NONE)
         .followRedirects(false).followSslRedirects(false).retryOnConnectionFailure(false).callTimeout(10, TimeUnit.SECONDS).build()
     override suspend fun capabilities(binding: ChannelBinding) = execute<ChannelCapabilities>(binding, "/api/v1/channels/capabilities")
+    override suspend fun standardDesktopCapabilities(binding: ChannelBinding): ChannelResult<StandardDesktopChannelsCapabilityV1?> {
+        val result = execute<JsonObject>(binding, "/api/v1/channels/standard-desktop/capabilities?version=1")
+        return standardV1(result) { value ->
+            val presets = value["presets"]?.jsonArray ?: error("Missing preset descriptors")
+            val known = presets.filter { value -> value.jsonObject["preset"]?.jsonPrimitive?.content.let { it == null || it in setOf("following", "favorite_reruns") } }
+            channelRequestJson.decodeFromJsonElement<StandardDesktopChannelsCapabilityV1>(JsonObject(value + ("presets" to JsonArray(known)))).also {
+                require(it.presets.size <= 2 && it.presets.map { p -> p.preset }.distinct().size == it.presets.size)
+            }
+        }
+    }
+    override suspend fun homeSummaries(binding: ChannelBinding, request: HomeChannelSummariesRequestV1,
+        negotiation: ChannelNegotiation): ChannelResult<HomeChannelSummariesV1?> {
+        if (!validHomeSummaryRequest(request)) return channelLocalFailure("channel_home_summary_request_invalid")
+        if (!negotiation.personal || !negotiation.collection) return channelLocalFailure("channel_capability_unavailable")
+        val result = execute<JsonObject>(binding, negotiated("/api/v1/channels/home-summaries", negotiation), "POST", channelRequestJson.encodeToString(request))
+        return standardV1(result) { value -> channelRequestJson.decodeFromJsonElement<HomeChannelSummariesV1>(value).also { require(validHomeSummaries(request, it)) } }
+    }
+    private fun <T> standardV1(result: ChannelResult<JsonObject>, decode: (JsonObject) -> T): ChannelResult<T?> = when (result) {
+        is ChannelResult.Failure -> if (result.error.httpStatus == 404) ChannelResult.Success(null) else result
+        is ChannelResult.Success -> if (result.value["version"]?.let { it is JsonPrimitive && !it.isString && it.intOrNull == 1 } != true) ChannelResult.Success(null)
+            else try { ChannelResult.Success(decode(result.value)) }
+            catch (_: Exception) { ChannelResult.Failure(ChannelFailure("channel_home_response_invalid", null, ChannelDelivery.ReadOnly)) }
+    }
     override suspend fun following(binding: ChannelBinding, negotiation: ChannelNegotiation): ChannelResult<FollowingResponse> =
         if (negotiation.personal) execute(binding, negotiated("/api/v1/channels/following", negotiation))
         else ChannelResult.Failure(ChannelFailure("channel_personal_upgrade_required", null, ChannelDelivery.ReadOnly))
